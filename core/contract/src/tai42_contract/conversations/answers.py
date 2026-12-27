@@ -31,6 +31,7 @@ from tai42_contract.interactions.models import (
     check_form_wording_fields,
     check_media_list,
 )
+from tai42_contract.time_zone import normalize_optional_time_zone
 
 #: A turn's outcome kind. ``answered`` carries answer text; ``error`` carries generic client-safe
 #: text, or none when the failed turn was not the participant's own and the target gave no reply;
@@ -117,6 +118,14 @@ with warnings.catch_warnings():
         # ``sections`` list), the shared admission the composition rule reads. None -> the surface's
         # own word.
         wording: Wording | None = None
+        # The time zone of the people the form is sent to, an IANA key: what its dates and times are
+        # read in where a surface does not know the person's own zone. Rides ONLY a form send.
+        time_zone: str | None = None
+
+        @field_validator("time_zone")
+        @classmethod
+        def _time_zone_known(cls, value: str | None) -> str | None:
+            return normalize_optional_time_zone(value)
 
         @field_validator("message")
         @classmethod
@@ -213,9 +222,10 @@ with warnings.catch_warnings():
                     raise ValueError("pages ride a form part (a part with a schema) only")
                 if self.form_tag is not None:
                     raise ValueError("form_tag rides a form part (a part with a schema) only")
+                if self.time_zone is not None:
+                    raise ValueError("time_zone rides a form part (a part with a schema) only")
                 return self
-            if self.data is not None:
-                check_form_data(self.schema, self.data)
+            check_form_data(self.schema, self.data)
             if self.pages is not None:
                 check_form_pages(self.schema, self.pages)
             if self.wording is not None and self.wording.form is not None and self.wording.form.fields:

@@ -33,6 +33,7 @@ from tai42_channel_slack.blocks import (
 )
 from tai42_channel_slack.channel import SlackChannel, _deliver_form
 from tai42_channel_slack.client import open_modal_view
+from tai42_channel_slack.form_blocks import slack_instant
 from tai42_channel_slack.forms import build_message_blocks
 
 from .conftest import (
@@ -256,7 +257,7 @@ async def test_tier1_formats_link_only_no_correlation(http_script, fake_redis, a
 
     text = json.loads(http_script.requests[0].content)["text"]
     assert f"Answer here: {delivery.callback_url}" in text
-    assert delivery.timeout_at.isoformat() in text
+    assert slack_instant(delivery.timeout_at, delivery.time_zone) in text
     assert "Reply in this thread" not in text
     assert "Options:" not in text
     assert fake_redis.store == {}
@@ -265,7 +266,7 @@ async def test_tier1_formats_link_only_no_correlation(http_script, fake_redis, a
 @pytest.mark.parametrize("answer_format", ["confirm", "external"])
 async def test_tier1_lines_draw_the_caller_answer_link_and_deadline(http_script, fake_redis, answer_format):
     # The Tier-1 link line and deadline line carry the caller's wording.lines members with the
-    # channel's own url / ISO instant substituted in (plain replace, never str.format).
+    # channel's own url / instant substituted in (plain replace, never str.format).
     http_script.results.append(_ok_response(ts=None))
     delivery = make_delivery(
         answer_format=answer_format,
@@ -278,7 +279,7 @@ async def test_tier1_lines_draw_the_caller_answer_link_and_deadline(http_script,
 
     text = json.loads(http_script.requests[0].content)["text"]
     assert f"Tap to reply: {delivery.callback_url}" in text
-    assert f"Due by {delivery.timeout_at.isoformat()}" in text
+    assert f"Due by {slack_instant(delivery.timeout_at, delivery.time_zone)}" in text
     assert "Answer here:" not in text
 
 
@@ -298,7 +299,7 @@ async def test_tier2_lines_draw_the_caller_reply_options_and_deadline(http_scrip
 
     text = json.loads(http_script.requests[0].content)["text"]
     assert "Pick: staging, production" in text
-    assert f"Answer in the thread. Closes {delivery.timeout_at.isoformat()}" in text
+    assert f"Answer in the thread. Closes {slack_instant(delivery.timeout_at, delivery.time_zone)}" in text
     assert "Reply in this thread." not in text
 
 
@@ -310,7 +311,7 @@ async def test_tier2_default_lines_unchanged_without_wording(http_script, fake_r
     await SlackChannel().deliver(delivery)
 
     text = json.loads(http_script.requests[0].content)["text"]
-    assert f"Reply in this thread. Deadline: {delivery.timeout_at.isoformat()}" in text
+    assert f"Reply in this thread. Deadline: {slack_instant(delivery.timeout_at, delivery.time_zone)}" in text
 
 
 def test_channel_advertises_media_and_interactive_notifications():

@@ -2,11 +2,11 @@
 
 Each worker view broadcasts one ``inspect`` call and replies Celery's own shape, a mapping of
 worker name to that worker's answer, in worker name order, except the scheduled tasks view, which
-keys each held task by its id; with no worker answering it is ``{}``. A cancel of a task
-that has not ended broadcasts one revoke and replies from the workers' answers to it and the
-task's state. Every broadcast waits for answers for :data:`REPLY_SECONDS`. The calls block, so
-each runs on a thread. Celery keeps no queryable index of failed tasks, so ``failed_tasks`` keeps
-the base's refusal.
+keys each held task by its id and adds the ones the schedule store holds; with no worker answering a
+worker view is ``{}``. A cancel of a task that has not ended takes it out of the schedule store,
+broadcasts one revoke and replies from the workers' answers to it and the task's state. Every
+broadcast waits for answers for :data:`REPLY_SECONDS`. The calls block, so each runs on a thread.
+Celery keeps no queryable index of failed tasks, so ``failed_tasks`` keeps the base's refusal.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from celery.exceptions import TimeoutError as CeleryTimeoutError
 from celery.result import AsyncResult
 from tai42_kit.backend import BackendInspection, UnsupportedBackendTool
 
+from tai42_backend_celery.core import held_jobs
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.result_release import released
 from tai42_backend_celery.core.result_waits import wait_off_loop
@@ -67,6 +68,8 @@ def _state(task_id: str) -> str:
 def _revoke(label: str, task_id: str, terminate: bool) -> str:
     """Revoke ``task_id`` unless it has ended, awaiting the workers' answers, and reply what they did.
 
+    A task still waiting in the schedule store is removed there and never sent, so it is revoked
+    whatever the workers answer; they hear the revoke all the same, and store the task's state.
     Each answering worker says it flagged the task revoked, ended it (``terminate: <id>``), runs
     no such task (``terminate: tasks unknown``), or could not end it (an ``error``, from a pool
     that cannot end a running task), which is raised as a refusal naming the backend by its
@@ -78,11 +81,14 @@ def _revoke(label: str, task_id: str, terminate: bool) -> str:
     state = _state(task_id)
     if state in _ENDED:
         return f"Task {task_id} cannot be canceled (status: {state})"
+    never_sent = held_jobs.unhold(task_id)
     answers = [
         (worker, answer)
         for replies in celery_app.control.revoke(task_id, terminate=terminate, reply=True, timeout=REPLY_SECONDS)
         for worker, answer in replies.items()
     ]
+    if never_sent:
+        return f"Task {task_id} revoked"
     for worker, answer in answers:
         if "error" in answer:
             raise UnsupportedBackendTool(
@@ -177,7 +183,7 @@ class CeleryInspection(BackendInspection):
         return {worker: _by_id(answer) for worker, answer in replies.items()}
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each task a worker holds for its ``eta``, by its id, with the POSIX timestamp it is due at.
+        """Each task held for its time, by a worker or in the schedule store, by its id, with its due POSIX timestamp.
 
         A worker that answers an error raises it: a part of the list would read as the whole.
         """
@@ -187,7 +193,7 @@ class CeleryInspection(BackendInspection):
                 raise RuntimeError(f"Worker {worker} did not list its held tasks: {answer['error']}")  # noqa: TRY004 a worker's failure, not a wrong type
             for held in answer:
                 due[held["request"]["id"]] = _due_ts(held["request"]["id"], held["eta"])
-        return due
+        return due | await asyncio.to_thread(held_jobs.held)
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's registered task names."""

@@ -6,6 +6,7 @@ form renderer use as the ONE definition of the subset.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import cast
 
 import jsonschema
@@ -265,7 +266,7 @@ def test_rejects_input_mode_on_an_array_property():
 
 
 def test_rejects_input_mode_alongside_an_enum():
-    with pytest.raises(ValueError, match="property 'c' carries inputMode alongside an enum"):
+    with pytest.raises(ValueError, match="property 'c' carries inputMode alongside a choice"):
         validate_channel_form_schema(
             {"type": "object", "properties": {"c": {"type": "string", "enum": ["a", "b"], "inputMode": "email"}}}
         )
@@ -296,18 +297,20 @@ def test_rejects_input_mode_inside_array_items():
         )
 
 
-# === control (chips / textarea) ============================================
+# === control (chips / textarea / dropdown / radio) =================================
 
 
-def test_accepts_chips_on_a_string_enum():
-    schema = {"type": "object", "properties": {"c": {"type": "string", "enum": ["a", "b"], "control": "chips"}}}
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_accepts_a_choice_control_on_a_string_enum(control: str):
+    schema = {"type": "object", "properties": {"c": {"type": "string", "enum": ["a", "b"], "control": control}}}
     assert validate_channel_form_schema(schema) is None
 
 
-def test_accepts_chips_on_an_array_with_items_enum():
+@pytest.mark.parametrize("control", ["chips", "dropdown"])
+def test_accepts_a_choice_control_on_an_array_with_items_enum(control: str):
     schema = {
         "type": "object",
-        "properties": {"tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "control": "chips"}},
+        "properties": {"tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "control": control}},
     }
     assert validate_channel_form_schema(schema) is None
 
@@ -318,7 +321,9 @@ def test_accepts_textarea_on_a_plain_string():
 
 
 def test_rejects_unknown_control():
-    with pytest.raises(ValueError, match="property 'c' has unsupported control 'pills'"):
+    with pytest.raises(
+        ValueError, match=r"property 'c' has unsupported control 'pills'; .* only chips, textarea, dropdown, radio$"
+    ):
         validate_channel_form_schema(
             {"type": "object", "properties": {"c": {"type": "string", "enum": ["a"], "control": "pills"}}}
         )
@@ -329,24 +334,79 @@ def test_rejects_non_string_control_value():
         validate_channel_form_schema({"type": "object", "properties": {"c": {"type": "string", "control": 5}}})
 
 
-def test_rejects_chips_on_a_non_choice_property():
-    with pytest.raises(ValueError, match="property 'n' has control 'chips' but is not a string or an array of strings"):
-        validate_channel_form_schema({"type": "object", "properties": {"n": {"type": "integer", "control": "chips"}}})
+@pytest.mark.parametrize("control", ["chips", "dropdown"])
+def test_rejects_a_choice_control_on_a_non_choice_property(control: str):
+    with pytest.raises(
+        ValueError, match=f"property 'n' has control '{control}' but is not a string or an array of strings"
+    ):
+        validate_channel_form_schema({"type": "object", "properties": {"n": {"type": "integer", "control": control}}})
 
 
-def test_rejects_chips_without_an_enum():
-    with pytest.raises(ValueError, match="property 'c' has control 'chips' but declares no enum"):
-        validate_channel_form_schema({"type": "object", "properties": {"c": {"type": "string", "control": "chips"}}})
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_accepts_a_choice_control_whose_list_comes_with_the_send(control: str):
+    schema = {"type": "object", "properties": {"c": {"type": "string", "control": control}}}
+    assert validate_channel_form_schema(schema) is None
 
 
-def test_rejects_chips_on_an_array_without_items_enum():
-    with pytest.raises(ValueError, match="property 'tags' has control 'chips' but declares no enum"):
-        validate_channel_form_schema(
-            {
-                "type": "object",
-                "properties": {"tags": {"type": "array", "items": {"type": "string"}, "control": "chips"}},
-            }
-        )
+@pytest.mark.parametrize("control", ["chips", "dropdown"])
+def test_accepts_a_choice_control_on_an_array_whose_list_comes_with_the_send(control: str):
+    prop = {"type": "array", "items": {"type": "string"}, "control": control}
+    assert validate_channel_form_schema({"type": "object", "properties": {"tags": prop}}) is None
+
+
+@pytest.mark.parametrize("prop", [{"type": "integer"}, {"type": "array", "items": {"type": "string", "enum": ["a"]}}])
+def test_rejects_radio_on_anything_but_a_string(prop: dict):
+    with pytest.raises(
+        ValueError,
+        match="property 'n' has control 'radio' but is not a string or a boolean; an array of strings draws its",
+    ):
+        validate_channel_form_schema({"type": "object", "properties": {"n": {**prop, "control": "radio"}}})
+
+
+def test_rejects_input_mode_beside_a_choice_control_with_no_declared_list():
+    prop = {"type": "string", "inputMode": "tel", "control": "dropdown"}
+    with pytest.raises(ValueError, match="property 'c' carries inputMode alongside a choice"):
+        validate_channel_form_schema({"type": "object", "properties": {"c": prop}})
+
+
+_NAMED = [{"const": "IL", "title": "Israel"}, {"const": "FR", "title": "France"}]
+
+
+@pytest.mark.parametrize("control", [None, "chips", "dropdown", "radio"])
+def test_accepts_named_choices_in_place_of_an_enum(control: str | None):
+    prop = {"type": "string", "oneOf": _NAMED, **({"control": control} if control else {})}
+    assert validate_channel_form_schema({"type": "object", "properties": {"c": prop}}) is None
+
+
+def test_accepts_a_boolean_drawn_as_radios():
+    schema = {"type": "object", "properties": {"b": {"type": "boolean", "control": "radio"}}}
+    assert validate_channel_form_schema(schema) is None
+
+
+def test_accepts_named_choices_on_an_arrays_items():
+    prop = {"type": "array", "items": {"type": "string", "oneOf": _NAMED}}
+    assert validate_channel_form_schema({"type": "object", "properties": {"c": prop}}) is None
+
+
+@pytest.mark.parametrize(
+    ("prop", "refusal"),
+    [
+        ({"type": "string", "enum": ["IL"], "oneOf": _NAMED}, "'c' declares its choices twice"),
+        ({"type": "string", "oneOf": [{"const": 5}]}, "'c' oneOf must hold one choice per member"),
+        ({"type": "array", "items": {"type": "string", "oneOf": [{"const": 5}]}}, "'c' items oneOf must hold one"),
+        ({"type": "array", "items": {"type": "string"}, "oneOf": _NAMED}, "'c' is an array with a oneOf of its own"),
+        ({"type": "string", "oneOf": _NAMED, "control": "textarea"}, "'c' carries control 'textarea' alongside a ch"),
+        ({"type": "string", "oneOf": _NAMED, "inputMode": "tel"}, "'c' carries inputMode alongside a choice"),
+    ],
+)
+def test_rejects_named_choices_that_draw_no_choice(prop: dict, refusal: str):
+    with pytest.raises(ValueError, match=refusal):
+        validate_channel_form_schema({"type": "object", "properties": {"c": prop}})
+
+
+def test_accepts_a_one_of_that_is_a_rule_beside_a_string():
+    prop = {"type": "string", "oneOf": [{"pattern": "^a"}, {"pattern": "^b"}]}
+    assert validate_channel_form_schema({"type": "object", "properties": {"c": prop}}) is None
 
 
 def test_rejects_control_inside_array_items():
@@ -367,7 +427,7 @@ def test_rejects_textarea_on_a_non_string_property():
 
 
 def test_rejects_textarea_alongside_an_enum():
-    with pytest.raises(ValueError, match="property 'c' carries control 'textarea' alongside an enum"):
+    with pytest.raises(ValueError, match="property 'c' carries control 'textarea' alongside a choice list"):
         validate_channel_form_schema(
             {"type": "object", "properties": {"c": {"type": "string", "enum": ["a"], "control": "textarea"}}}
         )
@@ -897,6 +957,33 @@ def test_check_channel_form_does_not_call_the_hook_when_the_walk_refuses():
         )
 
     assert channel.calls == []
+
+
+def _shown_for(condition: dict, **at) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "date-time", **at},
+            "why": {"type": "string", "visibleWhen": {"field": "at", **condition}},
+        },
+    }
+
+
+_ONE_INSTANT = "2026-07-01T09:30:00Z"
+
+
+@pytest.mark.parametrize("condition", [{"equals": _ONE_INSTANT}, {"in": [_ONE_INSTANT]}])
+def test_a_field_shown_for_one_date_and_time_is_refused_where_the_form_reads_a_clock_time(condition: dict):
+    channel = cast("Channel", _NoHookChannel())
+    form = _shown_for(condition)
+    with pytest.raises(ValueError, match="'why': visibleWhen compares the date-time 'at' with a value"):
+        check_channel_form(channel, form, "when?", "Europe/Paris")
+    check_channel_form(channel, form, "when?", None)
+    check_channel_form(channel, _shown_for({"notEmpty": True}), "when?", "Europe/Paris")
+    for listed in ({"enum": [_ONE_INSTANT]}, {"control": "dropdown"}):
+        check_channel_form(channel, _shown_for(condition, **listed), "when?", "Europe/Paris")
+    instants = cast("Channel", SimpleNamespace(supports_form_date_time=True))
+    check_channel_form(instants, form, "when?", "Europe/Paris")
 
 
 # === a time paired with each end of a date range (timeOf) =====================

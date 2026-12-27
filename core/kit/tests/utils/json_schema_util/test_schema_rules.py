@@ -21,7 +21,7 @@ import pytest
 from referencing import Specification
 from referencing.jsonschema import specification_with
 
-from tai42_kit.utils.data.json_schema_util import evaluated_subschemas
+from tai42_kit.utils.data.json_schema_util import evaluated_subschemas, referenced_schema
 from tai42_kit.utils.data.json_schema_util.plain_json import check_plain_json
 from tai42_kit.utils.data.json_schema_util.schema_rules import (
     _APPLICATORS,
@@ -344,3 +344,16 @@ def test_a_dialect_jsonschema_does_not_know_is_read_as_the_dialect_holding_it():
                 "properties": {"a": {"$schema": "https://example.com/x", "type": 5}},
             }
         )
+
+
+@pytest.mark.parametrize("ref", ["#/$defs/a%20b", "#named", "https://x.test/s#named"])
+def test_a_reference_is_read_as_the_instance_check_reads_it(ref):
+    named = {"$anchor": "named", "type": "string"}
+    schema = {"$id": "https://x.test/s", "$defs": {"a b": named}, "$ref": ref}
+    assert referenced_schema(schema, ref, jsonschema.Draft202012Validator, subject="form schema") is named
+
+
+@pytest.mark.parametrize("ref", ["#/$defs/none", "#none", "https://y.test/s", 3])
+def test_a_reference_to_nothing_is_refused_by_name(ref):
+    with pytest.raises(ValueError, match=r"form schema breaks the JSON Schema rules at \$ref"):
+        referenced_schema({"$defs": {}}, ref, jsonschema.Draft202012Validator, subject="form schema")

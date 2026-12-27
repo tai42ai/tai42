@@ -188,11 +188,9 @@ class AppHttp(Protocol):
           registration error. A public route may leave it ``None`` (the default): no
           gate reads its class, which the surface derives from the HTTP methods.
         * ``self_service`` — whether this route is a caller SELF-SERVICE surface
-          (default ``False``). A ``True`` route is carved into the default
-          editor/viewer control-plane reach, so a non-admin role may invoke it even
-          under an otherwise admin-gated prefix (an own-credential change under
-          ``/api/auth``). The seed derives the carve-in from every route declaring
-          this, so the platform names no provider's route.
+          (default ``False``): one a non-admin role may invoke even under an
+          otherwise admin-gated prefix (an own-credential change under
+          ``/api/auth``).
         * ``any_authenticated`` — whether this route is reachable by ANY authenticated
           identity whatever its scopes and whatever the route table maps (an
           identity-introspection route); the base-tier jq still applies; an

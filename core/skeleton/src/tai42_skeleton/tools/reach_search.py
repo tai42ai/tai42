@@ -1,4 +1,4 @@
-"""A tool reach's listing line and its search: the one ranking every reach of a model's tools answers by."""
+"""A session's tool reach: a tool's listing line, and the ranking its search answers by."""
 
 from __future__ import annotations
 

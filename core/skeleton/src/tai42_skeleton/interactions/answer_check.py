@@ -24,7 +24,6 @@ from jsonschema.exceptions import best_match
 from jsonschema.protocols import Validator
 from jsonschema.validators import extend, validator_for
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
-from tai42_kit.interactions.form_vocabulary import hidden_fields
 
 from tai42_skeleton.interactions.form_shapes import FORM_FORMAT_CHECKER, scan_form_shapes
 from tai42_skeleton.interactions.schema_rules import answer_validator
@@ -238,13 +237,14 @@ def _check_form(question: QuestionFormat, answer: Any) -> Any:
     The returned object is the submitted answer with every field HIDDEN by its
     ``visibleWhen`` predicate (evaluated on the submitted values) REMOVED — the documented
     meaning of a conditional field: a hidden field is not required, not validated, and a
-    value sent for it is dropped rather than faulted. The shapes (the effective schema with
-    per-send option lists and reaction-fed choices typed only, then the date constraints) are
-    judged by :func:`~tai42_skeleton.interactions.form_shapes.scan_form_shapes`: the first failing
-    field is refused with its plain sentence and its name, the same words every surface shows
-    inside the form; a fault no declared field owns (on the answer object itself, or under a key
-    only ``additionalProperties``/``patternProperties`` govern) is refused with the schema's message
-    and its location.
+    value sent for it is dropped rather than faulted. A time of a one-digit hour is returned with
+    two. The shapes (the effective schema with per-send option lists and reaction-fed choices typed
+    only, then the date constraints) are judged by
+    :func:`~tai42_skeleton.interactions.form_shapes.scan_form_shapes`: the first failing field is
+    refused with its plain sentence and its name, the same words every surface shows inside the form;
+    a fault no declared field owns (on the answer object itself, or under a key only
+    ``additionalProperties``/``patternProperties`` govern) is refused with the schema's message and
+    its location.
     """
     if not isinstance(answer, dict):
         raise AnswerMismatchError("answer must be an object")
@@ -253,8 +253,6 @@ def _check_form(question: QuestionFormat, answer: Any) -> Any:
     if not isinstance(schema, dict):
         raise AnswerMismatchError("question schema is invalid: missing or non-object schema")
     try:
-        # The scan evaluates every ``visibleWhen`` on the SUBMITTED values, exactly as the
-        # returned answer drops the hidden fields below.
         scan = scan_form_shapes(question, answer)
     except ValueError as exc:
         raise AnswerMismatchError(str(exc)) from exc
@@ -264,9 +262,7 @@ def _check_form(question: QuestionFormat, answer: Any) -> Any:
     if scan.unowned_faults:
         fault = scan.unowned_faults[0]
         raise AnswerMismatchError(_schema_error_message(fault), field=_schema_error_field(fault))
-    properties = schema.get("properties")
-    hidden = hidden_fields(properties, answer) if isinstance(properties, dict) else set()
-    return {name: value for name, value in answer.items() if name not in hidden}
+    return scan.answer
 
 
 def _check_schema_only(question: QuestionFormat, answer: Any) -> Any:

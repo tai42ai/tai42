@@ -1,21 +1,30 @@
 """The render spec every Flow screen reads, and the screen-``data`` block it yields.
 
 :class:`RenderSpec` carries the cross-cutting inputs of one Flow build. From it each screen
-declares its ``data`` model (:func:`screen_data_model`): every field's init/ds/err, the ``__val``
-carriers of fields collected earlier, the display slots of its own and every later page, and the
-carriers an ask-less endpoint-driven form rides on every screen; and forwards the carriers its later
-fields and later pages' slots still need (:func:`later_carriers`). Everything a later screen needs
-enters at the entry screen, so each step forwards what its successors still read.
+declares its ``data`` model (:func:`screen_data_model`): every field's init/ds/err and the values its
+condition compares with, the ``__val`` carriers of fields collected earlier, the display slots of its
+own and every later page, and the carriers an ask-less endpoint-driven form rides on every screen; and
+forwards the carriers its later fields and later pages' slots still need (:func:`later_carriers`).
+Everything a later screen needs enters at the entry screen, so each step forwards what its successors
+still read.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
+from tai42_kit.interactions import field_names_of
+
+from tai42_channel_whatsapp.flows_choices import is_choice_field
 from tai42_channel_whatsapp.flows_components import (
+    choice_list_decl,
+    compared_value_decl,
     field_data_decls,
     forward_field_data,
+    number_compared_fields,
+    number_keypads,
     range_value_type_decl,
     value_type_decl,
 )
@@ -23,6 +32,7 @@ from tai42_channel_whatsapp.flows_dates import date_bound_decls, date_field_ends
 from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS, form_line_carrier, required_fields, shaped_fields
 from tai42_channel_whatsapp.flows_resolve import slot_keys
 from tai42_channel_whatsapp.flows_shapes import ERROR_EXAMPLE
+from tai42_channel_whatsapp.flows_visibility import compared_values
 
 
 @dataclass(frozen=True)
@@ -63,6 +73,19 @@ class RenderSpec:
     boolean_words: dict[str, tuple[str, str]]
     floor_ends: frozenset[str]
 
+    @cached_property
+    def number_keypads(self) -> frozenset[str]:
+        """The fields drawn with the number keypad (:func:`~tai42_channel_whatsapp.flows_components.number_keypads`)."""
+        return number_keypads(self.properties, self.option_fields)
+
+    @property
+    def uncarried(self) -> frozenset[str]:
+        """The fields the later screens read in place, whose value rides in no ``__val`` carrier.
+
+        A reaction may replace a value collected on an earlier screen, so an endpoint-driven form carries each one.
+        """
+        return frozenset() if self.endpoint else self.number_keypads
+
 
 def _error_decl() -> dict[str, Any]:
     # The screen-``data`` declaration of a field's ``__err`` (its error-message text) or ``__invalid``.
@@ -89,14 +112,16 @@ def screen_data_model(
 ) -> dict[str, Any]:
     """The ``data`` declarations of screen ``index`` of the form's resolved ``pages``.
 
-    The entry screen declares EVERY field's init/ds/err (the send injects them all there); a later screen
-    declares its own and its successors' init/ds/err plus a ``__val`` carrier for each field collected
-    earlier. A merged range START's ``__err`` is the pair's one error object (:func:`_range_error_decl`)
-    and a merged range END declares nothing. Every screen declares, as a string, the display slots of
-    its own page and of every later page (the send injects them all at the entry screen).
-    Every screen of an ask-less endpoint-driven form declares each shaped field's ``__invalid``, each
-    field's ``__required`` the form-shape check can report missing, the form-line carriers and every
-    date field's bound carriers.
+    The entry screen declares EVERY field's init/ds/err and the values its ``visibleWhen`` names
+    (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`; the send injects them all there); a
+    later screen declares its own and its successors' plus a ``__val`` carrier for each field collected
+    earlier that is not :attr:`RenderSpec.uncarried`, and the list of each earlier choice field a review page
+    draws from here on (:func:`review_choices`). A merged range START's ``__err`` is the pair's one error
+    object (:func:`_range_error_decl`) and a merged range END declares nothing. Every screen declares, as a
+    string, the display slots of its own page and of every later page (the send injects them all at the entry
+    screen). Every screen of an ask-less endpoint-driven form declares each shaped field's ``__invalid``, each
+    field's ``__required`` the form-shape check can report missing, the form-line carriers and every date
+    field's bound carriers.
     """
     merged_ends = set(spec.range_merges)
     merged_starts = set(spec.range_merges.values())
@@ -116,13 +141,26 @@ def screen_data_model(
             )
         if name in spec.err_fields and name not in merged_ends:
             data_model[f"{spec.names[name]}__err"] = _range_error_decl() if name in merged_starts else _error_decl()
+    compared = compared_values((name for name in rendered if name not in merged_ends), spec.properties, spec.names)
+    fields_by_screen = [field_names_of(page["elements"]) for page in pages]
+    number_compared = number_compared_fields(
+        fields_by_screen, spec.properties, spec.number_keypads, endpoint=spec.endpoint
+    )
+    data_model.update(
+        {
+            key: compared_value_decl(named.value, spec.properties[named.controller], named.field in number_compared)
+            for key, named in compared.items()
+        }
+    )
     if index > 0:
         for name in earlier_fields:
-            if name in merged_ends:
+            if name in merged_ends or name in spec.uncarried:
                 continue
             data_model[f"{spec.names[name]}__val"] = (
                 range_value_type_decl() if name in merged_starts else value_type_decl(spec.properties[name])
             )
+        for name in review_choices(earlier_fields, pages[index:], spec.properties, spec.option_fields):
+            data_model[f"{spec.names[name]}__ds"] = choice_list_decl(spec.properties[name])
     data_model.update(_every_screen_decls(spec))
     for key in slot_keys(pages[index:], spec.slots):
         data_model[key] = {"type": "string", "__example__": ""}
@@ -159,11 +197,21 @@ def _every_screen_decls(spec: RenderSpec) -> dict[str, Any]:
     return decls
 
 
+def review_choices(
+    collected: list[str], pages: list[dict[str, Any]], properties: dict[str, Any], option_fields: set[str]
+) -> list[str]:
+    """The ``collected`` choice fields whose list a review page among ``pages`` draws again."""
+    if not any(page.get("kind") == "review" for page in pages):
+        return []
+    return [name for name in collected if is_choice_field(name, properties[name], option_fields)]
+
+
 def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], spec: RenderSpec) -> dict[str, str]:
     """The carriers a later screen still needs, forwarded from this screen's data.
 
     Each later (unrendered) field's init/ds, bound carriers and ``__err`` (a merged START's the
-    pair's, a merged END none), and the display slot of each block on ``later_pages``.
+    pair's, a merged END none), the values its condition compares with, the list of each other choice
+    field a review page among ``later_pages`` draws, and the display slot of each block on them.
     """
     merged_ends = set(spec.range_merges)
     forward: dict[str, str] = {}
@@ -181,5 +229,11 @@ def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], s
             )
         if name in spec.err_fields and name not in merged_ends:
             forward[f"{spec.names[name]}__err"] = f"${{data.{spec.names[name]}__err}}"
-    forward.update({key: f"${{data.{key}}}" for key in slot_keys(later_pages, spec.slots)})
+    compared = compared_values((name for name in later_fields if name not in merged_ends), spec.properties, spec.names)
+    collected = [name for name in spec.properties if name not in later_fields]
+    lists = [
+        f"{spec.names[name]}__ds"
+        for name in review_choices(collected, later_pages, spec.properties, spec.option_fields)
+    ]
+    forward.update({key: f"${{data.{key}}}" for key in [*compared, *lists, *slot_keys(later_pages, spec.slots)]})
     return forward

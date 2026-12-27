@@ -125,6 +125,17 @@ async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
     assert body["retry_in_place"] is True
 
 
+async def test_post_form_answer_reads_a_clock_time_in_the_questions_zone(wired):
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "date-time"}}}
+    await _seed_form(wired, schema=schema, time_zone="Europe/Paris")
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {"at": "2026-07-15T09:30"}}')
+    )
+    assert resp.status_code == 200
+    state = await wired.store.get_state(wired.fake, "i1")
+    assert state.response.answer == {"at": "2026-07-15T09:30:00+02:00"}
+
+
 async def test_post_form_answer_missing_required_field_400_names_the_field(wired):
     schema = {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}
     await _seed_form(wired, schema=schema)
@@ -1128,7 +1139,7 @@ async def test_get_channel_confirm_draws_the_caller_confirm_label(wired):
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     assert resp.status_code == 200
     body = bytes(resp.body).decode()
-    assert '<button type="submit">Yes, &lt;ship&gt; it</button>' in body
+    assert '<button type="submit" dir="auto">Yes, &lt;ship&gt; it</button>' in body
     assert "<ship>" not in body
 
 
@@ -1146,8 +1157,8 @@ async def test_get_channel_confirm_draws_the_caller_page_copy(wired):
     assert resp.status_code == 200
     body = bytes(resp.body).decode()
     assert "<title>Aprobar</title>" in body
-    assert "<h1>Aprobar</h1>" in body
-    assert "<p>Toca para enviar</p>" in body
+    assert '<h1 dir="auto">Aprobar</h1>' in body
+    assert '<p dir="auto">Toca para enviar</p>' in body
 
 
 async def test_get_answered_done_page_draws_the_caller_copy(wired):
@@ -1163,8 +1174,8 @@ async def test_get_answered_done_page_draws_the_caller_copy(wired):
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     assert resp.status_code == 200
     body = bytes(resp.body).decode()
-    assert "<h1>Listo</h1>" in body
-    assert "<p>Ya respondido</p>" in body
+    assert '<h1 dir="auto">Listo</h1>' in body
+    assert '<p dir="auto">Ya respondido</p>' in body
 
 
 async def test_get_awaiting_page_draws_the_caller_copy(wired):
@@ -1181,8 +1192,8 @@ async def test_get_awaiting_page_draws_the_caller_copy(wired):
     assert resp.status_code == 200
     body = bytes(resp.body).decode()
     assert "<title>Esperando</title>" in body
-    assert "<h1>Esperando</h1>" in body
-    assert "<p>Responde en el canal</p>" in body
+    assert '<h1 dir="auto">Esperando</h1>' in body
+    assert '<p dir="auto">Responde en el canal</p>' in body
 
 
 async def test_pending_frame_channel_is_conditional(wired):
@@ -1468,3 +1479,16 @@ async def test_post_a_free_ask_s_reply_the_reader_refuses_is_refused_and_the_ask
     state = await wired.store.get_state(wired.fake, "t1")
     assert state is not None
     assert state.status == "pending"
+
+
+async def test_post_form_answer_stores_an_optional_field_left_empty_as_it_came(wired):
+    properties = {"note": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}
+    await _seed_form(wired, schema={"type": "object", "properties": properties})
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {"note": "", "tags": []}}')
+    )
+    assert resp.status_code == 200
+    state = await wired.store.get_state(wired.fake, "i1")
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == {"note": "", "tags": []}

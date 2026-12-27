@@ -1065,6 +1065,18 @@
             ],
             "default": null
           },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Time Zone"
+          },
           "wording": {
             "anyOf": [
               {
@@ -1317,9 +1329,10 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, address, subject, reply_window, unseen, lines}); address is the participant's address this reply goes to; reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
+                    "address": "alice",
                     "id": "m-1",
                     "inbound": {
                       "id": "i-1",
@@ -1549,7 +1562,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, address, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; address is the participant's address the reply goes to, on a message and an event turn alike; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -1773,9 +1786,10 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, address, subject, reply_window, unseen, lines}); address is the participant's address this reply goes to; reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
+                    "address": "alice",
                     "id": "m-1",
                     "inbound": {
                       "id": "i-1",
@@ -2038,7 +2052,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, address, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; address is the participant's address the reply goes to, on a message and an event turn alike; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -3255,9 +3269,10 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, address, subject, reply_window, unseen, lines}); address is the participant's address this reply goes to; reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
+                    "address": "alice",
                     "id": "m-1",
                     "inbound": {
                       "id": "i-1",
@@ -3487,7 +3502,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, address, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; address is the participant's address the reply goes to, on a message and an event turn alike; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -3704,9 +3719,10 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, address, subject, reply_window, unseen, lines}); address is the participant's address this reply goes to; reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
+                    "address": "alice",
                     "id": "m-1",
                     "inbound": {
                       "id": "i-1",
@@ -3969,7 +3985,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, address, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; address is the participant's address the reply goes to, on a message and an event turn alike; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -7970,7 +7986,7 @@
       },
       "FormOption": {
         "additionalProperties": false,
-        "description": "One per-send choice for a form field. Frozen.\n\n``value`` is the string submitted as the answer, ``label`` (when set) is shown\nto the human in its place, and ``description`` (when set) is an OPTIONAL secondary\nline shown under ``label`` — a surface keeps a short label and moves the rest (a\ntime, a price) onto the second line. A per-send option list REPLACES a property's\nschema ``enum`` for ONE send — the published form is unchanged, so a variant needs\nno re-publish. The ``description`` carries content, so a surface whose control has\nno native second-line affordance draws it by that surface's own documented rule —\nnever silently drops it; a per-medium length cap is each channel's own.",
+        "description": "One per-send choice for a form field. Frozen.\n\n``value`` is the string submitted as the answer, ``label`` (when set) is shown\nto the human in its place, and ``description`` (when set) is an OPTIONAL secondary\nline shown under ``label`` — a surface keeps a short label and moves the rest (a\ntime, a price) onto the second line. A per-send option list REPLACES a property's\ndeclared list for ONE send — the published form is unchanged, so a variant needs\nno re-publish. The ``description`` carries content, so a surface whose control has\nno native second-line affordance draws it by that surface's own documented rule —\nnever silently drops it; a per-medium length cap is each channel's own.",
         "properties": {
           "description": {
             "anyOf": [
@@ -9605,7 +9621,7 @@
         "type": "object"
       },
       "InteractionFrame": {
-        "description": "One pending question's client add-frame (the paged list door and the live tail share it).\n\n``format_payload`` is the verifier-stripped, otherwise-open payload (``null``\nwhen the question carries none). ``server_verified`` rides ONLY when a\nverifier was stripped; ``channel``/``recipient``/``origin``/``audience``/\n``media``/``payload`` ride only when the question set them (absent otherwise).\n``payload`` is a structured ask's question, rendered whole.",
+        "description": "One pending question's client add-frame (the paged list door and the live tail share it).\n\n``format_payload`` is the verifier-stripped, otherwise-open payload (``null``\nwhen the question carries none). ``server_verified`` rides ONLY when a\nverifier was stripped; ``channel``/``recipient``/``origin``/``audience``/\n``media``/``payload``/``time_zone`` ride only when the question set them (absent otherwise).\n``payload`` is a structured ask's question, rendered whole. ``time_zone`` is the zone an\nanswer's clock time without an offset is read in.",
         "properties": {
           "answer_format": {
             "$ref": "#/components/schemas/AnswerFormat"
@@ -9722,6 +9738,18 @@
             ],
             "default": null,
             "title": "Server Verified"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Time Zone"
           },
           "timeout_at": {
             "title": "Timeout At",
@@ -13007,6 +13035,19 @@
             "default": null,
             "description": "Optional pre-approved template for an out-of-window send. On a named channel it requires a channel that advertises template support (else a 501); with no channel it is stored on the internal inbox record. Mutually exclusive with media and options."
           },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional time zone of the people the form is sent to, an IANA key such as Europe/Paris: what its dates and times are read in where a surface does not know the person's own zone. Rides ONLY a form send — present without schema is a 400, as is a key that names no zone.",
+            "title": "Time Zone"
+          },
           "wording": {
             "anyOf": [
               {
@@ -13578,6 +13619,18 @@
             ],
             "default": null,
             "title": "Thread Id"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Time Zone"
           },
           "to": {
             "anyOf": [
@@ -25378,6 +25431,19 @@
             "pattern": "\\S",
             "title": "Thread Id",
             "type": "string"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The time zone of the people a ``schema`` form is sent to, an IANA key.",
+            "title": "Time Zone"
           }
         },
         "required": [
@@ -36351,7 +36417,7 @@
     },
     "/api/conversations/{route_name}/thread/messages": {
       "post": {
-        "description": "Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.\n\nReturns ``{\"message_id\", \"thread_id\"}``. No turn runs: the message is stored already\n``answered`` and delivered through the same machine a produced answer takes.\n\n``media`` (a list of ``{\"kind\", \"url\", \"caption\"?, \"filename\"?}`` display items),\n``location`` (a shared map pin ``{\"latitude\", \"longitude\", \"name\"?, \"address\"?}``),\n``template`` (a pre-approved out-of-window template ``{\"name\", \"language\", \"parameters\"?}`` —\n``parameters`` is the channel-owned opaque runtime-argument object), ``options`` (a list of\nFLAT tappable option objects —\neach a ``{\"kind\": \"reply\", \"text\"}`` reply or a ``{\"kind\": \"link\", \"label\", \"url\"}`` link\naction), ``sections`` (the SECTIONED tappable-options alternative — titled groups of reply\nrows), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's\nanswer schema — the channel renders ``text`` as the form's prompt, and the participant's\nsubmission enters the conversation as an ordinary inbound message) are OPTIONAL\nricher-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —\ndelivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich\npart, exactly as a produced rich answer is, including the delivery machine's capability\ngate (a channel that does not advertise the matching ``supports_*_notifications`` flag\nnever receives the part; the record fails loudly instead of the field dropping). A\ncontract-invalid value (an empty list/dict, an over-cap value, or a combination the shared\ncomposition matrix refuses — ``options`` XOR ``sections``, ``schema`` excludes both,\n``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;\nomit them all for a plain text send.\n\nA ``media`` or ``header`` whose url is a served reference of this deployment names a media of\nthe platform: a pending upload of the caller becomes the sent message's, and an id that is\nunknown, expired or another's pending upload is a 400 with nothing written or sent.\n\nAllowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a\npresent-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread\ndelete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400\notherwise), a person thread must be on the named route (404 otherwise). ``address`` picks\nthe send target on a LINKED person's aggregated thread — it must be one of the person's\naddresses (400 otherwise); with no ``address`` the target is the thread's newest record\nthat is not a send record, and a person thread with no such record and no ``address`` is a\n400. The send writes the transcript only: a tool target reads the message at its next turn,\nin that turn's ``turn.unseen``; an agent or session target's session is handed it as an\n``assistant`` line before its next turn on the thread, once.\nThe send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and\nnever interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the\nwait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a\nturn possibly HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError``\nrather than a block past the proxy timeout.\n\nCaller authority is the door's grantable ``write`` action — the same write grant that\nforgets threads — and the record names the calling operator. An unauthenticated caller\n(access control disabled or unbound) is a loud 501, since an operator action must be\nattributable.",
+        "description": "Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.\n\nReturns ``{\"message_id\", \"thread_id\"}``. No turn runs: the message is stored already\n``answered`` and delivered through the same machine a produced answer takes.\n\n``media`` (a list of ``{\"kind\", \"url\", \"caption\"?, \"filename\"?}`` display items),\n``location`` (a shared map pin ``{\"latitude\", \"longitude\", \"name\"?, \"address\"?}``),\n``template`` (a pre-approved out-of-window template ``{\"name\", \"language\", \"parameters\"?}`` —\n``parameters`` is the channel-owned opaque runtime-argument object), ``options`` (a list of\nFLAT tappable option objects —\neach a ``{\"kind\": \"reply\", \"text\"}`` reply or a ``{\"kind\": \"link\", \"label\", \"url\"}`` link\naction), ``sections`` (the SECTIONED tappable-options alternative — titled groups of reply\nrows), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's\nanswer schema — the channel renders ``text`` as the form's prompt, and the participant's\nsubmission enters the conversation as an ordinary inbound message; ``time_zone`` rides it: the\nIANA zone of the people the form is sent to, which its dates and times are read in) are OPTIONAL\nricher-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —\ndelivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich\npart, exactly as a produced rich answer is, including the delivery machine's capability\ngate (a channel that does not advertise the matching ``supports_*_notifications`` flag\nnever receives the part; the record fails loudly instead of the field dropping). A\ncontract-invalid value (an empty list/dict, an over-cap value, or a combination the shared\ncomposition matrix refuses — ``options`` XOR ``sections``, ``schema`` excludes both,\n``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;\nomit them all for a plain text send.\n\nA ``media`` or ``header`` whose url is a served reference of this deployment names a media of\nthe platform: a pending upload of the caller becomes the sent message's, and an id that is\nunknown, expired or another's pending upload is a 400 with nothing written or sent.\n\nAllowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a\npresent-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread\ndelete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400\notherwise), a person thread must be on the named route (404 otherwise). ``address`` picks\nthe send target on a LINKED person's aggregated thread — it must be one of the person's\naddresses (400 otherwise); with no ``address`` the target is the thread's newest record\nthat is not a send record, and a person thread with no such record and no ``address`` is a\n400. The send writes the transcript only: a tool target reads the message at its next turn,\nin that turn's ``turn.unseen``; an agent or session target's session is handed it as an\n``assistant`` line before its next turn on the thread, once.\nThe send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and\nnever interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the\nwait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a\nturn possibly HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError``\nrather than a block past the proxy timeout.\n\nCaller authority is the door's grantable ``write`` action — the same write grant that\nforgets threads — and the record names the calling operator. An unauthenticated caller\n(access control disabled or unbound) is a loud 501, since an operator action must be\nattributable.",
         "operationId": "post_api_conversations_route_name_thread_messages",
         "parameters": [
           {
@@ -43502,7 +43568,7 @@
         ]
       },
       "post": {
-        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a ``media``, ``header`` or form page's image naming a stored media by its served reference that is unknown,\n  expired or another principal's pending upload → 400; on a send into no conversation (no\n  channel, or an address no conversation route covers) any pending upload → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The notification's own check enforces the contract's shared\ncomposition matrix and answers a blank or wrongly combined send with a 400 naming the rule:\n``options`` XOR ``sections`` (one choice surface); ``schema`` excludes both;\n``header``/``footer`` require a choice surface; ``template`` is the standalone out-of-window\nsend exclusive with every other content/interactive field; ``options``/``sections`` may each\ncombine with ``media``/``location``. On a named channel each needs a channel that advertises\nthe matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nplatform sets to the conversation's identity when the message goes to the participant of\nthe conversation the running turn answers; a caller may not supply it here and a set value\nis rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
+        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a ``media``, ``header`` or form page's image naming a stored media by its served reference that is unknown,\n  expired or another principal's pending upload → 400; on a send into no conversation (no\n  channel, or an address no conversation route covers) any pending upload → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The notification's own check enforces the contract's shared\ncomposition matrix and answers a blank or wrongly combined send with a 400 naming the rule:\n``options`` XOR ``sections`` (one choice surface); ``schema`` excludes both;\n``header``/``footer`` require a choice surface; ``template`` is the standalone out-of-window\nsend exclusive with every other content/interactive field; ``options``/``sections`` may each\ncombine with ``media``/``location``. On a named channel each needs a channel that advertises\nthe matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``time_zone`` is the time zone of the people an ask-less form is sent to, an IANA key: what its\ndates and times are read in where a surface does not know the person's own zone. It rides ONLY a\nform send: present without ``schema``, or naming no zone, is a 400.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nplatform sets to the conversation's identity when the message goes to the participant of\nthe conversation the running turn answers; a caller may not supply it here and a set value\nis rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
         "operationId": "post_api_notifications",
         "requestBody": {
           "content": {

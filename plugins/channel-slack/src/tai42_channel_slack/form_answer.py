@@ -8,7 +8,9 @@ declares; the answer door validates the result against the schema.
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from tai42_channel_slack.form_blocks import FIELD_ACTION_ID
 from tai42_channel_slack.forms import form_properties
@@ -16,8 +18,11 @@ from tai42_channel_slack.forms import form_properties
 __all__ = ["extract_answer"]
 
 
-def _raw_value(entry: Any) -> str | None:
-    """The submitted string of one scalar field, or ``None`` when it was left empty."""
+def _raw_value(entry: Any, time_zone: str | None) -> str | None:
+    """The submitted string of one scalar field, or ``None`` when it was left empty.
+
+    A picked instant is written in ``time_zone``, UTC when the question names none.
+    """
     if not isinstance(entry, dict):
         return None
     kind = entry.get("type")
@@ -29,6 +34,12 @@ def _raw_value(entry: Any) -> str | None:
         # an unfilled field, like an empty text input. The ISO string returns unchanged.
         value = entry.get("selected_date" if kind == "datepicker" else "selected_time")
         return value if isinstance(value, str) and value != "" else None
+    if kind == "datetimepicker":
+        # Slack reports the instant as Unix seconds (``integer | null``).
+        picked = entry.get("selected_date_time")
+        if not isinstance(picked, int):
+            return None
+        return datetime.fromtimestamp(picked, UTC if time_zone is None else ZoneInfo(time_zone)).isoformat()
     if kind in ("static_select", "radio_buttons"):
         selected = entry.get("selected_option")
         if isinstance(selected, dict):
@@ -95,14 +106,17 @@ def _coerce(spec: dict[str, Any], raw: str) -> Any:
     return raw
 
 
-def extract_answer(schema: dict[str, Any], state_values: dict[str, Any]) -> dict[str, Any]:
+def extract_answer(
+    schema: dict[str, Any], state_values: dict[str, Any], time_zone: str | None = None
+) -> dict[str, Any]:
     """The answer dict from a ``view_submission`` state.
 
     Each present, non-empty field lifted to its schema type when its string denotes one, else
     forwarded as submitted (an array field returns a list, an unfilled optional field is
     omitted). A field whose block is absent from the state — a
     field hidden by its conditional predicate before submit — is omitted; the answer facet
-    drops any hidden field left in the answer besides.
+    drops any hidden field left in the answer besides. ``time_zone`` is the zone a picked instant is
+    written in.
     """
     answer: dict[str, Any] = {}
     for name, spec in form_properties(schema).items():
@@ -117,7 +131,7 @@ def extract_answer(schema: dict[str, Any], state_values: dict[str, Any]) -> dict
             if values:
                 answer[field_name] = values
             continue
-        raw = _raw_value(entry)
+        raw = _raw_value(entry, time_zone)
         if raw is None:
             continue
         answer[field_name] = _coerce(spec_dict, raw)

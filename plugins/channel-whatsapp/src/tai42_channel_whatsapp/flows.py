@@ -10,10 +10,12 @@ properties map one-to-one onto Flow field components:
 * ``string`` + ``format: date`` → single-mode ``CalendarPicker`` (sets/returns a ``YYYY-MM-DD`` string)
 * ``string`` + ``format: time`` / ``date-time`` → ``TextInput`` carrying the platform's format regex as
   its ``pattern`` (the vendor has no time-of-day picker, and its ``CalendarPicker`` is a calendar,
-  not a date-time control)
+  not a date-time control; a send that names its time zone has each ``date-time`` split into a date
+  and a time before it is built)
 * ``string`` + ``format: email`` → ``TextInput`` with ``input-type: "email"``
-* ``boolean``                   → ``OptIn`` (a review page reads it back as one of two baked words,
-  the caller's ``true_label`` / ``false_label`` else ``Yes`` / ``No``)
+* ``boolean``                   → ``OptIn``, or two radio buttons under ``control: radio`` (a review
+  page reads it back as one of two baked words, the caller's ``true_label`` / ``false_label`` else
+  ``Yes`` / ``No``)
 * ``integer`` / ``number``      → ``TextInput`` with ``input-type: "number"`` (an integer also draws
   the whole-number ``pattern``)
 
@@ -63,7 +65,8 @@ screen completes with the flat UNION of every field, so the inbound decode reads
 unpaged form. A footer reads a
 control's just-filled value through the form-input reference ``${form.<field>}``
 (Meta's reference for data the user entered on the screen, valid with or without a
-``Form`` wrapper); an earlier screen's value rides forward as ``${data.<field>__val}``.
+``Form`` wrapper); an earlier screen's value rides forward as ``${data.<field>__val}``, a number
+keypad's in a form without the data endpoint excepted: it is read in place, ``${screen.<SCREEN>.form.<field>}``.
 
 Meta accepts a component ``name``, a screen-``data`` key and a ``${data.…}`` /
 ``${form.…}`` reference only in the identifier grammar
@@ -75,7 +78,7 @@ above is spelled with. The terminal completion payload is keyed differently: by 
 property's human-readable LABEL (:func:`payload_labels` — the property ``title`` when a non-empty
 string, else the property key). Its VALUES stay the identifier-safe component references, and the
 inbound ``nfm_reply`` decode maps each label back to the schema key before coercion. The
-field label a control shows uses the same :func:`_field_label` rule, so each completion key is
+field label a control shows uses the same :func:`field_label` rule, so each completion key is
 the label shown on its field, and either may carry any character.
 
 A string property renders as a dynamic ``Dropdown`` when it carries a schema ``enum``
@@ -103,7 +106,6 @@ from typing import Any
 
 from tai42_contract.channels import ChannelInputError
 from tai42_contract.interactions import FormReactionEventKind
-from tai42_kit.interactions import drawing_order
 
 from tai42_channel_whatsapp.flows_components import (
     RESERVED_PROPERTY,
@@ -137,9 +139,11 @@ from tai42_channel_whatsapp.flows_resolve import (
     resolve_pages,
     slot_datanames,
 )
+from tai42_channel_whatsapp.flows_review import FALSE_LABEL, TRUE_LABEL, check_review_count, review_readback
 from tai42_channel_whatsapp.flows_screen_data import RenderSpec, later_carriers, screen_data_model
 from tai42_channel_whatsapp.flows_second_line import field_caption, range_captions
 from tai42_channel_whatsapp.flows_visibility import (
+    earlier_ref,
     emit_field_variants,
     form_case_names,
     form_ref,
@@ -175,11 +179,6 @@ _SCREEN_DIGIT_LETTERS = "ABCDEFGHIJ"
 _FOOTER_LABEL = "Submit"
 # The non-terminal step's footer — advances to the next screen.
 _CONTINUE_LABEL = "Continue"
-# A review page's readback of a boolean value — the caller's ``true_label`` / ``false_label`` override them.
-TRUE_LABEL = "Yes"
-FALSE_LABEL = "No"
-# Meta's ``TextBody.text`` cap. A review readback line over it is refused loudly at build (never truncated).
-_TEXT_BODY_MAX_CHARS = 4096
 # Meta's ``Footer.label`` cap. A per-page ``button_label`` over this is refused loudly at build
 # (never truncated), the same discipline the per-send caps take.
 _FOOTER_LABEL_MAX_CHARS = 35
@@ -206,6 +205,21 @@ def page_screen_id(index: int) -> str:
 # The entry screen a form send navigates to (index 0). The single source of truth
 # for that id, imported by the send path so it can never drift from the builder.
 FORM_ENTRY_SCREEN = page_screen_id(0)
+
+
+def _number_refs(index: int, fields_by_screen: list[list[str]], spec: RenderSpec) -> dict[str, str]:
+    """The reference of each field screen ``index`` reads from a number keypad itself.
+
+    Its own keypads, and those of the screens before it that ride in no carrier.
+    """
+    own = {name: f"${{form.{spec.names[name]}}}" for name in fields_by_screen[index] if name in spec.number_keypads}
+    earlier = {
+        name: f"${{screen.{page_screen_id(page)}.form.{spec.names[name]}}}"
+        for page, fields in enumerate(fields_by_screen[:index])
+        for name in fields
+        if name in spec.uncarried
+    }
+    return {**earlier, **own}
 
 
 def _validate_object_schema(schema: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
@@ -291,52 +305,6 @@ def _validate_form_properties(
         field_control(name, prop, name in required, option_fields, names)
 
 
-def _review_readback(spec: RenderSpec) -> list[dict[str, Any]]:
-    """Generic readback lines for a review screen: one line per field, label + collected value.
-
-    Each field's value rides forward as its ``__val`` carrier; a field's line interpolates it (Flow
-    JSON ≥ 6.0 supports string concatenation within text), so the human sees every entered answer
-    before submitting. A boolean's line is instead an ``If`` on its ``__val`` choosing one of two
-    literal ``TextBody`` lines, the label with the caller's ``true_label`` / ``false_label`` (else
-    ``Yes`` / ``No``) baked into the Flow JSON. The platform renders the readback from the schema
-    labels — no per-form chrome. The lines come in drawing order, each ``timeOf`` time right after its
-    date. A line over Meta's ``TextBody`` cap raises ``ChannelInputError`` naming the field.
-    """
-    lines: list[dict[str, Any]] = []
-    for name in drawing_order(list(spec.properties), spec.properties):
-        if name in spec.range_merges:  # a merged END carries no value of its own
-            continue
-        label = spec.labels[name]
-        value_ref = f"${{data.{spec.names[name]}__val}}"
-        if spec.properties[name].get("type") == "boolean":
-            true_word, false_word = spec.boolean_words.get(name, (TRUE_LABEL, FALSE_LABEL))
-            then_text, else_text = (
-                _readback_text(name, f"{label}: {true_word}"),
-                _readback_text(name, f"{label}: {false_word}"),
-            )
-            lines.append(
-                {
-                    "type": "If",
-                    "condition": value_ref,
-                    "then": [{"type": "TextBody", "text": then_text}],
-                    "else": [{"type": "TextBody", "text": else_text}],
-                }
-            )
-        else:
-            lines.append({"type": "TextBody", "text": _readback_text(name, f"{label}: {value_ref}")})
-    return lines
-
-
-def _readback_text(name: str, text: str) -> str:
-    # A review readback line, refused loudly when Meta's TextBody cannot carry it.
-    if len(text) > _TEXT_BODY_MAX_CHARS:
-        raise ChannelInputError(
-            f"form property {name!r}: review readback line is {len(text)} characters; WhatsApp caps a text "
-            f"body at {_TEXT_BODY_MAX_CHARS}"
-        )
-    return text
-
-
 def _resolve_button_label(page: dict[str, Any]) -> str | None:
     """A page's ``button_label`` validated against Meta's ``Footer.label`` cap, or ``None`` when unset.
 
@@ -364,6 +332,7 @@ def _terminal_footer(
     variants: dict[str, list[tuple[str, list[str]]]],
     button_label: str | None,
     screen_data: dict[str, str],
+    number_refs: dict[str, str],
 ) -> dict[str, Any]:
     # The terminal screen's Footer, labelled by the page's ``button_label`` (else ``_FOOTER_LABEL``).
     # An endpoint-driven form fires a ``submitted`` data_exchange carrying the values and the
@@ -392,7 +361,9 @@ def _terminal_footer(
         }
     complete_payload = {
         spec.labels[name]: (
-            form_ref(name, variants[name], spec.names) if name in this_fields else f"${{data.{spec.names[name]}__val}}"
+            form_ref(name, variants[name], spec.names)
+            if name in this_fields
+            else earlier_ref(name, spec.names, number_refs)
         )
         for name in spec.properties
         if name not in spec.range_merges
@@ -419,9 +390,10 @@ def _step_footer(
     # later pages' slots (the data endpoint checks this screen's shapes and any declared advance
     # reaction, then names the next screen or keeps the person here); a static form navigates
     # directly, forwarding what :func:`later_carriers` names for its successors (the later fields'
-    # carriers and the slots of ``later_pages``) and every collected value. A merged range END
-    # forwards no value — its START carries the pair's object value. Either way
-    # the transition is recorded in ``routing_model``.
+    # carriers, the lists a later review page draws and the slots of ``later_pages``) and every collected value
+    # that is not read in place.
+    # A merged range END forwards no value — its START carries the pair's object value. Either way the
+    # transition is recorded in ``routing_model``.
     label = button_label or _CONTINUE_LABEL
     merged_ends = set(spec.range_merges)
     screen_id = page_screen_id(index)
@@ -446,11 +418,11 @@ def _step_footer(
         }
     forward = later_carriers(later_fields, later_pages, spec)
     for name in earlier_fields:
-        if name in merged_ends:
+        if name in merged_ends or name in spec.uncarried:
             continue
-        forward[f"{spec.names[name]}__val"] = f"${{data.{spec.names[name]}__val}}"
+        forward[f"{spec.names[name]}__val"] = earlier_ref(name, spec.names, {})
     for name in this_fields:
-        if name in merged_ends:
+        if name in merged_ends or name in spec.uncarried:
             continue
         forward[f"{spec.names[name]}__val"] = form_ref(name, variants[name], spec.names)
     return {
@@ -495,7 +467,8 @@ def _build_form_screen(
     data_model = screen_data_model(index, this_fields, later_fields, earlier_fields, pages, spec)
     screen_data = screen_data_refs(data_model) if spec.endpoint else {}
 
-    variants = screen_field_variants(this_fields, earlier_fields, spec.properties, spec.names)
+    number_refs = _number_refs(index, fields_by_screen, spec)
+    variants = screen_field_variants(this_fields, earlier_fields, spec.properties, spec.names, number_refs)
     merged_ends = set(spec.range_merges)
     merged_starts = {start: end for end, start in spec.range_merges.items()}
     floor_starts = same_screen_floor_starts(this_fields, spec.properties, spec.option_fields, spec.range_merges)
@@ -544,6 +517,7 @@ def _build_form_screen(
             spec.names,
             spec.field_invalid.get(name),
             floored=name in spec.floor_ends,
+            boolean_words=spec.boolean_words.get(name, (TRUE_LABEL, FALSE_LABEL)),
         )
         caption = field_caption(name, component, spec.properties[name])
         if name in spec.field_changed or name in floor_starts:
@@ -551,9 +525,9 @@ def _build_form_screen(
                 component, name, this_fields, earlier_fields, spec.names, variants, spec.range_merges, screen_data
             )
         components.extend(emit_field_variants(component, variants[name], caption))
-    readback = _review_readback(spec) if page.get("kind") == "review" else []
+    readback = review_readback(earlier_fields, spec, number_refs) if page.get("kind") == "review" else []
     footer = (
-        _terminal_footer(this_fields, earlier_fields, spec, variants, button_label, screen_data)
+        _terminal_footer(this_fields, earlier_fields, spec, variants, button_label, screen_data, number_refs)
         if is_terminal
         else _step_footer(
             index,
@@ -570,11 +544,14 @@ def _build_form_screen(
         )
     )
 
+    children = [*components, *readback, footer]
+    if readback:
+        check_review_count(page_title, len(children))
     screen: dict[str, Any] = {
         "id": page_screen_id(index),
         "title": page_title,
         "terminal": is_terminal,
-        "layout": {"type": "SingleColumnLayout", "children": [*components, *readback, footer]},
+        "layout": {"type": "SingleColumnLayout", "children": children},
     }
     if data_model:
         screen["data"] = data_model
@@ -647,8 +624,9 @@ def build_form_flow(
     (:func:`payload_labels`), its values still the component references. Each choice field
     reads a dynamic ``data-source`` and every control an ``init-value``, so the send
     supplies the values/options through ``flow_action_payload.data``. An array of strings
-    renders a ``CheckboxGroup``; a string with a short schema ``enum`` a ``RadioButtonsGroup``
-    (else a ``Dropdown`` — also when ``option_fields`` names an option-bearing string); a
+    renders a ``CheckboxGroup``; a string with a short schema ``enum`` (or ``control: radio``) a ``RadioButtonsGroup``
+    (else a ``Dropdown`` — also under ``control: dropdown`` and when ``option_fields`` names an
+    option-bearing string); a
     date field a single-mode ``CalendarPicker``; any other string a ``TextInput``. Each control draws
     the shapes Meta checks natively and binds its ``error-message``. A page's display elements draw in
     their place among its fields, a ``review`` page adds a generic value readback, and a ``visibleWhen``

@@ -55,6 +55,7 @@ FORM_SUBMIT_SCRIPT = "".join(
   var back = form.querySelector('[data-nav="back"]');
   var next = form.querySelector('[data-nav="next"]');
   var submit = form.querySelector('[data-nav="submit"]');
+  var backLabel = back.textContent;
   var labels = {};
   try { labels = JSON.parse(form.getAttribute('data-labels') || '{}'); } catch (e) { labels = {}; }
   // A reacting form declares its triggers in data-reactions; a static form carries none
@@ -106,9 +107,11 @@ FORM_SUBMIT_SCRIPT = "".join(
   // The page's end state, in the caller's words for it (data-<end>-heading / data-<end>-text).
   function showEnd(end, defaultText) {
     var h = document.createElement('h1');
+    h.dir = 'auto';
     var hv = form.getAttribute('data-' + end + '-heading');
     h.textContent = (hv === null) ? 'Done' : hv;
     var p = document.createElement('p');
+    p.dir = 'auto';
     var pv = form.getAttribute('data-' + end + '-text');
     p.textContent = (pv === null) ? defaultText : pv;
     document.body.innerHTML = '';
@@ -135,6 +138,23 @@ FORM_SUBMIT_SCRIPT = "".join(
       return JSON.stringify(k) + ':' + toJson(value[k]);
     }).join(',') + '}';
   }
+  function two(n) { return String(n).padStart(2, '0'); }
+  // An instant's date and clock time in the browser's zone, as a date-and-time control holds it.
+  function clockOf(d) {
+    var seconds = d.getSeconds() ? ':' + two(d.getSeconds()) : '';
+    return String(d.getFullYear()).padStart(4, '0') + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) +
+      'T' + two(d.getHours()) + ':' + two(d.getMinutes()) + seconds;
+  }
+  // A control's value as the answer carries it: a date and time with the browser's offset on that day.
+  function valueOf(el) {
+    if (el.getAttribute('data-kind') !== 'datetime' || el.value === '') { return el.value; }
+    var d = new Date(el.value);
+    var clock = clockOf(d);
+    var offset = -d.getTimezoneOffset();
+    var ahead = Math.abs(offset);
+    return clock + (clock.length === 16 ? ':00' : '') + (offset < 0 ? '-' : '+') +
+      two(Math.floor(ahead / 60)) + ':' + two(ahead % 60);
+  }
   // The shown fields' values by field name. The map has no prototype: a field may be named as one
   // of Object's own members.
   function collect() {
@@ -146,7 +166,9 @@ FORM_SUBMIT_SCRIPT = "".join(
       if (row && row.hidden) { continue; }
       var name = el.getAttribute('data-field');
       var kind = el.getAttribute('data-kind');
-      if (kind === 'boolean') {
+      if (kind === 'boolean' && el.type === 'radio') {
+        if (el.checked) { values[name] = el.value === 'true'; }
+      } else if (kind === 'boolean') {
         values[name] = el.checked;
       } else if (kind === 'array') {
         if (!(name in values)) { values[name] = []; }
@@ -159,7 +181,7 @@ FORM_SUBMIT_SCRIPT = "".join(
       } else if (kind === 'number') {
         if (el.value !== '') { values[name] = numberOf(el.value); }
       } else {
-        if (el.value !== '') { values[name] = el.value; }
+        if (el.value !== '') { values[name] = valueOf(el); }
       }
     }
     Object.keys(values).forEach(function (k) {
@@ -232,16 +254,16 @@ FORM_SUBMIT_SCRIPT = "".join(
     applyConditional();
     boundRangeEnds();
   }
-  // A value as the review readback draws it: a choice by its label, a list joined, a boolean in the
-  // caller's yes/no words (data-true-label / data-false-label on its checkbox) when set, else the
-  // value as text.
+  // A value as the review readback draws it: a choice by its label, a list joined, a boolean in its
+  // two words (data-true-label / data-false-label on its control), a date and time as its control
+  // holds it, else the value as text.
   function readbackText(name, value) {
     if (Array.isArray(value)) { return value.map(function (v) { return choiceText(name, v); }).join(', '); }
     if (typeof value === 'boolean') {
-      var box = controlsFor(name)[0];
-      var word = box ? box.getAttribute(value ? 'data-true-label' : 'data-false-label') : null;
-      if (word !== null) { return word; }
+      return controlsFor(name)[0].getAttribute(value ? 'data-true-label' : 'data-false-label');
     }
+    var control = controlsFor(name)[0];
+    if (control.getAttribute('data-kind') === 'datetime') { return control.value.replace('T', ' '); }
     return choiceText(name, value);
   }
   function fillReadback(step) {
@@ -271,6 +293,7 @@ FORM_SUBMIT_SCRIPT = "".join(
   var progress = null;
   if (progressText !== null && steps.length > 1) {
     progress = document.createElement('p');
+    progress.dir = 'auto';
     progress.setAttribute('data-step-progress', '');
     form.insertBefore(progress, steps[0]);
   }
@@ -294,7 +317,7 @@ FORM_SUBMIT_SCRIPT = "".join(
     for (var i = 0; i < cs.length; i++) {
       var el = cs[i];
       var kind = el.getAttribute('data-kind');
-      if (kind === 'boolean') {
+      if (kind === 'boolean' && el.type !== 'radio') {
         el.checked = (value === true);
       } else if (kind === 'array') {
         el.checked = Array.isArray(value) && value.indexOf(el.value) !== -1;
@@ -303,7 +326,11 @@ FORM_SUBMIT_SCRIPT = "".join(
       } else if (el.type === 'radio') {
         el.checked = value !== null && value !== undefined && String(el.value) === String(value);
       } else {
-        el.value = (value === undefined || value === null) ? '' : value;
+        var held = (value === undefined || value === null) ? '' : value;
+        if (kind === 'datetime' && held !== '') { held = clockOf(new Date(String(held).toUpperCase())); }
+        el.value = held;
+        // A control of times judges its value by the minute unless its step says the second.
+        if (el.type === 'time' || kind === 'datetime') { el.step = el.value.split(':').length > 2 ? '1' : '60'; }
       }
     }
   }
@@ -326,6 +353,7 @@ FORM_SUBMIT_SCRIPT = "".join(
     if (!row) { return null; }
     var box = document.createElement('div');
     box.className = 'field-error';
+    box.dir = 'auto';
     box.setAttribute('role', 'alert');
     box.textContent = message;
     row.appendChild(box);
@@ -520,10 +548,12 @@ FORM_SUBMIT_SCRIPT = "".join(
     next.hidden = last;
     submit.hidden = !last;
     // The shown step's primary button reads its own data-button-label (the caller's word for
-    // this page's Next/Submit), else the surface's generic word.
+    // this page's Next/Submit), else the surface's generic word. A hidden button has no text:
+    // the row's direction is taken from its first text, a hidden one's too.
     var bl = steps[i].getAttribute('data-button-label');
-    next.textContent = (!last && bl) ? bl : 'Next';
-    submit.textContent = (last && bl) ? bl : 'Submit';
+    back.textContent = back.hidden ? '' : backLabel;
+    next.textContent = last ? '' : bl || 'Next';
+    submit.textContent = last ? bl || 'Submit' : '';
     err.textContent = '';
     if (progress) {
       progress.textContent = progressText.split('{step}').join(i + 1).split('{steps}').join(steps.length);
@@ -649,6 +679,9 @@ FORM_SUBMIT_SCRIPT = "".join(
     refreshFromValues();
   });
   form.addEventListener('change', function (ev) { refreshFromValues(); maybeReactField(ev.target); });
+  form.querySelectorAll('[data-instant]').forEach(function (el) {
+    setFieldValue(el.getAttribute('data-field'), el.getAttribute('data-instant'));
+  });
   show(0);
   // Enter in a field submits the form from any step; only the last step sends it.
   form.addEventListener('submit', function (ev) {

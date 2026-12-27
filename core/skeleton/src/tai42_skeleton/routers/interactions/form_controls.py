@@ -1,17 +1,20 @@
 """One form field's HTML control on the channel form page, escaped.
 
 Every field kind the channel subset admits draws here: scalars, a choice as a radio group (short
-lists) or a select (long lists), a multiple-choice array as a checkbox group, a choice drawn as a
-chip grid (``control: chips``), a multi-line text control (``control: textarea``) with its length
-bound shown and enforced, a date with its native min/max bounds, and a ``rangeStart`` pair drawn as
-ONE ``<fieldset>`` grouping its two date inputs, labelled by the START's and END's titles. Where a
-control cannot draw a thing it DEGRADES by a documented rule, never silently: arbitrary unavailable
-days cannot be disabled on a native date input, so the client best-effort-validates them at submit
-and the server enforces them regardless. Each field's words (``wording.form.fields[<name>]``) ride
-its control: the ``required`` sentence the script shows for a missing required value (else the
-browser's own prompt), the ``length_hint`` ceiling line of a text control (else "up to {max}
-characters") and the ``true_label`` / ``false_label`` the review readback draws for a boolean (else
-``true`` / ``false``).
+lists, or any list under ``control: radio``) or a select (long lists, or any list under ``control:
+dropdown``), a multiple-choice array as a checkbox group, a choice drawn as a chip grid (``control:
+chips``), a multi-line text control (``control: textarea``) with its length bound shown and
+enforced, a date with its native min/max bounds, and a ``rangeStart`` pair drawn as ONE
+``<fieldset>`` grouping its two date inputs, labelled by the START's and END's titles. Where a
+control cannot draw a thing it DEGRADES by a documented rule, never silently: HTML has no dropdown
+that takes several choices, so ``control: dropdown`` on an array keeps its checkbox group; arbitrary
+unavailable days cannot be disabled on a native date input, so the client best-effort-validates them
+at submit and the server enforces them regardless. Each field's words
+(``wording.form.fields[<name>]``) ride its control: the ``required`` sentence the script shows for a
+missing required value (else the browser's own prompt), the ``length_hint`` ceiling line of a text
+control (else "up to {max} characters") and the ``true_label`` / ``false_label`` a boolean is drawn and read
+back in (else the platform's two words). A boolean is a checkbox, or two radios under ``control:
+radio``, which stay unanswered until one is picked.
 """
 
 from __future__ import annotations
@@ -21,19 +24,20 @@ import json
 from collections.abc import Mapping
 from typing import Any, assert_never
 
-from tai42_contract.interactions.models import FormControl, FormInputMode
-from tai42_kit.interactions.form_vocabulary import RADIO_OPTION_THRESHOLD
+from tai42_contract.interactions.models import BOOLEAN_WORDS, FormControl, FormInputMode
+from tai42_kit.interactions import RADIO_OPTION_THRESHOLD, field_choices
 
 from .form_shape_attrs import attr_value, field_word, field_words, number_bounds, required_attr, shape_attrs
 
 
-def _text_input_attrs(prop: dict[str, Any]) -> str:
+def _text_input_attrs(prop: dict[str, Any], value: Any) -> str:
     """The HTML ``type``/``inputmode`` attributes for a plain string field, from its ``inputMode``.
 
     A mode changes the keyboard alone: the native types that check or rewrite a value (``number``,
     ``email``, ``url``) are never drawn for it, so each reads ``type="text"`` with an ``inputmode``
     hint; ``tel`` checks nothing and keeps its native type. A ``format: email`` field draws the
-    native email input, and the browser's own address check does not count.
+    native email input, and the browser's own address check does not count; a ``format: time`` field
+    the native time input, by the second when its prefilled ``value`` names one.
     ``data-kind="string"`` is kept by the caller for every kind, so the submit script posts the
     typed string. Absent means a plain ``type="text"``. The schema is pre-validated by
     ``channel_form_fields``, so the value is one of the known kinds; the match is exhaustive, so a
@@ -41,6 +45,8 @@ def _text_input_attrs(prop: dict[str, Any]) -> str:
     """
     if prop.get("format") == "email":
         return 'type="email"'
+    if prop.get("format") == "time":
+        return 'type="time" step="1"' if str(value).count(":") == 2 else 'type="time"'
     mode = prop.get("inputMode")
     if mode is None:
         return 'type="text"'
@@ -78,38 +84,18 @@ def _second_line(text: Any) -> str | None:
     return text if isinstance(text, str) and text.strip() else None
 
 
-def _string_choices(
+def _choice_triples(
     prop: dict[str, Any], options: list[dict[str, Any]] | None
 ) -> list[tuple[str, str, str | None]] | None:
-    # The ``(value, label, description)`` choice triples for a string property: the per-send option
-    # list when given (it replaces the enum for this send), else the property's own ``enum``, else
-    # None (a free-text string). A schema ``enum`` carries no labels or second lines.
-    if options is not None:
-        return [
-            (str(option["value"]), str(option.get("label") or option["value"]), _second_line(option.get("description")))
-            for option in options
-        ]
-    enum = prop.get("enum")
-    if enum is not None:
-        return [(str(choice), str(choice), None) for choice in enum]
-    return None
-
-
-def _array_choices(
-    prop: dict[str, Any], options: list[dict[str, Any]] | None
-) -> list[tuple[str, str, str | None]] | None:
-    # The choice triples for an array-of-strings property: the per-send option list, else the
-    # string ``items`` enum, else None (a free list the human types one entry per line).
-    if options is not None:
-        return [
-            (str(option["value"]), str(option.get("label") or option["value"]), _second_line(option.get("description")))
-            for option in options
-        ]
-    items = prop.get("items")
-    enum = items.get("enum") if isinstance(items, dict) else None
-    if isinstance(enum, list):
-        return [(str(choice), str(choice), None) for choice in enum]
-    return None
+    # The ``(value, label, description)`` choice triples of a field, or None for one that has no
+    # choice list (a free-text string, or a free list the human types one entry per line).
+    choices = field_choices(prop, options)
+    if choices is None:
+        return None
+    return [
+        (str(choice["value"]), str(choice.get("label") or choice["value"]), _second_line(choice.get("description")))
+        for choice in choices
+    ]
 
 
 def _option_text(label: str, description: str | None) -> str:
@@ -142,7 +128,11 @@ def _string_select(
         parts.append(
             f'<option value="{attr_value(opt_value)}"{label}{selected}>{_option_text(opt_label, opt_desc)}</option>'
         )
-    return f'<select data-field="{esc_name}" data-kind="string"{req_attr}{invalid}>' + "".join(parts) + "</select>"
+    return (
+        f'<select data-field="{esc_name}" data-kind="string" dir="auto"{req_attr}{invalid}>'
+        + "".join(parts)
+        + "</select>"
+    )
 
 
 def _choicesecond_line(description: str | None) -> str:
@@ -240,9 +230,8 @@ def _textarea_control(
     # shape attributes by :func:`shape_attrs`.
     bounds, hint = _length_bounds(prop, length_hint)
     content = html.escape(str(value)) if value is not None else ""
-    control = (
-        f'<textarea data-field="{esc_name}" data-kind="string" rows="4"{bounds}{req_attr}{shape}>{content}</textarea>'
-    )
+    attrs = f'data-field="{esc_name}" data-kind="string" rows="4" dir="auto"{bounds}{req_attr}{shape}'
+    control = f"<textarea {attrs}>{content}</textarea>"
     return control + hint
 
 
@@ -284,21 +273,39 @@ def date_range_group(
     return f'<fieldset class="daterange"><legend>{legend}</legend>{column(start)}{column(end)}</fieldset>'
 
 
-def _date_input(esc_name: str, req_attr: str, prop: dict[str, Any], value: Any, shape: str) -> str:
-    # A native date input carrying its min/max bounds (the picker restricts the range), its shape
-    # attributes (:func:`shape_attrs` — a range END's start and span among them) and, as a
-    # best-effort client hint, the unavailable dates/weekdays the submit script checks — the
-    # server enforces them regardless.
+def _date_bounds(prop: dict[str, Any], *, first: str = "", last: str = "") -> str:
+    # A date control's min/max (the picker restricts the range; ``first`` and ``last`` are the time
+    # of day a bound of a date-and-time control ends in) and, as a best-effort client hint, the
+    # unavailable dates/weekdays the submit script checks — the server enforces them regardless.
     bounds = ""
     if isinstance(prop.get("minDate"), str):
-        bounds += f' min="{attr_value(prop["minDate"])}"'
+        bounds += f' min="{attr_value(prop["minDate"] + first)}"'
     if isinstance(prop.get("maxDate"), str):
-        bounds += f' max="{attr_value(prop["maxDate"])}"'
+        bounds += f' max="{attr_value(prop["maxDate"] + last)}"'
     unavailable = prop.get("unavailableDates")
     if isinstance(unavailable, list):
         bounds += f' data-unavailable="{attr_value(json.dumps(unavailable))}"'
+    return bounds
+
+
+def _date_input(esc_name: str, req_attr: str, prop: dict[str, Any], value: Any, shape: str) -> str:
+    # A native date input with its bounds and its shape attributes (:func:`shape_attrs` — a range
+    # END's start and span among them).
     val_attr = f' value="{attr_value(value)}"' if value is not None else ""
-    return f'<input data-field="{esc_name}" data-kind="string" type="date"{bounds}{val_attr}{req_attr}{shape}>'
+    return (
+        f'<input data-field="{esc_name}" data-kind="string" type="date"{_date_bounds(prop)}{val_attr}{req_attr}{shape}>'
+    )
+
+
+def _date_time_input(esc_name: str, req_attr: str, prop: dict[str, Any], value: Any, shape: str) -> str:
+    # A native date-and-time input. It holds the visitor's own clock time, which only the browser
+    # knows, so a prefilled instant rides ``data-instant`` for the submit script to draw, and the
+    # script writes the browser's offset onto the answer.
+    bounds = _date_bounds(prop, first="T00:00", last="T23:59")
+    instant = f' data-instant="{attr_value(value)}"' if value is not None else ""
+    return (
+        f'<input data-field="{esc_name}" data-kind="datetime" type="datetime-local"{bounds}{instant}{req_attr}{shape}>'
+    )
 
 
 def _field_hint(hint: str | None) -> str:
@@ -348,7 +355,7 @@ def _render_array_field(
     # choices, else a one-entry-per-line free text area when it declares none. ``hint`` is the
     # field's second line, drawn under its label. The group (or the text area) carries the field's
     # ``invalid`` sentence, and a required group its ``required`` one as ``data-required``.
-    choices = _array_choices(prop, options)
+    choices = _choice_triples(prop, options)
     invalid = _invalid_attr(words)
     if choices is not None:
         group_attr = invalid
@@ -371,9 +378,8 @@ def _render_array_field(
             esc_label, _checkbox_group(esc_name, choices, value), grouped=True, group_attr=group_attr, hint=hint
         )
     text = "\n".join(str(item) for item in value) if isinstance(value, list) else ""
-    control = (
-        f'<textarea data-field="{esc_name}" data-kind="arraytext"{req_attr}{invalid}>{html.escape(text)}</textarea>'
-    )
+    attrs = f'data-field="{esc_name}" data-kind="arraytext" dir="auto"{req_attr}{invalid}'
+    control = f"<textarea {attrs}>{html.escape(text)}</textarea>"
     return _labelled(esc_label, control, grouped=False, hint=hint)
 
 
@@ -389,10 +395,10 @@ def _render_string_field(
     words: Mapping[str, Any],
 ) -> str:
     # A string property: a choice (chips / radio group / select), a multi-line text area
-    # (``control: textarea``), a native date input, or a plain text input keyed by its format or
+    # (``control: textarea``), a native date or date-and-time input, or a plain text input keyed by its format or
     # inputMode. ``hint`` is the field's second line, drawn under its label; ``shape`` the
     # control's shape attributes (:func:`shape_attrs`); ``words`` the caller's words for the field.
-    choices = _string_choices(prop, options)
+    choices = _choice_triples(prop, options)
     length_hint = field_word(words, "length_hint")
     if choices is not None:
         invalid = _invalid_attr(words)
@@ -405,7 +411,9 @@ def _render_string_field(
                 fieldset_class="chips",
                 hint=hint,
             )
-        if len(choices) <= RADIO_OPTION_THRESHOLD:
+        control = prop.get("control")
+        short = len(choices) <= RADIO_OPTION_THRESHOLD
+        if control == FormControl.RADIO or (short and control != FormControl.DROPDOWN):
             radios = _string_radio(esc_name, req_attr, choices, value)
             return _labelled(esc_label, radios, grouped=True, group_attr=invalid, hint=hint)
         select = _string_select(esc_name, req_attr, choices, value, field_word(words, "choice_label"), invalid)
@@ -416,11 +424,41 @@ def _render_string_field(
         )
     if prop.get("format") == "date":
         return _labelled(esc_label, _date_input(esc_name, req_attr, prop, value, shape), grouped=False, hint=hint)
+    if prop.get("format") == "date-time":
+        return _labelled(esc_label, _date_time_input(esc_name, req_attr, prop, value, shape), grouped=False, hint=hint)
     val_attr = f' value="{attr_value(value)}"' if value is not None else ""
     bounds, ceiling = _length_bounds(prop, length_hint)
-    attrs = f"{_text_input_attrs(prop)}{bounds}{val_attr}{req_attr}{shape}"
-    control = f'<input data-field="{esc_name}" data-kind="string" {attrs}>{ceiling}'
+    attrs = f"{_text_input_attrs(prop, value)}{bounds}{val_attr}{req_attr}{shape}"
+    control = f'<input data-field="{esc_name}" data-kind="string" {attrs} dir="auto">{ceiling}'
     return _labelled(esc_label, control, grouped=False, hint=hint)
+
+
+def _render_boolean_field(
+    esc_name: str,
+    esc_label: str,
+    req_attr: str,
+    prop: dict[str, Any],
+    value: Any,
+    hint: str | None,
+    words: Mapping[str, Any],
+) -> str:
+    # A boolean: a checkbox, or two radios under ``control: radio``. A checkbox always submits a
+    # boolean (checked/unchecked), so the field is always present — no ``required`` attribute, which
+    # would force it checked. The two words ride every input for the review readback.
+    true_word = field_word(words, "true_label") or BOOLEAN_WORDS[0]
+    false_word = field_word(words, "false_label") or BOOLEAN_WORDS[1]
+    labels = f' data-true-label="{attr_value(true_word)}" data-false-label="{attr_value(false_word)}"'
+    invalid = _invalid_attr(words)
+    if prop.get("control") != FormControl.RADIO:
+        checked = " checked" if value is True else ""
+        control = f'<input data-field="{esc_name}" data-kind="boolean" type="checkbox"{labels}{invalid}{checked}>'
+        return _labelled(esc_label, control, grouped=False, hint=hint)
+    radios = "".join(
+        f'<label class="choice"><input type="radio" name="{esc_name}" data-field="{esc_name}" data-kind="boolean" '
+        f'value="{text}"{labels}{" checked" if value is answer else ""}{req_attr}> {html.escape(word)}</label>'
+        for answer, text, word in ((True, "true", true_word), (False, "false", false_word))
+    )
+    return _labelled(esc_label, radios, grouped=True, group_attr=invalid, hint=hint)
 
 
 def render_field(
@@ -436,21 +474,24 @@ def render_field(
     """Render one subset-validated schema property into an escaped form control.
 
     A choice (``enum`` or per-send ``options``) renders as a radio group at or below
-    :data:`RADIO_OPTION_THRESHOLD` options, a ``<select>`` above it. An array of strings renders
-    a checkbox group over its choices (or a one-entry-per-line text area when it declares none).
+    :data:`RADIO_OPTION_THRESHOLD` options or under ``control: radio``, a ``<select>`` above it or
+    under ``control: dropdown``.
+    An array of strings renders a checkbox group over its choices (or a one-entry-per-line text area
+    when it declares none).
     A ``format: date`` string renders a native date input with its min/max bounds; ``format:
-    email`` the native email input; ``time`` / ``date-time`` render as text (no native control
-    emits their value shape). A plain string's ``inputMode`` picks the keyboard and checks nothing
+    email`` the native email input; ``time`` the native time input; ``date-time`` the native date-and-time input,
+    read in the browser's zone. A plain string's ``inputMode`` picks the keyboard and checks nothing
     (``tel`` -> that input type; every other mode -> ``type="text"`` with an ``inputmode`` hint),
     ``data-kind="string"`` kept for every kind.
-    ``boolean`` -> checkbox, ``integer``/``number`` -> number input with its native ``min``/``max``.
+    ``boolean`` -> checkbox (two radios under ``control: radio``), ``integer``/``number`` -> number
+    input with its native ``min``/``max``.
     Every text, date and number control carries its shape attributes (:func:`shape_attrs`) — the
     caller's ``invalid`` sentence among them, which a choice's group or select and a checkbox carry
     too; ``properties`` is the form's properties by name, read
     for the attributes that name another field. ``words`` is the field's
     ``wording.form.fields[name]`` entry: its ``choice_label`` heads a select, its ``required``
     rides every required control, its ``length_hint`` is the ceiling line of a text control, and
-    its ``true_label`` / ``false_label`` ride the checkbox for the review readback. The property is pre-validated by
+    its ``true_label`` / ``false_label`` word a boolean. The property is pre-validated by
     ``channel_form_fields``; an unexpected type is a server bug and raises ``FormRenderError``.
     """
     esc_name = attr_value(name)
@@ -464,21 +505,7 @@ def render_field(
     if ptype == "string":
         return _render_string_field(esc_name, esc_label, req_attr, prop, value, options, hint, shape, words)
     if ptype == "boolean":
-        # A checkbox always submits a boolean (checked/unchecked), so the field is always
-        # present — no ``required`` attribute, which would force it checked. The caller's yes/no
-        # words ride ``data-true-label`` / ``data-false-label`` for the review readback.
-        checked = " checked" if value is True else ""
-        labels = "".join(
-            f' data-{attr}="{attr_value(word)}"'
-            for attr, word in (
-                ("true-label", field_word(words, "true_label")),
-                ("false-label", field_word(words, "false_label")),
-            )
-            if word is not None
-        )
-        attrs = f"{labels}{_invalid_attr(words)}{checked}"
-        control = f'<input data-field="{esc_name}" data-kind="boolean" type="checkbox"{attrs}>'
-        return _labelled(esc_label, control, grouped=False, hint=hint)
+        return _render_boolean_field(esc_name, esc_label, req_attr, prop, value, hint, words)
     if ptype in ("integer", "number"):
         step = ' step="1"' if ptype == "integer" else ' step="any"'
         val_attr = f' value="{attr_value(value)}"' if value is not None else ""

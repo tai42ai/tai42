@@ -223,11 +223,11 @@ class _Fake:
 
 def test_the_plan_refuses_an_untitled_dict_schema() -> None:
     with pytest.raises(InvalidResponseFormatError, match=_TOP):
-        plan_structured_output(cast(BaseChatModel, _Fake()), "openai", _object())
+        plan_structured_output(cast(BaseChatModel, _Fake()), "openai", _object(), binds_tools=False)
 
 
 def test_the_plan_names_a_pydantic_class_by_its_class_name() -> None:
     class Reply(BaseModel):
         text: str
 
-    assert plan_structured_output(cast(BaseChatModel, _Fake()), "openai", Reply).name == "Reply"
+    assert plan_structured_output(cast(BaseChatModel, _Fake()), "openai", Reply, binds_tools=False).name == "Reply"

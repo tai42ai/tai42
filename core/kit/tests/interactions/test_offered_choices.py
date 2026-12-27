@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_kit.interactions import find_option, offered_picks
+from tai42_kit.interactions import choice_name, field_choices, find_option, offered_picks
 
 _LIST = [{"value": "b", "label": "Beta"}, {"value": "c"}]
 
@@ -38,3 +38,15 @@ def test_offered_picks_does_not_change_its_input():
     entered = {"tags": ["a", "b"]}
     offered_picks(entered, {"tags": _LIST})
     assert entered == {"tags": ["a", "b"]}
+
+
+def test_field_choices_is_the_sent_list_else_the_declared_one():
+    prop = {"type": "string", "enum": ["x", "y"]}
+    assert field_choices(prop, _LIST) == _LIST
+    assert field_choices(prop, None) == [{"value": "x"}, {"value": "y"}]
+    assert field_choices({"type": "string"}, None) is None
+
+
+def test_a_choice_reads_by_its_name_else_by_its_value():
+    choices = [{"value": "a", "label": "First"}, {"value": 2}]
+    assert [choice_name(choices, value) for value in ("a", 2, "gone")] == ["First", "2", "gone"]

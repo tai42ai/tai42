@@ -213,6 +213,7 @@ async def rebuild_late_reply_turn(
     return _turn_block(
         answered,
         route,
+        address=client_address,
         person=None,
         locales=locales,
         thread_id=thread_id,

@@ -4,6 +4,8 @@ escaping, reply-value decoding, and OpenStreetMap URL formatting.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from tai42_contract.channels import (
     OPTION_ID_MAX_CHARS,
@@ -29,6 +31,7 @@ from tai42_channel_slack.blocks import (
     encode_reply_value,
 )
 from tai42_channel_slack.channel import _render_text
+from tai42_channel_slack.form_blocks import slack_instant
 
 from .conftest import (
     make_delivery,
@@ -42,7 +45,18 @@ def test_render_text_select_enumerates_options():
     text = _render_text(delivery)
     assert "Options: staging, production" in text
     assert "Reply in this thread." in text
-    assert delivery.timeout_at.isoformat() in text
+    assert slack_instant(delivery.timeout_at, delivery.time_zone) in text
+
+
+@pytest.mark.parametrize(
+    ("zone", "clock"), [("Asia/Jerusalem", "2026-07-01 14:00 IDT"), (None, "2026-07-01 11:00 UTC")]
+)
+def test_the_deadline_is_a_date_token_whose_fallback_is_the_questions_clock(zone, clock):
+    delivery = make_delivery(answer_format="confirm", timeout_at=datetime(2026, 7, 1, 11, tzinfo=UTC), time_zone=zone)
+    assert f"<!date^1782903600^{{date_short}} {{time}}|{clock}>" in _render_text(delivery)
+    plain = _render_text(delivery, plain=True)
+    assert clock in plain
+    assert "<!date" not in plain
 
 
 def test_render_text_text_has_no_options_line():

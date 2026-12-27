@@ -101,29 +101,65 @@ def test_http_version_is_the_protocol_version(answer: Answer, asked: str, report
 # --- the size cap -------------------------------------------------------------------------
 
 
+def _endless_then_ok(streaming: threading.Event, hung_up: threading.Event) -> Answer:
+    """Answer ``/endless`` with a slow body that never ends, and any other path with ``ok``."""
+
+    def answer(conn: socket.socket) -> None:
+        if not conn.recv(65536).startswith(b"GET /endless "):
+            conn.sendall(_OK)
+            return
+        conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        try:
+            while True:
+                conn.sendall(b"5\r\nabcde\r\n")
+                streaming.set()
+                time.sleep(0.02)
+        except OSError:
+            hung_up.set()
+
+    return answer
+
+
+# The session has a single transfer handle, so a second call answers only when the first gave its handle back.
+_KEYED: dict[str, Any] = {"session_key": "k", "session_params": {"max_clients": 1}}
+
+
 @pytest.mark.usefixtures("curl_app")
 def test_an_over_cap_body_ends_the_transfer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     _guard_on(monkeypatch, max_response_bytes=4)
     hung_up = threading.Event()
 
-    def stream_forever(conn: socket.socket) -> None:
-        conn.recv(65536)
-        conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
-        try:
-            while True:
-                conn.sendall(b"5\r\nabcde\r\n")
-                time.sleep(0.02)
-        except OSError:
-            hung_up.set()
+    async def cut_then_call(base_url: str) -> dict[str, Any]:
+        async with asyncio.timeout(2):
+            with pytest.raises(UrlGuardError, match="exceeds max_response_bytes"):
+                await perform_request(f"{base_url}/endless", **_KEYED)
+            assert await asyncio.to_thread(hung_up.wait, 2)
+            return await perform_request(f"{base_url}/", **_KEYED)
 
-    async def bounded(url: str) -> None:
-        async with asyncio.timeout(5):
-            await perform_request(url)
+    with _raw_server(_endless_then_ok(threading.Event(), hung_up)) as port:
+        assert asyncio.run(cut_then_call(f"http://127.0.0.1:{port}"))["text"] == "ok"
 
-    with _raw_server(stream_forever) as port:
-        with pytest.raises(UrlGuardError, match="exceeds max_response_bytes"):
-            asyncio.run(bounded(f"http://127.0.0.1:{port}/"))
-        assert hung_up.wait(5)
+
+@pytest.mark.usefixtures("curl_app")
+@pytest.mark.parametrize("guarded", [True, False])
+def test_a_call_cancelled_in_its_body_ends_the_transfer_at_once(monkeypatch: pytest.MonkeyPatch, guarded: bool) -> None:
+    if guarded:
+        _guard_on(monkeypatch)
+    streaming, hung_up = threading.Event(), threading.Event()
+
+    async def cancel_then_call(base_url: str) -> dict[str, Any]:
+        cancelled = asyncio.create_task(perform_request(f"{base_url}/endless", **_KEYED))
+        assert await asyncio.to_thread(streaming.wait, 5)
+        await asyncio.sleep(0.1)
+        async with asyncio.timeout(2):
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            assert await asyncio.to_thread(hung_up.wait, 2)
+            return await perform_request(f"{base_url}/", **_KEYED)
+
+    with _raw_server(_endless_then_ok(streaming, hung_up)) as port:
+        assert asyncio.run(cancel_then_call(f"http://127.0.0.1:{port}"))["text"] == "ok"
 
 
 # --- decoding -----------------------------------------------------------------------------
@@ -192,6 +228,21 @@ def test_a_redirect_to_an_address_that_is_not_http_is_refused(local_server: Any)
     local_server.configure(location="ftp://127.0.0.1/x")
     with pytest.raises(InvalidSchema):
         asyncio.run(perform_request(f"{local_server.base_url}/"))
+
+
+@pytest.mark.usefixtures("curl_app")
+def test_a_redirect_is_followed_without_the_guard() -> None:
+    def answer(conn: socket.socket) -> None:
+        if conn.recv(65536).startswith(b"GET /start "):
+            conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: /end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        else:
+            conn.sendall(_OK)
+
+    with _raw_server(answer) as port:
+        base_url = f"http://127.0.0.1:{port}"
+        result = asyncio.run(perform_request(f"{base_url}/start"))
+    assert (result["url"], result["text"], result["redirect_count"]) == (f"{base_url}/end", "ok", 1)
+    assert result["history"] == [f"{base_url}/start"]
 
 
 @pytest.mark.usefixtures("curl_app")

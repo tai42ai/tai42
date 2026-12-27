@@ -196,5 +196,6 @@ _TOOLBOX_EXTRA_TOOL_ENTRIES: list[dict] = [
         "module": "tai42_toolbox.tools.current_time_info",
         "include": ["current_time_info"],
     },
+    {"title": "toolbox-zone-time", "module": "tai42_toolbox.tools.zone_time_info", "include": ["zone_time_info"]},
     {"title": "toolbox-classify", "module": "tai42_toolbox.tools.classify", "include": ["classify"]},
 ]

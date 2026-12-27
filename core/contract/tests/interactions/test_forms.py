@@ -4,7 +4,7 @@ and their against-schema cross-check on ``InteractionRequest``."""
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -17,8 +17,16 @@ from tai42_contract.interactions.models import (
     FormData,
     FormOption,
     FormPage,
+    FormReactions,
     InteractionRequest,
+    check_form_data,
+    check_form_reactions,
     check_format_payload,
+    check_named_choices,
+    closed_period,
+    days_from_today,
+    declared_choices,
+    takes_choice_list,
 )
 
 
@@ -122,6 +130,110 @@ def test_form_data_options_on_non_string_property_raises():
 def test_form_data_empty_option_list_raises():
     with pytest.raises(ValueError, match="options for 'color' must be a non-empty list"):
         _form(data={"options": {"color": []}})
+
+
+_LISTLESS = {
+    "string": {"type": "string"},
+    "array": {"type": "array", "items": {"type": "string"}},
+}
+
+
+def _one_field(prop: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "properties": {"pick": prop}}
+
+
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+@pytest.mark.parametrize("shape", ["string", "array"])
+def test_a_choice_control_with_no_list_at_all_raises(control: str, shape: str):
+    schema = _one_field({**_LISTLESS[shape], "control": control})
+    refusal = (
+        f"form schema property 'pick' has control '{control}' and no choice list: "
+        "declare an enum or a oneOf of consts, or send data.options for it"
+    )
+    for data in (None, FormData(values={}, options={})):
+        with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+            check_form_data(schema, data)
+
+
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_a_choice_control_draws_the_list_that_comes_with_the_send(control: str):
+    data = FormData(values={"pick": "b"}, options={"pick": [FormOption(value="a"), FormOption(value="b")]})
+    check_form_data(_one_field({"type": "string", "control": control}), data)
+
+
+def test_a_field_with_a_declared_list_or_no_choice_control_needs_no_sent_list():
+    for prop in (
+        {"type": "string", "enum": ["a"], "control": "radio"},
+        {"type": "string"},
+        {"type": "string", "control": "textarea"},
+        {"type": "array", "items": {"type": "string"}},
+        {"type": "array", "items": {"type": "string", "enum": ["a"]}, "control": "dropdown"},
+    ):
+        check_form_data(_one_field(prop), None)
+
+
+def test_declared_choices_reads_a_string_and_an_array_of_strings():
+    assert declared_choices({"type": "string", "enum": ["a", ""]}) == [
+        FormOption.model_construct(value="a"),
+        FormOption.model_construct(value=""),
+    ]
+    array = {"type": "array", "items": {"type": "string", "enum": ["a"]}}
+    assert declared_choices(array) == [FormOption(value="a")]
+    for prop in ({"type": "string"}, {"type": "integer", "enum": [1]}, {"type": "array", "items": {"type": "string"}}):
+        assert declared_choices(prop) is None
+
+
+_COUNTRIES = [
+    {"const": "IL", "title": "Israel"},
+    {"const": "FR", "title": "France", "description": "Mainland only"},
+    {"const": "XX"},
+]
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"type": "string", "oneOf": _COUNTRIES},
+        {"type": "array", "items": {"type": "string", "oneOf": _COUNTRIES}},
+    ],
+)
+def test_declared_choices_reads_the_names_of_a_one_of(prop: dict[str, Any]):
+    assert declared_choices(prop) == [
+        FormOption(value="IL", label="Israel"),
+        FormOption(value="FR", label="France", description="Mainland only"),
+        FormOption(value="XX"),
+    ]
+
+
+def test_a_one_of_that_is_no_list_of_consts_declares_no_choices():
+    for one_of in ([{"pattern": "^a"}, {"pattern": "^b"}], [{"const": 1}], [{"const": "a", "minLength": 1}], []):
+        assert declared_choices({"type": "string", "oneOf": one_of}) is None
+
+
+def test_a_prefilled_value_is_one_of_the_named_consts():
+    schema = _one_field({"type": "string", "oneOf": _COUNTRIES, "control": "dropdown"})
+    check_form_data(schema, FormData(values={"pick": "IL"}))
+    with pytest.raises(ValueError, match="value for 'pick' must be one of"):
+        check_form_data(schema, FormData(values={"pick": "Israel"}))
+
+
+@pytest.mark.parametrize(
+    ("schema", "refusal"),
+    [
+        ({"enum": ["IL"], "oneOf": _COUNTRIES}, "declares its choices twice, as an enum and as a oneOf of consts"),
+        ({"oneOf": [{"const": 1, "title": "One"}]}, "oneOf must hold one choice per member: a string const"),
+        ({"oneOf": [{"const": "a", "title": " "}]}, "oneOf must hold one choice per member"),
+        ({"oneOf": [{"const": "a"}, {"pattern": "^b"}]}, "oneOf must hold one choice per member"),
+        ({"oneOf": [{"const": "a"}, {"const": "a", "title": "A"}]}, "oneOf names a const more than once"),
+    ],
+)
+def test_a_one_of_meant_as_choices_that_is_none_is_refused(schema: dict[str, Any], refusal: str):
+    with pytest.raises(ValueError, match=f"^the field {refusal}"):
+        check_named_choices("the field", schema)
+
+
+def test_a_one_of_that_is_a_rule_is_left_to_the_answer_check():
+    check_named_choices("the field", {"oneOf": [{"pattern": "^a"}, {"pattern": "^b"}], "enum": ["ab"]})
 
 
 def test_form_pages_missing_property_raises():
@@ -358,12 +470,18 @@ def test_form_reactions_choices_unknown_property_raises():
 
 def test_form_reactions_choices_on_plain_string_raises():
     # ``name`` is a bare string with no enum — not option-bearing, so a reaction cannot feed it.
-    with pytest.raises(ValueError, match="choices for 'name' require a string-enum or array-of-strings"):
+    with pytest.raises(ValueError, match="choices for 'name' require a choice field"):
         _reacting(_FORM_SCHEMA, {"choices": ["name"], "submitted": True})
 
 
+def test_form_reactions_choices_on_a_choice_control_without_a_declared_list_valid():
+    check_form_reactions(
+        _one_field({"type": "string", "control": "dropdown"}), None, FormReactions(choices=["pick"], submitted=True)
+    )
+
+
 def test_form_reactions_choices_on_integer_raises():
-    with pytest.raises(ValueError, match="choices for 'count' require a string-enum or array-of-strings"):
+    with pytest.raises(ValueError, match="choices for 'count' require a choice field"):
         _reacting(_ARRAY_FORM_SCHEMA, {"choices": ["count"], "submitted": True})
 
 
@@ -535,7 +653,8 @@ def test_form_tag_colon_excluded_so_it_rides_a_colon_token_as_one_segment():
 def test_form_control_members():
     assert FormControl.CHIPS == "chips"
     assert FormControl.TEXTAREA == "textarea"
-    assert [control.value for control in FormControl] == ["chips", "textarea"]
+    assert FormControl.DROPDOWN == "dropdown"
+    assert [control.value for control in FormControl] == ["chips", "textarea", "dropdown", "radio"]
 
 
 def test_form_page_button_label_non_blank():
@@ -600,19 +719,49 @@ def _date_schema(**props: Any) -> dict[str, Any]:
 
 
 _DATE = {"type": "string", "format": "date"}
+_SUMMER = {"from": "2024-07-01", "to": "2024-07-15"}
+_ONE_DAY = {"from": "2024-08-01", "to": "2024-08-01"}
 
 
 @pytest.mark.parametrize(
     ("schema", "message"),
     [
         (_date_schema(n={"type": "integer", "minDate": "2024-01-01"}), "property 'n' carries date constraints"),
-        (_date_schema(d={**_DATE, "minDate": "soon"}), "property 'd' minDate must be a YYYY-MM-DD date, got 'soon'"),
+        (
+            _date_schema(d={**_DATE, "minDate": "soon"}),
+            "property 'd' minDate must be a YYYY-MM-DD date or today, today+N or today-N (N whole days), got 'soon'",
+        ),
+        (_date_schema(d={**_DATE, "minDate": "today + 1"}), "minDate must be a YYYY-MM-DD date or today"),
+        (_date_schema(d={**_DATE, "maxDate": "today+30d"}), "maxDate must be a YYYY-MM-DD date or today"),
+        (_date_schema(d={**_DATE, "maxDate": "Today"}), "maxDate must be a YYYY-MM-DD date or today"),
+        (
+            _date_schema(d={**_DATE, "minDate": "today+7", "maxDate": "today"}),
+            "property 'd' has maxDate 'today' before minDate 'today+7'",
+        ),
         (
             _date_schema(d={**_DATE, "minDate": "2024-12-31", "maxDate": "2024-01-01"}),
             "property 'd' has maxDate '2024-01-01' before minDate '2024-12-31'",
         ),
         (_date_schema(d={**_DATE, "unavailableDates": "monday"}), "property 'd' unavailableDates must be a list"),
         (_date_schema(d={**_DATE, "unavailableDates": ["funday"]}), "property 'd' unavailableDates entries"),
+        *[
+            (
+                _date_schema(d={**_DATE, "unavailableDates": [entry]}),
+                "property 'd' unavailableDates entries must be a YYYY-MM-DD date, a weekday name "
+                "(monday, tuesday, wednesday, thursday, friday, saturday, sunday) or the first and last day of a "
+                f'closed period ({{"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}}), got {entry!r}',
+            )
+            for entry in (
+                {"from": "2026-07-01"},
+                {"from": "2026-07-01", "to": "2026-07-32"},
+                {"from": "today", "to": "2026-07-15"},
+                {"from": "2026-07-01", "to": "2026-07-15", "why": "summer"},
+            )
+        ],
+        (
+            _date_schema(d={**_DATE, "unavailableDates": [{"from": "2026-07-15", "to": "2026-07-01"}]}),
+            "property 'd' has an unavailableDates entry with to '2026-07-01' before from '2026-07-15'",
+        ),
         (_date_schema(d={**_DATE, "rangeStart": " "}), "property 'd' rangeStart must name a start date property"),
         (_date_schema(d={**_DATE, "minDays": 1}), "property 'd' carries minDays but declares no rangeStart"),
         (
@@ -651,7 +800,7 @@ def test_check_form_date_rules_admits_a_sound_range_and_bounds() -> None:
 
     check_form_date_rules(
         _date_schema(
-            start={**_DATE, "minDate": "2024-01-01", "unavailableDates": ["2024-07-04", "sunday"]},
+            start={**_DATE, "minDate": "2024-01-01", "unavailableDates": ["2024-07-04", "sunday", _SUMMER, _ONE_DAY]},
             end={**_DATE, "rangeStart": "start", "minDays": 1, "maxDays": 30},
         )
     )
@@ -886,6 +1035,65 @@ def test_form_page_element_without_a_known_kind_raises(element: dict[str, Any]) 
         FormPage.model_validate({"title": "A", "elements": [{"kind": "field", "name": "name"}, element]})
 
 
+@pytest.mark.parametrize(
+    ("prop", "takes"),
+    [
+        ({"type": "string", "enum": ["a"]}, True),
+        ({"type": "string", "control": "dropdown"}, True),
+        ({"type": "string"}, False),
+        ({"type": "array", "items": {"type": "string"}}, True),
+        ({"type": "integer"}, False),
+    ],
+)
+def test_takes_choice_list(prop: dict[str, Any], takes: bool):
+    assert takes_choice_list(prop) is takes
+
+
 def test_field_element_name_must_be_non_blank() -> None:
     with pytest.raises(ValueError, match="form field element name must be non-blank"):
         FieldElement(kind="field", name="  ")
+
+
+@pytest.mark.parametrize(
+    ("entry", "days"),
+    [
+        ({"from": "2026-07-01", "to": "2026-07-15"}, (date(2026, 7, 1), date(2026, 7, 15))),
+        ({"from": "2026-07-15", "to": "2026-07-01"}, (date(2026, 7, 15), date(2026, 7, 1))),
+        ({"from": "2026-07-01", "to": "today"}, None),
+        ({"from": "2026-07-01"}, None),
+        ({"from": "2026-07-01", "to": "2026-07-15", "why": "summer"}, None),
+        ("2026-07-01", None),
+    ],
+)
+def test_closed_period_reads_the_first_and_last_day_of_an_entry(entry: Any, days: tuple[date, date] | None):
+    assert closed_period(entry) == days
+
+
+@pytest.mark.parametrize(
+    ("bound", "days"),
+    [
+        ("today", 0),
+        ("today+30", 30),
+        ("today-7", -7),
+        ("2026-01-01", None),
+        ("today+", None),
+        ("today+12345", None),
+        (3, None),
+    ],
+)
+def test_days_from_today_reads_a_moving_date(bound: Any, days: int | None):
+    assert days_from_today(bound) == days
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"minDate": "today", "maxDate": "today+30"},
+        {"minDate": "today-7", "maxDate": "today"},
+        {"minDate": "today+7", "maxDate": "2020-01-01"},
+    ],
+)
+def test_moving_dates_bound_a_date(bounds: dict[str, Any]):
+    from tai42_contract.interactions.models import check_form_date_rules
+
+    check_form_date_rules(_date_schema(d={**_DATE, **bounds}))

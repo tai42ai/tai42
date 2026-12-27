@@ -9,8 +9,16 @@ import re
 
 import pytest
 from tai42_contract.channels import ChannelInputError
+from tai42_contract.interactions.models import BOOLEAN_WORDS
 
-from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN, _canonical_hash_pages, build_form_flow, form_needs_endpoint
+from tai42_channel_whatsapp.flows import (
+    FALSE_LABEL,
+    FORM_ENTRY_SCREEN,
+    TRUE_LABEL,
+    _canonical_hash_pages,
+    build_form_flow,
+    form_needs_endpoint,
+)
 from tai42_channel_whatsapp.flows_components import component_names, payload_labels
 from tai42_channel_whatsapp.flows_send_data import build_flow_data, field_init_value
 from tai42_channel_whatsapp.flows_visibility import form_ref
@@ -21,14 +29,14 @@ _REFERENCE_RE = re.compile(r"\$\{(?:data|form|screen)\.([^}]+)\}")
 
 def _assert_only_identifier_safe_wire_names(flow_json: dict) -> None:
     """Every component ``name``, screen-``data`` key, navigate-``payload`` key and
-    ``${data.…}`` / ``${form.…}`` reference in the Flow is in Meta's identifier grammar.
+    ``${data.…}`` / ``${form.…}`` / ``${screen.….form.…}`` reference in the Flow is in Meta's identifier grammar.
 
     Two things are deliberately excluded — both may carry any character: the field LABEL
     (it keeps the property title, else the raw property name) and the terminal ``complete``
     action's payload KEYS (they are the human-readable completion labels).
     """
     for reference in _REFERENCE_RE.findall(json.dumps(flow_json)):
-        assert _IDENTIFIER_RE.match(reference), reference
+        assert all(_IDENTIFIER_RE.match(part) for part in reference.split(".")), reference
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
@@ -394,6 +402,145 @@ def test_chips_outside_meta_bounds_degrades_to_the_default_control(count: int):
     assert field["type"] == kind
     # The degraded control's value is the scalar string, so its init is the empty string, not a list.
     assert build_flow_data(schema, {}, {})["pick__init"] == ""
+
+
+# -- control: dropdown → Dropdown ---------------------------------------------
+
+
+@pytest.mark.parametrize("count", [1, 3, 6])
+def test_string_enum_dropdown_renders_a_dropdown_at_any_length(count: int):
+    enum = [f"opt{n}" for n in range(count)]
+    schema = {
+        "type": "object",
+        "properties": {"pick": {"type": "string", "enum": enum, "control": "dropdown"}},
+        "required": ["pick"],
+    }
+    field = _controls(build_form_flow(schema)[0])[0]
+    assert field["type"] == "Dropdown"
+    assert field["required"] is True
+    data = build_flow_data(schema, {}, {})
+    assert data["pick__init"] == ""
+    assert [option["id"] for option in data["pick__ds"]] == enum
+
+
+def test_array_dropdown_renders_the_checkbox_group():
+    # Flows has no dropdown that takes several choices.
+    prop = {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "control": "dropdown"}
+    field = _controls(build_form_flow({"type": "object", "properties": {"picks": prop}})[0])[0]
+    assert field["type"] == "CheckboxGroup"
+
+
+# -- control: radio → RadioButtonsGroup ----------------------------------------
+
+
+@pytest.mark.parametrize("count", [1, 6, 20])
+def test_string_enum_radio_renders_round_buttons_at_any_length(count: int):
+    prop = {"type": "string", "enum": [f"opt{n}" for n in range(count)], "control": "radio"}
+    field = _controls(build_form_flow({"type": "object", "properties": {"pick": prop}})[0])[0]
+    assert field["type"] == "RadioButtonsGroup"
+
+
+@pytest.mark.parametrize(
+    ("control", "drawn"), [("radio", "RadioButtonsGroup"), ("dropdown", "Dropdown"), ("chips", "Dropdown")]
+)
+def test_a_choice_control_with_no_declared_list_draws_the_list_of_the_send(control: str, drawn: str):
+    schema = {"type": "object", "properties": {"pick": {"type": "string", "control": control}}}
+    at_the_ask = _controls(build_form_flow(schema)[0])[0]
+    at_the_send = _controls(build_form_flow(schema, option_fields={"pick"})[0])[0]
+    assert at_the_ask["type"] == at_the_send["type"] == drawn
+    assert at_the_send["data-source"] == "${data.pick__ds}"
+    data = build_flow_data(schema, {}, {"pick": [{"value": "a", "label": "Alpha"}, {"value": "b"}]})
+    assert data["pick__ds"] == [{"id": "a", "title": "Alpha"}, {"id": "b", "title": "b"}]
+
+
+def test_an_array_choice_control_with_no_declared_list_draws_the_checkbox_group():
+    prop = {"type": "array", "items": {"type": "string"}, "control": "dropdown"}
+    field = _controls(build_form_flow({"type": "object", "properties": {"picks": prop}})[0])[0]
+    assert field["type"] == "CheckboxGroup"
+
+
+def test_radio_past_metas_cap_is_refused_at_the_ask_and_at_the_send():
+    codes = [f"opt{n}" for n in range(21)]
+    refusal = "property 'pick' has control 'radio' with 21 options; WhatsApp draws at most 20 radio buttons"
+    with pytest.raises(ChannelInputError, match=refusal):
+        build_form_flow(
+            {"type": "object", "properties": {"pick": {"type": "string", "enum": codes, "control": "radio"}}}
+        )
+    sent = {"type": "object", "properties": {"pick": {"type": "string", "control": "radio"}}}
+    with pytest.raises(ChannelInputError, match=refusal):
+        build_flow_data(sent, {}, {"pick": [{"value": code} for code in codes]})
+
+
+# -- control: radio on a boolean → two radio buttons, unpicked until answered ---
+
+
+def _radio_boolean(**extra):
+    return {"type": "object", "properties": {"ok": {"type": "boolean", "control": "radio", "title": "OK"}, **extra}}
+
+
+def test_a_booleans_own_words_are_the_contracts():
+    assert (TRUE_LABEL, FALSE_LABEL) == BOOLEAN_WORDS
+
+
+def test_a_boolean_under_radio_draws_two_radio_buttons_in_its_words():
+    [control] = _controls(build_form_flow(_radio_boolean())[0])
+    assert control["type"] == "RadioButtonsGroup"
+    assert control["data-source"] == [{"id": "true", "title": "Yes"}, {"id": "false", "title": "No"}]
+    [worded] = _controls(build_form_flow(_radio_boolean(), boolean_words={"ok": ("Sí", "Nunca")})[0])
+    assert [row["title"] for row in worded["data-source"]] == ["Sí", "Nunca"]
+
+
+@pytest.mark.parametrize(("values", "init"), [({}, ""), ({"ok": True}, "true"), ({"ok": False}, "false")])
+def test_a_boolean_under_radio_starts_unpicked_or_on_its_prefill(values, init):
+    assert build_flow_data(_radio_boolean(), values, {})["ok__init"] == init
+    screen = build_form_flow(_radio_boolean())[0]["screens"][0]
+    assert screen["data"]["ok__init"]["type"] == "string"
+
+
+def test_a_field_shown_by_a_boolean_under_radio_is_compared_as_its_radio_holds_it():
+    shown = {"type": "string", "visibleWhen": {"field": "ok", "equals": False}}
+    schema = _radio_boolean(why=shown)
+    screen = build_form_flow(schema)[0]["screens"][0]
+    assert "${form.ok} == ${data.why__when_0}" in json.dumps(screen["layout"], ensure_ascii=False)
+    assert screen["data"]["why__when_0"]["type"] == "string"
+    assert build_flow_data(schema, {}, None)["why__when_0"] == "false"
+
+
+def test_the_review_of_a_boolean_under_radio_tells_no_answer_from_the_false_word():
+    pages = [
+        {"title": "Ask", "elements": [{"kind": "field", "name": "ok"}]},
+        {"title": "Check", "kind": "review", "elements": []},
+    ]
+    review = build_form_flow(_radio_boolean(), pages)[0]["screens"][-1]
+    [line] = [node for node in review["layout"]["children"] if node["type"] == "If"]
+    assert line["condition"] == "${data.ok__val} == 'true'"
+    assert line["then"] == [{"type": "TextBody", "text": "OK: Yes"}]
+    [no_line] = line["else"]
+    assert no_line["condition"] == "${data.ok__val} == 'false'"
+    assert no_line["then"] == [{"type": "TextBody", "text": "OK: No"}]
+    assert no_line["else"] == [{"type": "TextBody", "text": "OK: "}]
+
+
+# -- named choices → the name shown, the value submitted ----------------------
+
+
+def test_named_choices_send_their_names_as_titles_and_need_no_endpoint():
+    named = [{"const": "IL", "title": "Israel"}, {"const": "FR", "title": "France", "description": "Mainland"}]
+    schema = {
+        "type": "object",
+        "properties": {
+            "one": {"type": "string", "oneOf": named},
+            "chips": {"type": "string", "oneOf": named, "control": "chips"},
+            "many": {"type": "array", "items": {"type": "string", "oneOf": named}},
+        },
+    }
+    flow_json = build_form_flow(schema)[0]
+    assert [field["type"] for field in _controls(flow_json)] == ["RadioButtonsGroup", "ChipsSelector", "CheckboxGroup"]
+    assert "data_api_version" not in flow_json
+    data = build_flow_data(schema, {"one": "FR"}, {})
+    rows = [{"id": "IL", "title": "Israel"}, {"id": "FR", "title": "France", "description": "Mainland"}]
+    assert (data["one__init"], data["one__ds"], data["many__ds"]) == ("FR", rows, rows)
+    assert data["chips__ds"] == [rows[0], {"id": "FR", "title": "France — Mainland"}]
 
 
 # -- control: textarea / drawn maxLength / minLength --------------------------
@@ -1613,8 +1760,8 @@ def test_range_pair_with_a_review_page_draws_two_date_controls():
     # The review readback references each field's own scalar carrier — never a range object.
     review_children = _screen_children(flow_json, 1)
     texts = [child["text"] for child in review_children if child["type"] == "TextBody"]
-    assert "From: ${data.start__val}" in texts
-    assert "To: ${data.end__val}" in texts
+    assert "`'From: ' ${data.start__val}`" in texts
+    assert "`'To: ' ${data.end__val}`" in texts
 
 
 def _timed_range_schema(*, times_first: bool = False) -> dict:
@@ -1707,10 +1854,10 @@ def test_a_timed_range_with_a_review_page_draws_and_reads_back_each_time_after_i
     texts = [child["text"] for child in _screen_children(flow_json, 1) if child["type"] == "TextBody"]
     readback = [text for text in texts if "__val}" in text]
     assert readback == [
-        "From: ${data.start__val}",
-        "From time: ${data.start_time__val}",
-        "To: ${data.end__val}",
-        "To time: ${data.end_time__val}",
+        "`'From: ' ${data.start__val}`",
+        "`'From time: ' ${data.start_time__val}`",
+        "`'To: ' ${data.end__val}`",
+        "`'To time: ' ${data.end_time__val}`",
     ]
 
 
@@ -1823,7 +1970,7 @@ def test_a_review_page_draws_its_display_elements_then_the_readback():
         },
     ]
     flow_json, _ = build_form_flow(schema, pages)
-    assert _drawn(flow_json, 1)[:3] == ["Look", "Sure?", "A: ${data.a__val}"]
+    assert _drawn(flow_json, 1)[:3] == ["Look", "Sure?", "`'A: ' ${data.a__val}`"]
 
 
 def test_display_slot_reads_dynamic_data_and_declares_its_key():
@@ -1954,9 +2101,150 @@ def test_review_page_renders_a_readback_of_every_field():
     assert review_children[0] == {"type": "TextHeading", "text": "Please review"}
     # A readback TextBody per field, interpolating its collected value.
     texts = [child["text"] for child in review_children if child["type"] == "TextBody"]
-    assert "a: ${data.a__val}" in texts
-    assert "b: ${data.b__val}" in texts
+    assert "`'a: ' ${data.a__val}`" in texts
+    assert "`'b: ' ${data.b__val}`" in texts
     assert review_children[-1]["on-click-action"]["name"] == "complete"
+
+
+_REVIEW_CHOICES = {
+    "a short list": ({"type": "string", "enum": ["a", "b"]}, "RadioButtonsGroup", set()),
+    "a named list": ({"type": "string", "oneOf": [{"const": "a", "title": "Ann"}]}, "RadioButtonsGroup", set()),
+    "a dropdown": ({"type": "string", "enum": ["a", "b"], "control": "dropdown"}, "Dropdown", set()),
+    "a sent list": ({"type": "string"}, "Dropdown", {"pick"}),
+    "several picks": ({"type": "array", "items": {"type": "string", "enum": ["a", "b"]}}, "CheckboxGroup", set()),
+    "several picks of a sent list": ({"type": "array", "items": {"type": "string"}}, "CheckboxGroup", {"pick"}),
+    "chips": ({"type": "string", "enum": ["a", "b"], "control": "chips"}, "ChipsSelector", set()),
+}
+
+
+@pytest.mark.parametrize(("prop", "drawn", "option_fields"), _REVIEW_CHOICES.values(), ids=list(_REVIEW_CHOICES))
+def test_a_review_page_draws_a_choice_as_its_own_control_disabled_with_its_list_and_picks(prop, drawn, option_fields):
+    schema = {
+        "type": "object",
+        "properties": {"pick": {**prop, "title": "Pick"}, "note": {"type": "string"}},
+        "required": ["pick"],
+    }
+    pages = [
+        {"title": "Pick", "kind": "input", "elements": [_field("pick")]},
+        {"title": "Note", "kind": "input", "elements": [_field("note")]},
+        {"title": "Review", "kind": "review", "elements": []},
+    ]
+    flow_json, _ = build_form_flow(schema, pages, option_fields)
+    first, second, review = flow_json["screens"]
+    control = _screen_children(flow_json, 2)[0]
+    assert control["type"] == drawn
+    assert {key: control[key] for key in ("name", "label", "required", "data-source", "init-value", "enabled")} == {
+        "name": "pick",
+        "label": "Pick",
+        "required": False,
+        "data-source": "${data.pick__ds}",
+        "init-value": "${data.pick__val}",
+        "enabled": False,
+    }
+    assert _screen_children(flow_json, 2)[1] == {"type": "TextBody", "text": "`'note: ' ${data.note__val}`"}
+    # The list reaches the review through every screen between, declared where it is read.
+    for screen in (first, second):
+        assert screen["layout"]["children"][-1]["on-click-action"]["payload"]["pick__ds"] == "${data.pick__ds}"
+        assert "pick__ds" in screen["data"]
+    assert review["data"]["pick__ds"] == first["data"]["pick__ds"]
+    assert review["data"]["pick__val"]["type"] == first["data"]["pick__init"]["type"]
+    _assert_only_identifier_safe_wire_names(flow_json)
+
+
+def test_a_list_is_carried_past_its_own_screen_only_for_a_review_page():
+    schema = {"type": "object", "properties": {"pick": {"type": "string", "enum": ["a"]}, "note": {"type": "string"}}}
+    pages = [
+        {"title": "Pick", "kind": "input", "elements": [_field("pick")]},
+        {"title": "Note", "kind": "input", "elements": [_field("note")]},
+    ]
+    flow_json, _ = build_form_flow(schema, pages)
+    assert "pick__ds" not in flow_json["screens"][1]["data"]
+    assert "pick__ds" not in _screen_children(flow_json, 0)[-1]["on-click-action"]["payload"]
+
+
+@pytest.mark.parametrize(
+    ("label", "fixed"),
+    [
+        ("הערה", "'הערה: '"),
+        ("Ana's note", r"'Ana\'s note: '"),
+        ("The `code`", r"'The \`code\`: '"),
+        (r"C:\notes", r"'C:\\notes: '"),
+        ("Price ($)", "'Price ($): '"),
+        ("Key ${data.other}", "'Key $' '{data.other}: '"),
+    ],
+)
+def test_a_review_line_joins_its_label_and_its_value_as_one_expression(label: str, fixed: str):
+    schema = {"type": "object", "properties": {"note": {"type": "string", "title": label}, "ok": {"type": "boolean"}}}
+    pages = [
+        {"title": "One", "kind": "input", "elements": [_field("note"), _field("ok")]},
+        {"title": "Look", "kind": "review", "elements": []},
+    ]
+    flow_json, _ = build_form_flow(schema, pages)
+    line, answered = _screen_children(flow_json, 1)[:2]
+    assert line == {"type": "TextBody", "text": f"`{fixed} ${{data.note__val}}`"}
+    assert answered["then"] == [{"type": "TextBody", "text": "ok: Yes"}]
+
+
+def test_a_review_lines_cap_counts_the_whole_expression():
+    pages = [
+        {"title": "One", "kind": "input", "elements": [_field("note")]},
+        {"title": "Look", "kind": "review", "elements": []},
+    ]
+    schema = {"type": "object", "properties": {"note": {"type": "string", "title": "'" * 2036}}}
+    # Each quote of the label is two characters of the expression.
+    build_form_flow(schema, pages)
+    schema["properties"]["note"]["title"] += "'"
+    with pytest.raises(ChannelInputError, match="review readback line is 4098 characters"):
+        build_form_flow(schema, pages)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "read_back"),
+    [
+        (["note", "pick"], ["ok", "more", "last"], ["note", "pick"]),
+        (["note", "pick", "ok", "more", "last"], [], ["note", "pick", "ok", "more", "last"]),
+        ([], ["note", "pick", "ok", "more", "last"], []),
+    ],
+    ids=["between two input pages", "last", "first"],
+)
+def test_a_review_page_reads_back_the_fields_of_the_pages_before_it(
+    before: list[str], after: list[str], read_back: list[str]
+):
+    choice = {"type": "string", "enum": ["a", "b"]}
+    text, boolean = {"type": "string"}, {"type": "boolean"}
+    schema = {
+        "type": "object",
+        "properties": {"note": text, "pick": choice, "ok": boolean, "more": choice, "last": text},
+    }
+    pages = [
+        {"title": title, "kind": "input", "elements": [_field(name) for name in names]}
+        for title, names in (("One", before), ("Two", after))
+        if names
+    ]
+    at = 1 if before else 0
+    pages.insert(at, {"title": "Look", "kind": "review", "elements": []})
+    flow_json, _ = build_form_flow(schema, pages)
+    drawn = json.dumps(_screen_children(flow_json, at)[:-1])
+    assert re.findall(r"\$\{data\.(\w+)__val\}", drawn) == read_back
+    for screen in flow_json["screens"]:
+        assert set(re.findall(r"\$\{data\.(\w+)\}", json.dumps(screen["layout"]))) <= set(screen["data"])
+
+
+def test_a_review_page_of_more_components_than_a_screen_holds_is_refused_by_name():
+    def built(count: int) -> dict:
+        names = [f"f{index}" for index in range(count)]
+        schema = {"type": "object", "properties": {name: {"type": "string", "enum": ["a", "b"]} for name in names}}
+        half = count // 2
+        pages = [
+            {"title": "One", "kind": "input", "elements": [_field(name) for name in names[:half]]},
+            {"title": "Two", "kind": "input", "elements": [_field(name) for name in names[half:]]},
+            {"title": "Look", "kind": "review", "elements": []},
+        ]
+        return build_form_flow(schema, pages)[0]
+
+    assert len(_screen_children(built(49), 2)) == 50
+    with pytest.raises(ChannelInputError, match=r"form page 'Look': the review draws 51 components.*at most 50"):
+        built(50)
 
 
 # -- B: conditional (visibleWhen -> If) -------------------------------------------
@@ -1972,8 +2260,54 @@ def test_visible_when_equals_wraps_the_control_in_an_if():
     }
     children = _screen_children(build_form_flow(schema)[0])
     conditional = next(child for child in children if child.get("type") == "If")
-    assert conditional["condition"] == "${form.role} == 'admin'"
+    assert conditional["condition"] == "${form.role} == ${data.detail__when_0}"
     assert conditional["then"][0]["name"] == "detail"
+
+
+@pytest.mark.parametrize("value", ["Ana's", "C:\\dir", "a `b`", 'say "hi"', "${form.role}"])
+def test_visible_when_compares_with_a_data_entry_holding_the_value_as_it_stands(value: str):
+    # Every value goes one way: its characters never enter the expression, whose text is the same for all.
+    schema = {
+        "type": "object",
+        "properties": {
+            "role": {"type": "string", "enum": [value, "Ben"]},
+            "detail": {"type": "string", "visibleWhen": {"field": "role", "equals": value}},
+        },
+    }
+    screen = build_form_flow(schema)[0]["screens"][0]
+    conditional = next(child for child in screen["layout"]["children"] if child.get("type") == "If")
+    assert conditional["condition"] == "${form.role} == ${data.detail__when_0}"
+    assert screen["data"]["detail__when_0"] == {"type": "string", "__example__": ""}
+    assert build_flow_data(schema, {}, None)["detail__when_0"] == value
+
+
+def test_a_later_screens_compared_values_ride_the_navigate_payload_to_it_and_no_further():
+    schema = {
+        "type": "object",
+        "properties": {
+            "role": {"type": "string"},
+            "detail": {"type": "string", "visibleWhen": {"field": "role", "equals": "Ana's"}},
+            "note": {"type": "string"},
+        },
+    }
+    pages = [
+        {"title": name, "elements": [{"kind": "field", "name": name}], "kind": "input"} for name in schema["properties"]
+    ]
+    first, second, third = build_form_flow(schema, pages)[0]["screens"]
+    assert "detail__when_0" in first["data"]
+    assert first["layout"]["children"][-1]["on-click-action"]["payload"]["detail__when_0"] == "${data.detail__when_0}"
+    assert "detail__when_0" in second["data"]
+    assert "detail__when_0" not in second["layout"]["children"][-1]["on-click-action"]["payload"]
+    assert "detail__when_0" not in third["data"]
+
+
+def test_a_condition_on_a_field_the_form_lacks_carries_no_compared_value():
+    schema = {
+        "type": "object",
+        "properties": {"detail": {"type": "string", "visibleWhen": {"field": "gone", "equals": "x"}}},
+    }
+    assert set(build_form_flow(schema)[0]["screens"][0]["data"]) == set(build_flow_data(schema, {}, None))
+    assert "detail__when_0" not in build_flow_data(schema, {}, None)
 
 
 def test_visible_when_in_renders_sibling_ifs_per_value_never_an_or():
@@ -1989,7 +2323,10 @@ def test_visible_when_in_renders_sibling_ifs_per_value_never_an_or():
     flow_json = build_form_flow(schema)[0]
     assert "||" not in json.dumps(flow_json)
     ifs = [c for c in _screen_children(flow_json) if c.get("type") == "If"]
-    assert [c["condition"] for c in ifs] == ["${form.role} == 'a'", "${form.role} == 'b'"]
+    assert [c["condition"] for c in ifs] == [
+        "${form.role} == ${data.detail__when_0}",
+        "${form.role} == ${data.detail__when_1}",
+    ]
     assert [c["then"][0]["name"] for c in ifs] == ["detail__a", "detail__b"]
     _assert_only_identifier_safe_wire_names(flow_json)
 
@@ -2023,7 +2360,10 @@ def test_a_split_field_rides_the_data_exchange_one_plain_reference_per_case():
     flow_json = build_form_flow(schema)[0]
     children = _screen_children(flow_json)
     ifs = [c for c in children if c.get("type") == "If"]
-    assert [c["condition"] for c in ifs] == ["${form.role} == 'a'", "${form.role} == 'b'"]
+    assert [c["condition"] for c in ifs] == [
+        "${form.role} == ${data.detail__when_0}",
+        "${form.role} == ${data.detail__when_1}",
+    ]
     assert [c["then"][0]["name"] for c in ifs] == ["detail__a", "detail__b"]
     assert flow_json["data_api_version"] == "3.0"
     action = children[-1]["on-click-action"]
@@ -2222,7 +2562,7 @@ def test_visible_when_single_value_in_stays_one_plain_if():
     }
     ifs = [c for c in _screen_children(build_form_flow(schema)[0]) if c.get("type") == "If"]
     assert len(ifs) == 1
-    assert ifs[0]["condition"] == "${form.role} == 'a'"
+    assert ifs[0]["condition"] == "${form.role} == ${data.detail__when_0}"
     assert ifs[0]["then"][0]["name"] == "detail"
 
 
@@ -2249,13 +2589,18 @@ def test_visible_when_chained_dependent_nests_under_its_controllers_case():
     assert "||" not in json.dumps(flow_json)
     children = _screen_children(flow_json)
     extra_ifs = [c for c in children if c.get("type") == "If" and c["then"][0].get("name", "").startswith("extra__")]
-    assert [c["condition"] for c in extra_ifs] == ["${form.pick} == 'alpha'", "${form.pick} == 'beta'"]
+    assert [c["condition"] for c in extra_ifs] == [
+        "${form.pick} == ${data.extra__when_0}",
+        "${form.pick} == ${data.extra__when_1}",
+    ]
     nested = [c for c in children if c.get("type") == "If" and c["then"][0].get("type") == "If"]
     assert len(nested) == 2
-    assert nested[0]["condition"] == "${form.pick} == 'alpha'"
+    assert nested[0]["condition"] == "${form.pick} == ${data.extra__when_0}"
     inner = nested[0]["then"][0]
-    assert inner["condition"] == "${form.extra__alpha} == 'other'"
+    assert inner["condition"] == "${form.extra__alpha} == ${data.extra_note__when_0}"
     assert inner["then"][0]["name"] == "extra_note__alpha"
+    sent = build_flow_data(schema, {}, None)
+    assert (sent["extra__when_0"], sent["extra__when_1"], sent["extra_note__when_0"]) == ("alpha", "beta", "other")
     payload = children[-1]["on-click-action"]["payload"]
     assert {key: payload[key] for key in ("extra__alpha", "extra__beta", "extra_note__alpha", "extra_note__beta")} == {
         "extra__alpha": "${form.extra__alpha}",
@@ -2282,8 +2627,8 @@ def test_visible_when_in_over_an_earlier_screen_controller_reads_its_carrier():
     ]
     ifs = [c for c in _screen_children(build_form_flow(schema, pages)[0], 1) if c.get("type") == "If"]
     assert [c["condition"] for c in ifs] == [
-        "${data.pick__val} == 'alpha'",
-        "${data.pick__val} == 'beta'",
+        "${data.pick__val} == ${data.extra__when_0}",
+        "${data.pick__val} == ${data.extra__when_1}",
     ]
     assert [c["then"][0]["name"] for c in ifs] == ["extra__alpha", "extra__beta"]
 
@@ -2450,7 +2795,8 @@ def test_slot_datanames_disambiguate_a_sanitisation_collision():
     assert len(set(mapping.values())) == 2
 
 
-def test_visible_when_bool_and_number_literals():
+def test_visible_when_compares_a_boolean_and_a_number_as_their_controls_hold_them():
+    # An opt-in holds a boolean, a number field a number.
     schema = {
         "type": "object",
         "properties": {
@@ -2460,10 +2806,127 @@ def test_visible_when_bool_and_number_literals():
             "y": {"type": "string", "visibleWhen": {"field": "n", "equals": 3}},
         },
     }
-    children = _screen_children(build_form_flow(schema)[0])
-    conditions = [child["condition"] for child in children if child.get("type") == "If"]
-    assert "${form.agree} == true" in conditions
-    assert "${form.n} == 3" in conditions
+    screen = build_form_flow(schema)[0]["screens"][0]
+    conditions = [child["condition"] for child in screen["layout"]["children"] if child.get("type") == "If"]
+    assert conditions == [
+        "${form.agree} == ${data.x__when_0}",
+        "${form.n} == ${data.y__when_0}",
+    ]
+    types = {key: screen["data"][key]["type"] for key in ("x__when_0", "y__when_0")}
+    assert types == {"x__when_0": "boolean", "y__when_0": "number"}
+    sent = build_flow_data(schema, {}, None)
+    assert {key: sent[key] for key in types} == {"x__when_0": True, "y__when_0": 3}
+
+
+@pytest.mark.parametrize("mode", ["numeric", "decimal"])
+def test_a_text_field_with_the_number_keypad_is_compared_as_a_number(mode: str):
+    keypad = {"type": "string", "inputMode": mode}
+    shown = {"type": "string", "visibleWhen": {"field": "n", "equals": "3"}}
+    schema = {"type": "object", "properties": {"n": keypad, "note": shown}}
+    [screen] = build_form_flow(schema)[0]["screens"]
+    assert screen["data"]["note__when_0"]["type"] == "number"
+    assert build_flow_data(schema, {}, {})["note__when_0"] == 3
+
+
+@pytest.mark.parametrize(
+    ("controller", "value", "kind"),
+    [
+        ({"type": "boolean"}, "false", "string"),
+        ({"type": "boolean"}, False, "boolean"),
+        ({"type": "integer"}, "3", "string"),
+        ({"type": "integer"}, 3, "number"),
+        ({"type": "string"}, 3, "number"),
+        ({"type": "string", "inputMode": "numeric"}, "three", "string"),
+    ],
+)
+def test_a_compared_value_goes_out_as_it_is_written(controller: dict, value: object, kind: str):
+    # Meta refuses a value of another kind than the control's; turned into it, the condition would say something else.
+    shown = {"type": "string", "visibleWhen": {"field": "n", "equals": value}}
+    schema = {"type": "object", "properties": {"n": controller, "why": shown}}
+    [screen] = build_form_flow(schema)[0]["screens"]
+    sent = build_flow_data(schema, {}, {})["why__when_0"]
+    assert (sent, type(sent)) == (value, type(value))
+    assert screen["data"]["why__when_0"]["type"] == kind
+
+
+def _keypad_pages(*groups: tuple[str, ...]) -> list[dict]:
+    fields = [[{"kind": "field", "name": name} for name in names] for names in groups]
+    return [{"title": str(n), "elements": elements, "kind": "input"} for n, elements in enumerate(fields)]
+
+
+@pytest.mark.parametrize(
+    "keypad",
+    [
+        {"type": "integer"},
+        {"type": "number"},
+        {"type": "string", "inputMode": "numeric"},
+        {"type": "string", "inputMode": "decimal"},
+    ],
+)
+def test_a_number_keypads_value_is_read_in_place_on_the_pages_after_its_own(keypad: dict):
+    # Meta refuses it in a text carrier when the Flow is published, and in a number carrier when it runs.
+    shown = {"type": "string", "visibleWhen": {"field": "n", "equals": 3}}
+    schema = {
+        "type": "object",
+        "properties": {"n": {**keypad, "title": "N"}, "why": {**shown, "title": "Why"}, "note": {"type": "string"}},
+    }
+    pages = [*_keypad_pages(("n",), ("why",), ("note",)), {"title": "Check", "elements": [], "kind": "review"}]
+    screens = build_form_flow(schema, pages)[0]["screens"]
+    read = "${screen.SCREEN_A.form.n}"
+    assert not [s["id"] for s in screens if "n__val" in s["data"]]
+    footers = [screen["layout"]["children"][-1]["on-click-action"] for screen in screens]
+    assert not [f for f in footers if "n__val" in f["payload"]]
+    assert screens[1]["layout"]["children"][0]["condition"] == f"{read} == ${{data.why__when_0}}"
+    assert screens[1]["data"]["why__when_0"]["type"] == "number"
+    assert build_flow_data(schema, {}, {}, pages)["why__when_0"] == 3
+    assert screens[3]["layout"]["children"][0] == {"type": "TextBody", "text": f"`'N: ' {read}`"}
+    assert footers[3]["payload"]["N"] == read
+    assert footers[3]["payload"]["Why"] == "${data.why__val}"
+
+
+def test_an_endpoint_driven_form_carries_a_number_keypads_value_and_compares_it_as_text():
+    shown = {"type": "string", "visibleWhen": {"field": "n", "equals": 3}}
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}, "why": shown}}
+    pages = _keypad_pages(("n",), ("why",))
+    reactions = {"field_changed": [], "page_advanced": ["0"], "submitted": False, "choices": []}
+    first, second = build_form_flow(schema, pages, reactions=reactions)[0]["screens"]
+    assert first["layout"]["children"][-1]["on-click-action"]["name"] == "data_exchange"
+    assert second["layout"]["children"][0]["condition"] == "${data.n__val} == ${data.why__when_0}"
+    assert second["data"]["why__when_0"]["type"] == second["data"]["n__val"]["type"] == "string"
+    assert build_flow_data(schema, {}, {}, pages, reactions=reactions)["why__when_0"] == "3"
+
+
+@pytest.mark.parametrize(
+    ("groups", "read"), [((("n", "why"),), "${form.n}"), ((("n",), ("why",)), "${screen.SCREEN_A.form.n}")]
+)
+def test_a_field_shown_by_a_filled_number_asks_for_any_number_at_all(groups, read: str):
+    shown = {"type": "string", "visibleWhen": {"field": "n", "notEmpty": True}}
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}, "why": shown}}
+    screens = build_form_flow(schema, _keypad_pages(*groups))[0]["screens"]
+    [condition] = [c["condition"] for c in screens[-1]["layout"]["children"] if c["type"] == "If"]
+    assert condition == f"({read} >= 0) || ({read} < 0)"
+
+
+def test_a_text_field_with_the_number_keypad_and_choices_is_compared_as_its_list_holds_it():
+    listed = {"type": "string", "inputMode": "numeric"}
+    shown = {"type": "string", "visibleWhen": {"field": "n", "equals": "3"}}
+    schema = {"type": "object", "properties": {"n": listed, "note": shown}}
+    [screen] = build_form_flow(schema, option_fields={"n"})[0]["screens"]
+    assert screen["data"]["note__when_0"]["type"] == "string"
+    assert build_flow_data(schema, {}, {"n": [{"value": "3"}]})["note__when_0"] == "3"
+
+
+def test_an_endpoint_form_property_named_like_a_compared_value_is_refused():
+    schema = {
+        "type": "object",
+        "properties": {
+            "role": {"type": "string"},
+            "detail": {"type": "string", "visibleWhen": {"field": "role", "in": ["a", "b"]}},
+            "detail__when_1": {"type": "string"},
+        },
+    }
+    with pytest.raises(ChannelInputError, match=r"\['detail__when_1'\] collide"):
+        build_form_flow(schema)
 
 
 def test_visible_when_on_earlier_screen_uses_the_val_carrier():
@@ -2479,7 +2942,7 @@ def test_visible_when_on_earlier_screen_uses_the_val_carrier():
         {"title": "Two", "elements": [{"kind": "field", "name": "detail"}], "kind": "input"},
     ]
     conditional = next(c for c in _screen_children(build_form_flow(schema, pages)[0], 1) if c.get("type") == "If")
-    assert conditional["condition"] == "${data.role__val} == 'admin'"
+    assert conditional["condition"] == "${data.role__val} == ${data.detail__when_0}"
 
 
 def test_visible_when_referencing_a_later_field_is_left_unwrapped():
@@ -2535,22 +2998,21 @@ def test_build_flow_data_requires_a_properties_object():
 
 def test_build_flow_data_array_without_options_or_enum_is_refused():
     schema = {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}}
-    with pytest.raises(ChannelInputError, match="data-source"):
+    with pytest.raises(ChannelInputError, match=r"property 'tags': a multiple-choice .* needs an 'items' enum"):
         build_flow_data(schema, {}, {})
 
 
-# -- branch coverage: chips refusal, button-label cap, merged-range edges ---------
+# -- branch coverage: choice-control refusal, button-label cap, merged-range edges ---------
 
 from tai42_channel_whatsapp.flows_components import range_pairs  # noqa: E402
 from tai42_channel_whatsapp.flows_endpoint import attach_field_reaction  # noqa: E402
 
 
-def test_plain_string_chips_control_without_an_enum_is_refused():
-    # A ``control: chips`` on a plain string (no declared choice list) cannot draw a ChipsSelector, so
-    # it is refused loudly rather than silently drawn as plain text.
-    schema = {"type": "object", "properties": {"pick": {"type": "string", "control": "chips"}}}
-    with pytest.raises(ChannelInputError, match="chips"):
-        build_form_flow(schema)
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_a_choice_control_with_no_list_at_the_send_is_refused(control: str):
+    schema = {"type": "object", "properties": {"pick": {"type": "string", "control": control}}}
+    with pytest.raises(ChannelInputError, match=f"property 'pick' has control '{control}' and no choice list"):
+        build_flow_data(schema, {}, {})
 
 
 def test_page_button_label_that_is_not_a_string_is_refused():
@@ -2806,7 +3268,7 @@ def test_a_review_page_reads_a_boolean_back_through_an_if_with_the_default_words
             "then": [{"type": "TextBody", "text": "Agree: Yes"}],
             "else": [{"type": "TextBody", "text": "Agree: No"}],
         },
-        {"type": "TextBody", "text": "Note: ${data.note__val}"},
+        {"type": "TextBody", "text": "`'Note: ' ${data.note__val}`"},
     ]
 
 
@@ -2815,7 +3277,7 @@ def test_the_callers_boolean_words_fill_the_readback_and_leave_every_other_line(
     boolean, other = _readback(flow_json)
     assert boolean["then"] == [{"type": "TextBody", "text": "Agree: Si"}]
     assert boolean["else"] == [{"type": "TextBody", "text": "Agree: No grazie"}]
-    assert other == {"type": "TextBody", "text": "Note: ${data.note__val}"}
+    assert other == {"type": "TextBody", "text": "`'Note: ' ${data.note__val}`"}
 
 
 def test_the_boolean_words_fold_into_the_flow_key():

@@ -51,7 +51,7 @@ class ProviderRefusalError(ModelCallEndError, UpstreamError):
 
 
 class ToolCallCutOffError(ModelCallEndError, ValidationRejectedError):
-    """The model's last answer broke off inside a tool call and holds nothing else; its text names the call."""
+    """The model's answer was cut off by its length while it called tools; its text names them."""
 
     code: ClassVar[str] = "tool_call_cut_off"
 

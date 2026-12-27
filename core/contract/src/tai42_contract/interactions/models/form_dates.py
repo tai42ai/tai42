@@ -1,8 +1,10 @@
 """The platform date keys of a form schema and their build-time rules.
 
 A date property (a ``string`` with ``format`` ``date``/``date-time``) may carry ``minDate``/
-``maxDate`` (inclusive ``YYYY-MM-DD`` bounds) and ``unavailableDates`` (``YYYY-MM-DD`` dates and/or
-lowercase weekday names). A date RANGE is two date fields: the END names its START in
+``maxDate`` (inclusive bounds, each a ``YYYY-MM-DD`` date or a moving one counted from the day the
+form is sent: ``today``, ``today+N``, ``today-N``) and ``unavailableDates`` (``YYYY-MM-DD`` dates,
+lowercase weekday names and/or closed periods, each ``{"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}`` with
+both days included). A date RANGE is two date fields: the END names its START in
 ``rangeStart`` and carries the inclusive day-count bounds ``minDays``/``maxDays``. Each end of a
 range of two ``date`` ends may have a time: a ``format: time`` field naming that end in ``timeOf``.
 
@@ -24,6 +26,8 @@ __all__ = [
     "TIME_OF_KEY",
     "check_form_date_rules",
     "check_time_pages",
+    "closed_period",
+    "days_from_today",
 ]
 
 #: The date-constraint keywords a ``date``/``date-time`` property may carry.
@@ -42,6 +46,23 @@ TIME_OF_KEY: Final = "timeOf"
 _DATE_FORMATS = ("date", "date-time")
 
 _DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
+_MOVING_DATE_RE = re.compile(r"today(?P<days>[+-][0-9]{1,4})?")
+
+
+def days_from_today(bound: Any) -> int | None:
+    """The whole days a moving ``minDate``/``maxDate`` lies from the day the form is sent, ``None`` for any other."""
+    moving = _MOVING_DATE_RE.fullmatch(bound) if isinstance(bound, str) else None
+    return None if moving is None else int(moving["days"] or 0)
+
+
+def closed_period(entry: Any) -> tuple[datetime.date, datetime.date] | None:
+    """The first and last day of a from-to ``unavailableDates`` entry as written, ``None`` for any other entry."""
+    if not isinstance(entry, dict):
+        return None
+    days = cast("dict[Any, Any]", entry)
+    if days.keys() != {"from", "to"} or not (_is_iso_date(days["from"]) and _is_iso_date(days["to"])):
+        return None
+    return datetime.date.fromisoformat(days["from"]), datetime.date.fromisoformat(days["to"])
 
 
 def _is_iso_date(value: Any) -> bool:
@@ -60,8 +81,38 @@ def _prop_is_date(prop: dict[str, Any]) -> bool:
 
 
 def _check_bound_date(name: str, key: str, value: Any) -> None:
-    if not _is_iso_date(value):
-        raise ValueError(f"form schema property {name!r} {key} must be a YYYY-MM-DD date, got {value!r}")
+    if not _is_iso_date(value) and days_from_today(value) is None:
+        raise ValueError(
+            f"form schema property {name!r} {key} must be a YYYY-MM-DD date or today, today+N or today-N "
+            f"(N whole days), got {value!r}"
+        )
+
+
+def _is_before(date: str, other: str) -> bool:
+    # Whether one bound is before the other. A written date and a moving one have no order until the
+    # moving one is worked out.
+    days, other_days = days_from_today(date), days_from_today(other)
+    if days is not None and other_days is not None:
+        return days < other_days
+    return days is None and other_days is None and date < other
+
+
+def _check_unavailable_entry(name: str, entry: Any) -> None:
+    if isinstance(entry, str) and (_is_iso_date(entry) or entry.lower() in FORM_WEEKDAYS):
+        return
+    period = closed_period(entry)
+    if period is None:
+        raise ValueError(
+            f"form schema property {name!r} unavailableDates entries must be a YYYY-MM-DD date, a weekday name "
+            f"({', '.join(FORM_WEEKDAYS)}) or the first and last day of a closed period "
+            f'({{"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}}), got {entry!r}'
+        )
+    first, last = period
+    if last < first:
+        raise ValueError(
+            f"form schema property {name!r} has an unavailableDates entry with to {last.isoformat()!r} "
+            f"before from {first.isoformat()!r}"
+        )
 
 
 def _check_date_bounds(name: str, prop: dict[str, Any]) -> None:
@@ -69,7 +120,7 @@ def _check_date_bounds(name: str, prop: dict[str, Any]) -> None:
         _check_bound_date(name, "minDate", prop["minDate"])
     if "maxDate" in prop:
         _check_bound_date(name, "maxDate", prop["maxDate"])
-    if "minDate" in prop and "maxDate" in prop and prop["maxDate"] < prop["minDate"]:
+    if "minDate" in prop and "maxDate" in prop and _is_before(prop["maxDate"], prop["minDate"]):
         raise ValueError(
             f"form schema property {name!r} has maxDate {prop['maxDate']!r} before minDate {prop['minDate']!r}"
         )
@@ -78,11 +129,7 @@ def _check_date_bounds(name: str, prop: dict[str, Any]) -> None:
         if not isinstance(entries, list):
             raise ValueError(f"form schema property {name!r} unavailableDates must be a list")
         for entry in cast("list[Any]", entries):
-            if not (isinstance(entry, str) and (_is_iso_date(entry) or entry.lower() in FORM_WEEKDAYS)):
-                raise ValueError(
-                    f"form schema property {name!r} unavailableDates entries must be a YYYY-MM-DD date or a "
-                    f"weekday name ({', '.join(FORM_WEEKDAYS)}), got {entry!r}"
-                )
+            _check_unavailable_entry(name, entry)
 
 
 def _check_range_span(name: str, prop: dict[str, Any]) -> None:

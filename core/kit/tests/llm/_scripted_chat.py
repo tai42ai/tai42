@@ -85,6 +85,10 @@ class StreamingScriptedChatModel(ScriptedChatModel):
             tool_call_chunk(name=call["name"], args=json.dumps(call["args"]), id=call["id"], index=index)
             for index, call in enumerate(message.tool_calls)
         ]
+        calls += [
+            tool_call_chunk(name=call["name"], args=call["args"], id=call["id"], index=index)
+            for index, call in enumerate(message.invalid_tool_calls, len(calls))
+        ]
         yield ChatGenerationChunk(
             message=AIMessageChunk(
                 content="",

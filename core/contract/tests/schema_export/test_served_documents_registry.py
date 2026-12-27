@@ -130,6 +130,7 @@ def test_templated_bodies_reference_the_marked_definition() -> None:
 
 
 def test_the_served_constants_are_the_contract_values() -> None:
+    from tai42_contract.interactions.models.form_choices import BOOLEAN_WORDS, RADIO_OPTION_THRESHOLD
     from tai42_contract.interactions.models.media import MEDIA_ID_RE, MEDIA_ROUTE_PREFIX
     from tai42_contract.schema_export.registry import SERVED_CONSTANTS
     from tai42_contract.states.models import PERSON_KIND, THREAD_KIND
@@ -139,6 +140,8 @@ def test_the_served_constants_are_the_contract_values() -> None:
         "THREAD_KIND": THREAD_KIND,
         "MEDIA_ROUTE_PREFIX": MEDIA_ROUTE_PREFIX,
         "MEDIA_ID_PATTERN": MEDIA_ID_RE.pattern,
+        "RADIO_OPTION_THRESHOLD": RADIO_OPTION_THRESHOLD,
+        "BOOLEAN_WORDS": list(BOOLEAN_WORDS),
     }
 
 

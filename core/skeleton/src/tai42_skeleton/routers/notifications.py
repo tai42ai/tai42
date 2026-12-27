@@ -16,7 +16,7 @@
   ``options`` / ``sections`` / ``header`` / ``footer`` / ``schema`` (an ask-less
   form: the message is the form's prompt, and a submission enters the conversation
   as a message from the person; channel-only — the sink has no submission door)
-  with its ``data`` / ``pages`` / ``form_tag``, and ``wording``. A blank message
+  with its ``data`` / ``pages`` / ``form_tag`` / ``time_zone``, and ``wording``. A blank message
   with no media or location / unknown channel / blank recipient / blank audience /
   an audience naming no principal — a rich combination the contract refuses, or a
   schema with no channel or outside the channel's renderable form subset — is a

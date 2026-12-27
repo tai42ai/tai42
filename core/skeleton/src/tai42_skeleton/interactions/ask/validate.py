@@ -17,18 +17,26 @@ from tai42_contract.channels import Channel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import (
     AnswerFormat,
+    FormData,
     FormReactions,
     QuestionFormat,
     check_addressing,
     check_ask_timing,
     check_format_payload,
 )
+from tai42_contract.time_zone import normalize_optional_time_zone
+from tai42_kit.interactions import with_times_written
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.registry import resolve_channel
-from tai42_skeleton.interactions.form_schema import check_channel_form, validate_form_answer_schema
+from tai42_skeleton.interactions.form_schema import (
+    check_channel_form,
+    check_form_time_zone,
+    validate_form_answer_schema,
+)
 from tai42_skeleton.interactions.form_shapes import prefilled_shape_errors
+from tai42_skeleton.interactions.moving_dates import with_dates_written
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
 
 from .format_args import check_format_arguments, parse_answer_format
@@ -41,7 +49,7 @@ class AskValidation:
 
     The parsed answer format, whether it is the external format, the resolved channel object
     (reused by delivery), the addressee the write clamp resolved (``None``: deployment-wide), the
-    normalized schema, and the validated verifier binding.
+    normalized schema, the validated verifier binding, and a form's prefill as it is stored.
     """
 
     fmt: AnswerFormat
@@ -50,6 +58,7 @@ class AskValidation:
     addressee: Addressee | None
     schema: type[BaseModel] | dict[str, Any] | None
     verifier: TopicVerifierBinding | None
+    data: Any = None
 
 
 async def validate_ask_arguments(
@@ -72,14 +81,15 @@ async def validate_ask_arguments(
     payload: dict[str, Any] | None,
     reaction_tool: str | None = None,
     reactions: Any = None,
+    time_zone: str | None = None,
     session: str | None = None,
 ) -> AskValidation:
     """Reject every bad argument/combo before any state; resolve the derived values.
 
     Resolves ``fmt``, ``channel_obj``, the write-clamped addressee and the normalized ``schema``.
-    ``session`` names the session whose ask this is: its channel is its door, which judges none of the
-    ask's own arguments and is never checked for what it can render, since the delivery chooses the
-    frame the channel takes.
+    ``time_zone`` is the zone a form's moving dates are counted in. ``session`` names the session
+    whose ask this is: its channel is its door, which judges none of the ask's own arguments and is
+    never checked for what it can render, since the delivery chooses the frame the channel takes.
     """
     check_addressing(to=to, mode=mode, question=question, payload=payload, answer_format=answer_format, session=session)
     fmt = _validate_timing_and_format(
@@ -95,6 +105,9 @@ async def validate_ask_arguments(
         reactions,
     )
     is_external = fmt is AnswerFormat.EXTERNAL
+    time_zone = normalize_optional_time_zone(time_zone)
+    if fmt is AnswerFormat.FORM and schema is not None:
+        schema = with_dates_written(normalize_schema(schema), time_zone)
     # ``audience`` (the addressed identity) is validated loud and up front — a
     # blank/whitespace value can never address a real identity — mirroring the
     # ``notify_user`` guard so both surfaces reject it identically.
@@ -102,7 +115,7 @@ async def validate_ask_arguments(
         raise ValueError("audience must be a non-empty identity")
     if session is None:
         channel_obj, schema = _validate_channel_args(
-            channel, link, verifier, fmt, schema, question, recipient, reaction_tool
+            channel, link, verifier, fmt, schema, question, recipient, reaction_tool, time_zone
         )
         if channel is None:
             schema = _answerable_form_schema(fmt, schema, reactions)
@@ -119,11 +132,17 @@ async def validate_ask_arguments(
         schema = normalize_schema(schema)
         check_answer_schema_rules(schema)
     if fmt is AnswerFormat.FORM and schema is not None and data is not None:
-        _check_prefilled_values(schema, data, pages, reactions)
+        data = _checked_prefill(schema, data, pages, reactions, time_zone)
     # The clamp reads the addressee's principal row, so it runs once every argument check passed.
     addressee = await clamp_write_audience(audience)
     return AskValidation(
-        fmt=fmt, is_external=is_external, channel_obj=channel_obj, addressee=addressee, schema=schema, verifier=binding
+        fmt=fmt,
+        is_external=is_external,
+        channel_obj=channel_obj,
+        addressee=addressee,
+        schema=schema,
+        verifier=binding,
+        data=data,
     )
 
 
@@ -176,6 +195,7 @@ def _validate_channel_args(
     question: str,
     recipient: str | None,
     reaction_tool: str | None,
+    time_zone: str | None = None,
 ) -> tuple[Channel | None, type[BaseModel] | dict[str, Any] | None]:
     """Resolve and validate a caller-set ``channel`` (loud, up front).
 
@@ -202,7 +222,7 @@ def _validate_channel_args(
         # would 401 every reply — the question could never be answered.
         raise ValueError("verifier is forbidden when a channel is set (the channel forward is unsigned)")
     if fmt is AnswerFormat.FORM:
-        schema = _validate_channel_form(channel, channel_obj, schema, question, reaction_tool)
+        schema = _validate_channel_form(channel, channel_obj, schema, question, reaction_tool, time_zone)
     if recipient is not None and (not isinstance(recipient, str) or not recipient.strip()):
         # Rejected up-front as a clean ValueError — never a post-persist pydantic
         # error from the delivery frame's own recipient validator.
@@ -226,13 +246,22 @@ def _answerable_form_schema(
     return normalized
 
 
-def _check_prefilled_values(schema: type[BaseModel] | dict[str, Any], data: Any, pages: Any, reactions: Any) -> None:
-    """Refuse a prefilled value that breaks a rule its field's answer is judged by; ``ValueError`` names the field."""
+def _checked_prefill(
+    schema: type[BaseModel] | dict[str, Any], data: Any, pages: Any, reactions: Any, time_zone: str | None
+) -> FormData:
+    """``data`` with its prefilled times in the one spelling an answer's are judged in.
+
+    A prefilled value that breaks a rule its field's answer is judged by is refused; ``ValueError`` names the field.
+    """
+    data = FormData.model_validate(data)
+    data = data.model_copy(update={"values": with_times_written(normalize_schema(schema), data.values, time_zone)})
     payload = answer_payload(AnswerFormat.FORM, None, schema, data=data, pages=pages, reactions=reactions)
     check_format_payload(AnswerFormat.FORM, payload, durable=False)
-    errors = prefilled_shape_errors(QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload))
+    question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload, time_zone=time_zone)
+    errors = prefilled_shape_errors(question)
     if errors:
         raise ValueError(f"form data value for {errors[0].field!r} is refused by its schema: {errors[0].message}")
+    return data
 
 
 def _validate_channel_form(
@@ -241,6 +270,7 @@ def _validate_channel_form(
     schema: type[BaseModel] | dict[str, Any] | None,
     question: str,
     reaction_tool: str | None,
+    time_zone: str | None = None,
 ) -> type[BaseModel] | dict[str, Any] | None:
     """Validate a channel-delivered form by the one check of a channel form; returns the normalized schema.
 
@@ -248,26 +278,36 @@ def _validate_channel_form(
     -> JSON schema) and carried forward so nothing re-normalizes it.
     """
     normalized = None if schema is None else normalize_schema(schema)
-    refuse_unrenderable_channel_form(channel, channel_obj, normalized, question, reacting=reaction_tool is not None)
+    refuse_unrenderable_channel_form(
+        channel, channel_obj, normalized, question, reacting=reaction_tool is not None, time_zone=time_zone
+    )
     return normalized
 
 
 def refuse_unrenderable_channel_form(
-    channel: str, channel_obj: Channel, schema: dict[str, Any] | None, question: str, *, reacting: bool
+    channel: str,
+    channel_obj: Channel,
+    schema: dict[str, Any] | None,
+    question: str,
+    *,
+    reacting: bool,
+    time_zone: str | None = None,
 ) -> None:
     """Refuse a form ``channel_obj`` cannot render: the machinery's one check of a channel form.
 
     The channel must advertise ``supports_form_delivery``; a REACTING form must ALSO advertise
     ``supports_form_reaction`` — a medium that cannot route a reaction's triggers back draws the form inert; and a
     given ``schema`` must fall in the channel-renderable subset plus the channel's own optional ``validate_form_schema``
-    limits. Raises ``ValueError`` naming why.
+    limits, and hold no date and time the channel would read without a zone (``time_zone`` is the
+    ask's). Raises ``ValueError`` naming why.
     """
     if not getattr(channel_obj, "supports_form_delivery", False):
         raise ValueError(f"channel {channel!r} does not deliver form questions")
     if reacting and not getattr(channel_obj, "supports_form_reaction", False):
         raise ValueError(f"channel {channel!r} does not support reacting forms (supports_form_reaction)")
     if schema is not None:
-        check_channel_form(channel_obj, schema, question)
+        check_channel_form(channel_obj, schema, question, time_zone)
+        check_form_time_zone(channel, channel_obj, schema, time_zone)
 
 
 def _validate_external_args(

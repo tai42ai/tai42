@@ -26,6 +26,7 @@ from tai42_contract.interactions.models import (
     check_form_tag,
     check_media_list,
 )
+from tai42_contract.time_zone import normalize_optional_time_zone
 
 # Generous abuse bound on a notification's message text — not a UX limit; channels may
 # impose tighter limits. Caps what persists into replayed transcript streams.
@@ -147,6 +148,14 @@ with warnings.catch_warnings():
         # ``options`` list, or a sectioned ``sections`` list), the shared admission the composition
         # rule reads. None -> each surface shows its own word.
         wording: Wording | None = None
+        # The time zone of the people the form is sent to, an IANA key: what its dates and times are
+        # read in where a surface does not know the person's own zone. Rides ONLY a form send.
+        time_zone: str | None = None
+
+        @field_validator("time_zone")
+        @classmethod
+        def _time_zone_known(cls, value: str | None) -> str | None:
+            return normalize_optional_time_zone(value)
 
         @field_validator("message")
         @classmethod
@@ -257,4 +266,6 @@ with warnings.catch_warnings():
                     raise ValueError("a notification with no schema carries no form pages")
                 if self.form_tag is not None:
                     raise ValueError("a notification with no schema carries no form tag")
+                if self.time_zone is not None:
+                    raise ValueError("a notification with no schema carries no time zone")
             return self

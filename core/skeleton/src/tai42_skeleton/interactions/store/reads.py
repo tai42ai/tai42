@@ -651,6 +651,7 @@ class _StoreReads(_StoreKeys):
             "question": request.question,
             "answer_format": request.answer_format.value,
             "format_payload": request.format_payload,
+            "time_zone": request.time_zone,
             "payload": request.payload,
             "group_id": fields.get("group_id"),
             "created_at": request.created_at.isoformat(),

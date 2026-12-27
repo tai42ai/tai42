@@ -191,9 +191,8 @@ def _resolve_pin_entry(host: str, port: int, validated_ip: str) -> str:
     return f"{pinned_host}:{port}:{pinned_ip}"
 
 
-# libcurl reads a connect-to list for as long as a transfer runs. A cancelled call can leave its
-# transfer running, but no transfer outlives its session, so each session keeps the lists it used,
-# one per address.
+# libcurl reads a connect-to list for as long as a transfer runs, and no transfer outlives its
+# session, so each session keeps the lists it used, one per address.
 _connect_to_lists: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 
 
@@ -278,10 +277,7 @@ async def _perform_pinned(
             buffer.extend(chunk)
             url_guard.enforce_size(len(buffer))
     finally:
-        # The response's own close waits for the whole body; a transfer that has ended takes no cancel.
-        transfer = cast("asyncio.Task[None]", resp.astream_task)
-        transfer.cancel()
-        await asyncio.wait([transfer])
+        await resp.aclose()
     elapsed = time.perf_counter() - start
     download_size = len(buffer)
     response_size = (getattr(resp, "header_size", None) or 0) + download_size

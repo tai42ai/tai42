@@ -169,6 +169,7 @@ async def draft_session_ask(
         payload=shape.payload,
         reaction_tool=shape.reaction_tool,
         reactions=shape.reactions,
+        time_zone=shape.time_zone,
         session=place.session_id,
     )
     binding = AsyncParkBinding(

@@ -167,6 +167,7 @@ def build_delivery_frame(
     callback_url: str,
     timeout_at: Any,
     sensitive: bool,
+    time_zone: str | None = None,
 ) -> ChannelDelivery:
     """Build the frozen ``ChannelDelivery`` frame reused across delivery attempts.
 
@@ -175,7 +176,7 @@ def build_delivery_frame(
     + format + suggested options, a form's normalized schema/prefill/pages, the display media
     (absolute served refs), the per-send ``wording`` catalogue, the digression policy, the answer
     sink — the callback URL, or an external ask's own URL, the one its person visits — the stored
-    deadline and whether the answer is ``sensitive`` (its body not to be persisted).
+    deadline, the time zone of the people asked and whether the answer is ``sensitive`` (its body not to be persisted).
     """
     fields = format_payload or {}
     is_form = fmt is AnswerFormat.FORM
@@ -218,6 +219,7 @@ def build_delivery_frame(
         on_mismatch=on_mismatch,
         callback_url=fields["url"] if fmt is AnswerFormat.EXTERNAL else callback_url,
         timeout_at=timeout_at,
+        time_zone=time_zone,
         sensitive=sensitive,
     )
 
@@ -325,7 +327,14 @@ def _sent_part(question: str, frame: ChannelDelivery) -> AnswerPart:
     """The part an ask's send record carries: its question, and the media and the form ``frame`` sends with it."""
     if frame.answer_format != AnswerFormat.FORM:
         return AnswerPart(message=question, media=frame.media)
-    return AnswerPart(message=question, media=frame.media, schema=frame.schema, data=frame.data, pages=frame.pages)
+    return AnswerPart(
+        message=question,
+        media=frame.media,
+        schema=frame.schema,
+        data=frame.data,
+        pages=frame.pages,
+        time_zone=frame.time_zone,
+    )
 
 
 async def _deliver(

@@ -4,12 +4,18 @@ The task options map onto ``apply_async``'s own keywords of the same names (``et
 ``countdown`` and ``expires`` seconds), ``queue`` (a label) onto
 ``<CELERY_QUEUE_NAME>.<label>``; a callback becomes a ``link`` signature running
 ``callback_task`` on the task's result, on the task's own queue.
+
+A worker holds a timed task unacknowledged until its time. A Redis broker delivers a task left
+unacknowledged for its visibility timeout again, so one held that long would run more than once: it
+waits in the schedule store instead, and the beat sends it at its time
+(:mod:`~tai42_backend_celery.core.held_jobs`).
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from datetime import datetime, timedelta
 from typing import Any
 
 from celery.exceptions import TimeoutError as CeleryTimeoutError
@@ -17,6 +23,7 @@ from celery.result import AsyncResult
 from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
 from tai42_kit.backend import derived_queue
 
+from tai42_backend_celery.core import held_jobs
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.result_release import released
 from tai42_backend_celery.core.result_waits import wait_off_loop
@@ -34,6 +41,30 @@ def send_tool_execution(args: tuple[Any, ...], kwargs: dict[str, Any], options: 
     """Send ``tool_execution`` and return the task's id."""
     with released(tool_execution.apply_async(args=args, kwargs=kwargs, **options)) as result:
         return result.id
+
+
+def _held_until(options: Mapping[str, Any], now: datetime) -> datetime | None:
+    """The due time of a task the broker would deliver again before it; ``None`` for every other task."""
+    due = options.get("eta")
+    if due is None and (countdown := options.get("countdown")) is not None:
+        due = now + timedelta(seconds=countdown)
+    if due is None:
+        return None
+    limit = held_jobs.visibility_timeout()
+    return due if limit is not None and (due - now).total_seconds() >= limit else None
+
+
+def _hold_tool_execution(
+    args: tuple[Any, ...], kwargs: dict[str, Any], options: dict[str, Any], now: datetime, due: datetime
+) -> str:
+    """Hold ``tool_execution`` in the schedule store until ``due`` and return the task's id.
+
+    An ``expires`` counts from ``now``, as it does for a task sent at once.
+    """
+    held_options = {name: value for name, value in options.items() if name not in ("eta", "countdown")}
+    if (expires := options.get("expires")) is not None:
+        held_options["expires"] = (now + timedelta(seconds=expires)).isoformat()
+    return held_jobs.hold(due.timestamp(), args, kwargs, held_options)
 
 
 def _await_result(task_id: str, timeout: float) -> Any:
@@ -62,14 +93,18 @@ class CeleryTaskDoor:
     ) -> str:
         """Send ``tool_execution`` with the options as ``apply_async`` keywords; chain the callback by ``link``.
 
+        A task due no sooner than a Redis broker's visibility timeout is held in the schedule store instead.
         The callback is sent to the task's own queue, so the worker serving the task's label runs it.
         A queue label outside the grammar raises ``ValueError`` before anything is sent. The send
-        blocks on the broker, so it runs off the loop.
+        blocks on the broker, and the hold on the store, so each runs off the loop.
         """
         queue = derived_queue(celery_settings().queue_name, options.get("queue"))
         send_options = {**options, "queue": queue}
         if callback is not None:
             send_options["link"] = callback_task.s(callback).set(queue=queue)
+        now = celery_app.now()
+        if (due := _held_until(options, now)) is not None:
+            return await asyncio.to_thread(_hold_tool_execution, args, kwargs, send_options, now, due)
         return await asyncio.to_thread(send_tool_execution, args, kwargs, send_options)
 
     def task_id(self, handle: str) -> str:

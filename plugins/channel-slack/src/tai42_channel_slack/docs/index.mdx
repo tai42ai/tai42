@@ -20,7 +20,7 @@ connection-tuning fields) point the plugin-owned correlation store.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_SLACK_BOT_TOKEN` | unset | Bot token (`xoxb-…`, scope `chat:write`); authorizes outbound posts. Secret. |
+| `CHANNEL_SLACK_BOT_TOKEN` | unset | Bot token (`xoxb-…`, scopes `chat:write` and `users:read`); authorizes outbound posts and [reading a person's time zone](#dates-and-times-in-a-form). Secret. |
 | `CHANNEL_SLACK_SIGNING_SECRET` | unset | Events API signing secret keying the `v0` HMAC the inbound door verifies over the raw body. Secret. |
 | `CHANNEL_SLACK_BOT_USER_ID` | unset | **Required.** The app's own bot user id (`U…`); a bridge route's `our_identity` and the self-message filter. |
 | `CHANNEL_SLACK_ALLOWED_RECIPIENTS` | empty | Whitelist of conversation ids (`C…`/`D…`) a caller-requested recipient may name; unlisted is refused (fail closed). Comma-separated or JSON list. |
@@ -159,8 +159,10 @@ per-send layout drives display blocks, a review step, conditional fields and mid
 reactions; a modal draws its page's `elements` in list order, display blocks in their place
 among the fields. A string field may name an `inputMode` for the kind of text it collects:
 `email` draws an email text input and `url` a url text input; a `format: email` field
-draws the email text input too. A property may also name a `control`: `chips` on a
-choice, `textarea` on a `string`.
+draws the email text input too. A property may also name a `control`: `chips`,
+`dropdown` or `radio` on a choice, `textarea` on a `string`. Choices declared with names (a
+`oneOf` of `const` and `title` in place of `enum`) show the name and submit the value. A choice whose
+property declares no list takes the list each send brings (`data.options`); a send that brings none is refused.
 
 **A field's declared shape** is checked inside the modal: a number's inclusive
 `minimum`/`maximum` is drawn as the number input's `min_value`/`max_value` (an
@@ -171,6 +173,18 @@ a selection count) by the answer door on submit — the modal never closes on a 
 sentence for the failing field (*Enter a valid email address*) is pinned under that
 field (wrapped by the caller's `wording.answer.rejected` when set), and the person
 corrects it in place.
+
+### Dates and times in a form
+
+A `format: date-time` field is a date and time picker, which shows each person their own clock. The
+answer is written with the person's own offset, so a `minDate`, a `maxDate` or an excluded day speaks of
+the person's day. When such a form opens, the channel reads the person's time zone from their Slack
+account (`users.info`), which needs the bot scope **`users:read`**. The question's `time_zone` stands in
+for an account that names no zone, and UTC for a question that names none.
+
+An app installed before the scope was added is approved once more: add `users:read` under **OAuth &
+Permissions** and reinstall the app to the workspace. Until then its forms open and use the question's
+`time_zone`, else UTC, and the server log names the missing scope.
 
 A field may carry a **second line** of text (its schema `description`), drawn as the
 input block's hint under the control; a per-send option may carry one too (its
@@ -196,6 +210,11 @@ Slack-specific behaviour (the documented degrades):
 - **Chips.** Slack has no chip input, so `control: chips` draws the shape's default
   choice control (a radio group/select for a single string, a checkbox
   group/multi-select for an array of strings).
+- **Dropdown.** `control: dropdown` draws a select for a single string and a multi-select
+  for an array of strings, however few the choices.
+- **Round buttons.** `control: radio` draws a radio group on a `string`, up to 10 choices,
+  the most Slack draws; a longer list is refused, naming the property and the count. A
+  `boolean` is drawn as its two words with or without it.
 - **Text length bounds.** A declared `maxLength`/`minLength` on a `string` is drawn as
   Slack's `max_length`/`min_length` on both the single-line plain text input and the
   multi-line textarea (`control: textarea`), so Slack shows and enforces the maximum. A
@@ -225,7 +244,7 @@ Slack-specific behaviour (the documented degrades):
   3000-character section-text limit.
 - **Message lines.** A Tier-1 ask's link line and deadline line read `wording.lines.answer_link`
   (`{url}` filled with the callback URL) and `wording.lines.deadline` (`{deadline}` filled with
-  the ISO instant); a Tier-2 ask composes `wording.lines.reply` and the deadline line, and lists
+  the date and time in each reader's own zone); a Tier-2 ask composes `wording.lines.reply` and the deadline line, and lists
   its choices through `wording.lines.options` (`{options}` filled with the joined list). Each is
   a plain substitution; absent, the platform's own line is used.
 - **Refusal sentence.** When the door rejects a modal submission in place, the modal's inline
@@ -240,8 +259,8 @@ Slack-specific behaviour (the documented degrades):
   record is gone; a line that pushes `private_metadata` past Slack's 3000-character limit is
   refused at send.
 - **Display and review.** A page's heading/body/image blocks render as
-  `header`/`section`/`image`; a review page is a final titled readback group in the
-  single modal (Slack has no native multi-step, so no pushed confirmation view).
+  `header`/`section`/`image`; a review page is a final titled readback group, each pick by its name and each
+  date and time on the reader's own clock, in the single modal (Slack has no native multi-step, so no pushed confirmation view).
   A picture Slack cannot load (see [Pictures](#pictures)) refuses the form at send, and a
   reaction that fills an image slot with one shows the update-failed line.
 - **Conditional fields** show/hide by the platform re-rendering the modal

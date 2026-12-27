@@ -76,6 +76,7 @@ class InteractionsFacet(_Facet):
         data: dict[str, Any] | None = None,
         pages: list[dict[str, Any]] | None = None,
         reactions: dict[str, Any] | None = None,
+        time_zone: str | None = None,
     ) -> QuestionFormat:
         """The answer-check view of an ask with these arguments (the ``ask`` tool's own parameter names).
 
@@ -85,7 +86,13 @@ class InteractionsFacet(_Facet):
         from tai42_skeleton.interactions.question_format import question_format
 
         return question_format(
-            answer_format, options=options, schema=schema, data=data, pages=pages, reactions=reactions
+            answer_format,
+            options=options,
+            schema=schema,
+            data=data,
+            pages=pages,
+            reactions=reactions,
+            time_zone=time_zone,
         )
 
     async def react(

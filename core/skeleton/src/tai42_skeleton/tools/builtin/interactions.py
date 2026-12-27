@@ -51,6 +51,7 @@ async def ask(
     reaction_tool: str | None = None,
     reactions: dict[str, Any] | None = None,
     wording: dict[str, Any] | None = None,
+    time_zone: str | None = None,
 ) -> Any:
     """Ask a human a question mid-run.
 
@@ -176,6 +177,9 @@ async def ask(
             the form page's submitted copy and its own validation/error sentences) and ``status``
             (in-flight and settled status copy). Each member is admitted only on a send that draws
             it; a member a format has no control for is refused loudly.
+        time_zone: The IANA time zone of the people asked (``Europe/Paris``). A form's moving dates
+            (``today+7``) are counted from its day (absent, from UTC's), and a date and time
+            answered without an offset is read in it.
         to: Who the question is addressed to. "user" (the default) is a human answered
             through the inbox/callback/channel surfaces. "caller" addresses another RUN:
             the ask carries NO out-of-band delivery — it parks this run and its answer is
@@ -217,6 +221,7 @@ async def ask(
         reaction_tool=reaction_tool,
         reactions=reactions,
         wording=wording,
+        time_zone=time_zone,
         group_id=group_id,
         timeout=timeout,
         link=link,

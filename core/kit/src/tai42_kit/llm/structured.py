@@ -1,19 +1,22 @@
 """Capability-negotiated structured-output planning.
 
 One decision, made once per compiled run at the seam where the model object is
-known, from three generic inputs: the model's declared capabilities (``llm.profile``,
+known, from four generic inputs: the model's declared capabilities (``llm.profile``,
 provider-populated), the provider binding the kit can make
-(:func:`~tai42_kit.llm.models.supports_native_structured_output`), and whether the
+(:func:`~tai42_kit.llm.models.supports_native_structured_output`), whether that binding
+would make the tools the run binds strict
+(:func:`~tai42_kit.llm.models.native_binding_makes_tools_strict`), and whether the
 schema the provider receives is representable by that provider's native grammar
 (:func:`~tai42_kit.llm.models.native_representability_reason_for_provider` — judged per
 provider over the shape :func:`~tai42_kit.llm.models.shape_native_schema` produced).
 
 * ``native`` — the model declares native structured output, the kit has a binding
-  for the provider, and the schema is representable. Grammar-enforced; the one path a
-  model that refuses forced tool calls offers.
+  for the provider that leaves the run's tools as declared, and the schema is representable.
+  Grammar-enforced; the one path a model that refuses forced tool calls offers.
 * ``tool`` — the second tier: tool-calling over the authored schema, taken when
   the model declares no native structured output (or the schema is not representable, or
-  the kit has no native binding) and the model allows forced tool choice.
+  the kit has no native binding, or that binding would make the run's tools strict) and the
+  model allows forced tool choice.
 * neither — refused loudly at compile with :class:`StructuredOutputUnsupportedError`,
   naming both missing capabilities, before any model call.
 
@@ -37,6 +40,7 @@ from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.models import (
+    native_binding_makes_tools_strict,
     native_representability_reason_for_provider,
     shape_native_schema,
     supports_native_structured_output,
@@ -268,12 +272,16 @@ def _untiered_top_level(name: str, kind: str) -> InvalidResponseFormatError:
     )
 
 
-def plan_structured_output(llm: BaseChatModel, provider: str, response_format: Any) -> StructuredOutputPlan:
+def plan_structured_output(
+    llm: BaseChatModel, provider: str, response_format: Any, *, binds_tools: bool
+) -> StructuredOutputPlan:
     """Resolve the structured-output plan for ``llm``/``provider`` and the authored ``response_format``.
 
     Native-first: when the model declares native structured output, the kit has a
     binding for the provider and the schema is representable, the native grammar is
-    used. Otherwise the tool tier is taken when the model allows forced tool choice.
+    used. With ``binds_tools``, the run binds tools of its own, and a native binding that
+    would make them strict is not taken. Otherwise the tool tier is taken when the model
+    allows forced tool choice.
     A model with neither capability raises :class:`StructuredOutputUnsupportedError`.
     """
     schema_dict, name, validation_schema, tool_source = _read_response_format(response_format)
@@ -284,15 +292,16 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
     # provider raises loudly there, which should not fire for a model that would take the
     # tool tier regardless of its provider.
     native_bindable = native_declared and supports_native_structured_output(provider)
+    makes_strict = binds_tools and native_bindable and native_binding_makes_tools_strict(provider, llm)
     forced_allowed = profile.get("tool_choice") is not False  # absent == unknown == allowed
 
     shaped_schema: dict[str, Any] | None = None
     nonrepresentable_reason: str | None = None
-    if native_declared and native_bindable:
+    if native_bindable and not makes_strict:
         shaped_schema = shape_native_schema(provider, schema_dict)
         nonrepresentable_reason = native_representability_reason_for_provider(provider, shaped_schema)
 
-    if native_declared and native_bindable and nonrepresentable_reason is None:
+    if shaped_schema is not None and nonrepresentable_reason is None:
         return StructuredOutputPlan(
             mode="native",
             name=sent_name(name),
@@ -314,6 +323,8 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
         native_reason = "it declares no native structured output"
     elif not native_bindable:
         native_reason = "the platform has no native binding for its provider"
+    elif makes_strict:
+        native_reason = "its native binding would make the call's tools strict"
     else:
         native_reason = "its schema is not natively representable"
         if nonrepresentable_reason is not None:

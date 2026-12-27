@@ -97,12 +97,13 @@ class _StubInteractions:
         data: dict[str, Any] | None = None,
         pages: list[dict[str, Any]] | None = None,
         reactions: dict[str, Any] | None = None,
+        time_zone: str | None = None,
     ) -> QuestionFormat:
         payload: dict[str, Any] = {"schema": schema}
         for key, value in (("data", data), ("pages", pages), ("reactions", reactions)):
             if value is not None:
                 payload[key] = value
-        return QuestionFormat(answer_format=AnswerFormat(answer_format), format_payload=payload)
+        return QuestionFormat(answer_format=AnswerFormat(answer_format), format_payload=payload, time_zone=time_zone)
 
     def form_shape_errors(
         self,
@@ -413,6 +414,7 @@ def make_delivery(
     pages: Any = None,
     wording: Any = None,
     on_mismatch: Any = None,
+    time_zone: str | None = None,
 ) -> ChannelDelivery:
     """A valid ``ChannelDelivery`` with a comfortably-future default budget.
 
@@ -436,6 +438,7 @@ def make_delivery(
         callback_url=callback_url,
         timeout_at=timeout_at or (datetime.now(UTC) + timedelta(minutes=10)),
         sensitive=False,
+        time_zone=time_zone,
         **extras,
     )
 

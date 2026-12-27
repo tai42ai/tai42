@@ -36,6 +36,32 @@ _OPENAI_REPLY = {
     "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
 }
+_RESPONSES_REPLY = {
+    "id": "resp_1",
+    "object": "response",
+    "created_at": 1,
+    "status": "completed",
+    "model": "m",
+    "output": [
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "hi", "annotations": []}],
+        }
+    ],
+    "parallel_tool_calls": True,
+    "tool_choice": "auto",
+    "tools": [],
+    "usage": {
+        "input_tokens": 1,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens": 1,
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": 2,
+    },
+}
 _ANTHROPIC_REPLY = {
     "id": "msg_1",
     "type": "message",
@@ -127,6 +153,8 @@ class ProviderStub:
                     reply = _classifier_reply(json.loads(raw))
                 elif self.path.endswith("/chat/completions"):
                     reply = _OPENAI_REPLY
+                elif self.path.endswith("/responses"):
+                    reply = _RESPONSES_REPLY
                 elif self.path.endswith("/messages"):
                     reply = _ANTHROPIC_REPLY
                 elif ":generateContent" in self.path:

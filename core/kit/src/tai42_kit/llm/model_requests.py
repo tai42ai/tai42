@@ -7,7 +7,8 @@ no request of the context overflow.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
@@ -19,15 +20,19 @@ __all__ = ["CutOffToolCallError", "ModelRequestsMiddleware", "StepBound"]
 #: The statuses a provider answers where it refuses what the request holds, not who asks nor when.
 _REQUEST_REFUSED = frozenset({400, 413, 422})
 
+#: The words providers end an answer with that a length limit cut. The library joins a word that a stream sends more
+#: than once to one text, ``lengthlength``.
+_CUT_BY_LENGTH = re.compile(r"(length|model_length|context_exceeded|max_output_tokens)\1*")
+
 
 class CutOffToolCallError(Exception):
-    """A final answer holds a tool call that breaks off before its arguments end, and nothing else."""
+    """An answer that calls tools was cut off by its length; none of them ran."""
 
     def __init__(self, names: list[str]) -> None:
         """Name the tools called."""
         super().__init__(
-            f"the model's answer broke off inside its call of {', '.join(repr(name) for name in names)}: "
-            "it holds no text and no whole tool call"
+            "the model's answer was cut off by its length inside or beside a call of "
+            f"{', '.join(repr(name) for name in names)}"
         )
 
 
@@ -59,16 +64,17 @@ def _answered_status(error: BaseException) -> int | None:
 
 
 class ModelRequestsMiddleware(AgentMiddleware):
-    """Watches the loop's requests: whether the provider refused the first, and an answer that is a cut-off tool call.
+    """Watches the loop's requests: whether the provider refused the first, and an answer cut off while it calls tools.
 
-    With ``judge_cut_off`` an answer that ends the loop holding only such a call raises :class:`CutOffToolCallError`,
-    so it never enters the thread. One middleware serves one run, async.
+    An answer the provider reports as cut by its length that calls a tool raises :class:`CutOffToolCallError`, so it
+    never enters the thread and no tool runs; a call of one of ``answer_tools``, the tools a structured answer is given
+    through, does not count. One middleware serves one run, async.
     """
 
-    def __init__(self, *, judge_cut_off: bool) -> None:
+    def __init__(self, *, answer_tools: Collection[str]) -> None:
         """Start before the first request."""
         super().__init__()
-        self._judge_cut_off = judge_cut_off
+        self._answer_tools = answer_tools
         self._requested = False
         self.first_refused = False
 
@@ -82,14 +88,28 @@ class ModelRequestsMiddleware(AgentMiddleware):
         except Exception as error:
             self.first_refused = first and _answered_status(error) in _REQUEST_REFUSED
             raise
-        if self._judge_cut_off:
-            _refuse_cut_off(response)
+        _refuse_cut_off(response, self._answer_tools)
         return response
 
 
-def _refuse_cut_off(response: ModelResponse) -> None:
+def _cut_by_length(answer: AIMessage) -> bool:
+    """Whether the provider says a length limit ended ``answer``, wherever its adapter keeps the reason."""
+    told = answer.response_metadata
+    incomplete = told.get("incomplete_details") or {}
+    reasons = (
+        told.get("finish_reason"),
+        told.get("normalized_finish_reason"),
+        told.get("done_reason"),
+        incomplete.get("reason"),
+    )
+    return any(reason is not None and _CUT_BY_LENGTH.fullmatch(reason) for reason in reasons)
+
+
+def _refuse_cut_off(response: ModelResponse, answer_tools: Collection[str]) -> None:
     for answer in response.result:
-        if isinstance(answer, AIMessage) and answer.invalid_tool_calls:
-            if answer.tool_calls or answer.text.strip():
-                continue
-            raise CutOffToolCallError([call["name"] or "" for call in answer.invalid_tool_calls])
+        if not isinstance(answer, AIMessage) or not _cut_by_length(answer):
+            continue
+        # The library completes a streamed call that was cut, so it reads as a whole one.
+        names = [call["name"] or "" for call in (*answer.tool_calls, *answer.invalid_tool_calls)]
+        if called := [name for name in names if name not in answer_tools]:
+            raise CutOffToolCallError(called)

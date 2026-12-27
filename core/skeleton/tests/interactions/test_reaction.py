@@ -26,7 +26,6 @@ from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     _declared_slots,
-    _is_option_bearing,
     _normalize_event,
     _types_only_schema,
     _validate_update,
@@ -274,7 +273,7 @@ async def test_update_non_null_wrong_type_beside_a_clear_is_a_handler_error(wire
 async def test_update_options_require_an_option_bearing_field(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"options": {"name": [{"value": "x"}]}})
-    with pytest.raises(FormReactionHandlerError, match="string-enum or array-of-strings"):
+    with pytest.raises(FormReactionHandlerError, match="options for 'name' require a choice field"):
         await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
 
 
@@ -465,11 +464,10 @@ async def test_react_rejects_non_object_values(wired, monkeypatch):
         await react("r1", {"kind": "field_changed", "field": "name"}, ["not", "a", "dict"])
 
 
-def test_is_option_bearing():
-    assert _is_option_bearing({"type": "string", "enum": ["a"]}) is True
-    assert _is_option_bearing({"type": "string"}) is False
-    assert _is_option_bearing({"type": "array", "items": {"type": "string"}}) is True
-    assert _is_option_bearing({"type": "integer"}) is False
+def test_an_updates_times_are_returned_in_the_spelling_a_control_takes():
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time"}, "to": {"type": "string"}}}
+    update = _validate_update({"values": {"at": "9:30", "to": None}}, schema, {})
+    assert update == {"values": {"at": "09:30", "to": None}}
 
 
 def test_declared_slots():

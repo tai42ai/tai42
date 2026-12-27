@@ -18,7 +18,7 @@ from collections.abc import Collection, Iterator
 from typing import Any
 
 import jsonschema
-from tai42_contract.interactions.models import FormShapeKind
+from tai42_contract.interactions.models import FormShapeKind, choice_schema, named_choices
 from tai42_kit.interactions.form_vocabulary import FORM_WEEKDAYS, FORMAT_PATTERNS
 
 from tai42_skeleton.interactions.form_schema import form_schema_validator, paired_time
@@ -227,10 +227,17 @@ def date_constraint_mismatch(schema: dict[str, Any], answer: dict[str, Any]) -> 
     return None
 
 
-def _send_options(data: Any) -> dict[str, Any]:
-    # The per-send option lists of a stored FormData dump, by field.
+def send_options(data: Any) -> dict[str, Any]:
+    """The per-send option lists of a stored :class:`FormData` dump, by field."""
     options = data.get("options") if isinstance(data, dict) else None
     return options if isinstance(options, dict) else {}
+
+
+def required_names(schema: dict[str, Any], properties: dict[str, Any]) -> list[str]:
+    """The required fields: the names ``schema`` lists, and in draft-03 each property that says so itself."""
+    listed = schema.get("required")
+    on_property = [name for name, prop in properties.items() if isinstance(prop, dict) and prop.get("required") is True]
+    return [str(name) for name in [*(listed if isinstance(listed, list) else []), *on_property]]
 
 
 def _with_keywords(field: dict[str, Any], keywords: dict[str, Any], conjunction: str) -> dict[str, Any]:
@@ -247,8 +254,15 @@ def _in_own_choice_list(fault: jsonschema.ValidationError) -> bool:
     # Any other place that limits the field, such as a condition over the whole answer, is another rule.
     root, *rest = fault.absolute_schema_path
     return root == "properties" and all(
-        isinstance(step, int) or step in ("items", "allOf", "extends", "enum") for step in rest[1:]
+        isinstance(step, int) or step in ("items", "allOf", "extends", "enum", "oneOf") for step in rest[1:]
     )
+
+
+def is_choice_list_fault(fault: jsonschema.ValidationError) -> bool:
+    """Whether ``fault`` is of a value outside a choice list, an ``enum`` or a ``oneOf`` that names its choices."""
+    if fault.validator == "oneOf":
+        return named_choices({"oneOf": fault.validator_value}) is not None
+    return fault.validator == "enum"
 
 
 def is_replaced_choice_fault(fault: jsonschema.ValidationError, data: Any, choices: Collection[str]) -> bool:
@@ -258,19 +272,32 @@ def is_replaced_choice_fault(fault: jsonschema.ValidationError, data: Any, choic
     reference may be shared with other fields, so it stays in the schema and its faults are told here.
     A choice list another rule of the form lays on the field is not replaced: its faults stand.
     """
-    if fault.validator != "enum" or not fault.absolute_path or not _in_own_choice_list(fault):
+    if not is_choice_list_fault(fault) or not fault.absolute_path or not _in_own_choice_list(fault):
         return False
     field = fault.absolute_path[0]
     if field in choices:
         return True
-    options = _send_options(data).get(str(field))
+    options = send_options(data).get(str(field))
     return bool(options) and fault.validator_value != [option["value"] for option in options]
+
+
+def _judged_by_values(prop: Any) -> Any:
+    # A field whose choices are named, judged by their values as an ``enum`` is: a version of JSON
+    # Schema without ``const`` would read every member of the ``oneOf`` as admitting anything.
+    schema = choice_schema(prop) if isinstance(prop, dict) else None
+    named = named_choices(schema) if schema is not None and "enum" not in schema else None
+    if schema is None or named is None:
+        return prop
+    judged = {key: value for key, value in schema.items() if key != "oneOf"}
+    judged["enum"] = [choice.value for choice in named]
+    return {**prop, "items": judged} if prop.get("type") == "array" else judged
 
 
 def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()) -> dict[str, Any]:
     """Return ``schema`` shaped for answer validation: per-send option lists applied, reaction-fed choices typed-only.
 
-    A per-send list replaces the published ``enum`` for one send, so a submitted value is
+    A list of named choices (a ``oneOf`` of consts) is judged by its values. A per-send list
+    replaces the declared one for one send, so a submitted value is
     judged against the choices the human was actually shown — EXCEPT for a field named in
     ``choices`` (a reaction may have replaced its list while the form was open): such a
     field has its ``enum`` OMITTED entirely so only its TYPE is checked, membership being
@@ -278,15 +305,15 @@ def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()
     dump (or ``None``); ``choices`` is the reaction-fed-choice field names. Non-mutating
     (shallow copies only).
     """
-    options = _send_options(data)
+    options = send_options(data)
     choice_set = {str(name) for name in (choices or ())}
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return schema
-    if not options and not choice_set:
+    new_properties = {name: _judged_by_values(prop) for name, prop in properties.items()}
+    if not options and not choice_set and all(new_properties[name] is prop for name, prop in properties.items()):
         return schema
     conjunction = "extends" if form_schema_validator(schema) is jsonschema.Draft3Validator else "allOf"
-    new_properties = dict(properties)
     for name, option_list in options.items():
         if name in choice_set:
             # A reaction-fed choice: the send-time list is not stamped (the reaction may

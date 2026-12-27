@@ -24,6 +24,7 @@ from tai42_contract.interactions.models import (
     check_media_list,
     check_wording_for_ask,
 )
+from tai42_contract.time_zone import normalize_optional_time_zone
 
 with warnings.catch_warnings():
     # The ``schema`` field intentionally shadows pydantic's deprecated
@@ -101,6 +102,9 @@ with warnings.catch_warnings():
         # ask REQUEST checked it, so the delivery frame is bounded exactly as the ask that produced
         # it. None -> each surface shows its own word.
         wording: Wording | None = None
+        # The time zone of the people asked, an IANA key: what a surface reads and shows times in where
+        # it does not know the person's own zone. None -> none was given.
+        time_zone: str | None = None
         media: list[MediaItem] | None = None  # display media rendered WITH the question; None -> none
         # The ask's digression policy for a rejected reply; the channel carries it onto the
         # ``Correlation`` it parks so the shared answer ladder reads it at the 400 decision.
@@ -122,6 +126,11 @@ with warnings.catch_warnings():
         @classmethod
         def _sender_identity_address(cls, value: str | None) -> str | None:
             return None if value is None else _check_address(value)
+
+        @field_validator("time_zone")
+        @classmethod
+        def _time_zone_known(cls, value: str | None) -> str | None:
+            return normalize_optional_time_zone(value)
 
         @field_validator("answer_format")
         @classmethod

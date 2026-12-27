@@ -86,7 +86,8 @@ def turn_payload(
     """The document a route's turn is shaped from: a tool target's dispatch payload, a session's start program's input.
 
     Carries the message/sender/route/event/person fields, the optional structured fields of
-    :func:`_structured_inbound`, plus the generic ``turn`` block. ``route`` is the name of the
+    :func:`_structured_inbound`, plus the generic ``turn`` block, which names
+    ``client_address``, where the turn's reply goes, on every turn. ``route`` is the name of the
     conversation route the turn entered through — a required non-blank string on every door, so a tool
     bound to several routes can tell them apart. An event turn nulls
     ``message``/``sender`` and carries its structured ``event``; the person and
@@ -105,6 +106,7 @@ def turn_payload(
         "turn": _turn_block(
             record,
             route,
+            address=client_address,
             person=person,
             locales=locales,
             thread_id=thread_id,

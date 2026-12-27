@@ -11,12 +11,13 @@ SHAPE_CHECKS = """  function dateUnavailable(el) {
     var raw = el.getAttribute('data-unavailable');
     if (!raw || !el.value) { return false; }
     var list; try { list = JSON.parse(raw); } catch (e) { return false; }
-    var p = el.value.split('-');
+    var day = el.value.slice(0, 10);
+    var p = day.split('-');
     var d = new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])));
     var weekday = WEEKDAYS[d.getUTCDay()];
     for (var i = 0; i < list.length; i++) {
       var entry = String(list[i]).toLowerCase();
-      if (entry === el.value || entry === weekday) { return true; }
+      if (entry === day || entry === weekday) { return true; }
     }
     return false;
   }
@@ -64,6 +65,8 @@ SHAPE_CHECKS = """  function dateUnavailable(el) {
     if (!endDate.value || !startDate.value || !startTime.value) { return false; }
     return dayNumber(endDate.value) === dayNumber(startDate.value) && secondsOf(value) < secondsOf(startTime.value);
   }
+  // Whether a control's bounds are days: a date's, or a date and time's.
+  function boundByDay(el) { return el.type === 'date' || el.type === 'datetime-local'; }
   // Whether the browser's own verdict on a control's value counts. An email control's does not: it
   // refuses addresses the platform's format regex takes.
   function browserJudges(el) { return el.type !== 'email'; }
@@ -77,12 +80,13 @@ SHAPE_CHECKS = """  function dateUnavailable(el) {
   // caller's required sentence when set, else the browser's own prompt.
   function shapeError(el) {
     var v = browserJudges(el) ? el.validity : null;
+    if (v && v.badInput && (el.type === 'time' || el.type === 'datetime-local')) { return shapeSentence(el, 'format'); }
     if (v && (v.badInput || v.stepMismatch)) { return shapeSentence(el, 'type'); }
     if (v && v.rangeUnderflow && underOwnMin(el)) {
-      return shapeSentence(el, el.type === 'date' ? 'min_date' : 'minimum');
+      return shapeSentence(el, boundByDay(el) ? 'min_date' : 'minimum');
     }
-    if (v && v.rangeOverflow) { return shapeSentence(el, el.type === 'date' ? 'max_date' : 'maximum'); }
-    var value = (typeof el.value === 'string') ? el.value : '';
+    if (v && v.rangeOverflow) { return shapeSentence(el, boundByDay(el) ? 'max_date' : 'maximum'); }
+    var value = (typeof el.value === 'string') ? valueOf(el) : '';
     if (value === '' || el.type === 'checkbox' || el.type === 'radio' || el.tagName === 'SELECT') { return null; }
     var length = Array.from(value).length;
     if (el.minLength > 0 && length < el.minLength) { return shapeSentence(el, 'min_length'); }

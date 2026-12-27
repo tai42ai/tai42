@@ -252,9 +252,33 @@ def test_time_format_renders_a_native_timepicker():
     assert element == {"type": "timepicker", "action_id": FIELD_ACTION_ID}
 
 
-def test_date_time_format_stays_a_plain_text_input():
+def test_date_time_format_renders_a_native_date_and_time_picker():
     element = build_modal_blocks(_FORMAT_SCHEMA)[2]["element"]
-    assert element == {"type": "plain_text_input", "action_id": FIELD_ACTION_ID}
+    assert element == {"type": "datetimepicker", "action_id": FIELD_ACTION_ID}
+
+
+def test_a_date_time_prefill_rides_as_its_unix_seconds():
+    element = build_modal_blocks(_FORMAT_SCHEMA, {"when": "2026-01-31T09:05:00+02:00"})[2]["element"]
+    assert element["initial_date_time"] == 1769843100
+
+
+@pytest.mark.parametrize("bad", ["2026-01-31T09:05:00", "2026-01-31", "soon", ""])
+def test_a_date_time_prefill_naming_no_instant_is_refused_naming_the_field(bad):
+    with pytest.raises(FormSchemaError, match="when"):
+        build_modal_blocks(_FORMAT_SCHEMA, {"when": bad})
+
+
+@pytest.mark.parametrize(
+    ("zone", "written"), [("Asia/Jerusalem", "2026-01-31T09:05:00+02:00"), (None, "2026-01-31T07:05:00+00:00")]
+)
+def test_a_picked_date_and_time_is_the_instant_in_the_questions_zone(zone, written):
+    state = {"when": {FIELD_ACTION_ID: {"type": "datetimepicker", "selected_date_time": 1769843100}}}
+    assert extract_answer(_FORMAT_SCHEMA, state, zone) == {"when": written}
+
+
+def test_a_date_and_time_left_empty_is_no_answer():
+    state = {"when": {FIELD_ACTION_ID: {"type": "datetimepicker", "selected_date_time": None}}}
+    assert extract_answer(_FORMAT_SCHEMA, state) == {}
 
 
 def test_date_and_time_prefills_ride_the_native_initial_fields():
@@ -291,11 +315,10 @@ def test_extract_answer_reads_date_and_time_pickers_unchanged():
     state = {
         "on": {FIELD_ACTION_ID: {"type": "datepicker", "selected_date": "2026-01-31"}},
         "at": {FIELD_ACTION_ID: {"type": "timepicker", "selected_time": "09:05"}},
-        "when": {FIELD_ACTION_ID: {"type": "plain_text_input", "value": "2026-01-31T09:05:00Z"}},
     }
     answer = extract_answer(_FORMAT_SCHEMA, state)
     # The vendor's ISO strings return verbatim — no coercion.
-    assert answer == {"on": "2026-01-31", "at": "09:05", "when": "2026-01-31T09:05:00Z"}
+    assert answer == {"on": "2026-01-31", "at": "09:05"}
 
 
 @pytest.mark.parametrize(("kind", "key"), [("datepicker", "selected_date"), ("timepicker", "selected_time")])
@@ -472,6 +495,112 @@ def test_chips_with_per_send_options_degrades_to_a_labelled_choice_control():
     element = build_modal_blocks(schema, None, options)[0]["element"]
     assert element["type"] == "radio_buttons"
     assert element["options"] == [{"text": {"type": "plain_text", "text": "Gold"}, "value": "g"}]
+
+
+# -- control: dropdown → a select menu at any list length -------------------------
+
+
+def test_dropdown_on_a_short_string_enum_draws_a_static_select():
+    prop = {"type": "string", "enum": ["gold", "silver"], "control": "dropdown"}
+    element = build_modal_blocks({"type": "object", "properties": {"tier": prop}})[0]["element"]
+    assert element["type"] == "static_select"
+    assert [o["value"] for o in element["options"]] == ["gold", "silver"]
+
+
+def test_dropdown_on_a_short_array_enum_draws_a_multi_static_select():
+    prop = {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "control": "dropdown"}
+    element = build_modal_blocks({"type": "object", "properties": {"tags": prop}})[0]["element"]
+    assert element["type"] == "multi_static_select"
+    assert [o["value"] for o in element["options"]] == ["a", "b"]
+
+
+def test_dropdown_on_a_short_list_carries_its_placeholder_and_prefill():
+    prop = {"type": "string", "enum": ["x"], "control": "dropdown"}
+    options = {"tier": [{"value": "g", "label": "Gold"}, {"value": "s", "label": "Silver"}]}
+    schema = {"type": "object", "properties": {"tier": prop}}
+    words = {"tier": {"choice_label": "Pick a tier"}}
+    element = build_modal_blocks(schema, {"tier": "s"}, options, field_wording=words)[0]["element"]
+    assert element["type"] == "static_select"
+    assert element["placeholder"] == {"type": "plain_text", "text": "Pick a tier"}
+    assert element["initial_option"]["value"] == "s"
+
+
+# -- control: radio → round buttons at any list length ------------------------------
+
+
+def _codes(count: int) -> list[str]:
+    return [f"c{n}" for n in range(count)]
+
+
+def test_radio_draws_radio_buttons_past_the_threshold():
+    prop = {"type": "string", "enum": _codes(10), "control": "radio"}
+    element = build_modal_blocks({"type": "object", "properties": {"tier": prop}})[0]["element"]
+    assert element["type"] == "radio_buttons"
+    assert len(element["options"]) == 10
+
+
+def test_radio_past_slacks_cap_is_refused():
+    schema = {"type": "object", "properties": {"tier": {"type": "string", "enum": _codes(12), "control": "radio"}}}
+    refusal = "property 'tier' has control 'radio' with 12 options; Slack draws at most 10 radio buttons"
+    with pytest.raises(FormSchemaError, match=refusal):
+        validate_form_schema(schema, "Which?")
+    sent = {"type": "object", "properties": {"tier": {"type": "string", "control": "radio"}}}
+    with pytest.raises(FormSchemaError, match=refusal):
+        build_modal_blocks(sent, None, {"tier": [{"value": code} for code in _codes(12)]})
+
+
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_the_ask_time_check_admits_a_list_that_comes_with_the_send(control: str):
+    schema = {"type": "object", "properties": {"tier": {"type": "string", "control": control}}}
+    validate_form_schema(schema, "Which?")
+
+
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_choice_control_without_a_choice_list_is_refused(control: str):
+    schema = {"type": "object", "properties": {"tier": {"type": "string", "control": control}}}
+    with pytest.raises(FormSchemaError, match=f"'tier' has control '{control}' and no choice list"):
+        build_modal_blocks(schema)
+
+
+# -- control: radio on a boolean → its two words ------------------------------------
+
+
+def test_a_boolean_under_radio_is_the_radio_a_boolean_always_is():
+    schema = {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}, "sure": {"type": "boolean", "control": "radio"}},
+    }
+    validate_form_schema(schema, "Sure?")
+    plain, radio = (block["element"] for block in build_modal_blocks(schema, {"ok": True, "sure": True}))
+    assert radio == plain
+    assert [option["text"]["text"] for option in radio["options"]] == ["Yes", "No"]
+    assert radio["initial_option"]["value"] == "true"
+
+
+# -- named choices → the name shown, the value submitted ---------------------------
+
+
+def test_named_choices_show_their_names_and_submit_their_values():
+    named = [{"const": "IL", "title": "Israel"}, {"const": "FR", "title": "France", "description": "Mainland"}]
+    schema = {
+        "type": "object",
+        "properties": {
+            "one": {"type": "string", "oneOf": named},
+            "many": {"type": "array", "items": {"type": "string", "oneOf": named}},
+        },
+    }
+    validate_form_schema(schema, "Which?")
+    drawn = [
+        {"text": {"type": "plain_text", "text": "Israel"}, "value": "IL"},
+        {
+            "text": {"type": "plain_text", "text": "France"},
+            "value": "FR",
+            "description": {"type": "plain_text", "text": "Mainland"},
+        },
+    ]
+    one, many = (block["element"] for block in build_modal_blocks(schema, {"one": "FR"}))
+    assert (one["type"], one["options"], one["initial_option"]) == ("radio_buttons", drawn, drawn[1])
+    assert (many["type"], many["options"]) == ("checkboxes", drawn)
 
 
 # -- control: textarea → a multi-line text input with its drawn length bounds -----
@@ -1201,7 +1330,7 @@ def test_decode_private_metadata_rejects_malformed():
 
 def test_array_items_enum_must_be_a_non_empty_list():
     schema = {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string", "enum": []}}}}
-    with pytest.raises(FormSchemaError, match=r"tags.*items enum"):
+    with pytest.raises(FormSchemaError, match=r"tags.*non-empty list"):
         build_modal_blocks(schema)
 
 
@@ -1589,3 +1718,48 @@ def test_a_review_readback_lists_each_time_right_after_its_date():
         "*End time*: 10:00",
         "*Note*: hi",
     ]
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_a_review_readback_names_each_choice(sent: bool):
+    named = {
+        "one": [{"value": "a", "label": "First"}, {"value": "b", "label": "Second"}],
+        "many": [{"value": "x", "label": "Red"}, {"value": "y", "label": "Blue"}],
+    }
+    listed = {
+        name: {} if sent else {"oneOf": [{"const": c["value"], "title": c["label"]} for c in choices]}
+        for name, choices in named.items()
+    }
+    schema = {
+        "type": "object",
+        "properties": {
+            "one": {"type": "string", "title": "One", **listed["one"]},
+            "many": {"type": "array", "title": "Many", "items": {"type": "string", **listed["many"]}},
+        },
+    }
+    pages = [
+        {"title": "Fill", "elements": [{"kind": "field", "name": name} for name in named]},
+        {"title": "Review", "elements": [], "kind": "review"},
+    ]
+    blocks = build_modal_blocks(schema, {"one": "b", "many": ["x", "y"]}, named if sent else None, pages)
+    assert blocks[-1]["text"]["text"] == "*One*: Second\n*Many*: Red, Blue"
+
+
+@pytest.mark.parametrize(
+    ("zone", "clock"), [("America/Los_Angeles", "2026-12-31 17:00 PST"), (None, "2027-01-01 01:00 UTC")]
+)
+def test_a_review_readback_shows_a_moment_in_the_readers_own_zone(zone: str | None, clock: str):
+    schema = {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "date-time", "title": "At"},
+            "on": {"type": "string", "format": "date", "title": "On"},
+        },
+    }
+    pages = [
+        {"title": "Fill", "elements": [{"kind": "field", "name": name} for name in ("at", "on")]},
+        {"title": "Review", "elements": [], "kind": "review"},
+    ]
+    values = {"at": "2027-01-01T01:00:00+00:00", "on": "2026-12-31"}
+    blocks = build_modal_blocks(schema, values, None, pages, time_zone=zone)
+    assert blocks[-1]["text"]["text"] == (f"*At*: <!date^1798765200^{{date_short}} {{time}}|{clock}>\n*On*: 2026-12-31")

@@ -74,6 +74,7 @@ def _turn_block(
     record: ConversationRecord,
     route: ConversationRoute,
     *,
+    address: str,
     person: Person | None,
     locales: tuple[str, ...],
     thread_id: str,
@@ -84,10 +85,11 @@ def _turn_block(
 
     Carries the turn id (the record's ``message_id``, no new mint), the inbound
     descriptor (``inbound.id`` / ``inbound.kind`` message/event /
-    ``inbound.source``), and the ``subject`` block a state binding's ``subject_expr``
-    reads — the target scope plus the ``person`` id (null off a non-multichannel
-    target), the resolved ``thread`` id and the conversation's language, the first of ``locales``
-    (null when none is known), as the ambient state context carries them. ``reply_window`` is the pair's window as the
+    ``inbound.source``), ``address``, the participant's address the reply goes to, and the
+    ``subject`` block a state binding's ``subject_expr`` reads — the target scope plus the
+    ``person`` id (null off a non-multichannel target), the resolved ``thread`` id and the
+    conversation's language, the first of ``locales`` (null when none is known), as the ambient
+    state context carries them. ``reply_window`` is the pair's window as the
     channel reported it (``{state, closes_at}``; ``none`` where the channel or address has no window). ``unseen`` is the
     thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block, and ``lines`` the lines
     of them the target neither said nor was handed, each ``{role, content, attachments}``, its files by media id.
@@ -96,6 +98,7 @@ def _turn_block(
     return {
         "id": record.message_id,
         "inbound": {"id": inbound_id, "kind": record.inbound_kind, "source": source},
+        "address": address,
         "subject": {
             "target_kind": route.target_kind,
             "target_name": route.target_name,

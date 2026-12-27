@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from arq.jobs import Job, JobStatus
 from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
 
 from tai42_backend_arq import task_door
 from tai42_backend_arq.settings import TaskFailedError
 from tai42_backend_arq.task_door import ArqJobRef, ArqTaskDoor
 
-from .conftest import SETTINGS_QUEUE
+from .conftest import SETTINGS_QUEUE, submit_job
 
 
 class _RecordingArq:
@@ -65,6 +66,37 @@ async def test_eta_becomes_defer_until(arq: _RecordingArq) -> None:
     [(_args, kwargs)] = arq.calls
     assert kwargs["_defer_until"] == eta
     assert "_defer_by" not in kwargs
+
+
+async def _status_and_key_life(redis: Any, ref: ArqJobRef) -> tuple[JobStatus, timedelta]:
+    """The queued job's arq status and how long its job key still lives."""
+    status = await Job(ref.job_id, redis, _queue_name=ref.queue_name).status()
+    return status, timedelta(milliseconds=await redis.pttl(f"arq:job:{ref.job_id}"))
+
+
+@pytest.mark.parametrize("past", [timedelta(hours=1), timedelta(hours=30)])
+async def test_a_past_eta_is_queued_to_run_at_once(arq_redis: Any, past: timedelta) -> None:
+    ref = await submit_job(eta=datetime.now(UTC) - past)
+
+    status, life = await _status_and_key_life(arq_redis, ref)
+    assert status is JobStatus.queued
+    assert timedelta(hours=23) < life <= timedelta(hours=24)
+
+
+@pytest.mark.parametrize("countdown", [0.0, -5.0, -30 * 3600.0])
+async def test_a_countdown_not_above_zero_is_queued_to_run_at_once(arq_redis: Any, countdown: float) -> None:
+    ref = await submit_job(countdown=countdown)
+
+    status, life = await _status_and_key_life(arq_redis, ref)
+    assert status is JobStatus.queued
+    assert timedelta(hours=23) < life <= timedelta(hours=24)
+
+
+async def test_an_eta_ahead_is_deferred(arq_redis: Any) -> None:
+    ref = await submit_job(eta=datetime.now(UTC) + timedelta(hours=1))
+
+    status, _life = await _status_and_key_life(arq_redis, ref)
+    assert status is JobStatus.deferred
 
 
 async def test_expires_becomes_expires_in_seconds(arq: _RecordingArq) -> None:

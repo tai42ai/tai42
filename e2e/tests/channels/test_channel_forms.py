@@ -145,8 +145,14 @@ async def test_form_over_telegram_web_app_button_and_the_callback_form_page(
         assert 'data-field="amount"' in page.text
         # The inputMode fields draw their HTML keyboards as a hint on a plain text input, so the
         # value stays what was typed (the "007" survives, uncoerced).
-        assert '<input data-field="contact" data-kind="string" type="text" inputmode="email" required>' in page.text
-        assert '<input data-field="code" data-kind="string" type="text" inputmode="numeric" required>' in page.text
+        assert (
+            '<input data-field="contact" data-kind="string" type="text" inputmode="email" required dir="auto">'
+            in page.text
+        )
+        assert (
+            '<input data-field="code" data-kind="string" type="text" inputmode="numeric" required dir="auto">'
+            in page.text
+        )
 
         # A mismatched object is refused with the door's 400 — the plain sentence for the first
         # failing field and its name, which the page pins under that field — and the ask stays answerable.

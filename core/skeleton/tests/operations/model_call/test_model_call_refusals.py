@@ -271,13 +271,14 @@ async def test_a_call_that_can_ask_its_caller_where_no_question_lands_ends_at_it
     assert all(not list(saver.list(None)) for saver in rig.savers.values())
 
 
-async def test_an_answer_that_holds_only_a_cut_off_tool_call_ends_the_call_with_a_refusal_that_says_so(
+async def test_an_answer_its_length_cut_inside_a_tool_call_ends_the_call_with_a_refusal_that_says_so(
     rig: Rig,
 ) -> None:
     cut_off = answer()
     cut_off.invalid_tool_calls = [
         {"name": "clock", "args": '{"at": "no', "id": "c1", "error": None, "type": "invalid_tool_call"}
     ]
+    cut_off.response_metadata["finish_reason"] = "length"
     rig.script(cut_off)
 
     with pytest.raises(ToolCallCutOffError) as raised:

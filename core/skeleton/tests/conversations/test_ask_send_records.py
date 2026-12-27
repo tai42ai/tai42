@@ -567,6 +567,8 @@ async def test_an_external_reply_claimed_at_the_callback_door_sets_ask_reply(lua
     await _ask(lua_env, interactions, _AskChannel("ok"))
     state = await interactions.store.get_state(interactions.fake, _INTERACTION)
     assert state is not None
+    external = {"answer_format": AnswerFormat.EXTERNAL, "format_payload": {"url": "https://cb.example/x"}}
+    state = state.model_copy(update={"request": state.request.model_copy(update=external)})
 
     response = await _callback()._claim_external(
         interactions.fake, interactions.store, interactions.settings, "tkt", _INTERACTION, state, {"ok": 1}

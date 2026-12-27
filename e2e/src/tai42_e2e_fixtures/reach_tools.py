@@ -1,8 +1,7 @@
-"""A reach of a hundred tools, and a tool named as the tools-on-demand search is, for a model call's tools on demand.
+"""A reach of a hundred tools, and a tool named ``tool_search``, for a model call's tools.
 
-Each ``e2e_reach_<nnn>`` answers ``{"tool": <its name>, "word": <word>}``; its description names it by its number, so
-a search of its name finds it alone. ``tool_search`` is an ordinary tool whose name is the one a loop binds for its
-own search. Registers at import; loaded only by the stacks that select it.
+Each ``e2e_reach_<nnn>`` answers ``{"tool": <its name>, "word": <word>}``; its description names it by its number.
+Registers at import; loaded only by the stacks that select it.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ for _index in range(REACH_TOOLS):
 
 @tai42_app.tools.tool(tags={"e2e"})
 def tool_search(query: str) -> dict[str, str]:
-    """An ordinary tool under the name a loop binds for its own search."""
+    """An ordinary tool under a name of its own."""
     return {"query": query}
 
 

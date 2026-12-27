@@ -46,27 +46,20 @@ The budget (:mod:`tai42_e2e.memory_budget`): no compute-pool child in any sample
 ``MEMORY_CHILD_BOUND_KB``; the serve's end total at most ``MEMORY_GROWTH_FACTOR`` times its
 warm-up total; of the burst's growth, what the highest total sampled after the baseline rose
 above the baseline, the end still holds less than ``MEMORY_IDLE_RETURN_FRACTION`` (a load that
-never rose above the baseline fails); at least one compute-pool child replaced
-after the warm-up; and every program recorded once per replay and every plain call answered
-with the whole document, so the load cannot pass by doing less work.
+never rose above the baseline fails); and every program recorded once per replay and every
+plain call answered with the whole document, so the load cannot pass by doing less work.
 
 What the load is sized to exceed: a compute-pool child parses a job's whole document, so its
 resident set after a job follows its largest input, not the sum of its inputs. The document
 is of the 20 MiB class, where one job takes a child's resident set to several hundred MB; a
 child whose allocator keeps that memory once the job is done crosses the child bound on its
-next job, long before a replacement after ``MEMORY_WORKER_MAX_TASKS`` (128) pool jobs could clear it.
+next job.
 ``MEMORY_CHILD_BOUND_KB`` (320 MiB) sits between the two cases. Measured with this allocator
 environment, the load's programs over the document on a pool of two children: the largest child
 sampled between batches is 251972 kB, the highest a child reaches inside one job (``VmHWM``)
 about 308 MB, and an idle child after the load about 85 MB, so one job's working set is about
 167 MB, and a child that kept one job's working set while running the next would sit at about
 419 MB.
-
-What the load is sized to reach: a program the child has not compiled costs it two pool jobs,
-a program it has compiled one, so 512 chained calls plus one compile job per program per child come
-to about 768 pool jobs over four children, about 192 per child, and every child crosses 128
-jobs once inside the load; the first replay is about 32 jobs per child, so no child is
-replaced before the warm-up sample and that sample is the baseline for turnover.
 
 Two time bounds hold: the test's timeout marker bounds the load, and a load that does not
 finish every replay fails on it; ``MEMORY_IDLE_WAIT_S`` bounds each idle wait. On a CI runner
@@ -93,7 +86,6 @@ from tai42_e2e.memory_budget import (
     check_child_bound,
     check_growth,
     check_idle_return,
-    check_turnover,
 )
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.rss import ServeMemory, serve_memory
@@ -109,7 +101,6 @@ pytestmark = [
         "store:redis",
         "topology:workers=2",
         "setting:extension:chain",
-        "setting:compute:worker_max_tasks",
     ),
 ]
 
@@ -312,7 +303,6 @@ async def test_serve_memory_stays_bounded_under_repeated_jq_load(
     check_child_bound(every_sample, bound_kb=MEMORY_CHILD_BOUND_KB)
     check_growth(warm, end, factor=MEMORY_GROWTH_FACTOR)
     check_idle_return(baseline, peak, end, fraction=MEMORY_IDLE_RETURN_FRACTION)
-    check_turnover(warm, end)
     for index, key in enumerate(keys):
         expected = [f"item-{index}"] * MEMORY_REPLAYS
         assert record_values(memory_stack, key) == expected, (

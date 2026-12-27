@@ -38,10 +38,17 @@ _BEAT = "backend-beat"
 _INTERVAL_SECONDS = 2
 
 
-def _row_of(stack: TaiStack, process: str) -> BusWorker:
-    """The one census row of the harness process ``process``, found by its pid."""
-    [row] = [worker for worker in stack.census() if worker.pid == stack.process(process).pid]
-    return row
+async def _ready_row_of(stack: TaiStack, process: str) -> BusWorker:
+    """The census row of the harness process ``process``, found by its pid, once it reads ``ready``.
+
+    A process writes its row ``resyncing`` before its first resync, so a row read earlier says nothing yet.
+    """
+
+    async def ready() -> BusWorker | None:
+        rows = [worker for worker in stack.census() if worker.pid == stack.process(process).pid]
+        return next((row for row in rows if row.state == "ready"), None)
+
+    return await wait_for_async(ready, deadline=60.0, message=lambda: f"{process} never read ready: {stack.census()}")
 
 
 async def _wait_fires(stack: TaiStack, key: str, more_than: int, message: str) -> None:
@@ -76,8 +83,8 @@ async def test_a_queue_name_change_restarts_the_beat_and_its_fires_land_on_the_n
 ) -> None:
     stack = fresh_stack(partial(build_schedule_recycle_stack, queue_name=uniq("before")))
     key = stack.infra.variants.backend.queue_name_env
-    beat = _row_of(stack, _BEAT)
-    assert (beat.kind, beat.state) == ("backend", "ready"), beat
+    beat = await _ready_row_of(stack, _BEAT)
+    assert beat.kind == "backend", beat
 
     record = uniq("beat")
     await _schedule(stack, record, uniq("schedule"))
@@ -117,7 +124,7 @@ async def test_a_beat_asked_to_stop_ends_at_its_next_pass_and_leaves_no_lock(
     window, lock = backend.beat_window_seconds(), backend.beat_lock_key(stack.resources)
     assert window is not None
     assert lock is not None
-    beat = _row_of(stack, _BEAT)
+    beat = await _ready_row_of(stack, _BEAT)
     process = stack.process(_BEAT)
 
     os.kill(process.pid, signal.SIGTERM)

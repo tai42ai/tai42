@@ -149,10 +149,12 @@ class _FakeResp:
         self.history: list[Any] = []
         self.header_size = 0
         self.encoding = "utf-8"
-        self.astream_task = asyncio.ensure_future(asyncio.sleep(0))
 
     async def aiter_content(self) -> Any:
         yield b"ok"
+
+    async def aclose(self) -> None:
+        return None
 
 
 class _FakeCookies:

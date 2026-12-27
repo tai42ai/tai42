@@ -314,8 +314,10 @@ RouteStartExpr = Annotated[
                     ),
                     (
                         "turn",
-                        "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, "
-                        "thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; "
+                        "the turn: {id, inbound: {id, kind, source}, address, subject: {target_kind, target_name, "
+                        "person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, "
+                        "lines}; address is the participant's address the reply goes to, on a message and an event "
+                        "turn alike; "
                         "reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none "
                         "(no window on this channel or address); unseen.entries are the thread's exchanges the "
                         "target has not seen since its own last completed turn, with those that turn left pending "
@@ -356,7 +358,8 @@ RouteReplyExpr = Annotated[
                 variables=[
                     (
                         "turn",
-                        "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); "
+                        "the turn this reply answers ({id, inbound, address, subject, reply_window, unseen, "
+                        "lines}); address is the participant's address this reply goes to; "
                         "reply_window {state, closes_at} is read when the turn starts, or at delivery for a late "
                         "reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's "
                         "exchanges the target has not seen since its own last completed turn, with those that turn "
@@ -368,6 +371,7 @@ RouteReplyExpr = Annotated[
                         {
                             "id": "m-1",
                             "inbound": {"id": "i-1", "kind": "message", "source": "chat-line"},
+                            "address": "alice",
                             "subject": {
                                 "target_kind": "tool",
                                 "target_name": "echo",

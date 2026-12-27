@@ -12,6 +12,7 @@ from tai42_toolbox.tools import (  # noqa: F401
     generate_uuid,
     pad_embeddings,
     request,
+    zone_time_info,
 )
 
 _EXPECTED_TAGS = {
@@ -20,6 +21,7 @@ _EXPECTED_TAGS = {
     "pad_embeddings": {"embeddings"},
     "generate_uuid": {"uuid"},
     "request": {"http"},
+    "zone_time_info": {"time"},
 }
 
 

@@ -50,6 +50,7 @@ class AskShape:
     media: list[MediaItem | dict[str, Any]] | None = None
     payload: dict[str, Any] | None = None
     interaction_id: str | None = None
+    time_zone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class PreparedAsk:
     store: InteractionStore
     reply_key: str
     media_claim: SendClaim | None = None
+    time_zone: str | None = None
 
     def delivery_frame(self) -> ChannelDelivery:
         """The frame the ask's channel is sent: its rendered question, its callback link and its deadline."""
@@ -93,6 +95,7 @@ class PreparedAsk:
             on_mismatch=self.on_mismatch,
             callback_url=self.callback.callback_url,
             timeout_at=self.window.timeout_at,
+            time_zone=self.time_zone,
             sensitive=self.sensitive,
         )
 
@@ -181,6 +184,7 @@ class AskDraft:
             callback=self.callback,
             store=self.store,
             reply_key=self.store.reply_key(self.interaction_id),
+            time_zone=shape.time_zone,
             media_claim=claim,
         )
 
@@ -217,6 +221,7 @@ class AskDraft:
             payload=shape.payload,
             on_expiry=self.on_expiry,
             session=self.session,
+            time_zone=shape.time_zone,
         )
 
 
@@ -282,7 +287,7 @@ async def draft_ask(
             fmt,
             shape.options,
             schema,
-            data=shape.data,
+            data=validation.data,
             pages=shape.pages,
             reactions=shape.reactions,
             wording=shape.wording,

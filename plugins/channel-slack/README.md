@@ -75,7 +75,7 @@ without a requested recipient goes to the operator default.
 
 | Env var | Meaning |
 | --- | --- |
-| `CHANNEL_SLACK_BOT_TOKEN` | bot token, `xoxb-…`, scope `chat:write` (SecretStr) |
+| `CHANNEL_SLACK_BOT_TOKEN` | bot token, `xoxb-…`, scopes `chat:write` and `users:read` (SecretStr) |
 | `CHANNEL_SLACK_SIGNING_SECRET` | Events API signing secret (SecretStr) |
 | `CHANNEL_SLACK_ALLOWED_RECIPIENTS` | whitelist of channel/DM ids a caller may request — comma-separated or a JSON list; empty rejects every requested recipient |
 | `CHANNEL_SLACK_DEFAULT_RECIPIENT` | channel/DM id (`C…`/`D…`) used when the caller requests none |
@@ -93,9 +93,12 @@ against a forgeable key.
 
 All links: https://docs.slack.dev
 
-1. Create a Slack app; install it to the workspace with bot scope `chat:write`
-   (plus `channels:history` for a public channel target or `im:history` for a
-   DM target); copy the bot token into `CHANNEL_SLACK_BOT_TOKEN`.
+1. Create a Slack app; install it to the workspace with bot scopes `chat:write`
+   and `users:read` (plus `channels:history` for a public channel target or `im:history` for a
+   DM target); copy the bot token into `CHANNEL_SLACK_BOT_TOKEN`. `users:read` lets a form write
+   a date and time in the person's own time zone. An app installed without it is approved once
+   more after the scope is added; until then its forms open and use the question's `time_zone`,
+   and the server log names the missing scope.
 2. Copy the app's signing secret into `CHANNEL_SLACK_SIGNING_SECRET`.
 3. Event Subscriptions → enable, Request URL =
    `{TAI_PUBLIC_BASE_URL}/api/channels/slack/inbound` (the app must
@@ -175,16 +178,18 @@ elements, a review step, conditional show/hide and mid-form reactions.
 **Field controls.** `string` → a plain text input; `string` with an `enum` (or a
 per-send `options` list) → a **radio group** of five choices or fewer, a
 **select** above that; `string`+`format: date` → a date picker; `string`+
-`format: time` → a time picker; `string`+`format: date-time` → text (Slack's
-date-time picker returns a Unix timestamp, not an RFC 3339 string); an **array of
+`format: time` → a time picker; `string`+`format: date-time` → a date and
+time picker (the answer is written in the person's own time zone, read from their Slack account when
+the form opens, else in the question's `time_zone`, else in UTC); an **array of
 strings** → a **checkbox group** of five choices or fewer, a **multi-select** above
 that, or a multiline text box (one entry per line) when the array declares no
-choices; `boolean` → a Yes/No radio (the caller's `true_label`/`false_label` when set); `integer`/`number` → a number input. A
+choices; `boolean` → a Yes/No radio (the caller's `true_label`/`false_label` when set), which is also what `control: radio` on it draws; `integer`/`number` → a number input. A
 `string` may also carry an `inputMode` naming the kind of text it collects: `email`
 → an **email text input**, `url` → a **url text input** (both Slack text elements
 that carry their own built-in check); `numeric`, `decimal` and `tel` keep a plain
 text input (see the degrade below); `text` is the plain text input. A property may
-also name a `control`: `chips` on a choice and `textarea` on a `string` (see below).
+also name a `control`: `chips`, `dropdown` or `radio` on a choice and
+`textarea` on a `string` (see below).
 
 **Input kinds (the Slack degrade).** Slack offers no numeric or phone keyboard hint
 on a text element, so `numeric`, `decimal` and `tel` render as a plain text input.
@@ -199,6 +204,19 @@ display-only), so a choice with `control: chips` renders as the shape's default
 choice control: a **radio group** / **select** for a single string, a **checkbox
 group** / **multi-select** for an array of strings — the same control the choice
 would draw without `control`.
+
+**Dropdown.** A choice with `control: dropdown` renders as a **select** for a single
+string and a **multi-select** for an array of strings, however few its choices.
+
+**Round buttons.** A `string` with `control: radio` renders as a **radio group** of up to 10
+choices, the most Slack draws; a longer list is refused, naming the property and the count: at the
+ask when the property declares it, at the send when it comes with the send.
+
+Choices declared with names (`oneOf` of `{"const": <value>, "title": <name>}` in place of `enum`)
+show the name and submit the value; a `description` is the option's second line.
+
+A property with one of these three controls may declare no choices: its list then comes with each
+send (`data.options`), and a send that brings none is refused.
 
 **Text length bounds.** A declared `maxLength`/`minLength` on a `string` is drawn as
 Slack's `max_length`/`min_length` on **both** the single-line plain text input and the
@@ -292,7 +310,7 @@ send over it; the review readback shows the same words.
 
 **Message lines and the refusal sentence.** A Tier-1 (`confirm`/`external`) ask's link
 and deadline lines read `wording.lines.answer_link` (`{url}` → the callback URL) and
-`wording.lines.deadline` (`{deadline}` → the ISO instant); a Tier-2 (`text`/`select`)
+`wording.lines.deadline` (`{deadline}` → the date and time in each reader's own zone); a Tier-2 (`text`/`select`)
 ask composes `wording.lines.reply` and the deadline line and lists its choices through
 `wording.lines.options` (`{options}` → the joined list). Each is a plain substitution,
 the platform's own line when absent. When the door rejects a modal submission in place,

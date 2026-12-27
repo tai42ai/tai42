@@ -34,8 +34,10 @@ additive and not breaking. A doc-only change to a known decorator/constructor ca
 a pydantic ``Field(...)`` or a ``typer`` ``Typer``/``Option``/``Argument`` —
 editing only that callee's documentation keywords (``help``/``description``/
 ``title``/``examples`` and kin) is documentation metadata, not API surface, so it
-is not a breaking change. A ``Field`` ``json_schema_extra`` mapping is forgiven only
-key by key: both sides must be literal string-keyed dicts (an absent mapping counts
+is not a breaking change, and neither is the same change to such a call in the
+metadata of an ``Annotated[...]`` alias. A ``Field`` ``json_schema_extra`` mapping is
+forgiven only key by key: both sides must be dicts keyed by literal strings, or by the
+name ``EXPRESSION_ANNOTATION_KEY`` for ``x-tai42-expression`` (an absent mapping counts
 as empty) and every key whose value is added, removed or changed must be a known
 documentation key (``x-tai42-expression``/``description``/``title``/``examples``/
 ``deprecated``). A behaviour-bearing key (``secret``, ``reload``, ``key_material``,

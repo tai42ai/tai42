@@ -14,17 +14,20 @@ screen/footer assembly and the public ``build_form_flow`` / ``build_flow_data`` 
 from __future__ import annotations
 
 import copy
+import json
 import re
 from typing import Any, assert_never
 
 from tai42_contract.channels import ChannelInputError
 from tai42_contract.interactions import FormControl, FormInputMode
+from tai42_contract.interactions.models import BOOLEAN_WORDS, declared_choices, has_choice_control
 
 from tai42_channel_whatsapp.flows_choices import (
     CHIPS_MAX_CHOICES,
+    check_radio_count,
     chips_single_pick,
     choice_component_type,
-    choice_options_enum,
+    draws_boolean_radio,
     draws_chips,
     is_array_of_strings,
     is_choice_field,
@@ -94,7 +97,7 @@ def component_names(properties: dict[str, Any]) -> dict[str, str]:
     return mapping
 
 
-def _field_label(name: str, prop: Any) -> str:
+def field_label(name: str, prop: Any) -> str:
     """The human-facing label for a field: its schema ``title`` when a non-empty string, else the property name.
 
     The one definition both the rendered control label and the completion-payload key
@@ -110,7 +113,7 @@ def payload_labels(properties: dict[str, Any]) -> dict[str, str]:
     """Map each schema property name to a unique human-readable completion-payload label.
 
     The terminal ``complete`` action is keyed by these labels — the label each field's control
-    shows (its ``title`` when a non-empty string, else the property key; :func:`_field_label`).
+    shows (its ``title`` when a non-empty string, else the property key; :func:`field_label`).
     A collision — two properties
     sharing a label, or a label equal to the reserved ``flow_token`` (the correlation token Meta
     injects into every ``nfm_reply``, which the inbound decode strips before the answer reaches
@@ -124,7 +127,7 @@ def payload_labels(properties: dict[str, Any]) -> dict[str, str]:
     used: set[str] = set()
     mapping: dict[str, str] = {}
     for name, prop in properties.items():
-        base = _field_label(name, prop)
+        base = field_label(name, prop)
         candidate = base
         suffix = 2
         while candidate in used or candidate == RESERVED_PROPERTY:
@@ -313,7 +316,7 @@ def calendar_range_component(
     component: dict[str, Any] = {
         "type": "CalendarPicker",
         "name": start_cname,
-        "label": {"start-date": _field_label(start_name, start_prop), "end-date": _field_label(end_name, end_prop)},
+        "label": {"start-date": field_label(start_name, start_prop), "end-date": field_label(end_name, end_prop)},
         "mode": "range",
         "required": {"start-date": required_start, "end-date": required_end},
         "init-value": f"${{data.{start_cname}__init}}",
@@ -462,7 +465,8 @@ def _choice_component(cname: str, label: str, required: bool, prop: dict[str, An
     A ``control: chips`` choice renders as a ``ChipsSelector`` for Meta's 2..20 choices, else
     DEGRADES to the shape's default control (named, documented); a property with no ``chips`` draws
     the default. The default is a ``CheckboxGroup`` for an array of strings, and for a string a
-    ``RadioButtonsGroup`` (short enum) / ``Dropdown``.
+    ``RadioButtonsGroup`` (short enum, or ``control: radio``) / ``Dropdown`` (longer, or
+    ``control: dropdown``).
     """
     if draws_chips(prop):
         return _chips_component(cname, label, required, prop, init)
@@ -484,9 +488,9 @@ def _string_component(
     """The control a plain (non-choice, non-date) ``string`` field renders as.
 
     A ``control: textarea`` draws a multi-line ``TextArea``; no control draws the single-line
-    ``TextInput`` (whose keyboard its ``inputMode`` selects). A ``chips`` control never reaches
-    here — a chips string carries an ``enum`` and so is a choice field drawn above — so it is a
-    schema inconsistency and refused loudly rather than silently drawn as plain text. The match is
+    ``TextInput`` (whose keyboard its ``inputMode`` selects). A choice control never reaches here — a
+    string that asks for one is a choice field, drawn above — so it is refused loudly rather than
+    silently drawn as plain text. The match is
     exhaustive over :class:`FormControl` (``assert_never``), so a control added to the platform later
     is a type error here until this channel decides how a plain string draws it.
     """
@@ -497,11 +501,8 @@ def _string_component(
     match control:
         case FormControl.TEXTAREA:
             return _textarea_component(cname, label, required, prop, init)
-        case FormControl.CHIPS:
-            raise ChannelInputError(
-                f"form property {name!r}: control 'chips' needs a declared choice list (an enum); a "
-                "plain string carries none"
-            )
+        case FormControl.CHIPS | FormControl.DROPDOWN | FormControl.RADIO:
+            raise ChannelInputError(f"form property {name!r}: control '{control}' draws a choice, not plain text")
         case _:
             assert_never(control)
 
@@ -515,22 +516,27 @@ def dynamic_component(
     invalid: str | None = None,
     *,
     floored: bool,
+    boolean_words: tuple[str, str] = BOOLEAN_WORDS,
 ) -> dict[str, Any]:
     """One Flow field component for the dynamic (per-send) form.
 
-    The component ``name`` and its data references are the identifier-safe name ``names``
-    maps the schema key to; the label keeps the property ``title`` (else the raw property
-    name). Every control reads its ``init-value`` from the screen ``data`` model and a
-    choice field reads a dynamic ``data-source``, so the send injects the values/options. An
-    array of strings renders a CheckboxGroup, a short string enum a RadioButtonsGroup (else a
-    Dropdown), and a ``format: date`` field a CalendarPicker binding each bound the schema declares
-    (``min-date``/``max-date``, excluded explicit dates as ``unavailable-dates``, excluded weekdays
-    dropped from ``include-days``) to its screen-data carrier, whose value each send carries
+    The component ``name`` and its data references are the identifier-safe name ``names`` maps the
+    schema key to; the label keeps the property ``title`` (else the raw property name). Every
+    control reads its ``init-value`` from the screen ``data`` model and a choice field reads a
+    dynamic ``data-source``, so the send injects the values/options. An array of strings renders a
+    CheckboxGroup, a short string enum (or ``control: radio``) a RadioButtonsGroup (else, or under
+    ``control: dropdown``, a Dropdown), and a ``format: date`` field a CalendarPicker binding each
+    bound the schema declares (``min-date``/``max-date``, excluded explicit dates as
+    ``unavailable-dates``, excluded weekdays dropped from ``include-days``) to its screen-data
+    carrier, whose value each send carries
     (:func:`~tai42_channel_whatsapp.flows_dates.date_bound_bindings`; a ``floored`` date-range END's
-    ``min-date`` to the floor its START gives it, :func:`~tai42_channel_whatsapp.flows_dates.floor_ends`). Raises
-    ``ChannelInputError`` naming a property outside the supported subset. A field's second line
-    (its schema ``description``) rides the control as ``helper-text`` where Meta allows it
-    (:func:`with_helper_text`); elsewhere :func:`field_caption` draws it beside the control.
+    ``min-date`` to the floor its START gives it,
+    :func:`~tai42_channel_whatsapp.flows_dates.floor_ends`). Raises ``ChannelInputError`` naming a
+    property outside the supported subset. A field's second line (its schema ``description``) rides
+    the control as ``helper-text`` where Meta allows it (:func:`with_helper_text`); elsewhere
+    :func:`field_caption` draws it beside the control.
+
+    A boolean's two radio buttons are drawn in ``boolean_words``, its true word first.
 
     A shape Meta checks with a ``pattern`` (:func:`~tai42_channel_whatsapp.flows_shapes.native_pattern`)
     is drawn on the control with the ``helper-text`` Meta then requires — the field's second line,
@@ -540,6 +546,10 @@ def dynamic_component(
     control = field_control(name, prop, required, option_fields, names)
     if control["type"] == "CalendarPicker":
         control.update(date_bound_bindings(names[name], prop, floored=floored))
+    if draws_boolean_radio(prop):
+        control["data-source"] = [
+            {"id": answer, "title": word} for answer, word in zip(("true", "false"), boolean_words, strict=True)
+        ]
     component = with_helper_text(name, control, prop)
     drawn = native_pattern(prop, component)
     if drawn is not None:
@@ -566,17 +576,21 @@ def field_control(
 ) -> dict[str, Any]:
     """The bare Flow control for one field (see :func:`dynamic_component`), before its second line.
 
-    A ``CalendarPicker`` comes without its date-bound bindings, which only the drawn control carries.
+    A ``CalendarPicker`` comes without its date-bound bindings and a boolean's radio buttons without
+    their two words, which only the drawn control carries.
     """
-    label = _field_label(name, prop)
+    label = field_label(name, prop)
     cname = names[name]
     prop_type = prop.get("type")
     init = f"${{data.{cname}__init}}"
+    declared = declared_choices(prop)
+    if declared is not None:
+        check_radio_count(name, prop, len(declared))
     if is_array_of_strings(prop):
-        if choice_options_enum(prop) is None and name not in option_fields:
+        if declared is None and name not in option_fields and not has_choice_control(prop):
             raise ChannelInputError(
-                f"form property {name!r}: a multiple-choice (array of strings) field needs an 'items' enum "
-                "or per-send options to render as a CheckboxGroup"
+                f"form property {name!r}: a multiple-choice (array of strings) field needs an 'items' enum, "
+                "per-send options or a choice control to render as a CheckboxGroup"
             )
         return _choice_component(cname, label, required, prop, init)
     if is_choice_field(name, prop, option_fields):
@@ -586,7 +600,8 @@ def field_control(
     if prop_type == "string":
         return _string_component(name, cname, label, required, prop, init)
     if prop_type == "boolean":
-        return {"type": "OptIn", "name": cname, "label": label, "required": required, "init-value": init}
+        ctype = "RadioButtonsGroup" if draws_boolean_radio(prop) else "OptIn"
+        return {"type": ctype, "name": cname, "label": label, "required": required, "init-value": init}
     if prop_type in ("integer", "number"):
         return {
             "type": "TextInput",
@@ -611,13 +626,87 @@ def value_type_decl(prop: dict[str, Any]) -> dict[str, Any]:
     screen and forwarded to completion, so the declared type always matches the control.
     """
     prop_type = prop.get("type")
-    if prop_type == "boolean":
+    if prop_type == "boolean" and not draws_boolean_radio(prop):
         return {"type": "boolean", "__example__": False}
     if prop_type == "array" or chips_single_pick(prop):
         # A single-pick ChipsSelector carries a one-element LIST, so a ``string`` chips field's
         # value is array-typed exactly like a multiple-choice field (decoded back to the string).
         return {"type": "array", "items": {"type": "string"}, "__example__": []}
     return {"type": "string", "__example__": ""}
+
+
+def number_keypads(properties: dict[str, Any], option_fields: set[str]) -> frozenset[str]:
+    """The fields drawn as a ``TextInput`` with the number keypad.
+
+    Meta checks ``${form.<field>}`` of one as a number when a Flow is published and hands on a text when it
+    runs, so no screen-``data`` type fits its value on a ``navigate``.
+    """
+    return frozenset(
+        name
+        for name, prop in properties.items()
+        if field_control(name, prop, False, option_fields, {name: name}).get("input-type") == "number"
+    )
+
+
+def number_compared_fields(
+    fields_by_screen: list[list[str]], properties: dict[str, Any], keypads: frozenset[str], *, endpoint: bool
+) -> frozenset[str]:
+    """The fields whose ``visibleWhen`` reads a number keypad's own value, which Meta compares with a number only.
+
+    ``keypads`` are the form's :func:`number_keypads`. In an endpoint-driven form an earlier screen's value is
+    read from its carrier, a text the data endpoint fills.
+    """
+    return frozenset(
+        name
+        for fields in fields_by_screen
+        for name in fields
+        if (controller := (properties[name].get("visibleWhen") or {}).get("field")) in keypads
+        and (controller in fields or not endpoint)
+    )
+
+
+def compared_as_held(value: Any, prop: dict[str, Any], as_number: bool) -> Any:
+    """A value a ``visibleWhen`` names, spelled as the control of its controlling field ``prop`` holds it.
+
+    A yes/no drawn as two radio buttons and a number in its carrier are texts; a digits text on the number keypad is
+    a number where ``as_number`` says Meta reads it so, ``007`` being ``7`` there. Any other value stays as written:
+    Meta refuses a comparison of two kinds when the Flow is published.
+    """
+    if as_number and isinstance(value, str) and prop.get("type") == "string":
+        try:
+            number = float(value)
+        except ValueError:
+            return value
+        return int(number) if number.is_integer() else number
+    held_as_text = not as_number and value_type_decl(prop)["type"] == "string"
+    if held_as_text and prop.get("type") != "string" and not isinstance(value, str):
+        return json.dumps(value)
+    return value
+
+
+def compared_value_decl(value: Any, prop: dict[str, Any], as_number: bool) -> dict[str, Any]:
+    """The screen-``data`` type declaration of a value a ``visibleWhen`` names, by the value's own kind."""
+    held = compared_as_held(value, prop, as_number)
+    if isinstance(held, bool):
+        return {"type": "boolean", "__example__": False}
+    if isinstance(held, (int, float)):
+        return {"type": "number", "__example__": 0}
+    if isinstance(held, list):
+        return {"type": "array", "items": {"type": "string"}, "__example__": []}
+    return {"type": "string", "__example__": ""}
+
+
+def choice_list_decl(prop: dict[str, Any]) -> dict[str, Any]:
+    """The screen-``data`` declaration of a choice field's dynamic ``data-source`` list."""
+    chips = draws_chips(prop)
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": copy.deepcopy(CHIPS_DS_ITEM_PROPERTIES if chips else DS_ITEM_PROPERTIES),
+        },
+        "__example__": copy.deepcopy(CHIPS_DS_ITEM_EXAMPLE if chips else DS_ITEM_EXAMPLE),
+    }
 
 
 def field_data_decls(
@@ -643,15 +732,7 @@ def field_data_decls(
     init_decl = range_value_type_decl() if range_end is not None else value_type_decl(prop)
     decls: dict[str, Any] = {f"{cname}__init": init_decl}
     if range_end is None and is_choice_field(name, prop, option_fields):
-        chips = draws_chips(prop)
-        decls[f"{cname}__ds"] = {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": copy.deepcopy(CHIPS_DS_ITEM_PROPERTIES if chips else DS_ITEM_PROPERTIES),
-            },
-            "__example__": copy.deepcopy(CHIPS_DS_ITEM_EXAMPLE if chips else DS_ITEM_EXAMPLE),
-        }
+        decls[f"{cname}__ds"] = choice_list_decl(prop)
     decls.update(control_bound_decls(name, cname, prop, option_fields, range_end, floored=floored))
     return decls
 

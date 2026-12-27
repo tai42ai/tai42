@@ -74,7 +74,10 @@ async def test_get_form_ticket_renders_prefill_and_per_send_options(wired):
     assert 'data-field="name" data-kind="string" type="text" value="Al"' in body
     assert 'data-field="count" data-kind="number" type="number" step="1" value="3"' in body
     # A prefilled checkbox is checked.
-    assert 'data-field="agree" data-kind="boolean" type="checkbox" checked' in body
+    assert (
+        'data-field="agree" data-kind="boolean" type="checkbox" data-true-label="Yes" data-false-label="No" checked'
+        in body
+    )
     # Per-send options REPLACE the schema enum: two choices render a radio group, labels
     # shown and values posted, the prefilled choice pre-checked.
     assert 'data-field="color" data-kind="string" value="green" checked> Green' in body
@@ -176,9 +179,8 @@ async def test_get_form_ticket_renders_format_controls(wired):
     body = bytes(resp.body).decode()
     # ``format: date`` renders the native date control with the prefilled ISO value.
     assert 'data-field="day" data-kind="string" type="date" value="2024-01-15"' in body
-    # ``time`` and ``date-time`` render as text — no native control emits a conforming value.
-    assert 'data-field="at" data-kind="string" type="text"' in body
-    assert 'data-field="stamp" data-kind="string" type="text"' in body
+    assert 'data-field="at" data-kind="string" type="time"' in body
+    assert 'data-field="stamp" data-kind="datetime" type="datetime-local"' in body
 
 
 async def test_get_form_ticket_renders_input_mode_controls(wired):
@@ -228,8 +230,8 @@ async def test_get_form_ticket_renders_pages_as_steps(wired):
     # One step section per page; the first is visible, the rest hidden until Next. Each
     # section carries its raw page title so the submit script can match a page_advanced
     # reaction trigger against it.
-    assert '<section class="step" data-step="0" data-page-title="Who">' in body
-    assert '<section class="step" data-step="1" data-page-title="How many" hidden>' in body
+    assert '<section class="step" dir="auto" data-step="0" data-page-title="Who">' in body
+    assert '<section class="step" dir="auto" data-step="1" data-page-title="How many" hidden>' in body
     # Each step's heading is focusable (``tabindex="-1"``) so the script can move focus
     # to it when a step becomes visible; the script's ``show(i)`` targets ``h2`` as its
     # fallback focus target after the step's first control.
@@ -365,6 +367,77 @@ async def test_get_form_ticket_renders_chips_for_an_array_of_strings(wired):
     assert '<label class="choice chip"><input type="checkbox" data-field="tags" data-kind="array" value="a"' in body
 
 
+async def test_get_form_ticket_renders_a_dropdown_for_a_short_string_enum(wired):
+    schema = {
+        "type": "object",
+        "required": ["colour"],
+        "properties": {
+            "colour": {"type": "string", "enum": ["red", "blue"], "control": "dropdown"},
+            "size": {"type": "string", "enum": ["s", "m"]},
+        },
+    }
+    await _seed_form_payload(wired, format_payload={"schema": schema})
+    resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+    body = bytes(resp.body).decode()
+    # The blank first row leaves a required dropdown empty until a real choice is made.
+    assert (
+        '<select data-field="colour" data-kind="string" dir="auto" required><option value="">—</option>'
+        '<option value="red">red</option><option value="blue">blue</option></select>'
+    ) in body
+    assert '<input type="radio" name="colour"' not in body
+    # A list of the same length that names no control keeps its round buttons.
+    assert '<input type="radio" name="size"' in body
+
+
+async def test_get_form_ticket_renders_round_buttons_for_a_long_radio_list(wired):
+    codes = [f"c{n}" for n in range(7)]
+    schema = {
+        "type": "object",
+        "properties": {
+            "declared": {"type": "string", "enum": codes, "control": "radio"},
+            "sent": {"type": "string", "control": "radio"},
+        },
+    }
+    options = {"sent": [{"value": code, "label": code.upper()} for code in codes]}
+    await _seed_form_payload(wired, format_payload={"schema": schema, "data": {"values": {}, "options": options}})
+    resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+    body = bytes(resp.body).decode()
+    assert body.count('<input type="radio" name="declared"') == 7
+    assert body.count('<input type="radio" name="sent"') == 7
+    assert "<select" not in body
+
+
+async def test_get_form_ticket_shows_the_names_of_named_choices(wired):
+    named = [{"const": "IL", "title": "Israel"}, {"const": "FR", "title": "France", "description": "Mainland"}]
+    schema = {
+        "type": "object",
+        "properties": {
+            "short": {"type": "string", "oneOf": named},
+            "menu": {"type": "string", "oneOf": named, "control": "dropdown"},
+            "many": {"type": "array", "items": {"type": "string", "oneOf": named}},
+        },
+    }
+    data = {"values": {"menu": "FR"}, "options": {}}
+    await _seed_form_payload(wired, format_payload={"schema": schema, "data": data})
+    resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+    body = bytes(resp.body).decode()
+    assert '<input type="radio" name="short" data-field="short" data-kind="string" value="IL"' in body
+    assert '<option value="IL">Israel</option>' in body
+    assert "France — Mainland</option>" in body
+    assert '<input type="checkbox" data-field="many" data-kind="array" value="FR"' in body
+    assert body.count("Israel") >= 3
+
+
+async def test_get_form_ticket_draws_a_dropdown_array_as_its_checkbox_group(wired):
+    # HTML has no dropdown that takes several choices.
+    prop = {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "control": "dropdown"}
+    await _seed_form_payload(wired, format_payload={"schema": {"type": "object", "properties": {"tags": prop}}})
+    resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+    body = bytes(resp.body).decode()
+    assert '<input type="checkbox" data-field="tags" data-kind="array" value="a"' in body
+    assert '<select data-field="tags"' not in body
+
+
 async def test_get_form_ticket_renders_a_textarea_with_its_maximum(wired):
     schema = {
         "type": "object",
@@ -377,7 +450,7 @@ async def test_get_form_ticket_renders_a_textarea_with_its_maximum(wired):
     body = bytes(resp.body).decode()
     # A multi-line control with its native length bounds and the maximum shown as a hint.
     assert (
-        '<textarea data-field="notes" data-kind="string" rows="4" maxlength="500" minlength="10" '
+        '<textarea data-field="notes" data-kind="string" rows="4" dir="auto" maxlength="500" minlength="10" '
         'data-msg-min_length="Enter at least 10 characters" data-msg-max_length="Enter at most 500 characters">'
     ) in body
     assert '<small class="hint">up to 500 characters</small>' in body
@@ -413,13 +486,14 @@ async def test_get_form_ticket_draws_the_page_button_label_and_chrome(wired):
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     body = bytes(resp.body).decode()
     # Each step carries its primary-button label for the submit script to draw.
-    assert '<section class="step" data-step="0" data-page-title="Who" data-button-label="Continue">' in body
+    assert '<section class="step" dir="auto" data-step="0" data-page-title="Who" data-button-label="Continue">' in body
     assert 'data-button-label="Send request"' in body
-    assert "next.textContent = (!last && bl) ? bl : 'Next';" in body
-    assert "submit.textContent = (last && bl) ? bl : 'Submit';" in body
+    assert "back.textContent = back.hidden ? '' : backLabel;" in body
+    assert "next.textContent = last ? '' : bl || 'Next';" in body
+    assert "submit.textContent = last ? bl || 'Submit' : '';" in body
     # The form title heads the page (escaped), and the Back button reads the caller's word.
     assert "<title>Your &lt;details&gt;</title>" in body
-    assert "<h1>Your &lt;details&gt;</h1>" in body
+    assert '<h1 dir="auto">Your &lt;details&gt;</h1>' in body
     assert '<button type="button" data-nav="back" hidden>Go back</button>' in body
 
 
@@ -430,8 +504,9 @@ async def test_get_form_ticket_chrome_defaults_when_absent(wired):
     body = bytes(resp.body).decode()
     # No wording.form -> the surface's own words.
     assert "<title>Respond</title>" in body
-    assert "<h1>Respond</h1>" in body
-    assert '<button type="button" data-nav="back" hidden>Back</button>' in body
+    assert '<h1 dir="auto">Respond</h1>' in body
+    # The page's own word takes no part in the direction of the row, which the form's words decide.
+    assert '<button type="button" data-nav="back" hidden dir="ltr">Back</button>' in body
 
 
 async def test_get_form_ticket_draws_the_page_less_submit_label(wired):
@@ -441,7 +516,7 @@ async def test_get_form_ticket_draws_the_page_less_submit_label(wired):
     await _seed_form_payload(wired, format_payload=payload)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     body = bytes(resp.body).decode()
-    assert '<section class="step" data-step="0" data-button-label="Send it">' in body
+    assert '<section class="step" dir="auto" data-step="0" data-button-label="Send it">' in body
 
 
 async def test_get_form_ticket_draws_the_caller_choice_label_on_a_select(wired):
@@ -511,7 +586,7 @@ def test_the_form_page_says_already_answered_in_the_done_page_s_sentence():
     from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
     from tai42_skeleton.routers.interactions.pages import _render_done_page
 
-    sentence = re.findall("<p>(.*)</p>", _render_done_page(None))[0]
+    sentence = re.findall('<p dir="auto">(.*)</p>', _render_done_page(None))[0]
     assert f"showEnd('done', {json.dumps(sentence)});" in FORM_SUBMIT_SCRIPT
 
 
@@ -547,7 +622,7 @@ async def test_get_form_ticket_renders_display_blocks_among_the_fields_and_revie
         'data-field="age"',
         '<img src="https://cdn.example/x.png" alt="a logo">',
         '<p class="display-body">Confirm?</p>',
-        "<dl data-readback></dl>",
+        '<dl data-readback dir="auto"></dl>',
     ]
     positions = [body.index(marker) for marker in drawn]
     # Every element draws at its declared place; the review step's display precedes its readback.
@@ -713,7 +788,12 @@ def test_reactions_attr_carries_only_the_triggers_not_choices():
 
 
 def _page(
-    properties: dict, *, required: list[str] | None = None, wording: dict | None = None, pages: list | None = None
+    properties: dict,
+    *,
+    required: list[str] | None = None,
+    data: dict | None = None,
+    wording: dict | None = None,
+    pages: list | None = None,
 ) -> str:
     from tai42_skeleton.routers.interactions.form_render import _render_form_page
 
@@ -725,6 +805,8 @@ def _page(
         payload["wording"] = wording
     if pages is not None:
         payload["pages"] = pages
+    if data is not None:
+        payload["data"] = data
     return _render_form_page(payload)
 
 
@@ -747,7 +829,46 @@ def test_time_and_date_time_fields_carry_the_platform_regex():
     body = _page({"at": {"type": "string", "format": "time"}, "stamp": {"type": "string", "format": "date-time"}})
     assert 'data-format-pattern="^[0-9]{2}:[0-9]{2}(:[0-9]{2})?$"' in body
     assert 'data-msg-format="Enter a time as HH:MM"' in body
-    assert 'data-msg-format="Enter a date and time with its time zone"' in body
+    # The control takes a day and a clock time and has no place for a time zone.
+    assert 'data-msg-format="Enter a date and a time"' in body
+
+
+def test_every_element_of_a_persons_text_takes_its_direction_from_it():
+    from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _render_confirm_page, _render_done_page
+
+    body = _page({"name": {"type": "string"}, "note": {"type": "string", "control": "textarea"}})
+    assert " lang=" not in body
+    for opened in ("<h1", '<section class="step"', '<div class="nav"', '<div id="err" role="alert"'):
+        assert f'{opened} dir="auto"' in body
+    for control in ('<input data-field="name"', '<textarea data-field="note"'):
+        assert re.search(rf'{control}[^>]* dir="auto"', body)
+    for page in (_render_confirm_page(None), _render_done_page(None), _render_awaiting_page(None)):
+        assert " lang=" not in page
+        assert '<h1 dir="auto">' in page
+        assert '<p dir="auto">' in page
+
+
+def test_a_date_and_time_carries_its_bounds_and_its_prefilled_instant():
+    prop = {
+        "type": "string",
+        "format": "date-time",
+        "minDate": "2026-03-01",
+        "maxDate": "2026-03-31",
+        "unavailableDates": ["sunday"],
+    }
+    body = _page({"at": prop}, data={"values": {"at": "2026-03-02T09:30:00+02:00"}, "options": {}})
+    assert 'min="2026-03-01T00:00" max="2026-03-31T23:59"' in body
+    assert 'data-unavailable="[&quot;sunday&quot;]"' in body
+    # Only the browser knows the visitor's zone, so the instant is not a drawn value.
+    assert 'data-instant="2026-03-02T09:30:00+02:00"' in body
+    assert 'value="2026-03-02' not in body
+
+
+def test_a_time_prefilled_to_the_second_is_picked_by_the_second():
+    schema = {"at": {"type": "string", "format": "time"}, "late": {"type": "string", "format": "time"}}
+    body = _page(schema, data={"values": {"at": "09:30", "late": "23:59:59"}, "options": {}})
+    assert 'type="time" value="09:30"' in body
+    assert 'type="time" step="1" value="23:59:59"' in body
 
 
 def test_a_number_field_draws_its_bounds_and_their_sentences():
@@ -820,11 +941,12 @@ def test_the_callers_invalid_sentence_rides_every_choice_and_checkbox():
     markup = _markup(_page(fields, required=["tags"], wording={"form": {"fields": words}}))
     assert '<fieldset data-invalid="No &lt;pick&gt;">' in markup
     assert '<fieldset class="chips" data-invalid="No &lt;chip&gt;">' in markup
-    assert '<select data-field="big" data-kind="string" data-invalid="No &lt;big&gt;">' in markup
+    assert '<select data-field="big" data-kind="string" dir="auto" data-invalid="No &lt;big&gt;">' in markup
     assert '<fieldset data-array-required="1" data-invalid="No &lt;tags&gt;">' in markup
     assert '<fieldset class="chips" data-invalid="No &lt;pills&gt;">' in markup
-    assert '<textarea data-field="lines" data-kind="arraytext" data-invalid="No &lt;lines&gt;">' in markup
-    assert 'data-field="agree" data-kind="boolean" type="checkbox" data-invalid="No &lt;agree&gt;"' in markup
+    assert '<textarea data-field="lines" data-kind="arraytext" dir="auto" data-invalid="No &lt;lines&gt;">' in markup
+    assert 'data-field="agree" data-kind="boolean" type="checkbox" ' in markup
+    assert 'data-true-label="Yes" data-false-label="No" data-invalid="No &lt;agree&gt;"' in markup
 
 
 def test_a_select_option_whose_second_line_is_folded_carries_its_label_alone():
@@ -1098,9 +1220,24 @@ def test_the_callers_yes_no_words_ride_the_boolean_control():
         'data-field="agree" data-kind="boolean" type="checkbox" '
         'data-true-label="Sí" data-false-label="No &lt;nunca&gt;"' in body
     )
-    plain = _control(body, "plain")
-    assert "data-true-label" not in plain
-    assert "data-false-label" not in plain
+    assert 'data-true-label="Yes" data-false-label="No"' in _control(body, "plain")
+
+
+@pytest.mark.parametrize(("value", "checked"), [(None, []), (True, ["true"]), (False, ["false"])])
+def test_a_boolean_under_radio_draws_its_two_words_and_starts_unpicked(value, checked):
+    body = _page(
+        {"agree": {"type": "boolean", "control": "radio"}, "plain": {"type": "boolean", "control": "radio"}},
+        required=["agree"],
+        data={"values": {} if value is None else {"agree": value}, "options": {}},
+        wording={"form": {"fields": {"agree": {"true_label": "Sí", "false_label": "Nunca"}}}},
+    )
+    drawn = re.findall(r'<input type="radio" name="agree"[^>]*value="(\w+)"([^>]*)> (\w+)</label>', body)
+    assert [(answer, word) for answer, _, word in drawn] == [("true", "Sí"), ("false", "Nunca")]
+    assert [answer for answer, attrs, _ in drawn if " checked" in attrs] == checked
+    assert all(" required" in attrs for _, attrs, _ in drawn)
+    plain = re.findall(r'<input type="radio" name="plain"[^>]*data-kind="boolean"([^>]*)> (\w+)</label>', body)
+    assert [word for _, word in plain] == ["Yes", "No"]
+    assert not any(" required" in attrs for attrs, _ in plain)
 
 
 def test_the_review_readback_draws_a_boolean_with_the_callers_words():
@@ -1309,4 +1446,4 @@ def test_a_review_page_draws_its_display_elements_then_the_readback():
         ],
     )
     review = _markup(body).split('data-page-title="Check"', 1)[1]
-    assert review.index("<h3>Look</h3>") < review.index("Confirm?") < review.index("<dl data-readback></dl>")
+    assert review.index("<h3>Look</h3>") < review.index("Confirm?") < review.index('<dl data-readback dir="auto"></dl>')

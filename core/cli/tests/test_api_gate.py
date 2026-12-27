@@ -176,6 +176,20 @@ def test_allowed_set_renders_comma_joined_sorted_no_brackets():
             "Field(default=1, json_schema_extra={'x-tai42-expression': 'a'})",
             "Field(default=1, json_schema_extra={'x-tai42-expression': 'b'})",
         ),
+        # The same key written as the constant that names it.
+        (
+            "Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: expression_annotation(label='a')})",
+            "Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: expression_annotation(label='b')})",
+        ),
+        (
+            "Field(json_schema_extra={'x-tai42-expression': 'a'})",
+            "Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: 'b'})",
+        ),
+        # A type alias whose Field annotates it changes in the Field's documentation alone.
+        (
+            "Annotated[T | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: 'a'})]",
+            "Annotated[T | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: 'b'})]",
+        ),
         # EDITING a description key inside json_schema_extra in place is documentation.
         (
             "Field(default=1, json_schema_extra={'description': 'a'})",
@@ -255,6 +269,19 @@ def test_doc_only_call_change_is_not_breaking(old: str, new: str):
             "Field(default=1, json_schema_extra={'x-tai42-expression': 'a'})",
             "Field(default=1, json_schema_extra={'x-tai42-expression': 'b', 'secret': True})",
         ),
+        # Any other name in a key's place is an unknown key.
+        ("Field(json_schema_extra={OTHER_KEY: 'a'})", "Field(json_schema_extra={OTHER_KEY: 'b'})"),
+        # One key under both its spellings is a duplicate.
+        (
+            "Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: 'a'})",
+            "Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: 'a', 'x-tai42-expression': 'b'})",
+        ),
+        # An annotated type alias: its type, its behaviour, its metadata's count and its default are surface.
+        ("Annotated[int, Field(description='a')]", "Annotated[str, Field(description='b')]"),
+        ("Annotated[int, Field(description='a', ge=1)]", "Annotated[int, Field(description='b', ge=2)]"),
+        ("Annotated[int, Field(description='a')]", "Annotated[int, Field(description='b'), Strict()]"),
+        ("Annotated[int, factory()]", "Annotated[int, Field(default=factory())]"),
+        ("Other[int, Field(description='a')]", "Other[int, Field(description='b')]"),
         # A callable (non-literal) json_schema_extra is never a doc-only delta.
         (
             "Field(default=1, json_schema_extra=_secret_marker)",
@@ -1033,11 +1060,11 @@ def test_pop_kwarg_absent_returns_none():
     assert api_gate_values._pop_kwarg(call, "json_schema_extra") is None
 
 
-def test_literal_str_key_dict_duplicate_key_is_non_literal():
+def test_str_key_dict_duplicate_key_is_non_literal():
     import ast
 
     node = ast.parse("{'a': 1, 'a': 2}", mode="eval").body
-    assert api_gate_values._literal_str_key_dict(node) is None
+    assert api_gate_values._str_key_dict(node) is None
 
 
 @pytest.mark.parametrize(

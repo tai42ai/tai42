@@ -17,7 +17,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions.models import LocationElement, MediaItem
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
-from tai42_kit.utils.data.form_text import render_form_text
+from tai42_kit.interactions import entered_form
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.correlation import (
@@ -25,6 +25,7 @@ from tai42_channel_whatsapp.correlation import (
     correlation_key,
     whatsapp_correlation_store,
 )
+from tai42_channel_whatsapp.flows_date_time import joined_schema
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +35,13 @@ def _render_answer_for_bridge(answer: str | dict[str, Any], pending: PendingQues
 
     Used when the interaction is terminally gone. A typed reply or a resolved
     select tap is already its human-readable string; a
-    completed Flow form renders through :func:`render_form_text` against the
+    completed Flow form renders through :func:`~tai42_kit.interactions.entered_form` against the
     pending ask's schema.
     """
     if isinstance(answer, str):
         return answer
-    return render_form_text(answer, pending.schema)
+    # Each date and time was joined in the zone its schema carries; no clock time is left to read.
+    return entered_form(answer, joined_schema(pending.schema), None).text
 
 
 async def resolve_answer(

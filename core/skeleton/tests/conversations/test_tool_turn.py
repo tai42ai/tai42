@@ -76,6 +76,7 @@ async def test_tool_target_delivers_its_string_reply(conversations_env, monkeypa
                 "turn": {
                     "id": message_id,
                     "inbound": {"id": "PID1", "kind": "message", "source": "twilio"},
+                    "address": "+15550002222",
                     "subject": {
                         "target_kind": "tool",
                         "target_name": "echo-tool",

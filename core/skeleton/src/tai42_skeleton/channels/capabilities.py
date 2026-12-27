@@ -49,6 +49,7 @@ def check_channel_part(
     message: str,
     template: ChannelTemplate | None,
     schema: dict[str, Any] | None,
+    time_zone: str | None = None,
 ) -> None:
     """Refuse a part the channel ``channel_obj`` cannot draw, before any of it is sent.
 
@@ -56,12 +57,12 @@ def check_channel_part(
     the opaque parameters against the channel's own template-parameter schema; a channel without
     the hook passes every template here (its ``notify`` still refuses an unmappable one). For a
     ``schema``, :func:`~tai42_skeleton.interactions.form_schema.check_channel_form` with
-    ``message`` as the question: the exact message the form is drawn with. Whatever is set is
-    checked. Raises the hook's or the walk's ``ValueError`` unchanged.
+    ``message`` as the question, the exact message the form is drawn with, and the ``time_zone`` its
+    dates and times are read in. Whatever is set is checked. Raises the hook's or the walk's ``ValueError`` unchanged.
     """
     if template is not None:
         validate_template = getattr(channel_obj, "validate_template", None)
         if validate_template is not None:
             validate_template(template)
     if schema is not None:
-        check_channel_form(channel_obj, schema, message)
+        check_channel_form(channel_obj, schema, message, time_zone)

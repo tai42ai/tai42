@@ -142,7 +142,8 @@ Optional Redis connection tuning (see `TelegramCorrelationSettings`):
    - **Deadline line (every format):** every question's text ends with a
      deadline line reading the caller's `wording.lines.deadline` when set, else
      **(Answer before `<deadline>`.)** — the `{deadline}` token is filled by a
-     plain substitution with this channel's own formatted instant.
+     plain substitution with the date and clock time in the ask's `time_zone`
+     (UTC when it names none).
      `wording.lines.answer_link` / `reply` / `options` name no control here
      (Telegram draws a url button, a force_reply or an inline keyboard, not those
      sentences) and are drawn nowhere.

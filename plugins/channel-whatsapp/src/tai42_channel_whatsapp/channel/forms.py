@@ -360,7 +360,7 @@ async def send_form_ask_flow(
         field_invalid=field_invalid,
         boolean_words=boolean_words,
     )
-    flow_data = build_flow_data(schema, values, options, pages)
+    flow_data = build_flow_data(schema, values, options, pages, reactions=reactions)
     settings = whatsapp_settings()
     waba_id = require_delivery_setting(settings.waba_id, "CHANNEL_WHATSAPP_WABA_ID")
     endpoint = form_needs_endpoint(schema, pages, set(options), reactions)
@@ -460,7 +460,8 @@ async def deliver_form(
     # reserved.
     pages = await embed_page_pictures(pages)
     endpoint = form_needs_endpoint(delivery.schema, pages, set(options), reactions)
-    require_screen_data_fits(pages, build_flow_data(delivery.schema, values, options, pages), endpoint=endpoint)
+    flow_data = build_flow_data(delivery.schema, values, options, pages, reactions=reactions)
+    require_screen_data_fits(pages, flow_data, endpoint=endpoint)
     require_delivery_setting(settings.waba_id, "CHANNEL_WHATSAPP_WABA_ID")
     # An endpoint-driven form cannot publish or be served without its data-endpoint key material —
     # refuse loudly up front (never a silent fall back to a static flow).

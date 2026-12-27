@@ -18,12 +18,12 @@ class Channel(Protocol):
     minted. A channel never reaches the interactions store directly: the
     human's reply travels back through the delivery's public ``callback_url``.
 
-    A channel MAY advertise richer support with seven OPTIONAL, class-level
+    A channel MAY advertise richer support with eight OPTIONAL, class-level
     capability flags — ``supports_media_notifications``,
     ``supports_template_notifications``, ``supports_interactive_notifications``,
     ``supports_location_notifications``, ``supports_form_notifications`` (all
-    five for ``notify``), ``supports_form_delivery`` and
-    ``supports_form_reaction`` (both for ``deliver``) — set
+    five for ``notify``), ``supports_form_delivery``,
+    ``supports_form_reaction`` and ``supports_form_date_time`` (all three for ``deliver``) — set
     as plain class
     attributes. They are a documented convention, NOT Protocol members: a
     channel that supports the richer form sets the matching attribute to
@@ -53,6 +53,11 @@ class Channel(Protocol):
     delivered to a medium that cannot route its triggers back (it is refused
     loudly at the ask door, never silently rendered inert). A non-reacting form
     needs only ``supports_form_delivery``.
+    ``supports_form_date_time`` says that the channel's form hands back a ``format: date-time``
+    answer as an instant, its offset written. The ``ask`` helper refuses a form with a date and time
+    that names no ``time_zone`` to a channel without the flag: a clock time alone names no instant.
+    Every door refuses, for such a channel, a form with a ``time_zone`` that shows a field for one
+    exact value of a date and time: the clock time its form holds is no instant to compare.
 
     A form channel MAY also declare one OPTIONAL method, ``validate_form_schema``,
     following the same convention as the capability flags — a documented member,

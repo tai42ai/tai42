@@ -77,6 +77,7 @@ hint — never a silent skip; `classify` and `request` load, and a call gives th
 | `request` | Tool | `http` | Executes an HTTP request through tai42-kit's pooled curl client, with optional keyed session reuse: requests with the same `session_key` and equal `session_params` share cookies and connections. |
 | `generate_uuid` | Tool | `—` | Generates a random version-4 UUID. |
 | `current_time_info` | Tool | `—` | Returns the current time as a structured object (UTC, local, and high-precision system timestamps). |
+| `zone_time_info` | Tool | `—` | Returns the local time, date, weekday and UTC offset of an IANA time zone, now or at a given time. |
 
 ## Security
 

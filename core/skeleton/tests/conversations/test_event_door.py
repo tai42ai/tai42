@@ -157,6 +157,7 @@ async def test_turn_block_on_the_event_door(conversations_env, monkeypatch):
     assert kwargs["turn"] == {
         "id": result.message_id,
         "inbound": {"id": "evt-1", "kind": "event", "source": "event:provider.update"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",
@@ -687,6 +688,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(conversat
     assert received["turn"] == {
         "id": result.message_id,
         "inbound": {"id": "evt-1", "kind": "event", "source": "event:provider.update"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "relay",

@@ -32,6 +32,7 @@ from tai42_contract.interactions.models import (
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_telegram.channel import TelegramChannel
+from tai42_channel_telegram.compose import _deadline_line
 
 from .conftest import _TOKEN, _records
 
@@ -767,6 +768,15 @@ async def test_deadline_line_defaults_when_wording_absent(http_recorder, fake_re
     body = json.loads(http_recorder.requests[0].content)
     assert "(Answer before " in body["text"]
     assert "{deadline}" not in body["text"]
+
+
+@pytest.mark.parametrize(
+    ("zone", "shown"), [("Asia/Jerusalem", "2026-07-01 14:00 IDT"), (None, "2026-07-01 11:00 UTC")]
+)
+def test_the_deadline_is_a_clock_time_in_the_questions_zone(zone: str | None, shown: str):
+    deadline = datetime(2026, 7, 1, 11, tzinfo=UTC)
+    delivery = _delivery(answer_format="text").model_copy(update={"timeout_at": deadline, "time_zone": zone})
+    assert _deadline_line(delivery) == f"(Answer before {shown}.)"
 
 
 async def test_lines_answer_link_draws_nothing_on_telegram(http_recorder, fake_redis):

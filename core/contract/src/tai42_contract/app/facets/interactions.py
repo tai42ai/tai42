@@ -37,10 +37,12 @@ class AppInteractions(Protocol):
 
         ``question`` is a :class:`~tai42_contract.interactions.QuestionFormat` (the answer
         format plus its payload — no stored request needed). RETURNS the answer the consumer
-        receives when it conforms — identical to the input for every format but FORM, whose
-        fields hidden by their ``visibleWhen`` conditional (evaluated on the submitted values)
-        are removed, so every answer door records the same effective answer. Raises
-        :class:`~tai42_contract.interactions.AnswerMismatchError` (carrying the failing field's
+        receives when it conforms — identical to the input for every format but FORM: the fields
+        hidden by their ``visibleWhen`` conditional (evaluated on the submitted values) are removed, so
+        every answer door records the same effective answer. A required field left empty (a blank text it
+        does not list as a choice, a list or an object nothing is filled in) is not answered; an optional
+        one is a value like any other.
+        Raises :class:`~tai42_contract.interactions.AnswerMismatchError` (carrying the failing field's
         dotted path when the fault locates to one) otherwise. The answer door, the callback
         door, a resumed run's ``visit`` and plugins all validate through this one callable so
         every surface applies identical rules per format.
@@ -62,9 +64,11 @@ class AppInteractions(Protocol):
         choices typed only, fields hidden by their ``visibleWhen`` dropped) plus the platform date
         constraints, and returns at most one :class:`~tai42_contract.interactions.FormShapeError` per
         field (the first broken shape, in schema order) carrying a typed kind, the bound it names
-        and the platform's plain sentence. ``fields`` restricts the check to the named top-level
-        properties (one step of a stepped form); ``partial=True`` is a mid-form check: nothing is
-        demanded (no ``required`` error) and an absent field is not checked. Pure — no store read.
+        and the platform's plain sentence. A required field left empty is not answered: it has the
+        ``required`` error. An optional one is judged by its value. ``fields`` restricts the
+        check to the named top-level properties (one step of a stepped form); ``partial=True`` is a
+        mid-form check: nothing is demanded (no ``required`` error) and an absent field is not checked.
+        Pure — no store read.
         A surface calls it inside the form before the submit leaves it; the answer door refuses a
         FORM answer with the first error's sentence and field. Raises ``ValueError`` when
         ``question`` is not a FORM carrying an object schema.
@@ -80,6 +84,7 @@ class AppInteractions(Protocol):
         data: dict[str, Any] | None = None,
         pages: list[dict[str, Any]] | None = None,
         reactions: dict[str, Any] | None = None,
+        time_zone: str | None = None,
     ) -> QuestionFormat:
         """The answer-check view of an ask with these arguments (the parameter names are the ``ask`` tool's own).
 

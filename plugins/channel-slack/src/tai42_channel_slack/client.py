@@ -1,6 +1,6 @@
 """Outbound HTTP for the Slack channel — kit's pooled ``HttpxClient`` and the Web API calls.
 
-Every outbound call (the ``chat.postMessage``/``views.open``/``views.update`` Web API calls
+Every outbound call (the ``chat.postMessage``/``users.info``/``views.open``/``views.update`` Web API calls
 and the loopback callback forward) shares one pooled ``httpx.AsyncClient`` per event loop,
 budgeted by ``CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS``. Slack answers HTTP 200 even for most Web
 API errors, so a call's success is its JSON ``ok`` field; any failure raises
@@ -13,7 +13,9 @@ forward surfaces as a loud handler failure that Slack's retry (plus the dedupe r
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
@@ -25,6 +27,12 @@ from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 from tai42_channel_slack.settings import slack_settings
+
+logger = logging.getLogger(__name__)
+
+# Slack's ``trigger_id`` lives 3 seconds and ``views.open`` spends it: the zone read before it takes
+# at most the first of them, so the open keeps two.
+_USER_TIME_ZONE_TIMEOUT_SECONDS = 1.0
 
 
 def slack_http() -> AbstractAsyncContextManager[httpx.AsyncClient]:
@@ -87,6 +95,46 @@ async def post_message(
     if body.get("ok") is not True:
         raise ChannelDeliveryError(f"chat.postMessage failed: {_error_detail(body)}")
     return body
+
+
+async def user_time_zone(user_id: str) -> str | None:
+    """The IANA time zone of a person's Slack account, by one ``users.info``.
+
+    ``None`` when the account names none, or when the app was never granted the ``users:read``
+    scope, which is logged as the permission to approve. Any other failure — no answer within
+    :data:`_USER_TIME_ZONE_TIMEOUT_SECONDS`, transport error, non-200 status, non-JSON body, or
+    ``ok`` not true — raises :class:`ChannelDeliveryError`.
+    """
+    settings = slack_settings()
+    token = require_secret_for_delivery(settings.bot_token, "CHANNEL_SLACK_BOT_TOKEN")
+    try:
+        async with asyncio.timeout(_USER_TIME_ZONE_TIMEOUT_SECONDS), slack_http() as client:
+            response = await client.get(
+                f"{settings.api_base_url}/users.info",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"user": user_id},
+            )
+    except TimeoutError as exc:
+        raise ChannelDeliveryError(
+            f"users.info gave no answer within {_USER_TIME_ZONE_TIMEOUT_SECONDS} seconds"
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise ChannelDeliveryError(f"users.info transport failure: {exc}") from exc
+    if response.status_code != 200:
+        raise ChannelDeliveryError(f"users.info returned HTTP {response.status_code}")
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise ChannelDeliveryError("users.info returned a non-JSON body") from exc
+    if body.get("error") == "missing_scope":
+        logger.error(
+            "slack users.info: the app lacks the 'users:read' scope, so a form's dates and times are read in the "
+            "question's time zone and not in the person's own; add the scope to the Slack app and approve the app again"
+        )
+        return None
+    if body.get("ok") is not True:
+        raise ChannelDeliveryError(f"users.info failed: {_error_detail(body)}")
+    return body["user"].get("tz") or None
 
 
 async def open_modal_view(trigger_id: str, view: dict[str, Any]) -> None:

@@ -80,6 +80,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(conversations_e
     assert kwargs["turn"] == {
         "id": "m-x",
         "inbound": {"id": "PID1", "kind": "message", "source": "twilio"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",
@@ -348,6 +349,7 @@ async def test_tool_payload_carries_params_when_passed(conversations_env, monkey
     assert kwargs.pop("turn") == {
         "id": message_id,
         "inbound": {"id": "PID1", "kind": "message", "source": "twilio"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",
@@ -387,6 +389,7 @@ async def test_tool_payload_omits_params_when_none_or_empty(conversations_env, m
     assert kwargs.pop("turn") == {
         "id": message_id,
         "inbound": {"id": "PID1", "kind": "message", "source": "twilio"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",
@@ -505,6 +508,7 @@ async def test_turn_block_on_the_channel_door(conversations_env, monkeypatch):
     assert kwargs["turn"] == {
         "id": message_id,
         "inbound": {"id": "PID1", "kind": "message", "source": "twilio"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",
@@ -539,6 +543,7 @@ async def test_turn_block_on_the_api_door(conversations_env, monkeypatch):
     assert kwargs["turn"] == {
         "id": result.message_id,
         "inbound": {"id": result.message_id, "kind": "message", "source": "api"},
+        "address": "alice/user-7",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",

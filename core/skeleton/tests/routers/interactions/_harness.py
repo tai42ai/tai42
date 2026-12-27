@@ -57,7 +57,7 @@ async def _seed(w, *, ticket="TKT", schema=None, budget=60, iid="i1", gid="g1", 
     return iid
 
 
-async def _seed_form(w, *, schema, ticket="TKT", iid="i1", gid="g1", budget=60) -> str:
+async def _seed_form(w, *, schema, ticket="TKT", iid="i1", gid="g1", budget=60, time_zone=None) -> str:
     now = datetime.now(UTC)
     request = InteractionRequest(
         interaction_id=iid,
@@ -68,6 +68,7 @@ async def _seed_form(w, *, schema, ticket="TKT", iid="i1", gid="g1", budget=60) 
         reply_to=w.store.reply_key(iid),
         created_at=now,
         timeout_at=now + timedelta(seconds=budget),
+        time_zone=time_zone,
     )
     await w.store.add(w.fake, request, idle_ttl=86400, ticket=ticket, ticket_ttl=budget)
     return iid

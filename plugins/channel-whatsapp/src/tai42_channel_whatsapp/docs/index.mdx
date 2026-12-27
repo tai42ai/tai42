@@ -108,6 +108,15 @@ keeps the value of the case whose condition holds under the field's own name. A
 values ride each send's form data, not the published Flow, which holds only which of
 those bounds the field has: forms that differ only in a date bound's value share one Flow.
 
+A `format: date-time` field is drawn as a calendar and, under it, a time field when the send
+names its `time_zone`: the person's date and clock time are read in that zone and come back as one
+instant with its offset, and with only one of the two filled the form is refused at the other. An
+ask with such a field that names no `time_zone` is refused. A form notification that names none
+draws one text field that takes the instant with its offset. A field shown for one exact date and
+time (`visibleWhen` with `equals` or `in` on a `date-time`) is refused in a form with a `time_zone`, when it
+is asked or sent; such a `date-time` whose choices only each send brings names a `control`. Without one the
+value is compared with the text the person types.
+
 An image block's `src` may be an `http` or `https` link: the channel fetches the
 picture when the form is sent and embeds it in the form. It may also be a stored-media
 reference (`/api/interactions/media/<id>`): the channel reads the stored picture through
@@ -152,7 +161,7 @@ the screen, with the field's sentence under it, before the submit leaves the for
 | `required` | The control itself on the current screen, on every control (a date is a calendar picker, which takes `required`); the data endpoint for a value carried from an earlier screen, where the field shows the sender's `wording.form.fields[<name>].required` |
 | `pattern` | The control itself on a text or numeric keyboard (drawn as Meta's `pattern`, with the field's second line — else its sentence — as the helper text Meta then requires; on an optional field the drawn pattern also admits the empty value); the data endpoint on the email or phone keyboard and on a text area |
 | `integer` | The control itself (a whole-number pattern on the numeric keypad, admitting the empty value on an optional field) |
-| `format: time` / `date-time` | The control itself (the platform's regex as its pattern, admitting the empty value on an optional field) and the data endpoint (a real calendar value) |
+| `format: time`, and `format: date-time` sent without a `time_zone` | The control itself (the platform's regex as its pattern, admitting the empty value on an optional field) and the data endpoint (a real calendar value) |
 | `format: email` | The data endpoint (the platform's one address shape) |
 | `minLength` / `maxLength` | The control's character limits (a text area has no minimum: the data endpoint checks it) |
 | `minimum` / `maximum`, `exclusiveMinimum` / `exclusiveMaximum`, `multipleOf` | The data endpoint |
@@ -186,14 +195,22 @@ multi-pick for an array of strings) for Meta's 2–20 choices, else it degrades 
 default radio/dropdown or checkbox control. Whether a field draws chips is decided by
 its schema `enum`, so a send (or a reaction update) whose per-send option list for a
 chip grid has fewer than 2 or more than 20 entries is refused, naming the property and
-the count. A `control: textarea` string draws a
+the count. A `control: dropdown` choice draws a dropdown for a string `enum` of any
+length; WhatsApp has no dropdown that takes several choices, so an array of strings
+stays a checkbox group. A `control: radio` string draws a radio group of up to 20
+choices, the most WhatsApp draws; a longer list is refused, naming the property and the
+count. A `control: radio` boolean draws two radio buttons, *Yes* and *No* or the sender's words, in
+place of the opt-in, and stays unanswered until one is picked. Choices declared with names (a `oneOf` of `const` and `title` in place of `enum`) show
+the name and submit the value. A property with one of these controls may declare no choices: its list then comes
+with each send (`data.options`), a send that brings none is refused, and a `chips` one
+draws the default control. A `control: textarea` string draws a
 multi-line text area, and a declared `maxLength`/`minLength` is drawn as the field's
 character limit (`max-chars`/`min-chars` on a single-line field, `max-length` on the
 text area). A declared date range (a `rangeStart` pairing) draws as one range
 CalendarPicker when both ends are drawn as calendars (neither has an `enum` or
 per-send options) and sit on the same page with the same visibility, no
 other field depends on either end, and the form has no review page, else as two date
-fields (a review page reads each field's value back as text, which a range object
+fields (a review page reads a date back as text, which a range object
 cannot render); either way the answer is the two date strings. When a pair of two `format: date`
 fields draws as two date pickers, the end's picker starts at the later of its own `minDate` and
 the start's date. On the start's own screen, picking the start calls the data endpoint, which
@@ -204,7 +221,9 @@ order check, which drops a hidden start, decides the answer. A time paired with 
 range end (a `format: time` field whose `timeOf` names that end) draws as a text field
 right after its date — after the range picker, the start's time and then the end's time,
 when the pair draws as one control — wherever the schema declares it. WhatsApp Flows
-have no time-of-day component and no time input type, so the time is typed as `HH:MM`. A review page reads each
+have no time-of-day component and no time input type, so the time is typed as `HH:MM`. A review page reads
+back the fields of the pages before it. It draws each choice field as its own control again,
+greyed and showing the picks by name, and every other field as a line of text. It reads each
 time back right after its date too, and a yes/no field as the sender's
 `wording.form.fields[<name>].true_label` / `false_label`, else *Yes* / *No*. Those
 words are part of the published Flow, so a send with other words publishes its own Flow.

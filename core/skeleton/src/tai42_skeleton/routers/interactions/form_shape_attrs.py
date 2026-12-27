@@ -60,7 +60,8 @@ def shape_attrs(prop: dict[str, Any], invalid: str | None, properties: Mapping[s
     form_format = prop.get("format")
     if form_format in ("email", "time", "date-time"):
         parts.append(f' data-format-pattern="{attr_value(FORMAT_PATTERNS[form_format])}"')
-        parts.append(_msg(FormShapeKind.FORMAT, {"format": form_format}))
+        drawn = "datetime-local" if form_format == "date-time" else form_format
+        parts.append(_msg(FormShapeKind.FORMAT, {"format": drawn}))
     if prop.get("type") in ("integer", "number"):
         parts.append(_msg(FormShapeKind.TYPE, {"type": prop["type"]}))
     for key, kind in (

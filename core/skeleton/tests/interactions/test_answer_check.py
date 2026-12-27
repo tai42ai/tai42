@@ -8,9 +8,10 @@ callable behind the ``tai42_app.interactions.check_answer`` facet.
 from __future__ import annotations
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
+from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
 
 from tai42_skeleton.interactions.answer_check import check_answer, schema_mismatch
+from tai42_skeleton.interactions.form_shape_words import shape_sentence
 
 
 def _qf(fmt: AnswerFormat, payload: dict | None = None) -> QuestionFormat:
@@ -91,7 +92,7 @@ def test_form_date_time_rejects_a_missing_offset_and_a_bad_time():
     [
         # Regex-matching values whose calendar/wall-clock is invalid, so the shape passes
         # but the stdlib parse rejects them: the format checker returns False either way.
-        ("time", "9:30"),  # single-digit hour: fails the HH:MM regex
+        ("time", "9:3"),  # single-digit minute: fails the HH:MM regex
         ("date-time", "2024-02-30T10:30:00Z"),  # shape ok, calendar impossible
     ],
 )
@@ -118,6 +119,104 @@ def test_form_refuses_a_malformed_email_with_the_plain_sentence():
     with pytest.raises(AnswerMismatchError, match=r"^Enter a valid email address$") as exc:
         check_answer(qf, {"email": "dhdhdh"})
     assert exc.value.field == "email"
+
+
+@pytest.mark.parametrize("empty", ["", [], ["", " "]])
+def test_form_refuses_a_required_field_left_empty_as_not_answered(empty):
+    prop = {"type": "string"} if empty == "" else {"type": "array", "items": {"type": "string"}}
+    schema = {"type": "object", "properties": {"v": prop}, "required": ["v"]}
+    with pytest.raises(AnswerMismatchError) as exc:
+        check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), {"v": empty})
+    assert (str(exc.value), exc.value.field) == (shape_sentence(FormShapeKind.REQUIRED, {}), "v")
+
+
+_LINES = {"type": "array", "items": {"type": "string"}}
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"$ref": "#/$defs/lines"},
+        {"$ref": "#/$defs/again"},
+        {"$ref": "#named"},
+        {"type": "array", "items": {"$ref": "#/$defs/line"}},
+        {"type": ["array", "null"], "items": {"type": ["string", "null"]}},
+        {"anyOf": [{"$ref": "#/$defs/lines"}, {"type": "null"}]},
+        {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+        {"allOf": [{"$ref": "#/$defs/lines"}]},
+    ],
+)
+def test_form_reads_a_typed_list_however_its_schema_is_written(prop):
+    definitions = {
+        "line": {"type": "string"},
+        "lines": _LINES,
+        "again": {"$ref": "#/$defs/lines"},
+        "other": {"$anchor": "named", **_LINES},
+    }
+    schema = {"type": "object", "properties": {"v": prop}, "$defs": definitions, "required": ["v"]}
+    question = _qf(AnswerFormat.FORM, {"schema": schema})
+    assert check_answer(question, {"v": ["", "Ann ", " ", "Bo"]}) == {"v": ["", "Ann ", " ", "Bo"]}
+    with pytest.raises(AnswerMismatchError, match="This field is required"):
+        check_answer(question, {"v": ["", " "]})
+
+
+@pytest.mark.parametrize("items", [{"$ref": "#/$defs/pick"}, {"anyOf": [{"$ref": "#/$defs/pick"}, {"type": "null"}]}])
+def test_form_keeps_a_blank_pick_of_a_choice_list_it_refers_to(items):
+    schema = {
+        "type": "object",
+        "properties": {"v": {"type": "array", "items": items}},
+        "$defs": {"pick": {"type": "string", "enum": [" ", "a"]}},
+        "required": ["v"],
+    }
+    assert check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), {"v": [" "]}) == {"v": [" "]}
+
+
+_ADDRESS = {
+    "type": "object",
+    "properties": {"mail": {"type": "string", "format": "email"}, "lines": _LINES, "street": {"type": "string"}},
+    "required": ["street"],
+}
+
+
+@pytest.mark.parametrize(
+    "prop", [_ADDRESS, {"$ref": "#/$defs/a"}, {"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}]}]
+)
+def test_form_refuses_a_required_field_left_empty_inside_a_filled_object(prop):
+    schema = {"type": "object", "properties": {"home": prop}, "$defs": {"a": _ADDRESS}}
+    question = _qf(AnswerFormat.FORM, {"schema": schema})
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"street": "", "mail": "a@b.co"}})
+    # A required object is demanded whole: its own required fields say what is missing.
+    with pytest.raises(AnswerMismatchError):
+        check_answer(_qf(AnswerFormat.FORM, {"schema": {**schema, "required": ["home"]}}), {"home": {"street": ""}})
+
+
+def test_form_refuses_a_required_field_left_empty_inside_a_list_of_objects():
+    schema = {"type": "object", "properties": {"homes": {"type": "array", "items": _ADDRESS}}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), {"homes": [{"street": "", "lines": ["x"]}]})
+
+
+def test_form_leaves_an_object_of_no_declared_fields_as_written():
+    schema = {"type": "object", "properties": {"any": {"type": "object"}}}
+    answer = {"any": {"a": "", "b": []}}
+    assert check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), answer) == answer
+
+
+def test_form_refuses_a_schema_whose_reference_names_nothing():
+    schema = {"type": "object", "properties": {"v": {"$ref": "#/$defs/none"}}}
+    with pytest.raises(AnswerMismatchError, match="schema is invalid"):
+        check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), {"v": [""]})
+
+
+def test_form_refuses_an_answer_nested_too_deep_to_check():
+    schema = {"type": "object", "properties": {"v": {"$ref": "#/$defs/tree"}}}
+    schema["$defs"] = {"tree": {"type": "array", "items": {"$ref": "#/$defs/tree"}}}
+    deep: list = []
+    for _ in range(5000):
+        deep = [deep]
+    with pytest.raises(AnswerMismatchError, match="nests too deeply"):
+        check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), {"v": deep})
 
 
 def test_form_refuses_a_broken_pattern_and_a_date_bound_with_their_sentences():
@@ -335,6 +434,30 @@ def test_hidden_required_field_is_not_demanded():
     # ``detail`` is required but hidden by its predicate — it must not be demanded.
     result = check_answer(_form(_conditional_schema(required=["detail"])), {"mode": "b"})
     assert result == {"mode": "b"}
+
+
+_TEXT = {"type": "string"}
+_NAMED = {"oneOf": [{"const": "", "title": "No preference"}, {"const": "red", "title": "Red"}]}
+_LISTED = {"type": "string", "enum": ["", "red"]}
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [_NAMED, _LISTED, {"$ref": "#/$defs/choice"}, {"anyOf": [{"$ref": "#/$defs/choice"}, {"type": "null"}]}],
+)
+@pytest.mark.parametrize("required", [[], ["v"]])
+def test_a_blank_the_field_offers_as_a_choice_is_an_answer(choice, required):
+    fields = {"type": "object", "properties": {"v": choice}, "required": required}
+    inside = {"type": "object", "properties": {"home": fields}}
+    definitions = {"$defs": {"choice": _LISTED}}
+    assert check_answer(_form({**fields, **definitions}), {"v": ""}) == {"v": ""}
+    assert check_answer(_form({**inside, **definitions}), {"home": {"v": ""}}) == {"home": {"v": ""}}
+
+
+def test_a_blank_a_required_field_does_not_offer_is_no_answer():
+    schema = {"type": "object", "properties": {"v": {"type": "string", "enum": ["a", "b"]}}, "required": ["v"]}
+    with pytest.raises(AnswerMismatchError, match="This field is required"):
+        check_answer(_form(schema), {"v": ""})
 
 
 # === reaction-fed choice: type-only at submit ===============================

@@ -62,6 +62,12 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     },
   ];
 
+  /**
+   * The zone a date-time question names, which a channel that reads a clock time asks for. It is not the
+   * browser's, so an answer with the browser's offset shows that the page wrote it.
+   */
+  const ASKED_TIME_ZONE = 'America/New_York';
+
   /** A parked form ask on the callback page: its ticket and the blocked `run-tool` call. */
   interface CallbackForm {
     ticket: string;
@@ -169,6 +175,66 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(await askResult(answered)).toEqual({
       kind: 'result',
       result: { answer: { notes }, reply_to: null, params: null },
+    });
+  });
+
+  test.describe('in a browser of another time zone', () => {
+    test.use({ timezoneId: 'Asia/Jerusalem' });
+
+    test("the callback form page reads from the right and answers with the browser's offset", async ({
+      page,
+      request,
+    }) => {
+      const { ticket, answered } = await openCallbackForm(page, request, 'formzone', {
+        time_zone: ASKED_TIME_ZONE,
+        schema: {
+          type: 'object',
+          required: ['agree'],
+          properties: {
+            at: { type: 'string', format: 'date-time', title: 'מועד' },
+            agree: { type: 'boolean', control: 'radio', title: 'להתחיל מיד' },
+          },
+        },
+        pages: [
+          { title: 'מועד', elements: [{ kind: 'field', name: 'at' }], button_label: 'הבא' },
+          { title: 'אישור', elements: [{ kind: 'field', name: 'agree' }], button_label: 'שליחה' },
+        ],
+        wording: {
+          form: {
+            step_progress: 'שלב {step} מתוך {steps}',
+            fields: { agree: { true_label: 'כן', false_label: 'לא' } },
+          },
+          answer_page: { submitted: { heading: 'תודה', text: 'התשובה נשלחה.' } },
+        },
+      });
+      await gotoCallbackPage(page, ticket);
+      const readsFromTheRight = async (...drawn: string[]) => {
+        for (const selector of drawn) {
+          const direction = await page
+            .locator(selector)
+            .evaluate((node) => getComputedStyle(node).direction);
+          expect(direction, selector).toBe('rtl');
+        }
+      };
+
+      await readsFromTheRight('[data-step-progress]', '[data-field-row="at"]', '.nav');
+      const at = page.locator('[data-field="at"]');
+      await at.focus();
+      // A day typed without its hour is an unfinished value, which the browser keeps to itself.
+      await at.pressSequentially('07012026');
+      await page.getByRole('button', { name: 'הבא' }).click();
+      await expect(page.locator('[data-field-row="at"]')).toContainText('Enter a date and a time');
+      await at.fill('2026-07-01T09:30');
+      await page.getByRole('button', { name: 'הבא' }).click();
+      await readsFromTheRight('[data-field-row="agree"]', '.nav');
+      await page.getByLabel('כן').check();
+      await page.locator('body').screenshot({ path: join(SHOTS_OUT, 'callback-page-right-to-left.png') });
+      await page.getByRole('button', { name: 'שליחה' }).click();
+      expect(await askResult(answered)).toEqual({
+        kind: 'result',
+        result: { answer: { at: '2026-07-01T09:30:00+03:00', agree: true }, reply_to: null, params: null },
+      });
+      await readsFromTheRight('h1', 'body > p');
     });
   });
 
@@ -530,100 +596,115 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     });
   });
 
-  test('the callback form page orders a date start against a date-time end by written date', async ({
-    page,
-    request,
-  }) => {
-    const { ticket, answered } = await openCallbackForm(page, request, 'formmixed', {
-      schema: {
-        type: 'object',
-        required: ['start', 'end'] as string[],
-        properties: {
-          start: { type: 'string', format: 'date', title: 'From' },
-          end: { type: 'string', format: 'date-time', title: 'To', rangeStart: 'start' },
+  test.describe('a range with a date and a time, in a browser of another time zone', () => {
+    test.use({ timezoneId: 'Asia/Jerusalem' });
+
+    test('the callback form page orders a date start against a date-time end by written date', async ({
+      page,
+      request,
+    }) => {
+      const { ticket, answered } = await openCallbackForm(page, request, 'formmixed', {
+        time_zone: ASKED_TIME_ZONE,
+        schema: {
+          type: 'object',
+          required: ['start', 'end'] as string[],
+          properties: {
+            start: { type: 'string', format: 'date', title: 'From' },
+            end: { type: 'string', format: 'date-time', title: 'To', rangeStart: 'start' },
+          },
         },
-      },
+      });
+      await gotoCallbackPage(page, ticket);
+      const answers = countAnswers(page, ticket);
+      const submit = page.getByRole('button', { name: 'Submit' });
+
+      // An end written on an earlier date is out of order on the page itself.
+      await page.locator('[data-field="start"]').fill('2026-05-03');
+      await page.locator('[data-field="end"]').fill('2026-05-02T23:00');
+      await submit.click();
+      await expect(page.locator('[data-field-row="end"] .field-error')).toHaveText(
+        'The end date must be on or after the start date',
+      );
+      expect(answers).toEqual([]);
+
+      // The same written date is in order, whatever the time of day.
+      await page.locator('[data-field="end"]').fill('2026-05-03T00:30');
+      await submit.click();
+      expect(await askResult(answered)).toEqual({
+        kind: 'result',
+        result: { answer: { start: '2026-05-03', end: '2026-05-03T00:30:00+03:00' }, reply_to: null, params: null },
+      });
     });
-    await gotoCallbackPage(page, ticket);
-    const answers = countAnswers(page, ticket);
-    const submit = page.getByRole('button', { name: 'Submit' });
 
-    // An end written on an earlier date is out of order on the page itself.
-    await page.locator('[data-field="start"]').fill('2026-05-03');
-    await page.locator('[data-field="end"]').fill('2026-05-02T23:00:00Z');
-    await submit.click();
-    await expect(page.locator('[data-field-row="end"] .field-error')).toHaveText(
-      'The end date must be on or after the start date',
-    );
-    expect(answers).toEqual([]);
-
-    // The same written date is in order, whatever the time of day.
-    await page.locator('[data-field="end"]').fill('2026-05-03T00:30:00Z');
-    await submit.click();
-    expect(await askResult(answered)).toEqual({
-      kind: 'result',
-      result: { answer: { start: '2026-05-03', end: '2026-05-03T00:30:00Z' }, reply_to: null, params: null },
-    });
-  });
-
-  test('the callback form page sends a date-time start with a date end on the same written date', async ({
-    page,
-    request,
-  }) => {
-    const { ticket, answered } = await openCallbackForm(page, request, 'formmixedrev', {
-      schema: {
-        type: 'object',
-        required: ['start', 'end'] as string[],
-        properties: {
-          start: { type: 'string', format: 'date-time', title: 'From' },
-          end: { type: 'string', format: 'date', title: 'To', rangeStart: 'start' },
+    test('the callback form page sends a date-time start with a date end on the same written date', async ({
+      page,
+      request,
+    }) => {
+      const { ticket, answered } = await openCallbackForm(page, request, 'formmixedrev', {
+        time_zone: ASKED_TIME_ZONE,
+        schema: {
+          type: 'object',
+          required: ['start', 'end'] as string[],
+          properties: {
+            start: { type: 'string', format: 'date-time', title: 'From' },
+            end: { type: 'string', format: 'date', title: 'To', rangeStart: 'start' },
+          },
         },
-      },
-    });
-    await gotoCallbackPage(page, ticket);
+      });
+      await gotoCallbackPage(page, ticket);
 
-    await page.locator('[data-field="start"]').fill('2026-05-03T18:00:00+02:00');
-    await page.locator('[data-field="end"]').fill('2026-05-03');
-    await page.getByRole('button', { name: 'Submit' }).click();
-    expect(await askResult(answered)).toEqual({
-      kind: 'result',
-      result: { answer: { start: '2026-05-03T18:00:00+02:00', end: '2026-05-03' }, reply_to: null, params: null },
-    });
-  });
-
-  test('the callback form page leaves two date-time ends to the door and pins its time refusal', async ({
-    page,
-    request,
-  }) => {
-    const { ticket, answered } = await openCallbackForm(page, request, 'forminstant', {
-      schema: {
-        type: 'object',
-        required: ['start', 'end'] as string[],
-        properties: {
-          start: { type: 'string', format: 'date-time', title: 'From' },
-          end: { type: 'string', format: 'date-time', title: 'To', rangeStart: 'start' },
+      await page.locator('[data-field="start"]').fill('2026-05-03T18:00');
+      await page.locator('[data-field="end"]').fill('2026-05-03');
+      await page.getByRole('button', { name: 'Submit' }).click();
+      expect(await askResult(answered)).toEqual({
+        kind: 'result',
+        result: {
+          answer: { start: '2026-05-03T18:00:00+03:00', end: '2026-05-03' },
+          reply_to: null,
+          params: null,
         },
-      },
+      });
     });
-    await gotoCallbackPage(page, ticket);
-    const answers = countAnswers(page, ticket);
-    const submit = page.getByRole('button', { name: 'Submit' });
 
-    // An end an hour before the start on the same day: the page sends it, and the door's refusal is
-    // pinned under the end with the time sentence; the ask stays answerable.
-    await page.locator('[data-field="start"]').fill('2026-05-03T10:00:00Z');
-    await page.locator('[data-field="end"]').fill('2026-05-03T09:00:00Z');
-    await submit.click();
-    await expect(page.locator('[data-field-row="end"] .field-error')).toHaveText(
-      'The end time must be on or after the start time',
-    );
-    expect(answers).toEqual([1]);
+    test('the callback form page leaves two date-time ends to the door and pins its time refusal', async ({
+      page,
+      request,
+    }) => {
+      const { ticket, answered } = await openCallbackForm(page, request, 'forminstant', {
+        time_zone: ASKED_TIME_ZONE,
+        schema: {
+          type: 'object',
+          required: ['start', 'end'] as string[],
+          properties: {
+            start: { type: 'string', format: 'date-time', title: 'From' },
+            end: { type: 'string', format: 'date-time', title: 'To', rangeStart: 'start' },
+          },
+        },
+      });
+      await gotoCallbackPage(page, ticket);
+      const answers = countAnswers(page, ticket);
+      const submit = page.getByRole('button', { name: 'Submit' });
 
-    await page.locator('[data-field="end"]').fill('2026-05-03T11:00:00Z');
-    await submit.click();
-    expect(await askResult(answered)).toEqual({
-      kind: 'result',
-      result: { answer: { start: '2026-05-03T10:00:00Z', end: '2026-05-03T11:00:00Z' }, reply_to: null, params: null },
+      // An end an hour before the start on the same day: the page sends it, and the door's refusal is
+      // pinned under the end with the time sentence; the ask stays answerable.
+      await page.locator('[data-field="start"]').fill('2026-05-03T10:00');
+      await page.locator('[data-field="end"]').fill('2026-05-03T09:00');
+      await submit.click();
+      await expect(page.locator('[data-field-row="end"] .field-error')).toHaveText(
+        'The end time must be on or after the start time',
+      );
+      expect(answers).toEqual([1]);
+
+      await page.locator('[data-field="end"]').fill('2026-05-03T11:00');
+      await submit.click();
+      expect(await askResult(answered)).toEqual({
+        kind: 'result',
+        result: {
+          answer: { start: '2026-05-03T10:00:00+03:00', end: '2026-05-03T11:00:00+03:00' },
+          reply_to: null,
+          params: null,
+        },
+      });
     });
   });
 

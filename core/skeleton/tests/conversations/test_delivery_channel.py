@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import UTC, date, datetime
 from typing import Literal, cast
 
 import pytest
@@ -1249,6 +1250,27 @@ async def test_a_form_part_outside_the_channel_subset_is_refused_before_any_send
     await _assert_refused_before_any_send(store, channel, "m-undrawable", caplog, "part 2", "'address'")
 
 
+async def test_a_form_part_shown_for_one_date_and_time_in_a_zone_is_refused_before_any_send(
+    monkeypatch, delivery_redis, store, caplog
+):
+    form = {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "date-time"},
+            "why": {"type": "string", "visibleWhen": {"field": "at", "equals": "2026-07-01T09:30:00Z"}},
+        },
+    }
+    parts = [AnswerPart(message="hello"), AnswerPart(message="when?", schema=form, time_zone="Europe/Paris")]
+    await create_record(store, answered_parts_record("m-clock", parts))
+    channel = FormFakeChannel()
+    _wire_channel(monkeypatch, channel)
+
+    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
+        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-clock"), "worker-1")
+
+    await _assert_refused_before_any_send(store, channel, "m-clock", caplog, "part 2", "'why'", "date-time 'at'")
+
+
 async def test_a_form_part_over_the_channel_hook_limit_is_refused_before_any_send(monkeypatch, delivery_redis, caplog):
     """The channel's own ``validate_form_schema`` limit holds on a conversation part: a question
     over it fails the reply before any chunk, with the hook's message in the log."""
@@ -1313,6 +1335,20 @@ async def test_a_drawable_form_part_is_sent_unchanged(monkeypatch, delivery_redi
     assert channel.notifications[0].schema is None
     assert channel.notifications[1].schema == _DRAWABLE_FORM
     assert (await stored_record(store, "m-drawable")).delivery_status is DeliveryStatus.PROVISIONAL
+
+
+async def test_a_form_parts_moving_dates_are_written_for_its_check_and_its_send(monkeypatch, delivery_redis, store):
+    moving = {"type": "object", "properties": {"on": {"type": "string", "format": "date", "maxDate": "today+400"}}}
+    await create_record(store, answered_parts_record("m-moving", [AnswerPart(message="when?", schema=moving)]))
+    channel = FormFakeChannel(form_hook=lambda schema, question: None)
+    _wire_channel(monkeypatch, channel)
+
+    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-moving"), "worker-1")
+
+    sent = channel.notifications[0].schema
+    assert sent is not None
+    assert (date.fromisoformat(sent["properties"]["on"]["maxDate"]) - datetime.now(UTC).date()).days in (399, 400)
+    assert channel.hook_calls == [("form", sent, "when?")]
 
 
 async def test_a_hook_fault_that_is_not_a_refusal_propagates_and_leaves_the_record_deliverable(

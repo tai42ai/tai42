@@ -898,9 +898,8 @@ def extensions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
 
 @pytest.fixture(scope="module")
 def memory_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """MULTIWORKER(2) stack with the chain extension over the document probe and its
-    compute-pool children replaced every ``MEMORY_WORKER_MAX_TASKS`` jobs, every process on
-    the deployment's allocator environment — the memory suite's home."""
+    """MULTIWORKER(2) stack with the chain extension over the document probe, every process
+    on the deployment's allocator environment — the memory suite's home."""
     yield from _boot(infra, tmp_path_factory.mktemp("memory"), build_memory_stack)
 
 

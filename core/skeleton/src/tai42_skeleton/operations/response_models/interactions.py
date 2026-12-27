@@ -22,8 +22,9 @@ class InteractionFrame(BaseModel):
     ``format_payload`` is the verifier-stripped, otherwise-open payload (``null``
     when the question carries none). ``server_verified`` rides ONLY when a
     verifier was stripped; ``channel``/``recipient``/``origin``/``audience``/
-    ``media``/``payload`` ride only when the question set them (absent otherwise).
-    ``payload`` is a structured ask's question, rendered whole.
+    ``media``/``payload``/``time_zone`` ride only when the question set them (absent otherwise).
+    ``payload`` is a structured ask's question, rendered whole. ``time_zone`` is the zone an
+    answer's clock time without an offset is read in.
     """
 
     interaction_id: str
@@ -41,6 +42,7 @@ class InteractionFrame(BaseModel):
     audience: str | None = None
     media: list[MediaItem] | None = None
     payload: dict[str, JsonValue] | None = None
+    time_zone: str | None = None
 
 
 class UnreadableInteraction(BaseModel):

@@ -36,6 +36,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.hooks.models import HookParams, HookRegister, HookSubject
 from tai42_contract.interactions.models import FormReactionEventBody
+from tai42_contract.interactions.models.form_choices import BOOLEAN_WORDS, RADIO_OPTION_THRESHOLD
 from tai42_contract.interactions.models.media import MEDIA_ID_RE, MEDIA_ROUTE_PREFIX
 from tai42_contract.presets.models import PresetBody, PresetSeed
 from tai42_contract.settings_profiles.names import PreviousProfileName, SettingsProfileName
@@ -74,13 +75,16 @@ SERVED_DOCUMENTS: dict[str, type[BaseModel]] = {
 }
 
 #: The served constants a consumer reads instead of re-spelling: the person and thread subject kinds,
-#: the same-origin served-media route prefix, and the stored-media id grammar (a regular expression
-#: matched against the whole id).
-SERVED_CONSTANTS: Final[Mapping[str, str]] = {
+#: the same-origin served-media route prefix, the stored-media id grammar (a regular expression
+#: matched against the whole id), the most choices drawn as a radio group, and the words a boolean is
+#: drawn in.
+SERVED_CONSTANTS: Final[Mapping[str, str | int | list[str]]] = {
     "PERSON_KIND": PERSON_KIND,
     "THREAD_KIND": THREAD_KIND,
     "MEDIA_ROUTE_PREFIX": MEDIA_ROUTE_PREFIX,
     "MEDIA_ID_PATTERN": MEDIA_ID_RE.pattern,
+    "RADIO_OPTION_THRESHOLD": RADIO_OPTION_THRESHOLD,
+    "BOOLEAN_WORDS": list(BOOLEAN_WORDS),
 }
 
 #: The bundle's committed location relative to the package root, and the JSON-schema

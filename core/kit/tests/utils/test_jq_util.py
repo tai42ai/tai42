@@ -370,8 +370,8 @@ class TestDigestFirstProtocol:
     async def test_a_non_positive_compiled_cache_bound_refuses_the_call_before_any_job(
         self, in_process_pool, monkeypatch
     ):
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "0")
-        with pytest.raises(ValidationError, match="compiled_cache_source_bytes"):
+        monkeypatch.setenv("JQ_COMPILED_CACHE_BYTES", "0")
+        with pytest.raises(ValidationError, match="compiled_cache_bytes"):
             await run_jq_first(".a", {"a": 1})
         assert in_process_pool.calls == []
 
@@ -423,16 +423,16 @@ class TestCompileErrorType:
 
 
 class TestCompiledCacheBound:
-    """A program larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` is refused in the worker and reaches the caller."""
+    """A program heavier than ``JQ_COMPILED_CACHE_BYTES`` is refused in the worker and reaches the caller."""
 
     _LARGE = '"' + "x" * 4096 + '"'
 
     @pytest.fixture
     async def bounded_pool(self, monkeypatch):
-        """A pool whose worker starts with a 1 KiB compiled cache, standing in for the process's own."""
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "1024")
+        """A pool whose worker starts with a 64 KiB compiled cache, standing in for the process's own."""
+        monkeypatch.setenv("JQ_COMPILED_CACHE_BYTES", "65536")
         reset_all_settings()
-        pool = ComputePool(1, max_tasks=1_000)
+        pool = ComputePool(1)
         pool.start()
         monkeypatch.setattr(jq_util, "compute_pool", lambda: pool)
         try:
@@ -441,11 +441,11 @@ class TestCompiledCacheBound:
             pool.stop()
 
     async def test_a_compile_check_over_the_bound_raises_the_bound_error(self, bounded_pool):
-        with pytest.raises(JqCacheBoundError, match=r"over JQ_COMPILED_CACHE_SOURCE_BYTES=1024; raise the bound"):
+        with pytest.raises(JqCacheBoundError, match=r"over JQ_COMPILED_CACHE_BYTES=65536; raise the bound"):
             await compile_check(self._LARGE)
 
     async def test_an_evaluation_over_the_bound_raises_the_bound_error(self, bounded_pool):
-        with pytest.raises(JqCacheBoundError, match=r"over JQ_COMPILED_CACHE_SOURCE_BYTES=1024; raise the bound"):
+        with pytest.raises(JqCacheBoundError, match=r"over JQ_COMPILED_CACHE_BYTES=65536; raise the bound"):
             await run_jq_first(self._LARGE, {})
 
     async def test_a_program_under_the_bound_still_runs(self, bounded_pool):

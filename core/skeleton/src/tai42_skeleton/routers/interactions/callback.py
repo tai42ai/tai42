@@ -32,7 +32,6 @@ from tai42_contract.interactions import (
     FormReactionHandlerError,
     InteractionResponse,
     InteractionState,
-    QuestionFormat,
     Wording,
 )
 from tai42_kit.clients.impl.redis import RedisClient
@@ -56,6 +55,7 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     continuation_due_timing,
 )
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
+from tai42_skeleton.interactions.question_format import stored_question
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     enforce_submitted_check,
@@ -306,10 +306,7 @@ async def _claim_external(
 ) -> JSONResponse:
     """Validate (only against a declared schema), then atomically claim the answer."""
     try:
-        check_answer(
-            QuestionFormat(answer_format=AnswerFormat.EXTERNAL, format_payload=state.request.format_payload),
-            answer,
-        )
+        check_answer(stored_question(state.request), answer)
     except AnswerMismatchError as exc:
         return callback_json({"error": str(exc)}, 400)
     return await _record_callback_answer(r, store, settings, ticket, interaction_id, state, answer)
@@ -438,7 +435,7 @@ async def _claim_channel_typed(
     if isinstance(parsed, Response):
         return parsed
     value = parsed.answer
-    question = QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload)
+    question = stored_question(state.request)
     try:
         if question.answer_format is AnswerFormat.FREE:
             value = read_reply_text(question, value)

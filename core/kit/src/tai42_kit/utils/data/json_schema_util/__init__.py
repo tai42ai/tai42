@@ -41,6 +41,7 @@ from tai42_kit.utils.data.json_schema_util.schema_places import iter_schema_node
 from tai42_kit.utils.data.json_schema_util.schema_rules import (
     check_schema_rules,
     evaluated_subschemas,
+    referenced_schema,
     schema_validator_class,
 )
 from tai42_kit.utils.data.json_schema_util.typed_dict import json_schema_to_typed_dict
@@ -82,6 +83,7 @@ __all__ = [
     "json_schema_to_typed_dict",
     "multiple_of",
     "native_representability_reason",
+    "referenced_schema",
     "schema_validator",
     "schema_validator_class",
     "to_portable_schema",

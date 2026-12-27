@@ -22,6 +22,7 @@ from tai42_skeleton.conversations.outbound_order import Awaited, ordered_send, r
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.interactions.moving_dates import message_with_dates_written
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ def _part_notification(part: AnswerPart, chunk: str, record: ConversationRecord,
     """The :class:`ChannelNotification` for one chunk of ``part``.
 
     The part's rich fields (media, location, template, options, sections, header, footer, schema,
-    a form part's per-send data/pages and form_tag, and the per-send ``wording`` catalogue) ride
+    a form part's per-send data/pages, form_tag and time_zone, and the per-send ``wording`` catalogue) ride
     the FINAL chunk of the part — its completed message — so a multi-chunk part's earlier chunks are
     plain text and the media/words/form land with the last.
     A CONTENT-ONLY part (media- or location-only) has a single final chunk of ``""``: the
@@ -128,6 +129,7 @@ def _part_notification(part: AnswerPart, chunk: str, record: ConversationRecord,
         pages=part.pages if final else None,
         form_tag=part.form_tag if final else None,
         wording=part.wording if final else None,
+        time_zone=part.time_zone if final else None,
     )
 
 
@@ -549,7 +551,7 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
     # A single plain-text answer is one text-only part; a richer or multi-message answer delivers
     # each part as its own message, in order. The send loop is IDENTICAL either way, so the
     # single-part path stays byte-exact with a plain per-answer send.
-    parts = record.answer_parts or [AnswerPart(message=answer)]
+    parts = [message_with_dates_written(part) for part in record.answer_parts or [AnswerPart(message=answer)]]
     part_texts = [part.message for part in parts]
     ledger = cache.get_conversations_manager().send_ledger
     # Account the attempt BEFORE the first fallible step, so every fault below is bounded by

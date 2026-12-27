@@ -12,7 +12,17 @@ import pytest
 from tai42_contract.channels import Channel
 from tai42_kit.settings import NotConfiguredError
 
-from tai42_channel_slack import SlackChannel
+import tai42_channel_slack
+from tai42_channel_slack import SlackChannel, inbound
+
+
+@pytest.fixture(autouse=True)
+def _modules_as_imported(monkeypatch) -> None:
+    """The package's modules stand again after each test, so a patch by path reaches the copy other tests hold."""
+    monkeypatch.setattr(tai42_channel_slack, "inbound", inbound)
+    for name, module in list(sys.modules.items()):
+        if name.startswith("tai42_channel_slack."):
+            monkeypatch.setitem(sys.modules, name, module)
 
 
 def _import_register_module(stub_app) -> None:

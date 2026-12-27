@@ -12,7 +12,6 @@ from tai42_e2e.memory_budget import (
     check_child_bound,
     check_growth,
     check_idle_return,
-    check_turnover,
 )
 from tai42_e2e.rss import ProcessMemory, ServeMemory
 
@@ -77,12 +76,3 @@ def test_a_peak_not_above_the_baseline_raises(peak_kb: int) -> None:
         check_idle_return(
             _sample({}, total_kb=1000), _sample({}, total_kb=peak_kb), _sample({}, total_kb=900), fraction=0.5
         )
-
-
-def test_a_new_child_after_warm_up_passes_turnover() -> None:
-    check_turnover(_sample({20: 1, 21: 1}), _sample({20: 1, 22: 1}))
-
-
-def test_unchanged_children_raise_listing_both_sets() -> None:
-    with pytest.raises(MemoryBudgetError, match=r"warm-up \[20, 21\], at the end \[20\]"):
-        check_turnover(_sample({20: 1, 21: 1}), _sample({20: 1}))

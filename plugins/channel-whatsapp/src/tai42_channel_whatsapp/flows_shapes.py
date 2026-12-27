@@ -27,7 +27,8 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple, assert_never
 
 from tai42_contract.interactions import FormShapeKind
-from tai42_kit.interactions import FORMAT_PATTERNS, TIME_OF_KEY
+from tai42_contract.interactions.models import named_choices
+from tai42_kit.interactions import FORMAT_PATTERNS, TIME_OF_KEY, TYPED_TIME_PATTERN
 
 #: The Flow controls Meta lets carry an ``error-message`` (outside a ``Form`` wrapper, as here).
 ERROR_MESSAGE_TYPES = frozenset(
@@ -50,6 +51,9 @@ INTEGER_PATTERN = "^-?[0-9]+$"
 #: The sample sentence an ``__err`` screen-data declaration carries (Meta requires an example per key).
 ERROR_EXAMPLE = "Not an accepted value"
 
+#: The key a date carries that is the date of a date-and-time field: ``{"name", "timeZone"}``.
+DATE_TIME_KEY = "dateTime"
+
 # The keywords that only describe or draw a field — never a shape a value can break.
 _DRAWING_KEYWORDS = frozenset(
     {
@@ -65,6 +69,7 @@ _DRAWING_KEYWORDS = frozenset(
         "readOnly",
         "writeOnly",
         "deprecated",
+        DATE_TIME_KEY,
     }
 )
 
@@ -191,7 +196,8 @@ def _shape_pattern(prop: dict[str, Any]) -> NativePattern | None:
         return NativePattern(INTEGER_PATTERN, FormShapeKind.TYPE, {"type": "integer"})
     form_format = prop.get("format")
     if form_format in ("time", "date-time"):
-        return NativePattern(FORMAT_PATTERNS[form_format], FormShapeKind.FORMAT, {"format": form_format})
+        drawn = TYPED_TIME_PATTERN if form_format == "time" else FORMAT_PATTERNS[form_format]
+        return NativePattern(drawn, FormShapeKind.FORMAT, {"format": form_format})
     return None
 
 
@@ -199,6 +205,18 @@ def _admitting_empty(pattern: str) -> str:
     # ``pattern`` also admitting the empty value; any non-empty value it admits exactly as before,
     # whether Meta matches the whole value or searches it.
     return f"^$|(?:{pattern})"
+
+
+def _choice_list_is_native(keyword: str, prop: dict[str, Any]) -> bool:
+    # Whether ``keyword`` says no more than which choices the drawn list offers.
+    if keyword == "enum":
+        return True
+    if keyword == "oneOf":
+        return named_choices(prop) is not None
+    items = prop.get("items")
+    if not isinstance(items, dict):
+        return True
+    return not set(items) - {"type", "enum"} - ({"oneOf"} if named_choices(items) is not None else set())
 
 
 def _keyword_is_native(
@@ -211,10 +229,8 @@ def _keyword_is_native(
     if keyword == TIME_OF_KEY:
         date_prop = properties.get(prop[TIME_OF_KEY]) if isinstance(prop[TIME_OF_KEY], str) else None
         return not (isinstance(date_prop, Mapping) and "rangeStart" in date_prop)
-    if keyword in ("enum", "items"):
-        items = prop.get("items")
-        extra_item_keys = set(items) - {"type", "enum"} if isinstance(items, dict) else set()
-        return not extra_item_keys
+    if keyword in ("enum", "oneOf", "items"):
+        return _choice_list_is_native(keyword, prop)
     if keyword == "format":
         return prop.get("format") == "date"
     if keyword == "pattern":

@@ -32,8 +32,7 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     system prompt is graph configuration (never message state): with
     ``include_system=True`` its tokens count against ``max_tokens`` — the history
     is trimmed to the budget minus the prompt — while ``include_system=False``
-    scopes the budget to the history alone. The list of tools on demand is
-    never counted; a definition the tool search answered is history, and counts.
+    scopes the budget to the history alone.
     """
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
@@ -52,8 +51,7 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     include_system: bool = Field(
         default=True,
         description=(
-            "Whether the caller's system prompt counts against the token budget; false budgets the history alone. "
-            "The list of tools on demand never counts; a definition the tool search answered is history, and counts."
+            "Whether the caller's system prompt counts against the token budget; false budgets the history alone."
         ),
     )
     allow_partial: bool = Field(

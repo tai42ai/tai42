@@ -526,7 +526,7 @@ def test_answer_part_refuses_a_form_property_named_proto():
     ("prop", "message"),
     [
         ({"type": "string", "format": "date", "rangeStart": "ghost"}, "rangeStart names undeclared property 'ghost'"),
-        ({"type": "string", "format": "date", "minDate": "soon"}, "minDate must be a YYYY-MM-DD date, got 'soon'"),
+        ({"type": "string", "format": "date", "minDate": "soon"}, "minDate must be a YYYY-MM-DD date or today"),
         ({"type": "string", "timeOf": "end"}, "carries timeOf but is not a time property"),
     ],
 )
@@ -562,3 +562,13 @@ def test_answer_part_refuses_a_time_on_another_page_than_its_date():
     ]
     with pytest.raises(ValidationError, match="property 'end_time' is the time of 'end' and must sit on the same page"):
         AnswerPart(message="hi", schema=schema, pages=pages)
+
+
+def test_answer_part_with_a_choice_control_and_no_list_is_refused():
+    from tai42_contract.conversations import AnswerPart
+
+    schema = {"type": "object", "properties": {"size": {"type": "string", "control": "dropdown"}}}
+    with pytest.raises(ValidationError, match="property 'size' has control 'dropdown' and no choice list"):
+        AnswerPart(message="hi", schema=schema)
+    data = {"values": {}, "options": {"size": [{"value": "s"}]}}
+    assert AnswerPart.model_validate({"message": "hi", "schema": schema, "data": data}).data is not None

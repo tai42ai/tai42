@@ -26,7 +26,7 @@ from tai42_channel_whatsapp.flow_crypto import request_plaintext_max_bytes
 from tai42_channel_whatsapp.flows_components import field_control
 from tai42_channel_whatsapp.flows_dates import DATE_BOUND_SUFFIXES, floor_ends
 from tai42_channel_whatsapp.flows_shapes import ERROR_MESSAGE_TYPES, field_needs_endpoint
-from tai42_channel_whatsapp.flows_visibility import answer_refs, form_splits_fields
+from tai42_channel_whatsapp.flows_visibility import answer_refs, compared_values, form_splits_fields
 
 # The event markers an endpoint-driven Flow carries in a ``data_exchange`` action's payload so the
 # data endpoint maps the vendor request onto an event. They are reserved property names on an
@@ -140,7 +140,7 @@ def shaped_fields(properties: dict[str, Any]) -> frozenset[str]:
     for name, prop in properties.items():
         items = prop.get("items")
         item_keys = set(items) if isinstance(items, dict) else set()
-        bound = "enum" in prop or prop.get("type", "string") != "string"
+        bound = "enum" in prop or "oneOf" in prop or prop.get("type", "string") != "string"
         if bound or any(key in prop or key in item_keys for key in SHAPE_KEYWORDS):
             out.add(name)
     return frozenset(out)
@@ -179,7 +179,8 @@ def guard_endpoint_names(
 
     An endpoint-driven payload keys each value by its schema name — a per-case field's by its cases'
     component names (``case_names``, one entry per drawn control) — beside the event markers, the
-    form-line carriers (:func:`form_line_carrier`), every field's carriers (``<name>__init`` …) and
+    form-line carriers (:func:`form_line_carrier`), every field's carriers (``<name>__init`` …), the
+    values the conditions compare with (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`) and
     the display slots' data keys (``slot_keys``); a key spelled like another would be read as the
     other. A per-case control also shares the screen's
     component namespace with every field's own control (``names``), so a case named like another
@@ -191,6 +192,7 @@ def guard_endpoint_names(
         set(RESERVED_REACTION_KEYS)
         | line_carriers
         | {f"{cname}{suffix}" for cname in names.values() for suffix in CARRIER_SUFFIXES}
+        | set(compared_values(properties, properties, names))
         | set(slot_keys)
     )
     collision = sorted(reserved & set(properties))
@@ -199,7 +201,7 @@ def guard_endpoint_names(
             f"form property names {collision} collide with the reserved data-endpoint markers, form-line "
             f"carriers, field carriers or display slots of this form "
             f"({sorted(RESERVED_REACTION_KEYS | line_carriers)}, "
-            f"<field>{'/<field>'.join(CARRIER_SUFFIXES)} and slot_<slot>)"
+            f"<field>{'/<field>'.join(CARRIER_SUFFIXES)}/<field>__when_<n> and slot_<slot>)"
         )
     drawn = Counter(case_names)
     repeated = sorted(case_name for case_name, count in drawn.items() if count > 1)
