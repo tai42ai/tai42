@@ -260,12 +260,12 @@ def test_a_job_that_caught_its_budget_s_cancel_takes_no_stop_and_is_marked_stopp
     _until(lambda: _marks(rq_server, job) == ["started", "budget"])
 
     _stop(worker, job)
-    overdue = WatchedDeathPenalty.overdue(job.id, margin=0)
+    # The deadline is recorded once the budget's timer runs, so it may pass a moment after the budget's raise.
+    _until(lambda: WatchedDeathPenalty.overdue(job.id, margin=0) == 1)
     rq_server.set(f"let-go:{job.id}", 1)
     _until(lambda: job.get_status(refresh=True) != JobStatus.STARTED)
 
     assert reached == [False]
-    assert overdue == 1
     assert job.get_status(refresh=True) == JobStatus.STOPPED
     assert _marks(rq_server, job) == ["started", "budget", "ran on"]
     result = job.latest_result()
