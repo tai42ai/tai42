@@ -11,6 +11,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
+from tai42_skeleton.access_control.role_gate import resolve_route_meta
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.standing import (
     Standing,
@@ -208,15 +209,28 @@ async def test_a_principal_without_an_owner_condition_runs_one_pass(enforcer, pg
     passes = jq_passes(standing, user_id="k1", claims={"c": 1}, live_context={"x": 2}, scopes=["a"], now=7.0)
     assert [p.principal for p in passes] == ["k1"]
     assert passes[0].condition == TemplatedText(content="true")
-    assert passes[0].context_for("GET", "/api/x") == {
+    assert passes[0].context_for("GET", "/api/x", None) == {
         "sub": "k1",
         "scopes": ["a"],
         "identity": {"c": 1},
         "policy": {OWNER_USER_ID_CLAIM: "o1"},
         "context": {"x": 2},
-        "request": {"method": "GET", "path": "/api/x"},
+        "request": {"method": "GET", "path": "/api/x", "self_service": False},
         "system": {"time": 7.0},
     }
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "declared"), [("/api/auth/me", "GET", True), ("/api/auth/roles", "GET", False)]
+)
+async def test_the_request_carries_its_route_s_self_service_declaration(enforcer, pg, path, method, declared):
+    pg.add_policy("k1", scopes=["a"], condition=_condition("true"))
+    standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
+    (own_pass,) = jq_passes(standing, user_id="k1", claims={}, live_context={}, scopes=["a"], now=7.0)
+    route = resolve_route_meta(path, method)
+    assert route is not None
+    request = own_pass.context_for(method, path, route)["request"]
+    assert request == {"method": method, "path": path, "self_service": declared}
 
 
 async def test_an_owner_condition_adds_a_pass_over_the_owners_policy(enforcer, pg):
@@ -225,8 +239,8 @@ async def test_an_owner_condition_adds_a_pass_over_the_owners_policy(enforcer, p
     standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
     passes = jq_passes(standing, user_id="k1", claims={}, live_context={}, scopes=standing.effective_scopes, now=1.0)
     assert [p.principal for p in passes] == ["k1", "o1"]
-    key_context = passes[0].context_for("POST", "/p")
-    owner_context = passes[1].context_for("POST", "/p")
+    key_context = passes[0].context_for("POST", "/p", None)
+    owner_context = passes[1].context_for("POST", "/p", None)
     assert key_context["scopes"] == ["a"]
     assert key_context["policy"] == {OWNER_USER_ID_CLAIM: "o1"}
     assert owner_context["sub"] == "k1"

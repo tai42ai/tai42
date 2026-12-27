@@ -29,6 +29,7 @@ from typing import Any, NoReturn
 
 import mcp
 from mcp.shared.exceptions import McpError
+from tai42_contract.access_control import acting_principal
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor
@@ -36,7 +37,6 @@ from tai42_contract.errors import ClientDisconnectedError, ErrorKind, error_kind
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.connectors.oauth.discovery import parse_www_authenticate
 from tai42_skeleton.connectors.providers.registry import get_connector_staged
 from tai42_skeleton.connectors.runtime.http_status import mcp_http_response, mcp_http_status

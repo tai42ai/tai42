@@ -38,7 +38,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton import asgi
-from tai42_skeleton.access_control.role_surface import viewer_jq
+from tai42_skeleton.access_control.role_surface import VIEWER_JQ
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.manifest import Manifest
@@ -100,7 +100,7 @@ def install_access_control(monkeypatch: pytest.MonkeyPatch) -> AccessControl:
     pg.add_policy("ad-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "ad-owner"})
     pg.add_policy("ad-owner", scopes=["*"])
     pg.add_policy("vw-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "vw-owner"})
-    pg.add_policy("vw-owner", scopes=["*"], condition={"content": viewer_jq()})
+    pg.add_policy("vw-owner", scopes=["*"], condition={"content": VIEWER_JQ})
     install_access_control_stores(monkeypatch, pg, fake)
     return AccessControl(redis=fake, pg=pg)
 

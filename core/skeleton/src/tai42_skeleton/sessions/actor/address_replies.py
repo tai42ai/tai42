@@ -8,7 +8,7 @@ of its turn's own finals and, for an input whose turn sent none, the ``error`` l
 an engine turn owes nothing where it sends none. A command taken and not done once its turn ended or its input was
 dropped is finished so: by the holder that ran the turn, with what is still owed, or by the next one, every reply of
 it sent again — a reply's delivery already made is read as made. A turn the next holder holds open has each final it
-wrote sent again at the hold.
+wrote sent again at the hold. The jq of a reply reads the account the turn acted as in ``$current_user``.
 """
 
 from __future__ import annotations
@@ -17,12 +17,14 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import JsonValue
 from tai42_contract.sessions import SessionRecord
+from tai42_kit.utils.data import current_user_of_record
 
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
 from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply
 from tai42_skeleton.sessions.inputs import InputRecord, read_input
 from tai42_skeleton.sessions.log import LoggedEvent, input_dropped, newest_event, turn_finals
 from tai42_skeleton.sessions.queue import Command, input_stop, pending_command
+from tai42_skeleton.sessions.turn_rows import turn_account
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
@@ -89,11 +91,13 @@ async def _send(
     )
 
 
-async def _send_final(session_id: str, address: TurnAddress, event: LoggedEvent) -> None:
+async def _send_final(session_id: str, address: TurnAddress, event: LoggedEvent, *, account: str) -> None:
+    """Send the final ``event`` of a turn that acted as ``account``, where it carries a text."""
     text = _final_text(event)
     if text is not None:
         reply_id = _final_reply_id(session_id, event)
-        await _send(reply_id, address, text=text, session_id=session_id, structured=event.data.get("structured"))
+        with current_user_of_record(account):
+            await _send(reply_id, address, text=text, session_id=session_id, structured=event.data.get("structured"))
 
 
 def _with_text(finals: list[LoggedEvent]) -> list[LoggedEvent]:
@@ -109,15 +113,17 @@ def reply_ids_of(session_id: str, finals: list[LoggedEvent]) -> list[str]:
 async def _send_turn_finals(session_id: str, address: TurnAddress, turn: int) -> bool:
     """Send again each own final of ``turn`` the log holds with a text, oldest first; whether there was one."""
     finals = _with_text(await turn_finals(session_id, turn))
-    for final in finals:
-        await _send_final(session_id, address, final)
+    if finals:
+        account = await turn_account(session_id, turn)
+        for final in finals:
+            await _send_final(session_id, address, final, account=account)
     return bool(finals)
 
 
 async def send_turn_final(held: HeldSession, turn: RunningTurn, event: LoggedEvent) -> None:
     """Send the running turn's own ``message.final`` ``event`` to the address it answers to, where it has one."""
     if turn.address is not None and _final_text(event) is not None:
-        await _send_final(held.session_id, turn.address, event)
+        await _send_final(held.session_id, turn.address, event, account=turn.principal)
         turn.answered = True
 
 

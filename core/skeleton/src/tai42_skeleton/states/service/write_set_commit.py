@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states.models import ApplyResult, StateSubject
 from tai42_kit.states.record_validation import validate_document
+from tai42_kit.utils.data import current_user_of_record
 
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
@@ -159,7 +160,8 @@ class _WriteSetCommitMixin(_StatesServiceBase):
         A save is admitted when it is written, so its replay admits a person under its erase mark
         (``admit_erasing``): the erase's drain finishes it rather than meeting a refusal.
 
-        Each item runs unvalidated under its stage-time completed origin; after the last item of each
+        Each item runs unvalidated under its stage-time completed origin, its program reading
+        ``$current_user`` as at stage; after the last item of each
         batch the subject's document as it now stands is validated with the entry of the declaration
         version the replay holds locked, so the commit refuses only what one multi-op apply would.
         """
@@ -187,17 +189,18 @@ class _WriteSetCommitMixin(_StatesServiceBase):
             else:
                 if item.template_jq is None:
                     raise AssertionError
-                outcome = await self._apply_template_jq_completed(
-                    item.state,
-                    item.subject,
-                    item.template_jq,
-                    item.input,
-                    op_id=item.op_id,
-                    origin=origin,
-                    conn=conn,
-                    validate=False,
-                    admit_erasing=True,
-                )
+                with current_user_of_record(staged[i].current_user):
+                    outcome = await self._apply_template_jq_completed(
+                        item.state,
+                        item.subject,
+                        item.template_jq,
+                        item.input,
+                        op_id=item.op_id,
+                        origin=origin,
+                        conn=conn,
+                        validate=False,
+                        admit_erasing=True,
+                    )
                 result = ApplyResult(
                     applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped
                 )

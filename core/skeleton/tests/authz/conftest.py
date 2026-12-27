@@ -12,7 +12,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
-from tai42_skeleton.access_control.role_surface import editor_jq
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ
 from tai42_skeleton.app.route_registry import RouteAction, route_registry
 
 from .._fakes.access_control_gate import set_access_control
@@ -104,7 +104,7 @@ def config_route_policies(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlP
     redis = FakeRedis()
     pg.add_route(SECRET_PATH, _CONFIG_SCOPE)
     pg.add_route(GRANTABLE_PATH, _CONFIG_SCOPE)
-    pg.add_policy("editor-key", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("editor-key", scopes=["*"], condition={"content": EDITOR_JQ})
     pg.add_policy("root", scopes=["*"])
     install_access_control_stores(monkeypatch, pg, redis)
     # Route index and grant cache are process-global; rebuild against this test's registry.

@@ -172,9 +172,11 @@ def test_the_connection_and_queue_class_options_are_refused(scheduler, args: lis
 
 
 def test_the_connection_is_closed_after_the_scheduler_ends(scheduler, monkeypatch) -> None:
-    closed: list[bool] = []
-    monkeypatch.setattr(Redis, "close", lambda self: closed.append(True))
+    # Every client closes itself when it is collected, one an earlier test left behind too.
+    closed: list[Redis] = []
+    monkeypatch.setattr(Redis, "close", lambda self: closed.append(self))
 
     _run_beat(["-b"])
 
-    assert closed == [True]
+    connection = _ran(scheduler).kwargs["connection"]
+    assert [client for client in closed if client is connection] == [connection]

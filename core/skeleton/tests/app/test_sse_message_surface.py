@@ -19,7 +19,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.access_control.role_surface import editor_jq
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ
 from tai42_skeleton.app.instance import app
 
 from .._fakes.access_control_gate import set_access_control
@@ -44,7 +44,7 @@ def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     fake = FakeRedis(hashes={identity_key: {"user_id": "ed-key", "description": "d", "owner_user_id": "ed-owner"}})
     pg = FakeAccessControlPg()
     pg.add_policy("ed-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "ed-owner"})
-    pg.add_policy("ed-owner", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("ed-owner", scopes=["*"], condition={"content": EDITOR_JQ})
     install_access_control_stores(monkeypatch, pg, fake)
     with fake_app_bound():
         yield

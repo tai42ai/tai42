@@ -27,7 +27,8 @@ from tai42_skeleton.access_control.path_canon import under_prefix
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.projection import RouteEntry, build_projection, synthetic_full_projection
 from tai42_skeleton.access_control.projection_pattern_sampling import pattern_open_prefix
-from tai42_skeleton.access_control.role_surface import editor_jq
+from tai42_skeleton.access_control.role_gate import resolve_route_meta
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import route_registry
@@ -175,7 +176,7 @@ async def test_deny_wins_requires_all_resolved_scopes(env: _Env):
 
 
 async def test_editor_projects_me_and_non_auth_but_not_admin_area(env: _Env):
-    env.pg.add_policy("editor1", scopes=["*"], condition={"content": editor_jq()})
+    env.pg.add_policy("editor1", scopes=["*"], condition={"content": EDITOR_JQ})
     env.pg.add_route("/api/auth/scopes", "auth-api")
     env.pg.add_route("/api/tools", "tools")
     env.routes(
@@ -301,7 +302,7 @@ async def test_global_tool_door_projects_every_registry_tool(env: _Env):
 async def test_non_admin_projection_omits_a_fenced_route(env: _Env):
     # projection ⊆ gate for the per-tag FENCE term, exercised directly in the projection: a
     # non-admin whose scope AND jq admit a fenced route still has it OMITTED, because
-    # ``role_level_decision`` hard-fences it exactly as the request gate does. POST
+    # the shared level decision hard-fences it exactly as the request gate does. POST
     # /api/run-tool is a REAL fenced route (the resolver reads the live registry, not the
     # monkeypatched candidate list); /api/x is a non-registered control the same caller reaches.
     env.pg.add_policy("u1", scopes=["s"], condition={"content": "true"})  # jq admits everything
@@ -555,7 +556,8 @@ async def _gate_oracle(
     owner = claims.get(OWNER_USER_ID_CLAIM)
     owner_policy = await enforcer.get_policy(owner) if owner is not None else None
     live_ctx = await enforcer.get_live_context(user_id)
-    request = {"method": method, "path": path}
+    route = resolve_route_meta(path, method)
+    request = {"method": method, "path": path, "self_service": route is not None and route.self_service}
     try:
         await enforcer.enforce(
             JqAuthContext(
@@ -597,7 +599,7 @@ async def test_projection_equals_gate_across_identity_matrix(env: _Env):
     # condition (the two-pass owner branch).
     settings = access_control_settings()
     env.pg.add_principal("owner1", kind="human", display_name="Owner One")
-    env.pg.add_policy("editor1", scopes=["*"], condition={"content": editor_jq()})
+    env.pg.add_policy("editor1", scopes=["*"], condition={"content": EDITOR_JQ})
     env.pg.add_policy("admin1", scopes=["*"])
     env.pg.add_policy("key1", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     env.pg.add_policy("owner1", scopes=["tools", "other"], condition={"content": '.request.path == "/api/tools"'})

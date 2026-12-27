@@ -109,6 +109,7 @@ def _as_caller(monkeypatch, user_id: str) -> None:
     monkeypatch.setattr(
         "tai42_skeleton.authz.execution_identity.get_execution_identity", lambda: caller_identity(user_id)
     )
+    monkeypatch.setattr("tai42_skeleton.ownership.standing.acting_principal", lambda: user_id)
 
     every_owner_live(monkeypatch)
 

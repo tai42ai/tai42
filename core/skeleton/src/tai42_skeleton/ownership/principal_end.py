@@ -15,13 +15,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
 from tai42_contract.connectors import CONNECTION_KIND
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipLevel
 from tai42_contract.sessions import SESSION_KIND, SessionRecord
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.service.connection_service import load_record
 from tai42_skeleton.ownership.end_rows import (

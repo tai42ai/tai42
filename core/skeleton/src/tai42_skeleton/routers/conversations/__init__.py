@@ -76,7 +76,7 @@ seam the submission doors read through at call time.
 
 from __future__ import annotations
 
-from tai42_skeleton.access_control.user import acting_principal
+from tai42_contract.access_control import acting_principal
 
 from .extractors import (
     _extract_person_locale_body,

@@ -20,9 +20,9 @@ from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.running_holders import held_here
-from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.inputs import insert_input
 from tai42_skeleton.sessions.queue import take_hold
+from tai42_skeleton.sessions.turn_rows import turn_run_id
 from tai42_skeleton.sessions.writes import fenced_write, session_write
 
 from .conftest import SessionWorld, failing_after_its_write

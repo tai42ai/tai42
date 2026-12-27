@@ -89,6 +89,12 @@ def _gate_on(
     monkeypatch.setattr(authority, "get_execution_identity", guarded)
     monkeypatch.setattr("tai42_skeleton.authz.execution_identity.get_execution_identity", guarded)
 
+    def _acting() -> str | None:
+        identity = guarded()
+        return None if identity is None else identity.principal
+
+    monkeypatch.setattr("tai42_skeleton.ownership.standing.acting_principal", _acting)
+
     every_owner_live(monkeypatch)
 
     # Stamp the per-mint ``KEY_FINGERPRINT_CLAIM`` a real mint writes; an EMPTY policy is

@@ -9,10 +9,10 @@ A failed listing fails that entry alone, never the act.
 
 from __future__ import annotations
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import ConnectionRecord
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app.bus.ops import BindListedMcps
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.connectors.service import connection_service as _svc

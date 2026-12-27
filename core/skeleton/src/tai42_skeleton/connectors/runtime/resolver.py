@@ -18,12 +18,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectionCredential, ConnectionRecord, ResolvedConnection
 from tai42_contract.connectors.store import LiveConnection
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.connectors.providers.registry import get_connector, not_installed_message
 from tai42_skeleton.connectors.runtime.refresh import ConnectorStateRefusedError, serve_record

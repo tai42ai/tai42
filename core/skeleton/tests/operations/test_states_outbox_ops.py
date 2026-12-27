@@ -136,7 +136,11 @@ def _awaiting(row_id: int) -> OutboxRow:
         state="profile", subject=_SUBJECT, template_jq="mark", input={"label": "a"}, origin=WriteOrigin(consumer="c")
     )
     item = OutboxItem(
-        kind="batch", write=write, completed_origin=CompletedOrigin(consumer="c", door="conversation"), batch=0
+        kind="batch",
+        write=write,
+        completed_origin=CompletedOrigin(consumer="c", door="conversation"),
+        current_user=None,
+        batch=0,
     )
     return replace(_row(row_id, status="awaiting_outcome", last_error=None), subjects=[], records=[item], turn_id="t")
 

@@ -24,9 +24,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, Field
+from tai42_contract.access_control import acting_principal
 from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.access_control.user import acting_principal, restricted_identity
+from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, PayloadTooLargeError, operation
 from tai42_skeleton.operations._paging import page_limit, read_cursor

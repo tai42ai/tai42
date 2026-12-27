@@ -17,13 +17,21 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index, resolve_route_meta
-from tai42_skeleton.access_control.role_grants import resolve_role_grants, role_level_decision
-from tai42_skeleton.access_control.role_surface import grantable_feature_tags, seed_default_roles
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, apply_role, role_store
+from tai42_skeleton.access_control.role_grants import resolve_role_grants
+from tai42_skeleton.access_control.role_surface import (
+    EDITOR_JQ,
+    VIEWER_JQ,
+    grantable_feature_tags,
+    seed_default_roles,
+    served_grants,
+)
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole, apply_role, role_store
+from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
-from .._route_generations import ProbeRoute, record_route
+from .._route_generations import ProbeRoute, commit_generation, record_route
+from ._level_decision import level_decision
 from .conftest import FakeAccessControlPg
 
 
@@ -298,48 +306,15 @@ async def test_missing_role_denies_fail_closed(mem, pg, redis, monkeypatch):
         scopes=["*"], condition=TemplatedText(content="true"), policy_data={ROLE_POINTER_KEY: "ghost"}
     )
     meta = _a_grantable_read_route()
-    allowed, cause = await role_level_decision(policy, None, meta.path, "GET", 1)
+    allowed, cause = await level_decision(policy, None, meta.path, "GET", 1)
     assert allowed is False
     assert cause is DenialCause.LEVEL_MISS
     # The dangling pointer is denied before the self-service rule is reached: a self-service
     # route is no exception to the fail-closed deny.
-    assert await role_level_decision(policy, None, "/api/auth/logout", "POST", 1) == (
+    assert await level_decision(policy, None, "/api/auth/logout", "POST", 1) == (
         False,
         DenialCause.LEVEL_MISS,
     )
-
-
-async def test_role_level_decision_allows_a_method_less_non_http_scope(mem, pg, redis):
-    # A websocket/MCP scope legitimately carries NO method. The per-tag HTTP-route fence
-    # governs HTTP routes only — every fenced/secret route IS an HTTP route that always
-    # arrives WITH its method — so a method-less scope is not an HTTP-route request and the
-    # fence cannot apply: the scope + jq base govern. This is a deliberate non-HTTP branch,
-    # not an allow-by-omission (a real registered fenced route can never reach here without
-    # a method). Passing a real fenced PATH with method=None still allows, proving the
-    # branch keys on the absent method, not the path.
-    await seed_default_roles()
-    editor = AccessPolicy(
-        scopes=["*"], condition=TemplatedText(content="editorbase"), policy_data={ROLE_POINTER_KEY: "editor"}
-    )
-    allowed, cause = await role_level_decision(editor, None, "/api/marketplace/install", None, 1)
-    assert allowed is True
-    assert cause is None
-
-
-async def test_role_level_decision_does_not_act_on_a_path_with_no_registered_route(mem, pg, redis):
-    # Caller-REQUESTED paths (SPA shell, probes) carry no registered route, and the scope
-    # layer plus jq base govern there. Not an allow-by-omission: a registered route always
-    # resolves back to itself (the boot audit refuses to start otherwise), and only a
-    # SYNTHESIZED path can miss the route it should have hit — which is why the tool edge
-    # pins the operation's own route instead of resolving one here.
-    await seed_default_roles()
-    editor = AccessPolicy(
-        scopes=["*"], condition=TemplatedText(content="editorbase"), policy_data={ROLE_POINTER_KEY: "editor"}
-    )
-    assert resolve_route_meta("/studio/settings", "POST") is None
-    allowed, cause = await role_level_decision(editor, None, "/studio/settings", "POST", 1)
-    assert allowed is True
-    assert cause is None
 
 
 # -- keys inherit the owner's role grant map ---------------------------------
@@ -376,11 +351,11 @@ async def test_owned_key_inherits_owner_role(mem, pg, redis, monkeypatch):
     )
     key = AccessPolicy(scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
 
-    allowed, _ = await role_level_decision(key, owner, read_route.path, "GET", 1)
+    allowed, _ = await level_decision(key, owner, read_route.path, "GET", 1)
     assert allowed is True  # inherits the owner's viewer read grant
 
     # A fenced route stays admin-only even for the owned key.
-    allowed, cause = await role_level_decision(key, owner, "/api/marketplace/install", "POST", 1)
+    allowed, cause = await level_decision(key, owner, "/api/marketplace/install", "POST", 1)
     assert allowed is False
     assert cause is DenialCause.HARD_FENCE
 
@@ -392,7 +367,7 @@ async def test_owned_key_of_admin_owner_is_fence_exempt(mem, pg, redis, monkeypa
     # fence-exempt.
     owner = AccessPolicy(scopes=["*"], policy_data={})
     key = AccessPolicy(scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    allowed, cause = await role_level_decision(key, owner, "/api/marketplace/install", "POST", 1)
+    allowed, cause = await level_decision(key, owner, "/api/marketplace/install", "POST", 1)
     assert allowed is True
     assert cause is None
 
@@ -404,7 +379,7 @@ async def test_owned_wildcard_key_of_conditioned_owner_is_hard_fenced(mem, pg, r
     # never delegate fence access by minting a broad owned key (the you-plus escalation).
     owner = AccessPolicy(scopes=["*"], condition=TemplatedText(content='.request.method == "GET"'), policy_data={})
     key = AccessPolicy(scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    allowed, cause = await role_level_decision(key, owner, "/api/marketplace/install", "POST", 1)
+    allowed, cause = await level_decision(key, owner, "/api/marketplace/install", "POST", 1)
     assert allowed is False
     assert cause is DenialCause.HARD_FENCE
 
@@ -415,7 +390,7 @@ async def test_admin_owned_scoped_key_cannot_reach_backup_import(mem, pg, redis)
     # ``/api/backup/import``, so the restore writers are reached only by an admin.
     owner = AccessPolicy(scopes=["*"], policy_data={})
     key = AccessPolicy(scopes=["backup"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    allowed, cause = await role_level_decision(key, owner, "/api/backup/import", "POST", 1)
+    allowed, cause = await level_decision(key, owner, "/api/backup/import", "POST", 1)
     assert allowed is False
     assert cause is DenialCause.HARD_FENCE
 
@@ -423,14 +398,257 @@ async def test_admin_owned_scoped_key_cannot_reach_backup_import(mem, pg, redis)
 # -- the default roles' reach (structural) ------------------------------------
 
 
-async def test_default_grant_maps_cover_all_grantable_tags(mem, pg, redis, monkeypatch):
+async def _served_map(role_name: str) -> dict[str, str]:
+    """The grant map role ``role_name`` serves on the committed generation."""
+    return served_grants(StoredRole(**await role_store().get_active_body(role_name)))
+
+
+async def _listed_roles(monkeypatch) -> dict[str, dict]:
+    """The roles the listing operation answers an administrator, by name."""
+    import tai42_skeleton.operations.api_keys as api_keys_ops
+
+    monkeypatch.setattr(api_keys_ops, "resolve_caller", roles_ops.resolve_caller)
+    return {role["name"]: role for role in await api_keys_ops.list_roles()}
+
+
+async def test_the_seed_stores_no_map_for_editor_and_viewer(mem, pg, redis):
+    await seed_default_roles()
+    assert (await role_store().get_active_body("editor"))["grants"] is None
+    assert (await role_store().get_active_body("viewer"))["grants"] is None
+    admin = await role_store().get_active_body("admin")
+    assert admin["allow_all"] is True
+    assert admin["grants"] == {}
+
+
+async def _stored_conditions() -> dict[str, dict | None]:
+    """Each seeded role's stored condition, by role name."""
+    return {name: (await role_store().get_active_body(name))["condition"] for name in ("admin", "editor", "viewer")}
+
+
+async def test_the_seeded_ceilings_are_the_same_whatever_routes_are_served(
+    route_registry_restored, pg, redis, monkeypatch
+):
+    own = ProbeRoute("/api/auth/widgets/me/rotate", methods=("PUT",), action="write", self_service=True)
+    for routes in ((), (own,)):
+        store = MemoryVersionedStore()
+        monkeypatch.setattr(versioning_module, "versioned_store", lambda store=store: store)
+        commit_generation(route_registry, *routes)
+        await seed_default_roles()
+        assert await _stored_conditions() == {
+            "admin": None,
+            "editor": {"content": EDITOR_JQ},
+            "viewer": {"content": VIEWER_JQ},
+        }
+
+
+@pytest.mark.parametrize(("base_tier", "ceiling"), [("editor", EDITOR_JQ), ("viewer", VIEWER_JQ)])
+async def test_a_role_keeps_its_tier_s_ceiling_through_every_edit(mem, pg, redis, monkeypatch, base_tier, ceiling):
+    _admin_caller(monkeypatch)
+    tag = _grantable_tag()
+    await roles_ops.create_role("ops", "x", base_tier, {})
+    assert (await role_store().get_active_body("ops"))["condition"] == {"content": ceiling}
+    await roles_ops.update_role("ops", {tag: "read"}, "reworded")
+    await roles_ops.modify_role_grants("ops", {tag: "write"}, [])
+    body = await role_store().get_active_body("ops")
+    assert body["grants"] == {tag: "write"}
+    assert body["condition"] == {"content": ceiling}
+
+
+async def test_a_role_without_a_map_serves_every_grantable_tag_at_its_tier_s_level(mem, pg, redis, monkeypatch):
+    _admin_caller(monkeypatch)
     await seed_default_roles()
     grantable = grantable_feature_tags()
-    roles = {r["name"]: r for r in await role_store().list_roles()}
-    assert roles["editor"]["grants"] == dict.fromkeys(grantable, "write")
-    assert roles["viewer"]["grants"] == dict.fromkeys(grantable, "read")
-    assert roles["admin"]["allow_all"] is True
-    assert roles["admin"]["grants"] == {}
+    assert grantable
+    listed = await _listed_roles(monkeypatch)
+    for name, level in (("editor", "write"), ("viewer", "read")):
+        assert listed[name]["grants"] == dict.fromkeys(grantable, level)
+        assert await resolve_role_grants(name, 1) == dict.fromkeys(grantable, level)
+    assert listed["admin"]["grants"] == {}
+
+
+# -- a role without a map of its own follows the served routes ----------------
+
+_BASE_AREA = (ProbeRoute("/api/base", tags=("base",)),)
+_NEW_AREA = (
+    ProbeRoute("/api/added", tags=("added",)),
+    ProbeRoute("/api/added", methods=("POST",), name="add", tags=("added",), action="write"),
+)
+
+
+def _holder(role_name: str) -> AccessPolicy:
+    return AccessPolicy(
+        scopes=["*"], condition=TemplatedText(content="base"), policy_data={ROLE_POINTER_KEY: role_name}
+    )
+
+
+@pytest.fixture
+async def based(route_registry_restored: None, mem, pg, redis, monkeypatch) -> None:
+    """The seeded roles, an administrator calling, and a committed generation serving the ``base`` tag alone."""
+    _admin_caller(monkeypatch)
+    commit_generation(route_registry, *_BASE_AREA)
+    await seed_default_roles()
+
+
+@pytest.mark.usefixtures("based")
+async def test_a_tag_committed_after_the_seed_opens_at_once_and_closes_with_its_routes(redis):
+    policy_version_before = redis.policy_version()
+    assert await resolve_role_grants("editor", 1) == {"base": "write"}
+
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    assert await level_decision(_holder("editor"), None, "/api/added", "GET", 1) == (True, None)
+    assert await level_decision(_holder("editor"), None, "/api/added", "POST", 1) == (True, None)
+    assert await level_decision(_holder("viewer"), None, "/api/added", "GET", 1) == (True, None)
+    assert await level_decision(_holder("viewer"), None, "/api/added", "POST", 1) == (
+        False,
+        DenialCause.LEVEL_MISS,
+    )
+
+    commit_generation(route_registry, *_BASE_AREA)
+    assert await resolve_role_grants("editor", 1) == {"base": "write"}
+    assert await resolve_role_grants("viewer", 1) == {"base": "read"}
+    assert redis.policy_version() == policy_version_before
+
+
+@pytest.mark.usefixtures("based")
+async def test_the_readable_tags_of_a_role_without_a_map_follow_the_served_routes(pg: FakeAccessControlPg):
+    from tai42_skeleton.access_control.feature_reach import principal_readable_feature_tags
+
+    await apply_role("vic", "viewer")
+    asked = {"base", "added"}
+    assert await principal_readable_feature_tags("vic", asked) == {"base"}
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    assert await principal_readable_feature_tags("vic", asked) == asked
+    commit_generation(route_registry, *_BASE_AREA)
+    assert await principal_readable_feature_tags("vic", asked) == {"base"}
+
+
+@pytest.mark.usefixtures("based")
+async def test_a_saved_map_stays_as_saved_when_a_tag_is_added():
+    await roles_ops.update_role("editor", {"base": "write"}, None)
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    assert await resolve_role_grants("editor", 2) == {"base": "write"}
+    assert await level_decision(_holder("editor"), None, "/api/added", "GET", 2) == (
+        False,
+        DenialCause.LEVEL_MISS,
+    )
+
+
+@pytest.mark.usefixtures("based")
+async def test_a_description_only_edit_keeps_the_role_following():
+    edited = await roles_ops.update_role("editor", None, "reworded")
+    assert edited["grants"] == {"base": "write"}
+    assert edited["description"] == "reworded"
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    assert await resolve_role_grants("editor", 2) == {"base": "write", "added": "write"}
+
+
+@pytest.mark.usefixtures("based")
+async def test_a_single_tag_edit_starts_from_the_served_map_and_fixes_it():
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    edited = await roles_ops.modify_role_grants("viewer", upsert={"added": "write"})
+    assert edited["grants"] == {"base": "read", "added": "write"}
+
+    later = ProbeRoute("/api/later", tags=("later",))
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA, later)
+    assert await resolve_role_grants("viewer", 2) == {"base": "read", "added": "write"}
+
+
+@pytest.mark.usefixtures("based")
+async def test_a_single_tag_removal_reads_against_the_served_map():
+    with pytest.raises(NotFoundError, match="added"):
+        await roles_ops.modify_role_grants("editor", remove=["added"])
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    edited = await roles_ops.modify_role_grants("editor", remove=["added"])
+    assert edited["grants"] == {"base": "write"}
+
+
+@pytest.mark.usefixtures("based")
+async def test_a_rollback_to_the_seeded_version_makes_the_role_follow_again():
+    await roles_ops.update_role("editor", {}, None)
+    rolled = await roles_ops.rollback_role("editor", 1)
+    assert rolled["grants"] == {"base": "write"}
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    assert await resolve_role_grants("editor", 3) == {"base": "write", "added": "write"}
+
+
+@pytest.mark.usefixtures("based")
+async def test_every_role_body_answered_carries_a_map(monkeypatch):
+    following = {"base": "write"}
+    assert (await roles_ops.update_role("editor", None, "reworded"))["grants"] == following
+    assert (await roles_ops.modify_role_grants("editor", upsert={"base": "read"}))["grants"] == {"base": "read"}
+    assert (await roles_ops.rollback_role("editor", 1))["grants"] == following
+    assert (await _listed_roles(monkeypatch))["editor"]["grants"] == following
+
+    history = await roles_ops.list_role_versions("editor")
+    assert [version["body"]["grants"] for version in history["versions"]] == [following, following, {"base": "read"}]
+    events = [event["body"] for event in history["audit"]]
+    assert [(event["before"]["grants"], event["after"]["grants"]) for event in events] == [
+        (following, following),
+        (following, {"base": "read"}),
+        ({"base": "read"}, following),
+    ]
+
+
+@pytest.mark.usefixtures("based")
+async def test_an_audit_event_keeps_the_map_the_role_served_when_it_was_recorded():
+    async def trail() -> list[tuple[dict, dict]]:
+        events = [event["body"] for event in (await roles_ops.list_role_versions("editor"))["audit"]]
+        return [(event["before"]["grants"], event["after"]["grants"]) for event in events]
+
+    await roles_ops.update_role("editor", {"base": "read"}, None)
+    await roles_ops.rollback_role("editor", 1)
+    recorded = [({"base": "write"}, {"base": "read"}), ({"base": "read"}, {"base": "write"})]
+
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    assert await trail() == recorded
+    commit_generation(route_registry, *_NEW_AREA)
+    assert await trail() == recorded
+
+
+@pytest.mark.usefixtures("based")
+async def test_the_audit_of_a_deleted_role_keeps_the_map_it_served():
+    from tai42_skeleton.access_control.role_audit import role_audit
+
+    await roles_ops.delete_role("viewer")
+    commit_generation(route_registry, *_BASE_AREA, *_NEW_AREA)
+    (deleted,) = await role_audit().list_events("viewer")
+    assert deleted.body["before"]["grants"] == {"base": "read"}
+    assert deleted.body["after"] is None
+
+
+async def test_an_audit_event_without_a_body_on_one_side_keeps_it_absent(mem, pg, redis, monkeypatch):
+    _admin_caller(monkeypatch)
+    await seed_default_roles()
+    await roles_ops.create_role("ops", "x", "editor", {})
+    (created,) = (await roles_ops.list_role_versions("ops"))["audit"]
+    assert created["body"]["before"] is None
+    assert created["body"]["after"]["grants"] == {}
+
+
+@pytest.mark.parametrize("base_tier", [None, "other"])
+async def test_a_role_without_a_map_on_a_tier_that_gives_no_level_raises_at_the_gate(
+    mem, pg, redis, base_tier: str | None
+):
+    await mem.create(
+        "role",
+        "mapless",
+        {
+            "name": "mapless",
+            "description": "x",
+            "scopes": ["*"],
+            "base_tier": base_tier,
+            "grants": None,
+            "condition": {"content": "true"},
+            "allow_all": False,
+        },
+    )
+    with pytest.raises(ValueError, match="mapless"):
+        await level_decision(_holder("mapless"), None, _a_grantable_read_route().path, "GET", 1)
+
+
+def test_a_stored_role_holds_its_map_to_the_served_role_s_checks():
+    with pytest.raises(ValueError, match="whitespace"):
+        StoredRole(name="r", description="", grants={"a tag": "read"})
 
 
 async def test_new_tag_is_fail_closed_none(mem, pg, redis, monkeypatch):
@@ -473,7 +691,7 @@ async def test_denial_causes_are_internally_distinguishable(mem, pg, redis, monk
         scopes=["*"], condition=TemplatedText(content="editorbase"), policy_data={ROLE_POINTER_KEY: "editor"}
     )
     # A fenced route → HARD_FENCE.
-    _, fence_cause = await role_level_decision(editor, None, "/api/marketplace/install", "POST", 1)
+    _, fence_cause = await level_decision(editor, None, "/api/marketplace/install", "POST", 1)
     assert fence_cause is DenialCause.HARD_FENCE
     # A grantable route on a tag the role does not hold → LEVEL_MISS.
     from tai42_skeleton.access_control.role_gate import grant_map_admits
@@ -505,47 +723,45 @@ async def test_admin_control_routes_hard_fenced_to_editor_and_viewer(mem, pg, re
     from tai42_skeleton.access_control.role_gate import grant_map_admits, resolve_route_meta
 
     await seed_default_roles()
-    roles = {r["name"]: r for r in await role_store().list_roles()}
+    maps = {role: await _served_map(role) for role in ("editor", "viewer")}
     for path, method in _ADMIN_CONTROL_ROUTES:
         meta = resolve_route_meta(path, method)
         assert meta is not None, f"{method} {path} did not resolve"
         assert meta.action in ("fenced", "secret")
         for role in ("editor", "viewer"):
-            allowed, cause = grant_map_admits(meta, method, roles[role]["grants"])
+            allowed, cause = grant_map_admits(meta, method, maps[role])
             assert allowed is False
             assert cause is DenialCause.HARD_FENCE
 
 
-async def test_seeded_maps_hold_only_tags_a_level_opens(mem, pg, redis):
+async def test_served_maps_of_the_seeded_roles_hold_only_tags_a_level_opens(mem, pg, redis):
     # The access-control tag carries no route a level opens: its routes are admin-only or
     # self-service. A self-service route is admitted without a level, so the tag is in no
-    # seeded grant map, and an editor still mints its own key.
+    # served map, and an editor still mints its own key.
     await seed_default_roles()
-    roles = {r["name"]: r for r in await role_store().list_roles()}
-    assert "access-control" not in roles["editor"]["grants"]
-    assert "access-control" not in roles["viewer"]["grants"]
+    assert "access-control" not in await _served_map("editor")
+    assert "access-control" not in await _served_map("viewer")
     editor = AccessPolicy(
         scopes=["*"], condition=TemplatedText(content="editorbase"), policy_data={ROLE_POINTER_KEY: "editor"}
     )
-    assert await role_level_decision(editor, None, "/api/auth/api-keys", "POST", 1) == (True, None)
+    assert await level_decision(editor, None, "/api/auth/api-keys", "POST", 1) == (True, None)
 
 
 async def test_editor_reaches_a_self_service_read_without_a_grant(mem, pg, redis):
-    # A self-service read (GET /scopes) is admitted without a level: the editor's seeded map
+    # A self-service read (GET /scopes) is admitted without a level: the editor's served map
     # holds no key for its tag, so the per-tag check alone would deny it, and the decision
     # admits it from the route's self-service declaration.
     from tai42_skeleton.access_control.role_gate import grant_map_admits, resolve_route_meta
 
     await seed_default_roles()
-    roles = {r["name"]: r for r in await role_store().list_roles()}
     meta = resolve_route_meta("/api/auth/scopes", "GET")  # list_scopes — a self-service read
     assert meta is not None
     assert meta.self_service is True
     editor = AccessPolicy(
         scopes=["*"], condition=TemplatedText(content="editorbase"), policy_data={ROLE_POINTER_KEY: "editor"}
     )
-    assert await role_level_decision(editor, None, "/api/auth/scopes", "GET", 1) == (True, None)
-    assert grant_map_admits(meta, "GET", roles["editor"]["grants"]) == (False, DenialCause.LEVEL_MISS)
+    assert await level_decision(editor, None, "/api/auth/scopes", "GET", 1) == (True, None)
+    assert grant_map_admits(meta, "GET", await _served_map("editor")) == (False, DenialCause.LEVEL_MISS)
 
 
 def _viewer_policy() -> AccessPolicy:
@@ -557,8 +773,8 @@ def _viewer_policy() -> AccessPolicy:
 async def test_viewer_reaches_its_self_service_writes(mem, pg, redis):
     await seed_default_roles()
     viewer = _viewer_policy()
-    assert await role_level_decision(viewer, None, "/api/auth/logout", "POST", 1) == (True, None)
-    assert await role_level_decision(viewer, None, "/api/auth/api-keys", "POST", 1) == (True, None)
+    assert await level_decision(viewer, None, "/api/auth/logout", "POST", 1) == (True, None)
+    assert await level_decision(viewer, None, "/api/auth/api-keys", "POST", 1) == (True, None)
 
 
 async def test_role_without_grants_reaches_its_self_service_writes(mem, pg, redis, monkeypatch):
@@ -568,8 +784,8 @@ async def test_role_without_grants_reaches_its_self_service_writes(mem, pg, redi
     bare = AccessPolicy(
         scopes=["*"], condition=TemplatedText(content="viewerbase"), policy_data={ROLE_POINTER_KEY: "bare"}
     )
-    assert await role_level_decision(bare, None, "/api/auth/logout", "POST", 1) == (True, None)
-    assert await role_level_decision(bare, None, "/api/auth/api-keys", "POST", 1) == (True, None)
+    assert await level_decision(bare, None, "/api/auth/logout", "POST", 1) == (True, None)
+    assert await level_decision(bare, None, "/api/auth/api-keys", "POST", 1) == (True, None)
 
 
 async def test_self_service_fenced_routes_stay_admin_only(mem, pg, redis):
@@ -582,7 +798,7 @@ async def test_self_service_fenced_routes_stay_admin_only(mem, pg, redis):
         meta = resolve_route_meta(path, method)
         assert meta is not None, f"{method} {path} did not resolve"
         assert meta.self_service is True
-        assert await role_level_decision(viewer, None, path, method, 1) == (False, DenialCause.HARD_FENCE)
+        assert await level_decision(viewer, None, path, method, 1) == (False, DenialCause.HARD_FENCE)
 
 
 async def test_non_self_service_write_still_needs_the_level(mem, pg, redis):
@@ -591,7 +807,7 @@ async def test_non_self_service_write_still_needs_the_level(mem, pg, redis):
     assert meta is not None
     assert meta.action == "write"
     assert meta.self_service is False
-    assert await role_level_decision(_viewer_policy(), None, "/api/auth/scopes", "POST", 1) == (
+    assert await level_decision(_viewer_policy(), None, "/api/auth/scopes", "POST", 1) == (
         False,
         DenialCause.LEVEL_MISS,
     )

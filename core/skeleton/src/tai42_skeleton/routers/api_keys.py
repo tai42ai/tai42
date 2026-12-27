@@ -35,7 +35,7 @@ in :mod:`tai42_skeleton.operations.api_keys`; no key/scope logic lives here:
 
 The caller self-service routes (the own-key subtree under ``/api-keys``, the tokens payload,
 claim-link creation, the mint capabilities, the read-only scopes listing and ``/me``) declare
-``self_service=True``, from which the seeded editor/viewer ceilings derive their carve-ins; a
+``self_service=True``, on which the seeded editor/viewer ceilings admit them; a
 ``secret``/``fenced`` one among them stays admin-only through its action class. ``/me`` also
 declares ``any_authenticated=True``: any authenticated identity reaches it whatever the route
 table maps.

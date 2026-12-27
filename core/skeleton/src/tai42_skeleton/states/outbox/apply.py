@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg.errors import LockNotAvailable
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import TraceContext
+from tai42_kit.utils.data import current_user_of_record
 
 from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.db import states_settings
@@ -35,11 +36,11 @@ from .calls import DeferredCallKind, deferred_call_kind
 from .keys import record_key
 from .loud import report_failed
 from .metrics import outbox_metrics
-from .models import OutboxCall, OutboxRow, RowApply
+from .models import OutboxCall, OutboxItem, OutboxRow, RowApply
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
-    from tai42_contract.states.models import ApplyResult, CompletedOrigin, StateBatchWrite
+    from tai42_contract.states.models import ApplyResult, StateBatchWrite
 
     from tai42_skeleton.states.service.base import _StatesServiceBase
     from tai42_skeleton.states.store import PostgresStatesStore
@@ -170,25 +171,27 @@ async def _apply_released(service: _StatesServiceBase, row: OutboxRow, conn: Asy
     """Apply a released row's held writes on ``conn``, in record order, each as written.
 
     Each write runs its program over the committed record under the origin completed when it was
-    held; nothing was projected for it, so there is no served answer to compare.
+    held, ``$current_user`` reading as it did then; nothing was projected for it, so there is no
+    served answer to compare.
     """
-    held: list[tuple[StateBatchWrite, str, CompletedOrigin]] = []
+    held: list[tuple[StateBatchWrite, str, OutboxItem]] = []
     for item in row.records:
         write = item.write
         if write is None or write.template_jq is None:
             raise ValueError(f"pending save {row.id} holds an item for the reply's outcome that is not a program write")
-        held.append((write, write.template_jq, item.completed_origin))
-    for write, program, origin in sorted(held, key=lambda entry: record_key(entry[0].state, entry[0].subject)):
-        await service._apply_template_jq_completed(
-            write.state,
-            write.subject,
-            program,
-            write.input,
-            op_id=write.op_id,
-            origin=origin,
-            conn=conn,
-            admit_erasing=True,
-        )
+        held.append((write, write.template_jq, item))
+    for write, program, item in sorted(held, key=lambda entry: record_key(entry[0].state, entry[0].subject)):
+        with current_user_of_record(item.current_user):
+            await service._apply_template_jq_completed(
+                write.state,
+                write.subject,
+                program,
+                write.input,
+                op_id=write.op_id,
+                origin=item.completed_origin,
+                conn=conn,
+                admit_erasing=True,
+            )
 
 
 def _report_divergence(row: OutboxRow, provisional: list[ApplyResult], applied: list[ApplyResult]) -> None:

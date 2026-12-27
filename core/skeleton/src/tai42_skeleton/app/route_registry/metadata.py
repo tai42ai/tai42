@@ -100,9 +100,9 @@ class RouteMetadata:
     # The registry name of the door the route is entered through.
     door: str
     # Whether this route is a caller SELF-SERVICE surface: a non-admin editor/viewer may
-    # invoke it even under an otherwise admin-gated prefix. The seeded editor/viewer
-    # base-tier jq carves in every route declaring this (see
-    # ``tai42_skeleton.access_control.roles``), so a provider that ships a self-service route
+    # invoke it even under an otherwise admin-gated prefix. The base-tier jq of a
+    # non-admin role reads it as ``.request.self_service`` (see
+    # ``tai42_skeleton.access_control.role_surface``), so a provider that ships a self-service route
     # under ``/api/auth`` keeps it reachable for non-admins without the platform naming it.
     self_service: bool = False
     # Whether this route is reachable by ANY authenticated identity, whatever its scopes and

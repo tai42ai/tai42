@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from tai42_contract.conversations import Person, PersonAddress, ReplyTexts, channel_door
 from tai42_contract.template import TemplatedText
+from tai42_kit.utils.data import current_user_of_record
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import session_replies as session_replies_module
@@ -296,6 +297,17 @@ async def test_a_reply_program_builds_the_reply_s_parts_over_its_text_and_struct
     assert record is not None
     assert (record.answer_status, record.answer) == ("answered", "the answer\n\nn=3")
     assert [sent.message for sent in channel.sends] == ["the answer", "n=3"]
+
+
+async def test_a_reply_program_reads_the_account_the_reply_is_sent_for(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, _programmed('"\\(.text) by \\($current_user)"'), channel)
+
+    with current_user_of_record("usr-alice"):
+        await send_session_reply(_reply())
+    await _settle()
+
+    assert [sent.message for sent in channel.sends] == ["the answer by usr-alice"]
 
 
 async def test_a_reply_program_reads_the_turn_rebuilt_from_the_route_s_record_of_the_message(monkeypatch):

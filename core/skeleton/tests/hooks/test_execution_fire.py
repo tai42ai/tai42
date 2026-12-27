@@ -12,7 +12,7 @@ import asyncio
 import logging
 
 import pytest
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, acting_identity
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, acting_identity, acting_principal
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
@@ -192,6 +192,35 @@ async def test_each_fired_hook_has_the_acting_value_of_its_own_key(
     assert None not in seen.values()
     assert seen["first"] == seen["third"] != seen["second"]
     assert acting_identity() is None
+
+
+async def test_a_fired_hook_acts_as_the_owner_of_its_key(hook_runs, make_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate_on_with_built_keys(monkeypatch, lambda key: "alice")
+    app = make_app()
+    manager = hook_runs.use_in_memory_manager()
+    await manager.register(
+        HookParams(
+            owner="alice",
+            name="hook",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_a",
+            runs_as="k-a",
+            runs_as_fingerprint="fp-k-a",
+        )
+    )
+    seen: list[str | None] = []
+
+    async def run_tool(name, tool_input, *, offload_sync=False, extras=None):
+        seen.append(acting_principal())
+
+    app.tools.run_tool = run_tool
+
+    await manager.on_event("t", {})
+    await hook_runs.drain()
+
+    assert seen == ["alice"]
+    assert acting_principal() is None
 
 
 async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(

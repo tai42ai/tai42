@@ -27,7 +27,9 @@ class TokenTableVerifier:
         return AccessToken(token=token, client_id=user_id, scopes=[], claims={"sub": user_id})
 
 
-def http_connection(headers: dict[str, str] | None = None, path="/x", method="GET", root_path="") -> Request:
+def http_connection(
+    headers: dict[str, str] | None = None, path="/x", method: str | None = "GET", root_path=""
+) -> Request:
     """A request carrying ``headers`` to ``path``, as the auth backend reads it."""
     raw = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
     # ``path`` is the full ASGI target as the server receives it — under a mount prefix

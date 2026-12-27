@@ -43,14 +43,13 @@ from tai42_skeleton.sessions.actor.failure import (
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind, turn_principal
 from tai42_skeleton.sessions.actor.kind_events import event_refusal, refuse_unrecordable
-from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, session_identity
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound
 from tai42_skeleton.sessions.actor.turn_end import logged_failure
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
     end_turn,
     next_turn_number,
     open_turn_row,
-    turn_run_id,
     write_kind_event,
     write_turn_failure,
 )
@@ -59,6 +58,7 @@ from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.queue import Command, pending_engine_turns
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
+from tai42_skeleton.sessions.turn_rows import turn_account, turn_run_id
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -284,7 +284,6 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
 async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None:
     """Hold the engine turn a lost holder left open, before the compute is read: a take-up from ``attach`` reads it."""
     held = holder.held
-    identity = await session_identity(held.record)
     taken = [
         command
         for command in await pending_engine_turns(held.session_id)
@@ -297,7 +296,7 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         command_id=taken[0].id,
         input_id=None,
         door=ENGINE_DOOR.name,
-        principal=turn_principal(held.record, identity),
+        principal=await turn_account(held.session_id, number),
         key=held.record.key,
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),

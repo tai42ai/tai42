@@ -158,18 +158,6 @@ def bound_identity() -> "CallerIdentity | None":
     return get_execution_identity()
 
 
-def acting_principal() -> str | None:
-    """The principal ACTING at the current dispatch — the account the bound identity acts as.
-
-    A minted key acts as its owner, an account as itself, the deployment's own identity as
-    :data:`DEPLOYMENT_PRINCIPAL`. ``None`` when no identity is bound or the bound one is the
-    platform-internal principal. Read off the bound execution identity alone, never the
-    request-scope caller: every request binds its identity before the route runs.
-    """
-    identity = bound_identity()
-    return identity.principal if identity is not None else None
-
-
 def acting_key() -> str | None:
     """The minted key ACTING at the current dispatch, read off the bound execution identity.
 

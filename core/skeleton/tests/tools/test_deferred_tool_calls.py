@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from mcp.types import CallToolResult, TextContent
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import (
@@ -23,7 +24,7 @@ from tai42_contract.secrets import SecretValue
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError
 from tai42_skeleton.authz.execution_identity import (

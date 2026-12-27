@@ -50,8 +50,8 @@ class StagedItemRecord:
     ``applied_ops`` (post-guard, ``_trace``-stamped) and ``paths`` are what the write changes;
     ``op_id`` enters the idempotency ledger when ``ledger``; ``row`` records a ``state_writes`` row.
     ``batch`` is the index of the ``stage`` / ``stage_replace`` call that staged it (per unit), and
-    ``completed_origin`` the origin completed once at stage. ``canonical`` is the subject whose record
-    it was projected on. ``version`` and ``base_seq`` are the
+    ``completed_origin`` the origin completed once at stage. ``current_user`` is what ``$current_user``
+    read at stage. ``canonical`` is the subject whose record it was projected on. ``version`` and ``base_seq`` are the
     declaration version and that record's committed ``seq`` (``None`` = no record) it was staged
     against; ``document`` is the subject's projected document after it (``None`` = no projection);
     ``provisional`` its staged answer.
@@ -62,6 +62,7 @@ class StagedItemRecord:
     op_id: str | None
     batch: int
     completed_origin: CompletedOrigin
+    current_user: str | None
     canonical: StateSubject
     ledger: bool
     row: bool
@@ -83,6 +84,7 @@ def outbox_item(write: StagedWrite, record: StagedItemRecord) -> OutboxItem:
     """The row item carrying one staged write and its stage record."""
     common: dict[str, Any] = {
         "completed_origin": record.completed_origin,
+        "current_user": record.current_user,
         "batch": record.batch,
         "applied_ops": record.applied_ops,
         "paths": record.paths,
@@ -129,6 +131,7 @@ def staged_from_outbox(
                 op_id=op_id,
                 batch=item.batch,
                 completed_origin=item.completed_origin,
+                current_user=item.current_user,
                 canonical=staged.canonical,
                 ledger=item.ledger,
                 row=item.row,

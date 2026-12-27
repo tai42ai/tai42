@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.tools.binding_save import BindingRegion
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks.models import HookParams, HookSubject, TopicVerifierBinding
 from tai42_contract.interactions import ToolHandOver, VisitAct
@@ -32,7 +33,6 @@ from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
 from tai42_skeleton.hooks.runs.models import (
     AcceptResult,

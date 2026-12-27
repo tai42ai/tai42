@@ -1,6 +1,6 @@
 """Routes declare their reach and every access-control reader takes it from the declaration.
 
-``self_service`` (a caller self-service surface the seeded editor/viewer ceilings carve in),
+``self_service`` (a caller self-service surface the seeded editor/viewer ceilings admit),
 ``any_authenticated`` (reachable by any authenticated identity whatever the route table maps)
 and ``pre_auth`` (a public pre-authentication surface whose presented credential is never
 verified). The settings carry no route knowledge: with their prefix and pattern defaults
@@ -16,6 +16,7 @@ import copy
 import importlib
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from types import ModuleType
 
 import pytest
@@ -29,20 +30,31 @@ from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
-from tai42_kit.utils.data import run_jq_first
+from tests._route_generations import ProbeRoute, commit_generation
 
 from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.backend import AccessControlAuthBackend, AuthorizationError
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
-from tai42_skeleton.access_control.role_surface import editor_jq, self_service_routes, viewer_jq
-from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.access_control.path_canon import MalformedPathError
+from tai42_skeleton.access_control.policy import policy_enforcer
+from tai42_skeleton.access_control.projection import _build_admits
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
+from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
+from tai42_skeleton.access_control.standing import resolve_standing
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.mount_map import bind_module
 from tai42_skeleton.app.route_registry import _SpecApp, load_api_routes, route_registry
+from tai42_skeleton.authz import check
+from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from ..app._fixtures import synthetic_reach_plugin
+from ._auth_backend import TokenTableVerifier, auth_backend, authenticate_and_decide, http_connection
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 
@@ -74,10 +86,6 @@ def synthetic_routes() -> Iterator[ModuleType]:
 
 async def _ok(_request: Request) -> Response:
     return JSONResponse({"data": {}})
-
-
-async def _jq_allows(jq: str, path: str, method: str) -> bool:
-    return (await run_jq_first(jq, {"request": {"path": path, "method": method}})) is True
 
 
 def _by_pair() -> dict[tuple[str, str], object]:
@@ -135,11 +143,8 @@ def test_platform_self_service_declarations() -> None:
 
 
 def test_synthetic_plugin_routes_record_their_reach(synthetic_routes: ModuleType) -> None:
-    template = synthetic_routes.SELF_SERVICE_TEMPLATE
     assert route_registry.match("/api/auth/synthetic/one", "GET").self_service is True  # type: ignore[union-attr]
     assert route_registry.match("/api/auth/synthetic/one", "PUT").self_service is True  # type: ignore[union-attr]
-    assert (template, frozenset({"GET", "HEAD"})) in self_service_routes()
-    assert (template, frozenset({"PUT"})) in self_service_routes()
     identity = route_registry.match(synthetic_routes.ANY_AUTHENTICATED_PATH, "GET")
     assert identity is not None
     assert identity.any_authenticated is True
@@ -152,23 +157,124 @@ def test_synthetic_plugin_routes_record_their_reach(synthetic_routes: ModuleType
     assert {meta.owner.kind for meta in (self_service, identity, entry)} == {"plugin"}
 
 
-@pytest.mark.parametrize(
-    ("method", "editor", "viewer"),
-    [
-        ("GET", True, True),
-        ("HEAD", True, True),
-        ("PUT", True, True),  # a state-changing self-service method is open to a viewer too
-        ("POST", False, False),  # a method the route does not serve is carved in for no one
-    ],
-)
-async def test_synthetic_self_service_route_reached_per_the_derived_rule(
-    synthetic_routes: ModuleType, method: str, editor: bool, viewer: bool
+# -- a self-service route is admitted from its declaration at every door -------------
+
+_OWN_PATH = "/api/auth/widgets/me/rotate"
+_OWN_ROUTE = ProbeRoute(_OWN_PATH, methods=("PUT",), action="write", self_service=True)
+
+
+@dataclass(frozen=True)
+class _Doors:
+    """The three doors that decide a condition, each answering whether it admits a caller's request.
+
+    ``ed`` and ``vw`` hold the editor and viewer roles; ``ed-ceiling`` and ``vw-ceiling`` carry the
+    role's ceiling with no role pointer, so no level governs them and a refusal is the ceiling's own.
+    """
+
+    backend: AccessControlAuthBackend
+
+    async def gate(self, caller: str, method: str, path: str) -> bool:
+        conn = http_connection({"Authorization": f"Bearer {caller}"}, path=path, method=method)
+        try:
+            await authenticate_and_decide(self.backend, conn)
+        except AuthorizationError:
+            return False
+        return True
+
+    async def projection(self, caller: str, method: str, path: str) -> bool:
+        enforcer = policy_enforcer(access_control_settings())
+        version = await enforcer.current_policy_version()
+        standing = await resolve_standing(enforcer, caller, version=version, verified_claims={})
+        context = await enforcer.get_live_context(caller)
+        admits = await _build_admits(enforcer, standing, standing.effective_scopes, {}, context, caller, version)
+        return await admits(path, method)
+
+    async def tool(self, caller: str, method: str, template: str, arguments: dict[str, object]) -> bool:
+        @operation(name="own_item", summary="Own item", tags=["synthetic"], registry=OperationRegistry())
+        async def own_item(**_: object) -> dict[str, object]:
+            return {}
+
+        target = operation_metadata_of(own_item)
+        target.route_template, target.http_method = template, method
+        try:
+            await check(CallerIdentity(user_id=caller, effective_scopes=("*",)), target, arguments)
+        except PermissionDeniedError:
+            return False
+        return True
+
+
+@pytest.fixture
+def doors(monkeypatch: pytest.MonkeyPatch, role_holders: FakeAccessControlPg, redis: FakeRedis) -> _Doors:
+    role_holders.add_policy("ed-ceiling", scopes=["*"], condition={"content": EDITOR_JQ})
+    role_holders.add_policy("vw-ceiling", scopes=["*"], condition={"content": VIEWER_JQ})
+    install_access_control_stores(monkeypatch, role_holders, redis)
+    callers = ("ed", "vw", "ed-ceiling", "vw-ceiling")
+    return _Doors(auth_backend(TokenTableVerifier({caller: caller for caller in callers})))
+
+
+@pytest.mark.parametrize("caller", ["ed", "vw", "ed-ceiling", "vw-ceiling"])
+async def test_a_plugin_self_service_route_is_admitted_at_every_door_on_the_methods_it_serves(
+    synthetic_routes: ModuleType, doors: _Doors, caller: str
 ) -> None:
-    path = "/api/auth/synthetic/one"
-    assert await _jq_allows(editor_jq(), path, method) is editor
-    assert await _jq_allows(viewer_jq(), path, method) is viewer
-    # The template binds one segment: a deeper path is not the declared route.
-    assert await _jq_allows(editor_jq(), "/api/auth/synthetic/one/extra", "GET") is False
+    path, template = "/api/auth/synthetic/one", synthetic_routes.SELF_SERVICE_TEMPLATE
+    for method in ("GET", "HEAD", "PUT"):
+        assert await doors.gate(caller, method, path) is True, method
+        assert await doors.projection(caller, method, path) is True, method
+        assert await doors.tool(caller, method, template, {"item": "one"}) is True, method
+    # A method the route does not serve, and a path past its one bound segment, are not the route.
+    for method, other in (("POST", path), ("GET", f"{path}/extra")):
+        assert await doors.gate(caller, method, other) is False, (method, other)
+        assert await doors.projection(caller, method, other) is False, (method, other)
+    assert await doors.tool(caller, "POST", template, {"item": "one"}) is False
+
+
+@pytest.mark.parametrize("caller", ["ed", "vw", "ed-ceiling", "vw-ceiling"])
+async def test_a_control_plane_route_declaring_nothing_is_refused_at_every_door(doors: _Doors, caller: str) -> None:
+    path = "/api/auth/scopes"
+    route = role_gate.resolve_route_meta(path, "POST")
+    assert route is not None
+    assert route.self_service is False
+    assert await doors.gate(caller, "POST", path) is False
+    assert await doors.projection(caller, "POST", path) is False
+    assert await doors.tool(caller, "POST", path, {}) is False
+
+
+@pytest.mark.parametrize("path", ["/studio/settings", "/app/acme/mcp"])
+async def test_a_path_with_no_handler_route_is_decided_by_the_ceiling_alone(doors: _Doors, path: str) -> None:
+    assert role_gate.resolve_route_meta(path, "POST") is None
+    for door in (doors.gate, doors.projection):
+        assert await door("ed", "POST", path) is True
+        assert await door("vw", "POST", path) is False
+        assert await door("vw", "GET", path) is True
+
+
+async def test_a_request_whose_route_cannot_be_resolved_is_denied(synthetic_routes: ModuleType, doors: _Doors) -> None:
+    # An encoded slash in a one-segment parameter fails the resolution itself.
+    path = "/api/auth/synthetic/one%2Ftwo"
+    with pytest.raises(MalformedPathError):
+        role_gate.resolve_route_meta(path, "GET")
+    assert await doors.gate("ed", "GET", path) is False
+
+
+@pytest.mark.parametrize("caller", ["ed", "vw"])
+async def test_a_self_service_route_committed_later_opens_at_once_and_closes_with_its_generation(
+    route_registry_restored: None, doors: _Doors, role_holders: FakeAccessControlPg, redis: FakeRedis, caller: str
+) -> None:
+    policy, version = copy.deepcopy(role_holders.policy_body(caller)), redis.policy_version()
+    commit_generation(route_registry)
+    assert await doors.gate(caller, "PUT", _OWN_PATH) is False
+
+    commit_generation(route_registry, _OWN_ROUTE)
+    assert await doors.gate(caller, "PUT", _OWN_PATH) is True
+    assert await doors.projection(caller, "PUT", _OWN_PATH) is True
+    assert await doors.tool(caller, "PUT", _OWN_PATH, {}) is True
+
+    commit_generation(route_registry)
+    assert await doors.gate(caller, "PUT", _OWN_PATH) is False
+    assert await doors.projection(caller, "PUT", _OWN_PATH) is False
+    assert await doors.tool(caller, "PUT", _OWN_PATH, {}) is False
+    assert role_holders.policy_body(caller) == policy
+    assert redis.policy_version() == version
 
 
 # -- the guard reads a plugin's any-authenticated declaration ------------------------

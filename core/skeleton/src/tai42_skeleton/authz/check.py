@@ -321,7 +321,7 @@ async def _authorize_pinned_route(
 
     # 3. The jq policy fences over the canonical path.
     token_free = is_built and not caller_identity.is_request
-    await _enforce_pinned_conditions(enforcer, user_id, path, method, principal, scopes, token_free)
+    await _enforce_pinned_conditions(enforcer, user_id, path, method, route, principal, scopes, token_free)
 
     # 4. The per-tag LEVEL pass over the pinned route.
     await _enforce_pinned_tag_level(
@@ -448,11 +448,12 @@ async def _enforce_pinned_conditions(
     user_id: str,
     path: str,
     method: str,
+    route: RouteMetadata,
     principal: _PinnedPrincipal,
     scopes: list[str],
     token_free: bool,
 ) -> None:
-    """Enforce the jq policy fences over the canonical path, keyed on {"method", "path"}.
+    """Enforce the jq policy fences over the canonical path, the method and the pinned route's declaration.
 
     The passes are the backend's (:func:`~tai42_skeleton.access_control.standing.jq_passes`):
     the key's condition first, then — for an owned key whose owner carries one — the
@@ -478,7 +479,7 @@ async def _enforce_pinned_conditions(
                 await _assert_execution_condition_evaluable(
                     rendered.text, principal=jq_pass.principal, template_id=jq_pass.condition.id
                 )
-            await enforcer.enforce(jq_pass.context_for(method, path), rendered)
+            await enforcer.enforce(jq_pass.context_for(method, path, route), rendered)
     except AuthenticationError as exc:
         raise PermissionDeniedError("access denied: policy condition rejected") from exc
     except PermissionDeniedError:

@@ -34,8 +34,9 @@ def _observed_context() -> dict[str, Any]:
     """The ambient context's door and thread (both ``None`` when no door deposited one), the run's
     acting principal and the id of the identity it was bound as (``None`` when none is bound), and
     this pid."""
+    from tai42_contract.access_control import acting_principal
     from tai42_kit.utils.state_context import current_state_context
-    from tai42_skeleton.access_control.user import acting_principal, bound_identity
+    from tai42_skeleton.access_control.user import bound_identity
 
     context = current_state_context()
     identity = bound_identity()

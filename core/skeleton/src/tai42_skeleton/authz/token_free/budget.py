@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .errors import _refusal
 
-# Analysis-REFUSAL bounds, not limits; headroom over the shipped conditions is small (pinned by test).
+# Analysis-REFUSAL bounds, not limits; the shipped conditions stay inside them (pinned by test).
 _MAX_TOKENS = 256
 _MAX_NESTING_DEPTH = 32
 

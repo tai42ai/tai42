@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 from tai42_contract.access_control import UNIVERSAL_SCOPE
@@ -23,13 +23,19 @@ from tai42_contract.access_control.models import RoleDefinition
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
-from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.role_audit import role_audit
-from tai42_skeleton.access_control.role_surface import editor_jq, grantable_feature_tags, viewer_jq
+from tai42_skeleton.access_control.role_surface import (
+    EDITOR_JQ,
+    VIEWER_JQ,
+    grantable_feature_tags,
+    served_grants,
+    served_role_body,
+)
 from tai42_skeleton.access_control.roles import (
     RESERVED_ADMIN_ROLE,
     ROLE_POINTER_KEY,
+    StoredRole,
     hold_role_condition_files,
     role_store,
     role_write_transaction,
@@ -41,11 +47,10 @@ from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.response_models.roles import RoleDeleted, RoleVersionsView
 
-# The base-tier jq a NEW role inherits from its ``base_tier`` — resolved SERVER-SIDE from
-# the seeded builders, NEVER accepted as raw jq from the operator. ``admin`` is reserved
-# (its base is ``None``/``allow_all``, not operator-authored). Built per call because the
-# ceilings include the registered accounts providers' self-service routes.
-_BASE_TIER_BUILDERS = {"editor": editor_jq, "viewer": viewer_jq}
+# The base-tier jq a NEW role inherits from its ``base_tier`` — resolved SERVER-SIDE, NEVER
+# accepted as raw jq from the operator. ``admin`` is reserved (its base is
+# ``None``/``allow_all``, not operator-authored).
+_BASE_TIER_JQ = {"editor": EDITOR_JQ, "viewer": VIEWER_JQ}
 
 _GrantLevel = Literal["none", "read", "write"]
 _GRANT_LEVELS = frozenset(get_args(_GrantLevel))
@@ -116,15 +121,11 @@ def _validate_grants(grants: Mapping[str, str]) -> None:
 async def _resolved_create(name: str, description: str, base_tier: str, grants: Mapping[str, str]) -> RoleDefinition:
     if name == RESERVED_ADMIN_ROLE:
         raise ForbiddenError("the 'admin' role is reserved and permanent; it cannot be created or replaced")
-    if base_tier not in _BASE_TIER_BUILDERS:
+    if base_tier not in _BASE_TIER_JQ:
         raise BadRequestError(
-            f"base_tier must be one of {sorted(_BASE_TIER_BUILDERS)} (admin is reserved); got {base_tier!r}"
+            f"base_tier must be one of {sorted(_BASE_TIER_JQ)} (admin is reserved); got {base_tier!r}"
         )
     _validate_grants(grants)
-    condition = _BASE_TIER_BUILDERS[base_tier]()
-    # Belt-and-suspenders lock-out guard: the resolved base jq compiles cleanly (a
-    # non-compiling base would deny every request the role governs).
-    await compile_check(condition)
     return validate_body(
         RoleDefinition,
         {
@@ -133,7 +134,7 @@ async def _resolved_create(name: str, description: str, base_tier: str, grants: 
             "base_tier": base_tier,
             "scopes": [UNIVERSAL_SCOPE],
             "grants": dict(grants),
-            "condition": TemplatedText(content=condition),
+            "condition": TemplatedText(content=_BASE_TIER_JQ[base_tier]),
         },
         "role",
     )
@@ -202,7 +203,7 @@ async def update_role(name: str, grants: dict[str, str] | None, description: str
             before = await role_store().get_active_body(name, tx=tx, for_update=True)
         except DocumentNotFoundError as exc:
             raise NotFoundError(f"unknown role: {name!r}") from exc
-        existing = RoleDefinition(**before)
+        existing = StoredRole(**before)
         if existing.allow_all:
             raise ForbiddenError("an allow_all role cannot be narrowed (block-downgrade)")
         updated = existing.model_copy(
@@ -214,7 +215,7 @@ async def update_role(name: str, grants: dict[str, str] | None, description: str
         body = updated.model_dump()
         await role_store().update(name, body, tx=tx)
         await role_audit().record(name, "edit", caller.caller_id, before, body, tx=tx)
-    return body
+    return served_role_body(body)
 
 
 @operation(
@@ -232,7 +233,8 @@ async def modify_role_grants(
 
     Admin-only; guards the reserved ``admin`` role and the block-downgrade of any allow_all role.
     ``upsert`` overwrites a tag's level (the one sanctioned overwrite); a ``remove`` tag absent from
-    the stored map is a loud 404. Validates the merged map before persist; LIVE via the
+    the map the role serves is a loud 404. A role with no map of its own is edited from the map it
+    serves and keeps the result as its own. Validates the merged map before persist; LIVE via the
     policy-version bump. Audits as ``edit``.
     """
     upsert = upsert or {}
@@ -254,10 +256,10 @@ async def modify_role_grants(
             before = await role_store().get_active_body(name, tx=tx, for_update=True)
         except DocumentNotFoundError as exc:
             raise NotFoundError(f"unknown role: {name!r}") from exc
-        existing = RoleDefinition(**before)
+        existing = StoredRole(**before)
         if existing.allow_all:
             raise ForbiddenError("an allow_all role cannot be narrowed (block-downgrade)")
-        merged = cast("dict[str, str]", dict(existing.grants))
+        merged = dict(served_grants(existing))
         absent = sorted(tag for tag in remove if tag not in merged)
         if absent:
             raise NotFoundError(f"tag(s) not present on role {name!r}: {absent}")
@@ -269,7 +271,7 @@ async def modify_role_grants(
         body = updated.model_dump()
         await role_store().update(name, body, tx=tx)
         await role_audit().record(name, "edit", caller.caller_id, before, body, tx=tx)
-    return body
+    return served_role_body(body)
 
 
 @operation(
@@ -337,7 +339,10 @@ async def list_role_versions(name: str) -> dict[str, Any]:
     except DocumentNotFoundError as exc:
         raise NotFoundError(f"unknown role: {name!r}") from exc
     audit = await role_audit().list_events(name)
-    return {"versions": [v.model_dump() for v in versions], "audit": [a.model_dump() for a in audit]}
+    return {
+        "versions": [{**v.model_dump(), "body": served_role_body(v.body)} for v in versions],
+        "audit": [a.model_dump() for a in audit],
+    }
 
 
 @operation(
@@ -377,7 +382,7 @@ async def rollback_role(name: str, version: int) -> dict[str, Any]:
         before = await _locked_active_body(name, tx)
         await role_store().rollback(name, version, tx=tx)
         await role_audit().record(name, "rollback", caller.caller_id, before, after, tx=tx)
-    return after
+    return served_role_body(after)
 
 
 async def _locked_active_body(name: str, tx: VersionedStoreTransaction) -> dict[str, Any]:

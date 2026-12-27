@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Final, get_args
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.errors import UnavailableError
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.adapter import is_json_integer
 from tai42_skeleton.operations.decorator import operation

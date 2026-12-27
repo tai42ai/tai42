@@ -2,27 +2,29 @@
 
 Editing a role affects EVERY holder LIVE: a user's enforced policy carries a separate
 role-name POINTER (``policy_data[ROLE_POINTER_KEY]``, never the policy condition — that
-would collide with the admin discriminator), read here to fetch the role's CURRENT
-grant map. The lookup rides a VERSION-KEYED cache busted by ``bump_policy_version`` on
-any role edit, so a live edit lands on the next request with no uncached hot-path store
-read.
+would collide with the admin discriminator), read here to fetch the CURRENT stored role.
+The lookup rides a VERSION-KEYED cache busted by ``bump_policy_version`` on any role edit,
+so a live edit lands on the next request with no uncached hot-path store read. The grant
+map is read off the stored role at every call
+(:func:`~tai42_skeleton.access_control.role_surface.served_grants`), so a role with no map of
+its own follows the committed route generation with no bump.
 
 :func:`role_level_decision_for_route` is the ONE shared per-tag decision the request gate
 (:mod:`~tai42_skeleton.access_control.backend`), the capability projection
 (:mod:`~tai42_skeleton.access_control.projection`) and the tool edge
 (:mod:`~tai42_skeleton.authz.check`) all consume, so the projection can never advertise a
 door the gate would deny and an operation is fenced identically as route or as tool. The
-edges differ only in how the route reaches it: a real request path resolves through
-:func:`role_level_decision`, while the tool edge pins the operation's own registered route
-first — its path is synthesized from caller-supplied arguments, so an unresolvable path
-there is a denial, not an ungated route.
+edges differ only in how the route reaches it: a real request path that resolves to no
+registered route is not level-governed, while the tool edge pins the operation's own
+registered route first — its path is synthesized from caller-supplied arguments, so an
+unresolvable path there is a denial, not an ungated route.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
+from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.async_cache import AsyncCache
@@ -31,60 +33,61 @@ from tai42_skeleton.access_control.role_gate import (
     DenialCause,
     RoleGrants,
     grant_map_admits,
-    resolve_route_meta,
 )
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.user import is_admin_policy
 
 if TYPE_CHECKING:
+    from tai42_skeleton.access_control.roles import StoredRole
     from tai42_skeleton.app.route_registry import RouteMetadata
 
 
-async def _raw_resolve_grants(role_name: str) -> RoleGrants:
+async def _read_stored_role(role_name: str) -> StoredRole:
     # A missing/deleted role raises ``DocumentNotFoundError`` — a fail-closed deny at
     # the caller, never a silent empty grant that would read as "no access" yet not
     # distinguish a genuinely deleted role.
-    from tai42_skeleton.access_control.roles import role_store
+    from tai42_skeleton.access_control.roles import StoredRole, role_store
 
-    body = await role_store().get_active_body(role_name)
-    role = RoleDefinition(**body)
-    return dict(role.grants)
+    return StoredRole(**await role_store().get_active_body(role_name))
 
 
-_grants_cache: AsyncCache[tuple[str, int], RoleGrants] | None = None
+_role_cache: AsyncCache[tuple[str, int], StoredRole] | None = None
 
 
-def _get_grants_cache(settings: AccessControlSettings) -> AsyncCache[tuple[str, int], RoleGrants]:
-    """The memoized version-keyed grant cache, mirroring ``PolicyEnforcer``'s policy cache (same size/ttl bound).
+def _get_role_cache(settings: AccessControlSettings) -> AsyncCache[tuple[str, int], StoredRole]:
+    """The memoized version-keyed stored-role cache, mirroring ``PolicyEnforcer``'s policy cache (same size/ttl bound).
 
     Version participates in the key, so a role edit's version bump yields a fresh slot — a cross-worker miss
-    that re-reads the CURRENT grant map once and re-caches.
+    that re-reads the CURRENT stored role once and re-caches.
     """
-    global _grants_cache
-    if _grants_cache is None:
-        _grants_cache = AsyncCache(maxsize=settings.cache_size, ttl=settings.cache_ttl_seconds)
-    return _grants_cache
+    global _role_cache
+    if _role_cache is None:
+        _role_cache = AsyncCache(maxsize=settings.cache_size, ttl=settings.cache_ttl_seconds)
+    return _role_cache
 
 
 @register_settings_reset
 def reset_role_grants_cache() -> None:
-    """Drop the memoized grant cache so a fresh settings object (or a test) rebuilds it.
+    """Drop the memoized stored-role cache so a fresh settings object (or a test) rebuilds it.
 
     Mirrors the sibling ``@register_settings_reset`` caches.
     """
-    global _grants_cache
-    _grants_cache = None
+    global _role_cache
+    _role_cache = None
 
 
 async def resolve_role_grants(role_name: str, version: int) -> RoleGrants:
-    """The role's CURRENT grant map (version-keyed cache).
+    """The grant map the role serves now: the stored role from the version-keyed cache, its map read at this call.
 
     Raises ``DocumentNotFoundError`` when the role does not exist (fail-closed deny).
     """
+    from tai42_skeleton.access_control.role_surface import served_grants
+
     settings = access_control_settings()
     # ``version`` keys the cache only (a role edit bumps it, forcing a fresh read of the CURRENT
-    # grant map); the read itself is version-independent.
-    return await _get_grants_cache(settings).get_or_load((role_name, version), lambda: _raw_resolve_grants(role_name))
+    # stored role); the read itself is version-independent.
+    role = await _get_role_cache(settings).get_or_load((role_name, version), lambda: _read_stored_role(role_name))
+    return served_grants(role)
 
 
 async def role_level_decision_for_route(
@@ -109,7 +112,7 @@ async def role_level_decision_for_route(
     * Otherwise the route is grantable. A governing role with NO pointer is not
       level-governed (its reach is the jq base); a pointer naming a MISSING/deleted role
       is a fail-closed DENY. A route declared ``self_service`` is not level-governed
-      either: its reach is the base-tier jq, which carves it in from the same
+      either: its reach is the base-tier jq, which admits it on the same
       declaration. Any other route needs the governing role's per-tag level to satisfy
       the method's derived action.
 
@@ -155,31 +158,3 @@ async def governing_grants(policy: AccessPolicy, owner_policy: AccessPolicy | No
     if role_name is None:
         return None
     return await resolve_role_grants(role_name, version)
-
-
-async def role_level_decision(
-    policy: AccessPolicy,
-    owner_policy: AccessPolicy | None,
-    path: str,
-    method: str | None,
-    version: int,
-) -> tuple[bool, DenialCause | None]:
-    """:func:`role_level_decision_for_route` for a caller holding a REAL request target, resolving the route here.
-
-    Two shapes reach the resolution with no gated route behind them and are not acted on
-    (the scope layer + jq base govern them): a method-less scope (websocket/MCP — every
-    fenced/secret route is an HTTP route with concrete methods) and a path registered
-    nowhere (SPA shell, probe, unmapped).
-
-    Neither is an allow-by-omission: the path is the one the caller REQUESTED, and the
-    boot audit enforces that every registered ``fenced``/``secret`` route resolves back to
-    itself here or the process refuses to start. A grantable route carries no such audit.
-    A path SYNTHESIZED from caller-supplied arguments has neither guarantee, so the tool
-    edge pins its route and calls :func:`role_level_decision_for_route` directly.
-    """
-    if method is None:
-        return True, None
-    meta = resolve_route_meta(path, method)
-    if meta is None:
-        return True, None
-    return await role_level_decision_for_route(policy, owner_policy, meta, method, version)

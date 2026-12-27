@@ -27,6 +27,7 @@ import logging
 from functools import partial
 from typing import Any
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.channels import (
     NOTIFICATION_ADDRESS_MAX_CHARS,
     Channel,
@@ -52,7 +53,7 @@ from tai42_contract.interactions.models import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.access_control.user import acting_key, acting_principal
+from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.capabilities import check_channel_part, unsupported_capability
 from tai42_skeleton.channels.notifications_sink import record_notification

@@ -31272,7 +31272,7 @@
     },
     "/api/auth/roles/{name}/grants": {
       "post": {
-        "description": "Set (upsert) and/or remove single tag grants on a role WITHOUT replacing the whole map.\n\nAdmin-only; guards the reserved ``admin`` role and the block-downgrade of any allow_all role.\n``upsert`` overwrites a tag's level (the one sanctioned overwrite); a ``remove`` tag absent from\nthe stored map is a loud 404. Validates the merged map before persist; LIVE via the\npolicy-version bump. Audits as ``edit``.",
+        "description": "Set (upsert) and/or remove single tag grants on a role WITHOUT replacing the whole map.\n\nAdmin-only; guards the reserved ``admin`` role and the block-downgrade of any allow_all role.\n``upsert`` overwrites a tag's level (the one sanctioned overwrite); a ``remove`` tag absent from\nthe map the role serves is a loud 404. A role with no map of its own is edited from the map it\nserves and keeps the result as its own. Validates the merged map before persist; LIVE via the\npolicy-version bump. Audits as ``edit``.",
         "operationId": "post_api_auth_roles_name_grants",
         "parameters": [
           {

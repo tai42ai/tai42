@@ -36,9 +36,9 @@ from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.bridge import BridgeEventWriter
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
-from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.store import read_record
+from tai42_skeleton.sessions.turn_rows import turn_run_id
 from tai42_skeleton.tools import retry as retry_module
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 

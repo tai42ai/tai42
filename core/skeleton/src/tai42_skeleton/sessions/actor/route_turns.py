@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import JsonValue
 from tai42_contract.sessions import SessionInput
+from tai42_kit.utils.data import current_user_of_record
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -140,7 +141,8 @@ def _turn_value(finals: list[LoggedEvent]) -> JsonValue:
 async def end_turn_binding(held: HeldSession, turn: RunningTurn, *, clean: bool) -> None:
     """Apply the turn's binding's updates over its value where it ended ``clean``, then settle what they held.
 
-    A turn that answers no route drops an ``on: outcome`` update unapplied. A failed update raises
+    The updates' jq reads the account the turn acts as in ``$current_user``, as the injections' did at its start. A
+    turn that answers no route drops an ``on: outcome`` update unapplied. A failed update raises
     :class:`~tai42_skeleton.sessions.input_binding.InputBindingError`; what was held is settled whether the apply went
     through or raised.
     """
@@ -150,12 +152,13 @@ async def end_turn_binding(held: HeldSession, turn: RunningTurn, *, clean: bool)
     finals = await turn_finals(held.session_id, turn.number)
     try:
         if clean:
-            await bound.apply_updates(
-                instance.app,
-                _turn_value(finals),
-                input_id=turn.input_id,
-                answers_reply=_answered_message(turn) is not None,
-            )
+            with current_user_of_record(turn.principal):
+                await bound.apply_updates(
+                    instance.app,
+                    _turn_value(finals),
+                    input_id=turn.input_id,
+                    answers_reply=_answered_message(turn) is not None,
+                )
     finally:
         await _settle_held(turn, bound, reply_ids_of(held.session_id, finals))
 

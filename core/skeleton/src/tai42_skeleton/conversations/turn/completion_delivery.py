@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, NamedTuple
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.conversations import AnswerPart, ConversationRoute
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
@@ -18,7 +19,7 @@ from tai42_contract.interactions import (
     validate_reply_text,
 )
 
-from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX, acting_principal
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
