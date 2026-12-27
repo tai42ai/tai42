@@ -16,6 +16,8 @@ from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Final
 
+from tai42_contract.storage import StoragePathConflictError
+
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.storage.ownership import (
@@ -28,6 +30,9 @@ from tai42_skeleton.storage.ownership import (
 STORED_FILE_RECORDS_PREFIX: Final = ".tai42-stored-file-records/"
 
 _RECORD_CONTENT_TYPE: Final = "application/json"
+
+#: How a provider refuses a key: a key it does not hold, or one in the way of a stored object.
+_KEY_REFUSALS: Final = (ValueError, StoragePathConflictError)
 
 #: The key under the prefix the home's proof writes: the prefix's own directory name, a key no stored file takes.
 _HOME_PROOF_KEY: Final = f"{STORED_FILE_RECORDS_PREFIX}{STORED_FILE_RECORDS_PREFIX.rstrip('/')}"
@@ -42,7 +47,7 @@ def _record_key(resource_id: str) -> str:
     return f"{STORED_FILE_RECORDS_PREFIX}{resource_id}"
 
 
-def _home_refusal(held: str, refused: ValueError) -> StoredFileRecordHomeRefusalError:
+def _home_refusal(held: str, refused: Exception) -> StoredFileRecordHomeRefusalError:
     """The provider's refusal to hold ``held`` under the prefix, in its words."""
     return StoredFileRecordHomeRefusalError(
         f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
@@ -179,7 +184,7 @@ class ProviderStoredFileOwnership:
         """Write one record's bytes under the prefix and delete them, at the key no record takes.
 
         The delete before the write removes a proof an interrupted start left. A provider refusing
-        the key (``ValueError``) is :class:`StoredFileRecordHomeRefusalError` in its words; any
+        the key (:data:`_KEY_REFUSALS`) is :class:`StoredFileRecordHomeRefusalError` in its words; any
         other failure propagates as raised. A directory beneath the prefix the provider refuses is
         met at the landing of a record there.
         """
@@ -188,7 +193,7 @@ class ProviderStoredFileOwnership:
         record = StoredFileOwnership(owner=DEPLOYMENT_PRINCIPAL).model_dump_json().encode("utf-8")
         try:
             await provider.upload_bytes(_HOME_PROOF_KEY, record, _RECORD_CONTENT_TYPE)
-        except ValueError as refused:
+        except _KEY_REFUSALS as refused:
             raise _home_refusal("a record there", refused) from refused
         await provider.delete_objects([_HOME_PROOF_KEY])
 
@@ -197,7 +202,7 @@ async def _land(landing: Mapping[str, StoredFileOwnership | None]) -> None:
     """Write each record of ``landing`` in key order, then delete each ``None``'s in one set delete.
 
     A record already absent is deleted already. A record's key the provider refuses
-    (``ValueError``) is :class:`StoredFileRecordHomeRefusalError` naming it, nothing after it landed.
+    (:data:`_KEY_REFUSALS`) is :class:`StoredFileRecordHomeRefusalError` naming it, nothing after it landed.
     """
     provider = require_storage_provider()
     for resource_id in sorted(landing):
@@ -206,7 +211,7 @@ async def _land(landing: Mapping[str, StoredFileOwnership | None]) -> None:
             key = _record_key(resource_id)
             try:
                 await provider.upload_bytes(key, record.model_dump_json().encode("utf-8"), _RECORD_CONTENT_TYPE)
-            except ValueError as refused:
+            except _KEY_REFUSALS as refused:
                 raise _home_refusal(f"the record of {resource_id!r} at {key!r}", refused) from refused
     removed = [_record_key(resource_id) for resource_id in sorted(landing) if landing[resource_id] is None]
     if removed:

@@ -21,6 +21,8 @@ async def test_leaving_the_lifespan_ends_a_pooled_server_that_ignores_its_closed
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdio_servers: StdioServers
 ):
     set_access_control(monkeypatch, enable=False)
+    # The boot read builds the app's worker bus; the stopped bus goes with the test.
+    monkeypatch.setattr(app, "_bus", None)
     entry = stdio_servers.entry()
     manifest = tmp_path / "manifest.yml"
     manifest.write_text(json.dumps({"default_routers": "none", "mcp": [entry.model_dump(mode="json")]}))

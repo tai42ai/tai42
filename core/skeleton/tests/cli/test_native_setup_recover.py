@@ -25,12 +25,18 @@ from typing import cast
 import psycopg
 import pytest
 from click.testing import CliRunner
+from fakeredis import FakeAsyncRedis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_cli import app as app_module
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import ClientDisconnectedError
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import NotConfiguredError
 
 import tai42_skeleton.app.instance as instance
+from tai42_skeleton.access_control import setup_gate
+from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
 from tai42_skeleton.access_control.setup_recovery import SetupRecoveryError
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.cli.native import setup_recover
@@ -262,6 +268,61 @@ def test_recover_whose_preflight_cannot_reach_postgres_is_credential_free(
 
     monkeypatch.setattr(setup_recover, "_pg_target", lambda: "db-host:5432/tai")
     monkeypatch.setattr(activate, "activate_plugins_dir", _unreachable)
+
+    result = CliRunner().invoke(
+        app_module.app, ["setup", "--recover", "--token", "t", "--manifest-path", "/deploy/manifest.yaml"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert result.output == "Error: could not connect to Postgres db-host:5432/tai: connection refused\n"
+
+
+def test_recover_after_redis_was_wiped_says_how_to_give_a_setup_token(
+    monkeypatch: pytest.MonkeyPatch, fake_deployment: dict
+) -> None:
+    monkeypatch.setattr(access_control_settings(), "enable", True)
+    monkeypatch.setattr(setup_settings(), "token", None)
+    monkeypatch.setattr(setup_settings(), "open", False)
+    monkeypatch.setattr(setup_gate, "client_ctx", client_ctx_yielding(FakeAsyncRedis(decode_responses=True)))
+
+    result = CliRunner().invoke(
+        app_module.app, ["setup", "--recover", "--token", "t", "--manifest-path", "/deploy/manifest.yaml"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert result.output.startswith("Error: there is no setup token: TAI_SETUP_TOKEN is not set"), result.output
+    assert "Set TAI_SETUP_TOKEN and give that value, or restart the deployment" in result.output
+
+
+def test_recover_with_redis_refusing_the_connection_names_it(
+    monkeypatch: pytest.MonkeyPatch, fake_deployment: dict, unused_tcp_port: int
+) -> None:
+    monkeypatch.setattr(access_control_settings(), "enable", True)
+    # The real pooled client, which wraps the driver's refusal.
+    monkeypatch.setattr(setup_gate, "client_ctx", client_ctx)
+    monkeypatch.setattr(access_control_settings().redis, "redis_url", f"redis://:hidden@127.0.0.1:{unused_tcp_port}/0")
+
+    result = CliRunner().invoke(
+        app_module.app, ["setup", "--recover", "--token", "t", "--manifest-path", "/deploy/manifest.yaml"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert result.output.startswith(
+        "Error: could not connect to the access-control Redis (ACCESS_CONTROL_REDIS_URL, or TAI_DEFAULT_REDIS_URL "
+        "when that is unset): "
+    ), result.output
+    assert f"127.0.0.1:{unused_tcp_port}" in result.output
+    assert "hidden" not in result.output
+    assert "Retry the operation" not in result.output
+
+
+def test_recover_whose_pooled_postgres_drops_names_it(monkeypatch: pytest.MonkeyPatch, fake_deployment: dict) -> None:
+    monkeypatch.setattr(setup_recover, "_pg_target", lambda: "db-host:5432/tai")
+
+    async def _fake_recover(setup_token: str, *, key_user_id: str | None, key_description: str) -> dict:
+        raise ClientDisconnectedError("pool disconnected") from psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(setup_recover, "recover_owner_key", _fake_recover)
 
     result = CliRunner().invoke(
         app_module.app, ["setup", "--recover", "--token", "t", "--manifest-path", "/deploy/manifest.yaml"]

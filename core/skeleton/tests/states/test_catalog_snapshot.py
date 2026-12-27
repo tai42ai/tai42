@@ -329,16 +329,16 @@ async def test_a_failed_validator_build_leaves_no_entry(
     a, _b = services
     await a.put_declaration(_decl())
     a._catalog = CatalogSnapshot(a._store)
-    real = catalog_mod.Draft202012Validator
+    real = catalog_mod.schema_validator
     calls = {"n": 0}
 
-    def flaky(schema: dict[str, Any], **kwargs: Any) -> Any:
+    def flaky(schema: dict[str, Any]) -> Any:
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("validator build failed")
-        return real(schema, **kwargs)
+        return real(schema)
 
-    monkeypatch.setattr(catalog_mod, "Draft202012Validator", flaky)
+    monkeypatch.setattr(catalog_mod, "schema_validator", flaky)
     with pytest.raises(RuntimeError, match="validator build failed"):
         await a.replace("alerts", _SUBJECT, {"n": 1}, origin=_ORIGIN)
     assert a._catalog.entry_counts() == (0, 0)
@@ -356,3 +356,15 @@ async def test_a_record_read_takes_one_narrow_declaration_row(
     await a.read("alerts", _SUBJECT)
     decl_reads = [sql for sql in _statements(states_pg, mark) if "FROM state_declarations" in sql]
     assert decl_reads == ["SELECT version, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s"]
+
+
+async def test_a_write_under_a_decimal_limit_is_judged_by_the_numbers_text(
+    services: tuple[StatesService, StatesService],
+) -> None:
+    a, _b = services
+    schema = {"type": "object", "properties": {"amount": {"type": "number", "multipleOf": 0.01}}}
+    await a.put_declaration(_decl().model_copy(update={"schema_": schema}))
+    result = await a.replace("alerts", _SUBJECT, {"amount": 19.99}, origin=_ORIGIN)
+    assert result.data == {"amount": 19.99}
+    with pytest.raises(ValueValidationError, match=r"19\.999 is not a multiple of 0\.01"):
+        await a.replace("alerts", _SUBJECT, {"amount": 19.999}, origin=_ORIGIN)

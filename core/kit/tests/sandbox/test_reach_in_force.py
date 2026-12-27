@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from ipaddress import ip_network
@@ -313,16 +314,84 @@ async def test_a_change_of_the_internal_cidrs_alone_applies_nothing_where_the_pr
     assert reach_in_force() is reach
 
 
-async def test_a_tick_does_nothing_while_every_entry_of_the_reach_built() -> None:
+async def test_a_tick_before_the_first_act_does_nothing() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
-    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
 
-    await apply_reach(sandbox, _NO_KINDS, tick=True)
+    assert await apply_reach(sandbox, _NO_KINDS, tick=True) == []
 
-    assert len(sandbox.applied_reaches) == 1
-    assert not reach_in_force().public_reach.is_list
+    assert sandbox.applied_reaches == []
+
+
+@pytest.mark.parametrize("tick", [True, False], ids=["tick", "reload"])
+async def test_an_act_applies_the_new_addresses_of_the_names_of_a_reach_whose_every_entry_built(
+    names: dict[str, list[str]], tick: bool
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["api.example.com"])))
+    kinds = _kinds(one=lambda: ["engine.example.com"])
+    names.update({"api.example.com": ["198.51.100.1"], "engine.example.com": ["93.184.216.34"]})
+    await apply_reach(sandbox, kinds, tick=False)
+    names.update({"api.example.com": ["198.51.100.2"], "engine.example.com": ["93.184.216.35"]})
+
+    await apply_reach(sandbox, kinds, tick=tick)
+
+    reach = reach_in_force()
+    assert reach.public_reach.addresses == (ip_network("198.51.100.2/32"),)
+    assert reach.engine_host_addresses == (ip_network("93.184.216.35/32"),)
+    assert sandbox.applied_reaches[1:] == [reach]
+
+
+def _lookups_fail(patch: pytest.MonkeyPatch, code: int) -> None:
+    def getaddrinfo(*_args: Any, **_kwargs: Any) -> list[Any]:
+        raise socket.gaierror(code, "the lookup failed")
+
+    patch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+@pytest.mark.parametrize("code", [socket.EAI_AGAIN, socket.EAI_FAIL, socket.EAI_SYSTEM])
+async def test_a_lookup_that_fails_for_the_moment_keeps_the_addresses_in_force(
+    names: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: int
+) -> None:
+    put_reach_in_force(None)
+    allow = ["api.example.com"]
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=allow)))
+    kinds = _kinds(one=lambda: ["engine.example.com"])
+    names.update({"api.example.com": ["198.51.100.1"], "engine.example.com": ["93.184.216.34"]})
+    await apply_reach(sandbox, kinds, tick=False)
+    reach = reach_in_force()
+    _lookups_fail(monkeypatch, code)
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=[*allow, "new.example.com"])
+
+    await apply_reach(sandbox, kinds, tick=False)
+
+    kept = reach_in_force()
+    assert kept.allow_list[0] == reach.allow_list[0]
+    assert kept.engine_hosts == reach.engine_hosts
+    assert kept.allow_list[1].error == (
+        f"TAI_SANDBOX_EGRESS_ALLOW: the lookup of new.example.com failed: [Errno {code}] the lookup failed"
+    )
+    assert (
+        "sandbox reach: engine hosts: the lookup of engine.example.com failed, its addresses kept: "
+        f"[Errno {code}] the lookup failed"
+    ) in caplog.messages
+
+
+@pytest.mark.parametrize("code", [socket.EAI_NONAME, socket.EAI_NODATA])
+async def test_a_name_the_resolver_answers_as_gone_loses_its_addresses(
+    names: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    kinds = _kinds(one=lambda: ["engine.example.com"])
+    names["engine.example.com"] = ["93.184.216.34"]
+    await apply_reach(sandbox, kinds, tick=False)
+    _lookups_fail(monkeypatch, code)
+
+    await apply_reach(sandbox, kinds, tick=True)
+
+    [entry] = reach_in_force().engine_hosts
+    assert (entry.addresses, entry.error) == ((), "engine hosts: engine.example.com does not resolve")
 
 
 async def test_a_tick_builds_while_an_entry_stands_unbuilt_and_applies_the_build_that_changed_it(
@@ -332,7 +401,7 @@ async def test_a_tick_builds_while_an_entry_stands_unbuilt_and_applies_the_build
     sandbox = _sandbox()
     kinds = _kinds(one=lambda: ["engine.example.com"])
     await apply_reach(sandbox, kinds, tick=False)
-    assert reach_in_force().unbuilt
+    assert [entry.error is None for entry in reach_in_force().engine_hosts] == [False]
 
     await apply_reach(sandbox, kinds, tick=True)
     assert len(sandbox.applied_reaches) == 1
@@ -341,7 +410,7 @@ async def test_a_tick_builds_while_an_entry_stands_unbuilt_and_applies_the_build
     await apply_reach(sandbox, kinds, tick=True)
 
     assert len(sandbox.applied_reaches) == 2
-    assert not reach_in_force().unbuilt
+    assert [entry.error is None for entry in reach_in_force().engine_hosts] == [True]
     await sandbox.create_session(session_spec(network="none", engine_hosts=["engine.example.com"]))
 
 
@@ -372,11 +441,11 @@ async def test_a_kind_whose_declaration_raised_is_read_again_at_the_next_tick() 
         return []
 
     await apply_reach(sandbox, _kinds(broken=declaration), tick=False)
-    assert [entry.name for entry in reach_in_force().unbuilt] == ["agent kind broken"]
+    assert [entry.name for entry in reach_in_force().unread_kinds] == ["agent kind broken"]
 
     await apply_reach(sandbox, _kinds(broken=declaration), tick=True)
 
-    assert reach_in_force().unbuilt == ()
+    assert reach_in_force().unread_kinds == ()
 
 
 async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_every_input_after(

@@ -7,8 +7,9 @@ in-process FakeStripe stub; the answer returns to the blocked ask two ways:
 
 * Test A — the webhook loop: a locally-signed ``checkout.session.completed`` reaches the
   topic, the hook fires the bridge, the ask wakes. Plus idempotency (exactly one terminal
-  SSE frame), the preset's injection resistance, the forged-cheap-session rejection (the
-  executable proof the const pin rejects), and the verifier-bound GET-404 in both states.
+  SSE frame), a paid plain payment link starting no run, the preset's injection resistance,
+  the forged-cheap-session rejection (the executable proof the const pin rejects), and the
+  verifier-bound GET-404 in both states.
 * Test B — reconciliation: no webhook is delivered; a direct authed
   ``reconcile_stripe_payments`` run recovers the paid session, idempotently, with real
   cursor paging.
@@ -29,7 +30,7 @@ import httpx
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from tai42_e2e.hook_runs_index import listed
+from tai42_e2e.hook_runs_index import gone, listed
 from tai42_e2e.pending_asks import visible_pending
 from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
@@ -77,14 +78,15 @@ _CURRENCY = "usd"
 
 # The canonical expr/condition the payments hook is registered with. The expr projects the
 # Stripe event into the bridge's ``event`` param; the condition gates the hook on the
-# completed event type. Keep this copy byte-identical to the canonical projection the bridge
-# consumes, so the event the reconciler and the webhook path deliver has the same shape.
+# completed event type and on a callback address, which a plain payment link has none of.
+# Keep this copy byte-identical to the canonical projection the bridge consumes, so the event the
+# reconciler and the webhook path deliver has the same shape.
 _CANONICAL_EXPR = (
     "{event: {type: .type, id: .id, session: (.data.object | "
     "{id, payment_intent, payment_status, amount_total, currency, livemode, "
     "customer_email: (.customer_details.email? // null), metadata})}}"
 )
-_CANONICAL_CONDITION = '.type == "checkout.session.completed"'
+_CANONICAL_CONDITION = '.type == "checkout.session.completed" and .data.object.metadata.tai_callback_url != null'
 
 # The whitelisted answer key set both the bridge and the reconciler build — ``metadata`` is
 # deliberately absent so the agent never receives its own callback ticket back.
@@ -349,6 +351,26 @@ async def test_stripe_payment_webhook_loop(
 
         await _until(_drain_stayed_one, deadline=6.0, interval=0.2, message="drain window never elapsed")
 
+        # --- A paid plain payment link carries no callback address: its event starts no run ---
+        # A started run would raise and stay in the index as failed, so the topic would never empty.
+        async with stack.mcp(port=stack.port_a, auth=root_token) as mcp:
+            link = await mcp.call_tool(
+                "create_stripe_payment_link",
+                {
+                    "amount": _AMOUNT,
+                    "currency": _CURRENCY,
+                    "product_name": "Sample item",
+                    "success_url": "https://acme.example/thanks",
+                    "cancel_url": "https://acme.example/cancelled",
+                    "metadata": {"external_ref": uniq("external_ref")},
+                },
+            )
+        link_sid = link.data["session_id"]
+        fake_stripe.complete_payment(link_sid)
+        link_ingress = await _deliver(stack, topic, secret, _completed_event(fake_stripe.session(link_sid)))
+        assert link_ingress.status_code == 200, link_ingress.text
+        await gone(api, topic)
+
         # --- Item 4: the pin cannot be displaced (injection) -----------------
         # A baked key is hidden from the transformed schema (additionalProperties: False), so
         # passing it is rejected BEFORE any Stripe call — no new session is minted.
@@ -461,6 +483,7 @@ async def test_stripe_reconciliation_recovers_a_lost_payment(
         assert summary["already_answered"] == 0, summary
         assert summary["expired"] == 0, summary
         assert summary["rejected"] == 0, summary
+        assert summary["withdrawn"] == 0, summary
         assert summary["failed"] == [], summary
         # The totality identity holds.
         assert summary["selected"] == (
@@ -468,6 +491,7 @@ async def test_stripe_reconciliation_recovers_a_lost_payment(
             + summary["already_answered"]
             + summary["expired"]
             + summary["rejected"]
+            + summary["withdrawn"]
             + len(summary["failed"])
         )
 

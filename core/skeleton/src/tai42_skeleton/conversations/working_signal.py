@@ -131,9 +131,10 @@ def _signal_channel(channel_name: str, run_id: str) -> tuple[Any, float] | None:
 class _RunSignal:
     """One run's loop: who holds it, the user it signals, the questions the run has standing."""
 
-    def __init__(self, run_id: str, *, thread_id: str | None, holds: int) -> None:
+    def __init__(self, run_id: str, *, route_name: str, client_address: str, holds: int) -> None:
         self.run_id = run_id
-        self.thread_id = thread_id
+        self.route_name = route_name
+        self.client_address = client_address
         self.holds = holds
         self.target: _Target | None = None
         # The run's standing questions, whoever each went to.
@@ -195,24 +196,25 @@ class _RunSignal:
         self._next_tick = self._anchor + self._interval
 
     async def _resolve_run_target(self) -> bool:
-        """Resolve a resumed run's user from its thread; ``False`` when the loop must end."""
+        """Resolve a resumed run's user from who it answers; ``False`` when the loop must end."""
         from tai42_skeleton.conversations.turn.completion_delivery import resolve_completion_target
 
-        assert self.thread_id is not None  # noqa: S101 (a run loop is always created with its thread)
         try:
-            route, client_address = await resolve_completion_target(self.thread_id)
-            identity = None if route.our_identity is None else canonical_address(route.our_identity)
-            address = canonical_address(client_address)
+            delivery = await resolve_completion_target(self.route_name, self.client_address)
+            our_identity = delivery.route.our_identity
+            identity = None if our_identity is None else canonical_address(our_identity)
+            address = canonical_address(delivery.client_address)
         except Exception:
             logger.error(
-                "conversations: resolving the user of thread %s for the working signal of %s failed; "
+                "conversations: resolving the user %s of route %s for the working signal of %s failed; "
                 "no working signal for it",
-                self.thread_id,
+                self.client_address,
+                self.route_name,
                 self.run_id,
                 exc_info=True,
             )
             return False
-        channel_name = door_channel(route.door)
+        channel_name = door_channel(delivery.route.door)
         if channel_name is None:
             return False
         found = _signal_channel(channel_name, self.run_id)
@@ -363,9 +365,10 @@ class _RunSignal:
             medium_message_id = await cache.get_conversations_manager().records.newest_inbound_message_id(*self.target)
         except Exception:
             logger.error(
-                "conversations: reading the newest inbound of thread %s for the working signal of %s failed; "
+                "conversations: reading the newest inbound of %s on route %s for the working signal of %s failed; "
                 "stopping the signal",
-                self.thread_id,
+                self.client_address,
+                self.route_name,
                 self.run_id,
                 exc_info=True,
             )
@@ -456,7 +459,9 @@ def start_turn(record: ConversationRecord) -> None:
                 record.message_id,
             )
             stop(record.message_id)
-        signal = _RunSignal(record.message_id, thread_id=record.thread_id, holds=0)
+        signal = _RunSignal(
+            record.message_id, route_name=record.route_name, client_address=record.client_address, holds=0
+        )
         signal.open_turn(record, *found)
         signal.spawn()
         _SIGNALS[record.message_id] = signal
@@ -467,9 +472,10 @@ def start_turn(record: ConversationRecord) -> None:
         )
 
 
-def hold(run_id: str, *, thread_id: str) -> AbstractContextManager[None]:
+def hold(run_id: str, *, route_name: str, client_address: str) -> AbstractContextManager[None]:
     """Hold ``run_id``'s loop for the ``with`` body, creating it (paused, user unknown) or joining it.
 
+    The run answers the participant ``client_address`` on ``route_name``.
     The loop ends at the last holder's release unless it was stopped first; a release is bound to
     the loop it joined, so a holder never ends a loop that replaced it.
     """
@@ -478,7 +484,7 @@ def hold(run_id: str, *, thread_id: str) -> AbstractContextManager[None]:
             return nullcontext()
         signal = _SIGNALS.get(run_id)
         if signal is None:
-            signal = _RunSignal(run_id, thread_id=thread_id, holds=1)
+            signal = _RunSignal(run_id, route_name=route_name, client_address=client_address, holds=1)
             signal.spawn()
             _SIGNALS[run_id] = signal
         else:

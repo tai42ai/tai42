@@ -361,3 +361,44 @@ def test_open_raw_lets_a_drop_while_the_body_is_read_out() -> None:
         assert next(chunks) == b"one"
         with pytest.raises(httpx.ReadError, match="connection dropped"):
             next(chunks)
+
+
+def test_error_with_an_outcome_carries_the_outcome_after_the_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "tool run failed", "outcome": {"reason": "no café", "step": 2}})
+
+    with _client(handler) as client, pytest.raises(ApiError) as excinfo:
+        client.post("/api/run-tool", json={})
+
+    assert excinfo.value.message == 'tool run failed: {"reason": "no café", "step": 2}'
+
+
+def _redirect(_request: httpx.Request) -> httpx.Response:
+    return httpx.Response(308, headers={"location": "https://tai.test/"})
+
+
+def test_a_redirected_delete_is_an_error_naming_its_status() -> None:
+    with _client(_redirect) as client, pytest.raises(ApiError, match="HTTP 308") as excinfo:
+        client.delete("/api/agents/x")
+
+    assert excinfo.value.status_code == 308
+
+
+def test_a_redirected_download_is_an_error_naming_its_status() -> None:
+    with _client(_redirect) as client:
+        with pytest.raises(ApiError, match="HTTP 308"):
+            client.request_raw("GET", "/api/storage/x")
+        with pytest.raises(ApiError, match="HTTP 308"), client.open_raw("GET", "/api/files/x"):
+            pytest.fail("a redirect must not open")
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 1000])
+def test_stream_cuts_lines_at_line_feeds_and_carriage_returns_only(size: int) -> None:
+    text = "a\u2028b\u2029c\x85d\x0be\x0cf\x1cg"
+    body = f"id: 1\r\ndata: {text}\r\n\r\nid: 2\rdata: {text}\r\rid: 3\ndata: {text}\n\n".encode()
+    chunks = [body[start : start + size] for start in range(0, len(body), size)]
+
+    with _client(lambda _request: httpx.Response(200, content=iter(chunks))) as client:
+        frames = list(client.stream("GET", "/api/interactions/stream"))
+
+    assert frames == [(None, text, "1"), (None, text, "2"), (None, text, "3")]

@@ -112,9 +112,11 @@ test.describe('', { tag: declared }, () => {
     await page.goto('/tools?tags=e2e&q=e2e_echo');
 
     // The tool renders its display name; its real name stays visible for identity. The
-    // flat explorer lists each tool once and the aria-label is exact, so no group scoping
-    // is needed to disambiguate substring or per-group-duplicate matches.
-    const link = page.getByRole('link', { name: `Open tool e2e_echo`, exact: true });
+    // flat explorer lists each tool once and the link's spoken name, which holds both names, is
+    // exact, so no group scoping is needed to disambiguate substring or per-group-duplicate
+    // matches.
+    const linkName = `Open tool ${displayName} e2e_echo`;
+    const link = page.getByRole('link', { name: linkName, exact: true });
     await expect(link).toBeVisible();
     await expect(link).toContainText(displayName);
     await expect(link).toContainText('e2e_echo');
@@ -137,7 +139,7 @@ test.describe('', { tag: declared }, () => {
       .getByRole('group', { name: 'Filter tools by tag' })
       .getByRole('button', { name: new RegExp(`^${overlayTag} \\(`) });
     await expect(overlayChip).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('link', { name: `Open tool e2e_echo`, exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: linkName, exact: true })).toBeVisible();
 
     // Edit dialog round-trip: change the display name through the UI, read it back via API.
     await page.getByRole('button', { name: `Edit tool e2e_echo`, exact: true }).click();

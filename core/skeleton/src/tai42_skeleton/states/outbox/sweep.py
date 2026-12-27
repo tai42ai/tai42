@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from time import monotonic
 
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states.db import states_settings
@@ -131,9 +132,10 @@ def shutdown_drain_seconds() -> float:
 
 
 async def stop_state_outbox_sweep() -> None:
-    """Cancel the sweep, give the in-flight applies the shutdown grace, then cancel and name what is left.
+    """Cancel the sweep, give the tasks in flight, those started meanwhile included, the grace, then cancel the rest.
 
     From the moment it begins the calls round claims no further row; its call in progress has the grace.
+    What is cancelled is named.
     """
     global _stopping, _sweep_task
     _stopping = True
@@ -141,15 +143,18 @@ async def stop_state_outbox_sweep() -> None:
     _sweep_task = None
     if task is not None and not task.done():
         await cancel_and_wait(task)
-    pending = in_flight_tasks()
-    if not pending:
-        return
     grace = shutdown_drain_seconds()
-    _done, still = await asyncio.wait(pending, timeout=grace)
+    deadline = monotonic() + grace
+    # A task in flight may start another, so what is tracked is read again after each wait.
+    while still := in_flight_tasks():
+        left = deadline - monotonic()
+        if left <= 0:
+            break
+        await asyncio.wait(still, timeout=left)
     if not still:
         return
-    for left in still:
-        left.cancel()
+    for task in still:
+        task.cancel()
     await asyncio.gather(*still, return_exceptions=True)
     logger.warning(
         "states outbox: shutdown cancelled %d in-flight pending-save task(s) after %ss: %s",

@@ -17,6 +17,7 @@ from tai42_contract.conversations import (
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -158,7 +159,7 @@ async def test_route_create_seam_persists_reply_texts(wired):
     assert wired.rows["chat"].reply_texts is None
 
     # Custom path: the catalogue rides the body through the seam and persists verbatim.
-    texts = {"error": "Lo sentimos, algo salió mal.", "pairing_code": "Tu código: {pairing_code}"}
+    texts = {"error": {"es": "Lo sentimos, algo salió mal."}, "pairing_code": {"es": "Tu código: {pairing_code}"}}
     kwargs_custom = await _extract_route_create(cast(Any, _FakeRouteRequest({**base, "reply_texts": texts}, "spanish")))
     result_custom = await op.func(**kwargs_custom)
     assert isinstance(result_custom, dict)
@@ -179,7 +180,9 @@ async def test_route_create_seam_refuses_a_malformed_reply_catalogue(wired):
         "callback_url": "https://example.com/cb",
     }
     with pytest.raises(BadRequestError, match="reply_texts"):
-        await _extract_route_create(cast(Any, _FakeRouteRequest({**base, "reply_texts": {"error": "  "}}, "chat")))
+        await _extract_route_create(
+            cast(Any, _FakeRouteRequest({**base, "reply_texts": {"error": {"es": "  "}}}, "chat"))
+        )
     assert wired.rows == {}
 
 
@@ -192,12 +195,12 @@ async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wir
         "door": "api:conversations-messages",
     }
     await ops.create_conversation_route(
-        route_name="chat", reply_texts=cast(Any, {"slow_down": "Más despacio."}), **fields
+        route_name="chat", reply_texts=cast(Any, {"slow_down": {"es": "Más despacio."}}), **fields
     )
-    assert wired.rows["chat"].reply_texts == ReplyTexts(slow_down="Más despacio.")
+    assert wired.rows["chat"].reply_texts == reply_texts_in("es", slow_down="Más despacio.")
     with pytest.raises(BadRequestError, match="invalid conversation route") as caught:
         await ops.create_conversation_route(
-            route_name="other", reply_texts=cast(Any, {"pairing_code": "no code"}), **fields
+            route_name="other", reply_texts=cast(Any, {"pairing_code": {"en": "no code"}}), **fields
         )
     assert "reply_texts" in str(caught.value)
     assert "other" not in wired.rows
@@ -212,7 +215,7 @@ async def test_the_operation_refuses_a_route_body_with_the_http_door_text(wired)
         "target_kind": "agent",
         "target_name": "relay",
         "runs_as": "svc",
-        "reply_texts": {"pairing_code": sent},
+        "reply_texts": {"pairing_code": {"en": sent}},
     }
     with pytest.raises(BadRequestError) as at_http:
         await _extract_route_create(cast(Any, _FakeRouteRequest(fields, "chat")))

@@ -8,6 +8,8 @@ import time
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.conversations import ApiConversationRoute
+from tai42_contract.presets import PresetBody
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
@@ -15,9 +17,11 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn.model_call import record_turn_memory
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
 from .._fakes.session_target_owner import sessions_owned_by
@@ -101,6 +105,34 @@ async def test_delete_thread_leaves_no_store_holding_a_quoted_text(wired, record
     await ops.delete_conversation_thread("chat", THREAD)
 
     assert not holds_text(record_redis, QUOTED_TEXT)
+
+
+async def test_delete_thread_forgets_the_conversation_kept_in_a_store_named_by_a_variable(
+    wired, record_redis, checkpoint_saver, model_call_savers, monkeypatch
+):
+    async def _saved_call(_kind: str, _name: str) -> PresetBody:
+        return PresetBody(
+            base_tool="model_call", description="d", fixed_kwargs={"checkpoint_provider": "!ENV ${MEMORY_STORE}"}
+        )
+
+    monkeypatch.setenv("MEMORY_STORE", "kept")
+    monkeypatch.setattr(thread_store, "active_target_candidate_body", _saved_call)
+    route = ApiConversationRoute(
+        owner="svc",
+        runs_as_fingerprint="fp-1",
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="tool",
+        target_name="saved",
+        runs_as="svc",
+        callback_url="https://example.com/cb",
+    )
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    await record_turn_memory(route, THREAD)
+
+    await ops.delete_conversation_thread("chat", THREAD)
+
+    assert {name: len(saver.deleted) for name, saver in model_call_savers.items()} == {"kept": 1}
 
 
 async def test_delete_never_seen_thread_on_its_route_forgets_the_checkpoint_with_removed_zero(

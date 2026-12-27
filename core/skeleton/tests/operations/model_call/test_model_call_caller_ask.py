@@ -23,6 +23,7 @@ from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 
 from ..._fakes.scripted_chat import answer
+from ._another_driver import questions_of
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE
 
@@ -258,3 +259,24 @@ async def test_a_resumed_run_is_judged_by_the_declaration_of_the_resumer_that_wa
         outcome = await platform.resume(taken, "blue")
     assert outcome.kind == "asks"
     assert platform.tool_lines("u")[0] == _BLUE
+
+
+@pytest.mark.parametrize("levels", [1, 2])
+async def test_a_nested_runs_question_to_its_caller_is_handed_on_by_every_call_that_waits_for_it(
+    platform: AskingPlatform, levels: int
+) -> None:
+    await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
+    held = "nested"
+    if levels == 2:
+        await platform.saved_call("middle", tools=["nested"], thread="m", checkpoint_provider=DURABLE)
+        held = "middle"
+    with declare_caller_ask_landing(_LANDS):
+        platform.stores.script(step(tool_call(held, input={"text": "in"}), ask_call("c2", to="caller")))
+        if levels == 2:
+            platform.stores.script(step(tool_call("nested", input={"text": "in"})))
+        platform.stores.script(step(ask_call("n1", to="caller"), ask_call("n2")))
+        paused = await platform.run(**_on(tools=[held, "ask"]))
+
+    assert isinstance(paused, SuspendedInteraction)
+    own, inner = await questions_of(platform, "c2?", "n1?")
+    assert sorted(paused.caller_interaction_ids) == sorted([own, inner])

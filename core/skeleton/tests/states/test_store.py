@@ -6,6 +6,7 @@ and against a real Postgres in ``test_store_integration.py``."""
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime
 
 import pytest
@@ -76,6 +77,21 @@ def test_composing_shape_allows_keyed_and_append() -> None:
     _refuse_composing_shape([{"op": "set", "path": ["b", "x"], "value": 1}], regime_paths)
 
 
+def test_the_most_specific_rule_governs_a_plain_write() -> None:
+    rules = [(["a"], "composing", "m"), (["a", "*", "note"], "free", "m"), (["a", "*", "note", "log"], "single", "m")]
+    _refuse_composing_shape([{"op": "set", "path": ["a", "x", "note"], "value": "hi"}], rules)
+    _refuse_composing_shape([{"op": "remove", "path": ["a", "x", "note", "log"]}], rules)
+    with pytest.raises(RegimeViolationError, match="composing path"):
+        _refuse_composing_shape([{"op": "set", "path": ["a", "x"], "value": {}}], rules)
+
+
+def test_a_composing_path_below_a_free_one_still_refuses_a_plain_write_over_it() -> None:
+    rules = [(["a"], "free", "m"), (["a", "items"], "composing", "m")]
+    with pytest.raises(RegimeViolationError, match="composing path"):
+        _refuse_composing_shape([{"op": "set", "path": ["a"], "value": {}}], rules)
+    _refuse_composing_shape([{"op": "set", "path": ["a", "n"], "value": 1}], rules)
+
+
 def test_composing_shape_ignores_non_mutating_and_pathless_ops() -> None:
     regime_paths = _abs_regime_paths(_attachments())
     # an op with no list path is skipped (nothing to refuse) …
@@ -93,11 +109,33 @@ def test_stamp_trace_object_set_and_keyed_items() -> None:
         {"op": "merge_by_key", "path": ["a", "items"], "key_field": "id", "value": [{"id": 2}]},
         {"op": "set_by_key_each", "path": ["a", "fan"], "key_field": "id", "value": {"g": [{"id": 3}]}},
     ]
-    stamp_trace(ops, traced, _STAMP)
+    ops = stamp_trace(ops, traced, _STAMP)
     assert ops[0]["value"]["_trace"] == _STAMP  # object-valued set stamped
     assert ops[1]["value"]["_trace"] == _STAMP  # keyed item object stamped
     assert ops[2]["value"][0]["_trace"] == _STAMP  # keyed item in a list stamped
     assert ops[3]["value"]["g"][0]["_trace"] == _STAMP  # fanned item stamped
+
+
+def test_stamp_trace_stamps_each_object_of_a_list_saved_whole() -> None:
+    ops = [{"op": "set", "path": ["a", "items"], "value": [{"id": 1}, "plain", {"id": 2}]}]
+    stamped = stamp_trace(ops, (("a",),), _STAMP)
+    assert stamped[0]["value"] == [{"id": 1, "_trace": _STAMP}, "plain", {"id": 2, "_trace": _STAMP}]
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "set", "path": ["a", "obj"], "value": {"k": 1}},
+        {"op": "set", "path": ["a", "items"], "value": [{"id": 1}]},
+        {"op": "set_by_key", "path": ["a", "items"], "key_field": "id", "value": {"id": 1}},
+        {"op": "merge_by_key", "path": ["a", "items"], "key_field": "id", "value": [{"id": 2}]},
+        {"op": "set_by_key_each", "path": ["a", "fan"], "key_field": "id", "value": {"g": [{"id": 3}]}},
+    ],
+)
+def test_stamp_trace_leaves_the_callers_ops_as_they_were(op: dict) -> None:
+    given = copy.deepcopy(op)
+    stamp_trace([op], (("a",),), _STAMP)
+    assert op == given
 
 
 def test_stamp_trace_leaves_scalars_and_untraced_untouched() -> None:
@@ -107,7 +145,7 @@ def test_stamp_trace_leaves_scalars_and_untraced_untouched() -> None:
         {"op": "set", "path": ["b", "obj"], "value": {"k": 1}},  # object under an UNTRACED attach — untouched
         {"op": "remove", "path": ["a", "gone"]},  # remove carries no value
     ]
-    stamp_trace(ops, traced, _STAMP)
+    ops = stamp_trace(ops, traced, _STAMP)
     assert ops[0]["value"] == 5
     assert "_trace" not in ops[1]["value"]
     assert "value" not in ops[2]
@@ -115,7 +153,7 @@ def test_stamp_trace_leaves_scalars_and_untraced_untouched() -> None:
 
 def test_stamp_trace_noop_without_traced_paths() -> None:
     ops = [{"op": "set", "path": ["a", "obj"], "value": {"k": 1}}]
-    stamp_trace(ops, (), _STAMP)
+    ops = stamp_trace(ops, (), _STAMP)
     assert "_trace" not in ops[0]["value"]
 
 

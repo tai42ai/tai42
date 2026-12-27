@@ -24,9 +24,10 @@ from tai42_skeleton.app.boot_rules import (
     serve_workers,
 )
 from tai42_skeleton.app.lifecycle.state import LifecycleState
-from tai42_skeleton.app.readiness_sentinel import remove_ready_sentinel
+from tai42_skeleton.app.readiness_sentinel import clear_leftover_ready_sentinel, remove_ready_sentinel
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.monitoring.registry import flush_replaced_backends
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.storage.ownership import choose_stored_file_store, prove_stored_file_records_home
 from tai42_skeleton.tools import mcp_start
@@ -126,6 +127,9 @@ class LifespanMixin(LifecycleState):
         """
         if self._bus is None:
             raise RuntimeError("read_boot_manifest builds the worker bus; call it first")
+        # Not ready until the boot-ready latch says so. Here and not in the boot manifest read: a
+        # host-side command runs that read beside a live worker, which writes its file only once.
+        clear_leftover_ready_sentinel()
         # The model call's package imports the app, whose lifecycle this module is.
         from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
         from tai42_skeleton.operations.model_call.thread_lease import choose_thread_drive_lease
@@ -352,6 +356,7 @@ class LifespanMixin(LifecycleState):
                 # Flush buffered monitoring spans last, so spans emitted during the
                 # teardown above are captured before the process exits rather than lost
                 # to a SIGTERM / container restart ahead of the SDK's periodic flush.
+                ("replaced monitoring flush", flush_replaced_backends),
                 ("monitoring flush", lambda: _lifecycle.get_monitoring().writer.flush()),
             ),
         ).run()

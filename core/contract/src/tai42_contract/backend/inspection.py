@@ -102,7 +102,11 @@ class WorkerInspection(Protocol):
         ...
 
     async def reserved_tasks(self) -> dict[str, Any]:
-        """The tasks taken off the queue and waiting for a free worker slot."""
+        """The tasks due and not started yet.
+
+        Those a worker has taken and holds or, on a backend whose workers take none ahead, those
+        still waiting in the queue.
+        """
         ...
 
     async def scheduled_tasks(self) -> dict[str, float]:

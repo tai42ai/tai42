@@ -106,8 +106,9 @@ class _RecordQueryStore(_StoreBase):
     ) -> list[dict[str, Any]]:
         """One keyset page of a subject's write ledger, newest first (by ``id`` DESC).
 
-        Starts strictly before ``before`` (the last ``id`` seen). The subject resolves
-        through the alias table so the audit trail follows a fold.
+        Starts strictly before ``before`` (the last ``id`` seen). The page spans the writes under every
+        name of the record: the canonical the subject resolves to and each alias of it, so the writes
+        made before a fold stay in the trail.
         """
         async with (
             _pool(_settings()) as pool,
@@ -115,18 +116,25 @@ class _RecordQueryStore(_StoreBase):
             conn.cursor(row_factory=dict_row) as cur,
         ):
             kind, key = await self._resolve_subject(cur, state, subject, check_outbox=True)
-            base = (
-                "SELECT id, seq, at, door, actor, consumer, meta, run_id, turn_id, paths, op_id FROM state_writes "
-                "WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s"
+            older = "" if before is None else "AND id < %(before)s "
+            await cur.execute(
+                "WITH names AS (SELECT %(kind)s::text AS subject_kind, %(key)s::text AS subject_key "  # noqa: S608 a constant clause, no input
+                "UNION SELECT alias_kind, alias_key FROM state_subject_aliases "
+                "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
+                "AND canonical_kind = %(kind)s AND canonical_key = %(key)s) "
+                "SELECT w.id, w.seq, w.at, w.door, w.actor, w.consumer, w.meta, w.run_id, w.turn_id, w.inbound_id, "
+                "w.paths, w.op_id FROM names CROSS JOIN LATERAL (SELECT * FROM state_writes "
+                "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
+                "AND subject_kind = names.subject_kind AND subject_key = names.subject_key "
+                f"{older}ORDER BY id DESC LIMIT %(limit)s) AS w ORDER BY w.id DESC LIMIT %(limit)s",
+                {
+                    "state": state,
+                    "tk": subject.target_kind,
+                    "tn": subject.target_name,
+                    "kind": kind,
+                    "key": key,
+                    "before": before,
+                    "limit": limit,
+                },
             )
-            if before is None:
-                await cur.execute(
-                    base + " ORDER BY id DESC LIMIT %s",
-                    (state, subject.target_kind, subject.target_name, kind, key, limit),
-                )
-            else:
-                await cur.execute(
-                    base + " AND id < %s ORDER BY id DESC LIMIT %s",
-                    (state, subject.target_kind, subject.target_name, kind, key, before, limit),
-                )
             return list(await cur.fetchall())

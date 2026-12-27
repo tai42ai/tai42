@@ -43,6 +43,7 @@ from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.utils import redis_lease as redis_lease_module
+from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError
 
 from .._fakes.kit_redis import KitFakeRedis
 from .conftest import (
@@ -240,7 +241,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
     for _ in range(3):
         fake.advance(1.2)
         await clock.refreshed()
-        assert await worker_b._lease._lease._try_acquire(key, "sibling") == 2000
+        assert await worker_b._lease._lease._try_acquire(_hold_of(worker_b._lease, key, "sibling")) == 2000
         assert not b_in.is_set()
 
     hold.set()
@@ -342,50 +343,40 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
 
 
 async def test_external_cancel_during_cleanup_is_not_swallowed(fake, monkeypatch):
-    # A genuine shutdown cancel that lands while ``held`` is tearing down its heartbeat must
-    # propagate, not be absorbed by the heartbeat-cleanup suppression — otherwise the turn
-    # would finish normally in the face of a real cancellation.
+    # A genuine shutdown cancel that lands while ``held`` is releasing must propagate, not be
+    # absorbed by the cleanup — otherwise the turn would finish normally in the face of a real
+    # cancellation.
     lease = ThreadTurnLease(fixed_settings(ConversationsSettings()))
-    heartbeat_started = _aio.Event()
-    heartbeat_cancelling = _aio.Event()
-    release_heartbeat = _aio.Event()
+    releasing, release_gate = _aio.Event(), _aio.Event()
+    real_eval = fake.eval
 
-    async def _parked_heartbeat(key, token, owner, signal, last_success):
-        heartbeat_started.set()
-        try:
-            await _aio.Event().wait()
-        except _aio.CancelledError:
-            # Hold the owner inside its ``await heartbeat`` cleanup window so the test lands an
-            # external cancel there deterministically, then finish as cancelled.
-            heartbeat_cancelling.set()
-            await park_until(release_heartbeat)
-            raise
+    async def _slow_release(script, numkeys, *keys_and_args):
+        if "redis_lease:release" in script:
+            releasing.set()
+            await park_until(release_gate)
+        return await real_eval(script, numkeys, *keys_and_args)
 
-    monkeypatch.setattr(lease._lease, "_heartbeat", _parked_heartbeat)
+    monkeypatch.setattr(fake, "eval", _slow_release)
 
-    entered = _aio.Event()
-    release_body = _aio.Event()
-
-    async def _hold() -> None:
+    async def _finishes_normally() -> None:
         async with lease.held(_THREAD):
-            entered.set()
-            await park_until(release_body)
+            pass
 
-    task = _aio.create_task(_hold())
-    await wait_reached(heartbeat_started, "the heartbeat's start")
-    await wait_reached(entered, "the body's entry")
-
-    # The body finishes normally; cleanup begins and parks inside the heartbeat cancel window.
-    release_body.set()
-    await wait_reached(heartbeat_cancelling, "the heartbeat's cancel")
-
-    # The external cancel lands in the cleanup window, then the heartbeat is let go.
+    task = _aio.create_task(_finishes_normally())
+    await wait_reached(releasing, "the release")
     task.cancel()
-    await _aio.sleep(0)
-    release_heartbeat.set()
-
     with pytest.raises(_aio.CancelledError):
         await _aio.wait_for(task, WAIT_TIMEOUT_S)
+    release_gate.set()
+
+
+def _hold_of(lease: ThreadTurnLease, key: str, token: str) -> redis_lease_module._Hold:
+    """A hold of ``key`` by the running task under ``token``."""
+    owner = _aio.current_task()
+    assert owner is not None
+    hold = redis_lease_module._Hold(key, _THREAD, owner, lease._lease_settings, "thread")
+    hold.token = token
+    return hold
 
 
 async def test_release_is_token_guarded(fake):
@@ -396,10 +387,10 @@ async def test_release_is_token_guarded(fake):
     key = settings.keyspace.thread_lease_key(_THREAD)
     await fake.set(key, "adopter", px=2000, nx=True)
 
-    await lease._lease._release(key, "stale", _THREAD)
+    await lease._lease._release(_hold_of(lease, key, "stale"))
     assert fake._strings.get(key) == "adopter"
 
-    await lease._lease._release(key, "adopter", _THREAD)
+    await lease._lease._release(_hold_of(lease, key, "adopter"))
     assert key not in fake._strings
 
 
@@ -530,13 +521,28 @@ class _LuaRedis(aioredis.FakeRedis):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.commands: list[tuple[str, ...]] = []
+        # The steps of the lease ("acquire", "refresh", "release") that get no answer.
+        self.unanswered: set[str] = set()
+        # Set by a test to make a cut command's connection fail as it closes.
+        self.fail_cut_close = False
 
     async def execute_command(self, *args: Any, **options: Any) -> Any:
-        self.commands.append(tuple(str(arg) for arg in args))
+        command = tuple(str(arg) for arg in args)
+        self.commands.append(command)
+        if any(f"redis_lease:{step}" in " ".join(command) for step in self.unanswered):
+            try:
+                await _aio.Event().wait()
+            except _aio.CancelledError:
+                if self.fail_cut_close:
+                    raise ConnectionError("simulated failing close") from None
+                raise
         return await super().execute_command(*args, **options)
 
+    def attempts(self, step: str) -> int:
+        return sum(1 for command in self.commands if f"redis_lease:{step}" in " ".join(command))
+
     def acquire_attempts(self) -> int:
-        return sum(1 for command in self.commands if "redis_lease:acquire" in " ".join(command))
+        return self.attempts("acquire")
 
 
 class _LuaServer:
@@ -553,6 +559,10 @@ class _LuaServer:
         self.open_subscriptions = 0
         # Set by a test to make the next subscribe fail.
         self.refuse_subscribe = False
+        # Set by a test to leave a subscribe without its confirmation.
+        self.unconfirmed_subscribe = False
+        # Set by a test to make closing a subscription fail.
+        self.fail_close = False
         # Set by a test to drop the listener's connection under its pending read; the read
         # then waits for ``reconnect_gap`` and reconnects inside the same call, raising nothing.
         self.drop_under_read = _aio.Event()
@@ -601,9 +611,13 @@ class _FailingPubSub(KitAsyncPubSub):
             self._open = False
             self._owner.open_subscriptions -= 1
         await super().aclose()
+        if self._owner.fail_close:
+            raise ConnectionError("simulated failing close")
 
     async def get_message(self, ignore_subscribe_messages: bool = False, timeout: float | None = 0.0):
         if not ignore_subscribe_messages:
+            if self._owner.unconfirmed_subscribe:
+                await _aio.Event().wait()
             return await super().get_message(ignore_subscribe_messages, timeout)
         read = _aio.ensure_future(super().get_message(ignore_subscribe_messages, timeout))
         trip = _aio.ensure_future(park_until(self._owner.lose_subscription))
@@ -851,7 +865,7 @@ async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the
     b_release.set()
     await _aio.wait_for(waiters[1], WAIT_TIMEOUT_S)
     await _aio.gather(*holders)
-    assert lua.open_subscriptions == 0
+    await poll_until(lambda: lua.open_subscriptions == 0)
     # The listener reads on a dedicated connection with no read timeout: it waits for releases indefinitely.
     assert "socket_timeout" not in lua.fresh_settings[0]
 
@@ -878,6 +892,242 @@ async def test_a_first_subscription_that_fails_raises_to_the_waiter(lua, monkeyp
     await holding
     await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert waits == ["woken"]
+
+
+# -- a hold's end and a wait's limit -----------------------------------------------------------
+
+
+async def _listeners_ended() -> None:
+    """Return once no listener task of this loop is left."""
+    await poll_until(lambda: not any(t.get_name().startswith("redis-lease-listener:") for t in _aio.all_tasks()))
+
+
+async def _taken_within(settings: ConversationsSettings, wait_seconds: float) -> None:
+    """Take the thread's lease within ``wait_seconds``; a wait that has no end fails here."""
+    lease = ThreadTurnLease(lambda: settings)._lease
+    key = settings.keyspace.thread_lease_key(_THREAD)
+    async with (
+        _aio.timeout(max(wait_seconds, 1) * 100),
+        lease.held(key, _THREAD, lost=AssertionError, wait_seconds=wait_seconds),
+    ):
+        pass
+
+
+async def test_a_holder_cancelled_again_while_it_releases_leaves_its_lease_free(lua):
+    settings = ConversationsSettings()
+    key = settings.keyspace.thread_lease_key(_THREAD)
+    releasing, release_gate = _aio.Event(), _aio.Event()
+    real_execute = lua.client.execute_command
+
+    async def _slow_release(*args: Any, **options: Any) -> Any:
+        if "redis_lease:release" in " ".join(str(arg) for arg in args):
+            releasing.set()
+            await park_until(release_gate)
+        return await real_execute(*args, **options)
+
+    lua.client.execute_command = _slow_release
+    entered = _aio.Event()
+    holder = _aio.create_task(_hold(ThreadTurnLease(lambda: settings), _THREAD, entered, _aio.Event()))
+    await wait_reached(entered, "the hold")
+
+    holder.cancel()
+    await wait_reached(releasing, "the release")
+    holder.cancel()
+    with pytest.raises(_aio.CancelledError):
+        await _aio.wait_for(holder, WAIT_TIMEOUT_S)
+    release_gate.set()
+
+    await poll_until(lambda: lua.server.dbs[0].get(key.encode()) is None)
+
+
+async def test_a_listener_whose_close_fails_ends_with_its_last_waiter(lua, monkeypatch, caplog):
+    settings = ConversationsSettings()
+    waits = _record_release_waits(monkeypatch)
+    await lua.client.set(settings.keyspace.thread_lease_key(_THREAD), "holder", px=60_000)
+    waiter = _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), _THREAD, _aio.Event()))
+    await poll_until(lambda: waits == ["waiting"])
+
+    lua.fail_close = True
+    waiter.cancel()
+    with pytest.raises(_aio.CancelledError):
+        await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
+    await _listeners_ended()
+    assert "closing its connection failed" in caplog.text
+
+
+@in_virtual_time
+async def test_a_wait_ends_at_its_limit_when_the_subscription_is_never_confirmed(lua):
+    settings = ConversationsSettings()
+    await lua.client.set(settings.keyspace.thread_lease_key(_THREAD), "holder", px=60_000)
+    lua.unconfirmed_subscribe = True
+    started = _aio.get_running_loop().time()
+    with pytest.raises(LeaseWaitExpiredError, match=r"was not taken within 5s"):
+        await _taken_within(settings, 5)
+    assert _aio.get_running_loop().time() - started == pytest.approx(5)
+
+
+@in_virtual_time
+async def test_a_subscription_never_confirmed_fails_a_wait_without_limit_after_one_lease(lua):
+    settings = ConversationsSettings()
+    await lua.client.set(settings.keyspace.thread_lease_key(_THREAD), "holder", px=60_000)
+    lua.unconfirmed_subscribe = True
+    started = _aio.get_running_loop().time()
+    with pytest.raises(ConnectionError, match="no subscription confirmation"):
+        async with _aio.timeout(settings.thread_lease_seconds * 100), ThreadTurnLease(lambda: settings).held(_THREAD):
+            pass
+    assert _aio.get_running_loop().time() - started == pytest.approx(settings.thread_lease_seconds)
+
+
+@pytest.mark.parametrize("answered", [0, 2], ids=["the first try", "a later try"])
+@in_virtual_time
+async def test_a_wait_ends_at_its_limit_when_a_try_gets_no_answer(lua, monkeypatch, answered: int):
+    settings = ConversationsSettings()
+    await lua.client.set(settings.keyspace.thread_lease_key(_THREAD), "holder", px=60_000)
+
+    async def _silence(woken: _aio.Event, seconds: float) -> None:
+        lua.client.unanswered = {"acquire", "release"}
+
+    monkeypatch.setattr(redis_lease_module, "_wait_for_release", _silence)
+    if not answered:
+        lua.client.unanswered = {"acquire", "release"}
+    started = _aio.get_running_loop().time()
+    with pytest.raises(LeaseWaitExpiredError, match=r"was not taken within 5s"):
+        await _taken_within(settings, 5)
+    assert lua.client.acquire_attempts() == answered + 1
+    assert _aio.get_running_loop().time() - started == pytest.approx(5)
+
+
+async def test_a_hold_with_no_time_to_wait_takes_a_free_lease_and_refuses_a_taken_one(lua):
+    settings = ConversationsSettings()
+    await _taken_within(settings, 0)
+    await lua.client.set(settings.keyspace.thread_lease_key(_THREAD), "holder", px=60_000)
+    with pytest.raises(LeaseWaitExpiredError, match=r"was not taken within 0s"):
+        await _taken_within(settings, 0)
+
+
+@pytest.mark.parametrize("failure", [None, ValueError("the turn's own")], ids=["a clean end", "a failed end"])
+async def test_a_holder_whose_lease_was_gone_at_its_end_is_told(lua, failure: ValueError | None):
+    settings = ConversationsSettings()
+
+    async def _turn() -> None:
+        async with ThreadTurnLease(lambda: settings).held(_THREAD):
+            await lua.client.delete(settings.keyspace.thread_lease_key(_THREAD))
+            if failure is not None:
+                raise failure
+
+    with pytest.raises(ThreadLeaseLostError) as told:
+        await _turn()
+    assert told.value.__cause__ is failure
+
+
+@in_virtual_time
+async def test_refused_settings_leave_a_hold_and_its_result_as_they_are(lua, monkeypatch, caplog):
+    settings = ConversationsSettings()
+    refused = False
+
+    def _source() -> ConversationsSettings:
+        if refused:
+            raise ValueError("the refresh is not below the lease")
+        return settings
+
+    key = settings.keyspace.thread_lease_key(_THREAD)
+    async with ThreadTurnLease(_source).held(_THREAD):
+        refused = True
+        await _aio.sleep(settings.thread_lease_seconds * 2)
+        assert await lua.client.get(key) is not None
+        refreshes = lua.client.attempts("refresh")
+    assert refreshes >= 2
+    assert await lua.client.get(key) is None
+    assert "its hold goes on with the last good ones" in caplog.text
+
+
+@in_virtual_time
+async def test_a_holder_whose_refreshes_get_no_answer_loses_its_lease(lua, monkeypatch):
+    settings = ConversationsSettings()
+    monkeypatch.setattr(redis_lease_module, "monotonic", _aio.get_running_loop().time)
+    lua.client.unanswered = {"refresh"}
+    with pytest.raises(ThreadLeaseLostError):
+        async with ThreadTurnLease(lambda: settings).held(_THREAD):
+            await _aio.sleep(settings.thread_lease_seconds * 10)
+
+
+async def _held_until_lost(settings: ConversationsSettings) -> float:
+    """The seconds from a hold's first command until its body is stopped as lost."""
+    clock = _aio.get_running_loop().time
+    started, stopped = clock(), 0.0
+
+    async def _turn() -> None:
+        nonlocal stopped
+        async with ThreadTurnLease(lambda: settings).held(_THREAD):
+            try:
+                await _aio.sleep(settings.thread_lease_seconds * 10)
+            finally:
+                stopped = clock()
+
+    with pytest.raises(ThreadLeaseLostError):
+        await _turn()
+    return stopped - started
+
+
+@pytest.mark.parametrize(("lease_seconds", "refresh_seconds"), [(30, 10), (30, 20), (120, 30)])
+@in_virtual_time
+async def test_a_holder_whose_refreshes_get_no_answer_stops_as_its_lease_ends(
+    lua, monkeypatch, lease_seconds: int, refresh_seconds: int
+):
+    monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_SECONDS", str(lease_seconds))
+    monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_REFRESH_SECONDS", str(refresh_seconds))
+    settings = ConversationsSettings()
+    monkeypatch.setattr(redis_lease_module, "monotonic", _aio.get_running_loop().time)
+    lua.client.unanswered = {"refresh"}
+    assert await _held_until_lost(settings) == pytest.approx(lease_seconds)
+
+
+@in_virtual_time
+async def test_a_lease_lasts_from_the_sending_of_the_command_that_gave_it(lua, monkeypatch):
+    settings = ConversationsSettings()
+    monkeypatch.setattr(redis_lease_module, "monotonic", _aio.get_running_loop().time)
+    real_execute = lua.client.execute_command
+
+    async def _late_answer(*args: Any, **options: Any) -> Any:
+        answer = await real_execute(*args, **options)
+        if "redis_lease:acquire" in " ".join(str(arg) for arg in args):
+            await _aio.sleep(7)
+        return answer
+
+    lua.client.execute_command = _late_answer
+    lua.client.unanswered = {"refresh"}
+    assert await _held_until_lost(settings) == pytest.approx(settings.thread_lease_seconds)
+
+
+@pytest.mark.parametrize("step", ["acquire", "refresh", "release"])
+@in_virtual_time
+async def test_a_command_sent_again_after_a_lost_reply_changes_nothing_for_its_holder(lua, step: str):
+    settings = ConversationsSettings()
+    real_execute = lua.client.execute_command
+
+    async def _sent_twice(*args: Any, **options: Any) -> Any:
+        if f"redis_lease:{step}" in " ".join(str(arg) for arg in args):
+            await real_execute(*args, **options)
+        return await real_execute(*args, **options)
+
+    lua.client.execute_command = _sent_twice
+    started = _aio.get_running_loop().time()
+    async with ThreadTurnLease(lambda: settings).held(_THREAD):
+        assert _aio.get_running_loop().time() == started
+        await _aio.sleep(settings.thread_lease_refresh_seconds * 1.5)
+    assert lua.client.attempts(step) == 2
+    assert await lua.client.get(settings.keyspace.thread_lease_key(_THREAD)) is None
+
+
+@in_virtual_time
+async def test_a_hold_ends_when_closing_its_cut_refresh_fails(lua):
+    settings = ConversationsSettings()
+    lua.client.unanswered = {"refresh"}
+    lua.client.fail_cut_close = True
+    async with _aio.timeout(settings.thread_lease_seconds):
+        async with ThreadTurnLease(lambda: settings).held(_THREAD):
+            await poll_until(lambda: lua.client.attempts("refresh") == 1)
+    await poll_until(lambda: len(_aio.all_tasks()) == 1)
 
 
 def test_two_loops_get_two_listeners() -> None:
@@ -915,11 +1165,11 @@ async def test_a_stale_release_neither_deletes_nor_publishes(lua):
     await pubsub.subscribe(settings.keyspace.thread_lease_released_channel)
     await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
 
-    await lease._lease._release(key, "stale", _THREAD)
+    await lease._lease._release(_hold_of(lease, key, "stale"))
     assert await lua.client.get(key) == "adopter"
     assert await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05) is None
 
-    await lease._lease._release(key, "adopter", _THREAD)
+    await lease._lease._release(_hold_of(lease, key, "adopter"))
     assert await lua.client.get(key) is None
     message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=WAIT_TIMEOUT_S)
     assert message is not None

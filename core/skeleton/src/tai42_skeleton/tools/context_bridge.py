@@ -1,53 +1,98 @@
 """In-process FastMCP Context bridge for the ``run_tool`` path.
 
 An in-process caller (agent, webhook-triggered run, scheduled backend) invokes a
-tool with no connected MCP client, so a tool's injected ``ctx.elicit()`` /
-``ctx.sample()`` would dead-end. :class:`PlatformBridgeContext` overrides those
-two capabilities to route through the platform's own machinery — elicit through
-the interactions ``ask`` channel, sample through the platform LLM — while
-inheriting every other Context capability unchanged.
+tool with no connected MCP client, so what a tool's injected Context asks of its
+client session would dead-end. :class:`PlatformBridgeContext` routes it through the
+platform's own machinery — elicit through the interactions ``ask`` channel, sample
+through the platform LLM, a log line to the server's log, session state to the run —
+while inheriting every other Context capability unchanged.
 
-:func:`bridge_context` pushes this context for an in-process invocation ONLY when
-no FastMCP context is already active: a live request context (a real client,
-possibly elicitation/sampling capable) wins and is left untouched, so a capable
-client still resolves in-client.
+:func:`bridge_context` pushes this context for each in-process invocation unless a
+live request context is active: that one (a real client, possibly
+elicitation/sampling capable) wins and is left untouched, so a capable client still
+resolves in-client.
 """
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from fastmcp.server.context import Context, set_context
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.sampling import SamplingResult
+from fastmcp.server.sampling.run import prepare_messages
+from mcp.types import SamplingMessage, TextContent
 
 from tai42_skeleton.interactions.elicit_bridge import resolve_elicit
 from tai42_skeleton.tools.sampling_bridge import platform_sample
 from tai42_skeleton.tools.sampling_settings import sampling_settings
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from fastmcp import FastMCP
-    from mcp.types import SamplingMessage
+    from mcp.types import LoggingLevel
+
+
+logger = logging.getLogger(__name__)
+
+_LOG_LEVELS: dict[LoggingLevel, int] = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "notice": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+    "critical": logging.CRITICAL,
+    "alert": logging.CRITICAL,
+    "emergency": logging.CRITICAL,
+}
 
 
 class PlatformBridgeContext(Context):
-    """A FastMCP Context whose ``elicit`` routes to ``ask`` and whose ``sample`` falls back to the platform LLM.
+    """A FastMCP Context for the in-process caller path, where no client session exists.
 
-    For the in-process caller path where no elicitation/sampling-capable client
-    exists. Every other Context capability is inherited unchanged.
+    ``elicit`` routes to ``ask``, ``sample`` falls back to the platform LLM, a log line goes to the server's log.
+    Session state lives as long as the outermost in-process call, whose nested calls share it and its session id.
+    Every other Context capability is inherited unchanged.
 
     A fresh context is pushed per in-process invocation (one per ``bridge_context``
     push), so ``_sample_calls`` is naturally invocation-scoped: it bounds how many
     ``ctx.sample()`` calls one tool invocation may make through the bridge.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Initialize the bridge context with an invocation-scoped ``ctx.sample()`` call counter."""
-        super().__init__(*args, **kwargs)
+    def __init__(self, fastmcp: FastMCP, *, caller: PlatformBridgeContext | None = None) -> None:
+        """Open an invocation's context, in the session of the in-process ``caller`` it is nested in, else its own."""
+        super().__init__(fastmcp)
         self._sample_calls = 0
+        self._own_session_id = str(uuid4())
+        if caller is not None:
+            self._own_session_id = caller._own_session_id
+            self._request_state = caller._request_state
+
+    @property
+    def session_id(self) -> str:
+        """The id of the in-process session: one per outermost call."""
+        return self._own_session_id
+
+    async def log(
+        self,
+        message: str,
+        level: LoggingLevel | None = None,
+        logger_name: str | None = None,
+        extra: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Write the tool's log line to the server's log, at the level the tool named."""
+        source = f" ({logger_name})" if logger_name else ""
+        details = f" {dict(extra)}" if extra else ""
+        logger.log(_LOG_LEVELS[level or "info"], "tool log%s: %s%s", source, message, details)
+
+    async def set_state(self, key: str, value: Any, *, serializable: bool = True) -> None:
+        """Keep ``value`` for the rest of the session, in memory: no later run can reach the session."""
+        del serializable
+        await super().set_state(key, value, serializable=False)
 
     async def elicit(
         self,
@@ -83,7 +128,10 @@ class PlatformBridgeContext(Context):
         mask_error_details: bool | None = None,
         tool_concurrency: int | None = None,
     ) -> SamplingResult[Any]:
-        """Sample the platform LLM, bounded by the per-invocation ``ctx.sample()`` call budget."""
+        """Sample the platform LLM, bounded by the per-invocation ``ctx.sample()`` call budget.
+
+        The result's history is the messages sent and the answer.
+        """
         self._sample_calls += 1
         budget = sampling_settings().max_calls_per_invocation
         if self._sample_calls > budget:
@@ -91,33 +139,33 @@ class PlatformBridgeContext(Context):
                 f"ctx.sample() call budget exhausted: {self._sample_calls} calls in one tool "
                 f"invocation (TAI_SAMPLING_MAX_CALLS_PER_INVOCATION={budget})"
             )
+        sent = prepare_messages(messages)
         text = await platform_sample(
-            messages,
+            sent,
             system_prompt=system_prompt,
             temperature=temperature,
             max_tokens=max_tokens,
             tools=tools,
             result_type=result_type,
         )
-        return SamplingResult(text=text, result=text, history=[])
+        answer = SamplingMessage(role="assistant", content=TextContent(type="text", text=text))
+        return SamplingResult(text=text, result=text, history=[*sent, answer])
 
 
 @contextmanager
 def bridge_context(fastmcp: FastMCP) -> Iterator[None]:
-    """Push a :class:`PlatformBridgeContext` for an in-process tool invocation, unless one is already active.
+    """Push a :class:`PlatformBridgeContext` for an in-process tool invocation, a nested one included.
 
-    So ``ctx.elicit()`` / ``ctx.sample()`` reach the platform's machinery — but
-    ONLY when no FastMCP context is already active. A live request context (a
-    real, possibly capable client) wins and is left untouched.
+    So what the tool asks of its Context reaches the platform's machinery. A live
+    request context (a real, possibly capable client) wins and is left untouched.
     """
     try:
-        get_context()
-        active = True
+        active = get_context()
     except RuntimeError:
-        active = False
+        active = None
 
-    if active:
+    if active is not None and not isinstance(active, PlatformBridgeContext):
         yield
         return
-    with set_context(PlatformBridgeContext(fastmcp=fastmcp)):
+    with set_context(PlatformBridgeContext(fastmcp, caller=active)):
         yield

@@ -246,6 +246,10 @@ class _FakePipeline:
         self._queue.append(("hset", (key, mapping)))
         return self
 
+    def delete(self, *keys) -> _FakePipeline:
+        self._queue.append(("delete", keys))
+        return self
+
     async def execute(self, raise_on_error: bool = True) -> list:
         try:
             for key, snapshot in self._watched.items():
@@ -263,6 +267,8 @@ class _FakePipeline:
             return await self._fake.set(*args)
         if op == "hset":
             return await self._fake.hset(*args)
+        if op == "delete":
+            return await self._fake.delete(*args)
         raise AssertionError(f"unhandled queued op {op!r}")
 
 
@@ -284,23 +290,12 @@ class _FakeStorage:
 
 
 class _FakeAccounts:
-    """The ``tai42_app.accounts`` facet: resolves the active provider for a name.
-
-    The real epoch build eagerly instantiates each configured provider and records it;
-    here — with no real epoch — the fake resolves it from the identity registry the test
-    populated, mirroring what ``probe_identity_provider`` records so the verifier's
-    ``active_provider`` lookup finds it."""
+    """The ``tai42_app.accounts`` facet: the provider the live serving core has recorded for a name."""
 
     def active_provider(self, name: str):
-        from tai42_kit.access_control.registry import get_identity_provider_factory
+        from tai42_skeleton.app.instance import app
 
-        from tai42_skeleton.access_control.settings import access_control_settings
-
-        try:
-            factory = get_identity_provider_factory(name)
-        except KeyError:
-            return None
-        return factory(access_control_settings())
+        return app._live_serving_core.active_auth_providers.get(name)
 
 
 class _FakeApp:
@@ -319,11 +314,23 @@ class _FakeApp:
 
 @contextmanager
 def fake_app_bound() -> Iterator[_FakeApp]:
-    """A fake app bound onto ``tai42_app`` inside the block, whatever was bound before restored after it."""
-    from tai42_contract.app import tai42_app
+    """A fake app bound onto ``tai42_app`` inside the block, whatever was bound before restored after it.
 
+    The live serving core holds every registered identity provider inside the block, as a boot records them.
+    """
+    from tai42_contract.app import tai42_app
+    from tai42_kit.access_control.registry import get_identity_provider_factory, iter_identity_provider_names_staged
+
+    from tai42_skeleton.access_control.settings import access_control_settings
+
+    from .._process_app import sole_active_auth_providers
+
+    providers = {
+        name: get_identity_provider_factory(name)(access_control_settings())
+        for name in iter_identity_provider_names_staged()
+    }
     app = _FakeApp()
-    with tai42_app.bound(app):
+    with sole_active_auth_providers(providers), tai42_app.bound(app):
         yield app
 
 
@@ -454,9 +461,13 @@ class _PgCursor:
             pg.routes = [r for r in pg.routes if r["url"] != url]
             self.rowcount = before - len(pg.routes)
         elif norm.startswith("DELETE FROM access_control_policies WHERE user_id"):
-            (user_id,) = params
+            user_id, *of_key = params
             before = len(pg.policies)
-            pg.policies = [p for p in pg.policies if p["user_id"] != user_id]
+            pg.policies = [
+                p
+                for p in pg.policies
+                if p["user_id"] != user_id or (of_key and (p["policy_data"] or {}).get(of_key[0]) != of_key[1])
+            ]
             self.rowcount = before - len(pg.policies)
         elif norm.startswith("UPDATE access_control_policies SET scopes = array_remove"):
             # Strip the scope and RETURN the committed (post-strip) bodies, mirroring

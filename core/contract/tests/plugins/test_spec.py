@@ -674,6 +674,34 @@ def test_requires_without_a_code_item_rejected(connector_block: Callable[..., di
         PluginSpec(**_connector_spec_kwargs(connector_block(), requires=["connectors"]))
 
 
+def _routed_item(kind: str, name: str, *, base: str | None) -> dict[str, Any]:
+    """An item of ``kind`` serving one route at ``base``, or none when ``base`` is ``None``."""
+    item: dict[str, Any] = {"kind": kind, "name": name, "module": f"tai42_relay.{kind}", "description": "d"}
+    if base is not None:
+        item["routes"] = {"base": base, "paths": [{"path": "/events", "methods": ["POST"], "public": False}]}
+    return item
+
+
+def test_two_items_that_serve_routes_never_share_a_name():
+    # A mount base is chosen, stored and applied by the item's name alone.
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginSpec
+
+    items = [_routed_item("channel", "relay", base="relay"), _routed_item("router", "relay", base="relay-2")]
+    with pytest.raises(
+        ValidationError, match="channel/relay and router/relay both serve routes under the name 'relay'"
+    ):
+        PluginSpec(**_spec_kwargs(provides=items))
+
+
+def test_items_of_two_kinds_share_a_name_while_one_at_most_serves_routes():
+    from tai42_contract.plugins import PluginSpec
+
+    items = [_routed_item("channel", "relay", base=None), _routed_item("router", "relay", base="relay")]
+    assert [item.name for item in PluginSpec(**_spec_kwargs(provides=items)).provides] == ["relay", "relay"]
+
+
 def test_two_items_of_one_spec_never_ship_one_connector(connector_block: Callable[..., dict[str, Any]]):
     from pydantic import ValidationError
 

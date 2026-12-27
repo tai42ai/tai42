@@ -25,7 +25,7 @@ class CallingTurn:
         self.session_id = session_id
         self.owner = owner
 
-    async def answered_address(self) -> None:
+    async def answered_conversation(self) -> None:
         return None
 
     async def ask(self, *_: Any, **__: Any) -> Any:

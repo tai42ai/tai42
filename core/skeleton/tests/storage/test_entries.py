@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.storage import ObjectStat
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
@@ -22,7 +23,6 @@ from .._fakes.content_fixtures import (
     LOCKED_PDF_MESSAGE,
     NOTES_PDF,
     RAGGED_CSV,
-    RAGGED_CSV_MESSAGE,
     SQL,
     SQL_LATIN1,
     locked_pdf,
@@ -87,11 +87,20 @@ async def test_png_bytes_are_a_binary_entry_with_no_content(store: StoredFilesSt
     assert ("load_bytes", "img/a.png") not in store.calls
 
 
-async def test_html_is_a_text_entry_with_the_classifiers_text(store: StoredFilesStorage) -> None:
-    store.stage_stored_file("pages/a.html", HTML, "text/html")
-    entry = await read_stored_entry("pages/a.html")
-    assert entry["kind"] == "text"
-    assert entry["content"] == file_loading.load_content(HTML, "pages/a.html")
+@pytest.mark.parametrize(
+    ("resource_id", "data"),
+    [
+        pytest.param("pages/a.html", HTML, id="html"),
+        pytest.param("data/scores.csv", RAGGED_CSV, id="csv-with-uneven-rows"),
+        pytest.param("notes/a.rtf", b"{\\rtf1\\ansi {\\b Notes} of the day\\par}\n", id="rtf"),
+    ],
+)
+async def test_a_text_entry_of_a_format_the_loader_extracts_carries_its_stored_text(
+    store: StoredFilesStorage, resource_id: str, data: bytes
+) -> None:
+    store.stage_stored_file(resource_id, data)
+    entry = await read_stored_entry(resource_id)
+    assert (entry["kind"], entry["content"]) == ("text", data.decode())
 
 
 async def test_a_zip_is_a_binary_entry(store: StoredFilesStorage) -> None:
@@ -157,13 +166,9 @@ async def test_text_over_the_cap_is_refused_without_reading_it_whole(
 
 async def test_an_extractors_failure_is_refused_with_its_exact_text(store: StoredFilesStorage) -> None:
     store.stage_stored_file("docs/locked.pdf", locked_pdf())
-    store.stage_stored_file("data/scores.csv", RAGGED_CSV)
     with pytest.raises(BadRequestError) as locked:
         await read_stored_entry("docs/locked.pdf")
     assert locked.value.message == _not_loadable("docs/locked.pdf", LOCKED_PDF_MESSAGE)
-    with pytest.raises(BadRequestError) as ragged:
-        await read_stored_entry("data/scores.csv")
-    assert ragged.value.message == _not_loadable("data/scores.csv", RAGGED_CSV_MESSAGE)
 
 
 async def test_a_stored_file_whose_object_is_missing_is_not_found(store: StoredFilesStorage) -> None:
@@ -247,7 +252,7 @@ async def test_an_object_within_two_windows_is_sampled_with_one_ranged_read(stor
     image = png()[:64] + b"\x00" * (6000 - 64)
     store.stage_stored_file("media/small.png", image, "image/png")
     await read_stored_entry("media/small.png")
-    assert _reads(store) == [("stat", "media/small.png"), ("load_range", "media/small.png", 0, 6000)]
+    assert _reads(store) == [("stat", "media/small.png"), ("load_range", "media/small.png", 0, 8193)]
 
 
 @pytest.fixture
@@ -269,7 +274,7 @@ async def test_a_text_object_within_two_windows_is_read_once_and_classified_once
 ) -> None:
     store.stage_stored_file("notes/todo.txt", b"buy milk\n", "text/plain")
     assert (await read_stored_entry("notes/todo.txt"))["content"] == "buy milk\n"
-    assert _reads(store) == [("stat", "notes/todo.txt"), ("load_range", "notes/todo.txt", 0, 9)]
+    assert _reads(store) == [("stat", "notes/todo.txt"), ("load_range", "notes/todo.txt", 0, 8193)]
     assert detections == [b"buy milk\n"]
 
 
@@ -287,6 +292,34 @@ async def test_a_text_object_past_two_windows_is_sampled_read_whole_once_and_cla
         ("load_range", "notes/long.txt", 0, 25 * 1024 * 1024 + 1),
     ]
     assert detections == [data[:4096] + data[-4096:]]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(20, 400, id="within-the-windows"),
+        pytest.param(20, 20_000, id="grown-past-the-windows"),
+        pytest.param(10_000, 20_000, id="past-the-windows"),
+        pytest.param(20_000, 10_000, id="shortened-past-the-windows"),
+    ],
+)
+async def test_an_object_replaced_after_its_stat_is_shown_whole_with_its_own_size(
+    store: StoredFilesStorage, monkeypatch: pytest.MonkeyPatch, before: int, after: int
+) -> None:
+    line = b"line of plain text\n"
+    old, new = (line * (size // len(line) + 1) for size in (before, after))
+    store.stage_stored_file("notes/a.txt", old, "text/plain")
+    real_stat = store.stat
+
+    async def _replaced_after_the_stat(path: str) -> ObjectStat:
+        stat = await real_stat(path)
+        store.put(path, new, "text/plain")
+        return stat
+
+    monkeypatch.setattr(store, "stat", _replaced_after_the_stat)
+    entry = await read_stored_entry("notes/a.txt")
+    assert entry["content"] == new.decode()
+    assert entry["size"] == len(new)
 
 
 async def test_an_object_grown_past_the_cap_after_its_stat_is_refused_on_the_bytes_read(

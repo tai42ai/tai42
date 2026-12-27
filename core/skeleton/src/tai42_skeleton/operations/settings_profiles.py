@@ -45,7 +45,6 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.boundary import EnvKeyClasses, counting_diff_keys
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
-from tai42_skeleton.config.recycle_policy import bus_reaching_keys
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import (
@@ -146,13 +145,14 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
     """Create the profile, or append a new version when it exists (whole-body replace).
 
     Returns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.
-    A reserved ``@``-prefixed name is a loud 400. The profile's DECLARED env is run through the shared
-    boundary validator (``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a
-    key the deployment sets to a value other than its stored one, holding a value its settings group
-    refuses, or leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key, or the
-    group where it refuses its settings as a whole. What is already stored is not held against the profile:
-    a group that cannot be read under the env stored now refuses only what it names of the settings the
-    profile changes.
+    A reserved ``@``-prefixed name is a loud 400. The env an apply would write (its marked keys as the
+    secret marks, its blank values left out) is run through the shared boundary validator
+    (``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a key the deployment
+    sets (the secret marks among them) to a value other than its stored one, holding a value its settings
+    group refuses, or leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key,
+    or the group where it refuses its settings as a whole. What is already stored is not held against the
+    profile: a group that cannot be read under the env stored now refuses only what it names of the settings
+    the profile changes.
     """
     if name.startswith(RESERVED_PROFILE_PREFIX):
         raise BadRequestError(
@@ -168,7 +168,7 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
         try:
             service = ConfigService.from_app()
             ownership = await service.deployment_ownership("put_profile")
-            await service.validate_profile_env(body.env, ownership)
+            await service.validate_profile_env(_profile_env(body), ownership)
         except ValueError as exc:
             raise BadRequestError(str(exc)) from exc
     store = _profile_store()
@@ -219,12 +219,10 @@ async def diff_profile(name: str) -> dict[str, Any]:
     """The saved profile's env vs the CURRENT stored env, with REAL values (the UI masks) — a preview, not a report.
 
     ``added`` / ``removed`` are key names, ``changed`` is ``[{key, old, new}]``: the stored-row diff,
-    a stored copy of a key the deployment sets included. ``recycle_keys`` and the bus-reaching part of
-    ``refused_keys`` are read from the change the reload really produces, as the apply classifies it
-    (a key the deployment sets is never part of it): ``recycle_keys`` are the changed keys whose
-    registry ``reload_class`` is ``recycle``; ``refused_keys`` are the keys the apply would refuse
-    upfront, named: the changed bus-reaching keys, and the keys the deployment sets that the profile
-    sets to a value other than the stored one. 404 for an absent name.
+    a stored copy of a key the deployment sets included. ``recycle_keys`` are the changed keys whose
+    registry ``reload_class`` is ``recycle``, read from the change the reload really produces, as the
+    apply classifies it (a key the deployment sets is never part of it). It lists no
+    refusal: the save and the apply judge the env. 404 for an absent name.
     """
     require_versioned_store()
     try:
@@ -241,17 +239,11 @@ async def diff_profile(name: str) -> dict[str, Any]:
         for key in sorted(profile_env)
         if key in current and current[key] != profile_env[key]
     ]
-    # The apply classifies the change the reload really produces, the keys the deployment sets
-    # dropped from both sides; the preview's recycle and bus-key callouts read the same diff.
-    diff_keys = counting_diff_keys(current, profile_env, ownership)
-    recycle_keys = _recycle_class_keys(diff_keys)
-    refused_keys = sorted({*bus_reaching_keys(diff_keys), *ownership.changed_writes(profile_env, current)})
     return {
         "added": added,
         "removed": removed,
         "changed": changed,
-        "recycle_keys": recycle_keys,
-        "refused_keys": refused_keys,
+        "recycle_keys": _recycle_class_keys(counting_diff_keys(current, profile_env, ownership)),
     }
 
 
@@ -259,9 +251,10 @@ def _profile_env(body: SettingsProfileBody) -> dict[str, str]:
     """The env band applying ``body`` writes: its env plus its ``secret_keys`` as the secret marks.
 
     The marks travel in ``secret_keys`` (a profile's env rows never carry the marks variable), so the
-    replace writes them with the env and a marked key stays masked once applied.
+    replace writes them with the env and a marked key stays masked once applied. A blank value is not
+    set: no store holds one.
     """
-    env = dict(body.env)
+    env = {key: value for key, value in body.env.items() if value != ""}
     marks = merge_secret_marks(env.get(SECRET_MARKS_ENV_VAR), body.secret_keys)
     if marks:
         env[SECRET_MARKS_ENV_VAR] = marks

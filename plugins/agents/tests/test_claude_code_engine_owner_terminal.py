@@ -49,7 +49,10 @@ def test_an_error_response_is_the_binarys_text() -> None:
 
 
 def test_no_answer_in_time_is_the_kinds_text() -> None:
-    assert _start(_Client(Exception("Control request timeout: remote_control"))) == (
+    unanswered = Exception("Control request timeout: remote_control")
+    unanswered.__cause__ = TimeoutError()
+
+    assert _start(_Client(unanswered)) == (
         "the engine did not answer the owner terminal's start within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (60)"
     )
 

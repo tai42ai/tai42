@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.app.route_registry import RouteMetadata
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware, _BodyTooLargeError
 from tai42_skeleton.settings.body_limit import BodyLimitSettings
@@ -193,33 +194,53 @@ def _scope_for(path: str, content_length: bytes | None = None) -> Scope:
     return {"type": "http", "method": "POST", "path": path, "headers": headers, "query_string": b""}
 
 
-def _uploads_surface() -> list:
-    from tai42_skeleton.app.route_registry import RouteMetadata
+def _route(path: str, max_body_bytes: int | None) -> RouteMetadata:
+    return RouteMetadata(
+        path=path,
+        methods=("POST",),
+        name="uploads",
+        summary="s",
+        description="",
+        tags=("t",),
+        authed=False,
+        request_model=None,
+        response_model=None,
+        reload_gated=False,
+        holds_writer_exit=False,
+        answers_leaving=False,
+        reads_body=True,
+        error_statuses=(),
+        success_status=200,
+        additional_success_statuses=(),
+        success_media_types={},
+        action="write",
+        max_body_bytes=max_body_bytes,
+        door=TEST_ROUTES_DOOR.name,
+    )
 
-    return [
-        RouteMetadata(
-            path="/api/channels/web/uploads",
-            methods=("POST",),
-            name="uploads",
-            summary="s",
-            description="",
-            tags=("t",),
-            authed=False,
-            request_model=None,
-            response_model=None,
-            reload_gated=False,
-            holds_writer_exit=False,
-            answers_leaving=False,
-            reads_body=True,
-            error_statuses=(),
-            success_status=200,
-            additional_success_statuses=(),
-            success_media_types={},
-            action="write",
-            max_body_bytes=30,
-            door=TEST_ROUTES_DOOR.name,
-        ),
-    ]
+
+def _uploads_surface() -> list[RouteMetadata]:
+    return [_route("/api/channels/web/uploads", 30)]
+
+
+@pytest.mark.parametrize(
+    ("import_bound", "attachment_bound", "import_status", "attachment_status"),
+    [(None, 30, 413, 200), (30, None, 200, 413)],
+    ids=["declared-on-the-wider", "declared-on-the-narrower"],
+)
+async def test_each_of_two_overlapping_routes_takes_its_own_bound(
+    monkeypatch, import_bound, attachment_bound, import_status, attachment_status
+):
+    _patch_cap(monkeypatch, 10)
+    routes = [_route("/items/{id}/import", import_bound), _route("/items/{id}/{attachment}", attachment_bound)]
+    monkeypatch.setattr(body_limit.route_registry, "live_routes", lambda: routes)
+    body_limit._reset_body_limit_route_matchers_cache()
+    try:
+        for path, status in (("/items/7/import", import_status), ("/items/7/photo", attachment_status)):
+            sent = await _run(BodyLimitMiddleware(_Recorder()), _scope_for(path), [(b"x" * 20, False)])
+            assert _status(sent) == status, path
+    finally:
+        body_limit._reset_body_limit_route_matchers_cache()
 
 
 async def test_per_route_bound_honoured_for_declared_route(monkeypatch):

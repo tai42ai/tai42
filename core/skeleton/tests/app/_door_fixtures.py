@@ -66,11 +66,14 @@ def fresh_serving_core(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give the process app a serving core built now, so its access-control stack follows the current env.
 
     The adapter builds its middleware list and memoizes its provider chain once per serving
-    core; a core built by an earlier test would keep that test's stack and providers.
+    core; a core built by an earlier test would keep that test's stack and providers. The recorded
+    providers of the core it replaces are recorded on the new one, as a boot records them.
     """
     from tai42_skeleton.app.instance import app
 
-    monkeypatch.setattr(app, "_scaffold_core", app._build_serving_core())
+    core = app._build_serving_core()
+    core.active_auth_providers.update(app._serving_core.active_auth_providers)
+    monkeypatch.setattr(app, "_scaffold_core", core)
 
 
 def install_declaring_provider(monkeypatch: pytest.MonkeyPatch, provider: DeclaringTokenProvider) -> None:

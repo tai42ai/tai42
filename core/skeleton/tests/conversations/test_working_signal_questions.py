@@ -28,14 +28,13 @@ from ._working_signal_support import (
 )
 
 RUN = "run-1"
-THREAD = "bridge:line:+15550002222"
 
 pytestmark = pytest.mark.usefixtures(manual_clock_env.__name__)
 
 
 @contextlib.contextmanager
 def _held():
-    with working_signal.hold(RUN, thread_id=THREAD):
+    with working_signal.hold(RUN, route_name="line", client_address="+15550002222"):
         yield
 
 

@@ -30,11 +30,29 @@ logger = logging.getLogger(__name__)
 
 _current_run_attribution: ContextVar[RunAttribution | None] = ContextVar("tai42_current_run_attribution", default=None)
 
-# Armed while the OUTERMOST registered-preset dispatch of a run holds the preset
-# attribution scope; a nested (sub-)preset dispatch seen armed layers NO second
-# preset stamp, so the root trace carries exactly the outermost preset's
-# ``preset:``/``preset-v:`` tags and its version.
-_preset_attribution_armed: ContextVar[bool] = ContextVar("tai42_preset_attribution_armed", default=False)
+
+class _PresetStamp:
+    """Whether a run's one preset stamp is taken, shared by every dispatch of the run, its tasks included."""
+
+    taken = False
+
+
+_run_preset_stamp: ContextVar[_PresetStamp | None] = ContextVar("tai42_run_preset_stamp", default=None)
+
+
+@contextmanager
+def _one_preset_stamp() -> Iterator[_PresetStamp]:
+    """The open run's preset stamp; with no run open, one of its own for the block."""
+    held = _run_preset_stamp.get()
+    if held is not None:
+        yield held
+        return
+    stamp = _PresetStamp()
+    token = _run_preset_stamp.set(stamp)
+    try:
+        yield stamp
+    finally:
+        _run_preset_stamp.reset(token)
 
 
 def get_run_attribution() -> RunAttribution | None:
@@ -107,7 +125,7 @@ def _safe_attribution_scope(writer: MonitoringWriter, attribution: RunAttributio
 
 @contextmanager
 def stamp_run_attribution() -> Iterator[None]:
-    """Wrap the drive in the ambient attribution's trace scope, when one is deposited.
+    """Wrap the drive in the ambient attribution's trace scope, when one is deposited, and open its one preset stamp.
 
     Reads :func:`get_run_attribution`; when present, enters the attribution scope around
     the drive so its spans are created INSIDE it; when absent, yields without wrapping.
@@ -115,16 +133,18 @@ def stamp_run_attribution() -> Iterator[None]:
     a monitoring-writer fault (off-contract or erroring) is logged loudly and the run
     continues UNattributed — a broken writer can never break a run. It NESTS harmlessly:
     an inner seam re-entering the scope around an already-attributed drive does not
-    corrupt the trace.
+    corrupt the trace. The outermost drive's one preset stamp
+    (:func:`stamp_preset_attribution`) is shared by every drive inside it.
     """
-    attribution = get_run_attribution()
-    if attribution is None:
-        yield
-        return
-    from tai42_skeleton.monitoring import get_monitoring
+    with _one_preset_stamp():
+        attribution = get_run_attribution()
+        if attribution is None:
+            yield
+            return
+        from tai42_skeleton.monitoring import get_monitoring
 
-    with _safe_attribution_scope(get_monitoring().writer, attribution):
-        yield
+        with _safe_attribution_scope(get_monitoring().writer, attribution):
+            yield
 
 
 @contextmanager
@@ -139,19 +159,18 @@ def stamp_preset_attribution(preset_name: str, version: int) -> Iterator[None]:
     added. The version also rides :data:`RUN_VERSION_METADATA_KEY` so a backend with
     a native version dimension (langfuse) lifts it onto the trace ROOT.
 
-    Stamps at the OUTERMOST preset dispatch only: a nested sub-preset dispatch sees
-    :data:`_preset_attribution_armed` and yields unwrapped, so nested preset tags
-    never pollute the root trace (the armed-guard discipline ``turn_budget`` uses).
+    Stamps the run's FIRST preset dispatch only: every later one, nested in it or
+    after it, yields unwrapped, so the root trace carries one preset's tags and version.
     Genuinely fail-safe: the scope is entered through :func:`_safe_attribution_scope`, so
     a monitoring-writer fault is logged loudly and the run continues unattributed rather
     than failing. Only a REGISTERED preset reaches here; a draft/inline run is never
     stamped (absent = draft, never ``preset-v:draft``).
     """
-    if _preset_attribution_armed.get():
-        yield
-        return
-    token = _preset_attribution_armed.set(True)
-    try:
+    with _one_preset_stamp() as stamp:
+        if stamp.taken:
+            yield
+            return
+        stamp.taken = True
         from tai42_skeleton.monitoring import get_monitoring
 
         attribution = RunAttribution(
@@ -164,5 +183,3 @@ def stamp_preset_attribution(preset_name: str, version: int) -> Iterator[None]:
         )
         with _safe_attribution_scope(get_monitoring().writer, attribution):
             yield
-    finally:
-        _preset_attribution_armed.reset(token)

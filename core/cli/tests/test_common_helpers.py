@@ -7,6 +7,7 @@ these exercise those contracts directly, with no server involved.
 from __future__ import annotations
 
 import io
+import json
 from types import SimpleNamespace
 from typing import cast
 
@@ -14,6 +15,7 @@ import pytest
 import typer
 
 from tai42_cli.commands import _common
+from tai42_cli.context import AppContext
 
 
 def test_app_context_rejects_uninitialized_context() -> None:
@@ -52,6 +54,53 @@ def test_parse_kwargs_merges_json_and_pairs_with_pair_override() -> None:
     result = _common.parse_kwargs('{"a": 1, "b": 2}', ["b=3", "c=hello"])
     # ``3`` parses as JSON (an int), while the unquoted ``hello`` falls back to the string.
     assert result == {"a": 1, "b": 3, "c": "hello"}
+
+
+@pytest.mark.parametrize("word", ["NaN", "Infinity", "-Infinity"])
+def test_a_bare_word_that_is_not_json_stays_text_in_a_pair_and_is_refused_in_a_document(word: str) -> None:
+    assert _common.parse_kwargs(None, [f"ticker={word}"]) == {"ticker": word}
+    with pytest.raises(typer.BadParameter, match=f"must be valid JSON: {word} is not JSON"):
+        _common.parse_json_value(f'{{"ticker": {word}}}', param_hint="--kwargs")
+
+
+@pytest.mark.parametrize("name", [".", ".."])
+def test_seg_refuses_a_name_the_transport_would_remove(name: str) -> None:
+    with pytest.raises(typer.BadParameter, match="cannot be sent as a name"):
+        _common.seg(name)
+
+
+def test_seg_encodes_a_name_as_one_segment() -> None:
+    assert [_common.seg(name) for name in ("a/b", "../x", "...", "a b")] == ["a%2Fb", "..%2Fx", "...", "a%20b"]
+
+
+def test_the_table_says_when_the_search_stopped_early(capsys: pytest.CaptureFixture[str]) -> None:
+    _common.print_next_page({"items": [], "next_cursor": "c1", "truncated": True})
+    assert capsys.readouterr().out.splitlines() == [
+        "The search stopped early: more matches may exist.",
+        "Next page: --cursor c1",
+    ]
+    _common.print_next_page({"items": [], "next_cursor": None, "truncated": False})
+    assert capsys.readouterr().out == ""
+
+
+def _emitted_then_notes(capsys: pytest.CaptureFixture[str], data: dict[str, object], *, json_output: bool) -> str:
+    ctx_obj = AppContext(json_output=json_output, server_override=None, api_key_stdin=False, timeout_override=None)
+    _common.emit_result_then_notes(ctx_obj, data)
+    return capsys.readouterr().out
+
+
+def test_the_notes_of_a_result_follow_its_table_one_per_line(capsys: pytest.CaptureFixture[str]) -> None:
+    noted = {"name": "greet", "notes": ["first  line", "second line"]}
+
+    table = "field  value\n-----  -----\nname   greet\n"
+    assert _emitted_then_notes(capsys, noted, json_output=False) == f"{table}first  line\nsecond line\n"
+    assert _emitted_then_notes(capsys, {**noted, "notes": []}, json_output=False) == table
+
+
+def test_the_notes_of_a_result_stay_in_its_json(capsys: pytest.CaptureFixture[str]) -> None:
+    noted = {"name": "greet", "notes": ["first line"]}
+
+    assert json.loads(_emitted_then_notes(capsys, noted, json_output=True)) == noted
 
 
 def test_parse_kwargs_rejects_pair_without_equals() -> None:

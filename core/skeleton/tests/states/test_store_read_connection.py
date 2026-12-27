@@ -57,14 +57,14 @@ _READS: dict[str, Callable[[PostgresStatesStore], Awaitable[Any]]] = {
     "list_attachments_for_state": lambda s: s.list_attachments_for_state("alerts"),
     "list_attachments_of_template": lambda s: s.list_attachments_of_template("tpl"),
     "list_all_attachments": lambda s: s.list_all_attachments(),
-    "read_record": lambda s: s.read_record("alerts", _SUBJECT),
     "read_record_view": lambda s: s.read_record_view("alerts", _SUBJECT),
     "export_records": lambda s: s.export_records("alerts"),
     "list_aliases": lambda s: s.list_aliases("alerts"),
     "list_subjects": lambda s: s.list_subjects("alerts", kind=None, limit=10, cursor=None),
     "search_records": lambda s: s.search_records("alerts", {"n": 1}, limit=10, cursor=None),
     "writes": lambda s: s.writes("alerts", _SUBJECT, limit=10, before=None),
-    "op_applied": lambda s: s.op_applied("op-1"),
+    "write_set_recorded": lambda s: s.write_set_recorded("set-1"),
+    "op_applied": lambda s: s.op_applied("alerts", _SUBJECT, "op-1"),
 }
 
 
@@ -115,9 +115,11 @@ async def test_a_folded_key_reads_the_surviving_record(
         "mode": "switch",
     }
 
-    data, _seq = await store.read_record(
-        "alerts", StateSubject(target_kind="agent", target_name="a", kind="thread", key="old")
-    )
+    data = (
+        await store.read_record_view(
+            "alerts", StateSubject(target_kind="agent", target_name="a", kind="thread", key="old")
+        )
+    )["data"]
 
     assert data == {"n": 9}
     assert opened == [True]

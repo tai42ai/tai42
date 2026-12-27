@@ -2,7 +2,7 @@
 run_debug, the logging-reload seam, and stale-UDS preparation.
 
 The launcher wiring runs up to (but not through) the blocking server start —
-``uvicorn.run`` / ``uvicorn.Server.serve`` / ``asyncio.run`` are mocked, and the
+``uvicorn.Server.serve`` / ``asyncio.run`` are mocked, and the
 ``app`` / ``Manifest`` seams are replaced with fakes — so the unit under test is
 the CLI wiring, not the real MCP app.
 """
@@ -13,7 +13,7 @@ import gc
 import os
 import socket
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import click
 import pytest
@@ -43,7 +43,7 @@ pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
 def _bus_configured(monkeypatch: pytest.MonkeyPatch):
     """These serve-path tests exercise multi-worker runs, which the boot rules require
     the worker bus for. Report it configured so the launch wiring under test runs
-    (nothing here opens a real bus — uvicorn.run and the in-process servers are faked)."""
+    (nothing here opens a real bus — the servers are faked)."""
     from tai42_kit.settings import reset_all_settings
 
     enable_bus(monkeypatch)
@@ -277,7 +277,16 @@ async def test_run_stdio_refuses_profile_apply_loudly(patch_app_seam) -> None:
         app.lifecycle.reload_handlers[key]()
 
 
-async def test_run_debug_routes_through_create_app(patch_app_seam, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def bound() -> Iterator[mcp_app.BoundSockets]:
+    """The bound socket a debug run is handed."""
+    with socket.socket() as sock:
+        yield mcp_app.BoundSockets([sock], None)
+
+
+async def test_run_debug_routes_through_create_app(
+    patch_app_seam, monkeypatch: pytest.MonkeyPatch, bound: mcp_app.BoundSockets
+) -> None:
     """The debug run serves the SAME factory app as the multi-worker path — the shim
     Starlette (a single ``Mount("/")`` dispatch) built by ``create_app``, NOT a
     hand-built ``http_app`` that bypasses the epoch machinery. So a debug run gets the
@@ -287,9 +296,10 @@ async def test_run_debug_routes_through_create_app(patch_app_seam, monkeypatch: 
     patch_app_seam(_FakeApp(_FakeInnerApp()))
     fake_uvicorn = _FakeUvicorn()
     monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
+    monkeypatch.setattr(mcp_app, "InProcessServer", fake_uvicorn.Server)
 
     config_kwargs: dict = {"host": "127.0.0.1", "port": 8000}
-    rc = await mcp_app.run_debug(config_kwargs)
+    rc = await mcp_app.run_debug(config_kwargs, bound)
 
     assert rc == 0
     assert config_kwargs["app"] is mcp_app.create_app
@@ -298,19 +308,23 @@ async def test_run_debug_routes_through_create_app(patch_app_seam, monkeypatch: 
     assert isinstance(served_app, Starlette)
     assert isinstance(served_app.routes[0], Mount)  # the shim's single dispatch mount
     assert fake_uvicorn.served is True
+    assert fake_uvicorn.sockets == bound.socks
 
 
-async def test_run_debug_serves_create_app_result(patch_app_seam, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_debug_serves_create_app_result(
+    patch_app_seam, monkeypatch: pytest.MonkeyPatch, bound: mcp_app.BoundSockets
+) -> None:
     """run_debug serves exactly what ``create_app`` returns, the server calling it — the delegation seam."""
     patch_app_seam(_FakeApp(_FakeInnerApp()))
     fake_uvicorn = _FakeUvicorn()
     monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
+    monkeypatch.setattr(mcp_app, "InProcessServer", fake_uvicorn.Server)
     sentinel = object()
     calls: list = []
     monkeypatch.setattr(mcp_app, "create_app", lambda: calls.append(True) or sentinel)
 
     config_kwargs: dict = {"host": "127.0.0.1", "port": 8000}
-    rc = await mcp_app.run_debug(config_kwargs)
+    rc = await mcp_app.run_debug(config_kwargs, bound)
 
     assert rc == 0
     assert calls == [True]
@@ -397,12 +411,17 @@ def test_wrapper_arms_nothing_when_the_app_build_fails(
 
 
 async def test_run_debug_arms_the_serve_exit_inside_the_server(
-    patch_app_seam, serve_exit_arms: list[tuple[ExitDrain, Callable[[str], object]]], monkeypatch: pytest.MonkeyPatch
+    patch_app_seam,
+    serve_exit_arms: list[tuple[ExitDrain, Callable[[str], object]]],
+    monkeypatch: pytest.MonkeyPatch,
+    bound: mcp_app.BoundSockets,
 ) -> None:
     app = patch_app_seam(_FakeApp(_FakeInnerApp()))
-    monkeypatch.setattr(mcp_app, "uvicorn", _FakeUvicorn())
+    fake_uvicorn = _FakeUvicorn()
+    monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
+    monkeypatch.setattr(mcp_app, "InProcessServer", fake_uvicorn.Server)
 
-    await mcp_app.run_debug({"host": "127.0.0.1", "port": 8000})
+    await mcp_app.run_debug({"host": "127.0.0.1", "port": 8000}, bound)
 
     assert serve_exit_arms == [(app.exit_drain, app.stop_began)]
 
@@ -417,11 +436,15 @@ async def test_run_stdio_registers_cli_logging(patch_app_seam) -> None:
     assert _LOGGING_KEY in app.boot_env_handlers
 
 
-async def test_run_debug_registers_cli_logging(patch_app_seam, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_debug_registers_cli_logging(
+    patch_app_seam, monkeypatch: pytest.MonkeyPatch, bound: mcp_app.BoundSockets
+) -> None:
     app = patch_app_seam(_FakeApp(_FakeInnerApp()))
-    monkeypatch.setattr(mcp_app, "uvicorn", _FakeUvicorn())
+    fake_uvicorn = _FakeUvicorn()
+    monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
+    monkeypatch.setattr(mcp_app, "InProcessServer", fake_uvicorn.Server)
 
-    await mcp_app.run_debug({"host": "127.0.0.1", "port": 8000})
+    await mcp_app.run_debug({"host": "127.0.0.1", "port": 8000}, bound)
 
     assert _LOGGING_KEY in app.lifecycle.reload_handlers
     assert _LOGGING_KEY in app.boot_env_handlers
@@ -453,13 +476,17 @@ async def test_run_stdio_installs_process_scope_redactor(patch_app_seam, monkeyp
     assert scopes == ["process"]
 
 
-async def test_run_debug_installs_process_scope_redactor(patch_app_seam, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_debug_installs_process_scope_redactor(
+    patch_app_seam, monkeypatch: pytest.MonkeyPatch, bound: mcp_app.BoundSockets
+) -> None:
     patch_app_seam(_FakeApp(_FakeInnerApp()))
-    monkeypatch.setattr(mcp_app, "uvicorn", _FakeUvicorn())
+    fake_uvicorn = _FakeUvicorn()
+    monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
+    monkeypatch.setattr(mcp_app, "InProcessServer", fake_uvicorn.Server)
     scopes: list[object] = []
     monkeypatch.setattr(mcp_app, "install_record_redaction", lambda **kwargs: scopes.append(kwargs.get("scope")))
 
-    await mcp_app.run_debug({"host": "127.0.0.1", "port": 8000})
+    await mcp_app.run_debug({"host": "127.0.0.1", "port": 8000}, bound)
 
     assert scopes == ["process"]
 

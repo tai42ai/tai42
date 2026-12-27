@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from tai42_contract.interactions import (
@@ -56,7 +57,7 @@ def settings(monkeypatch, fake_redis, fake_client_ctx) -> InteractionsSettings:
     return settings
 
 
-async def _park_free_caller_ask() -> SuspendedInteraction:
+async def _park_free_caller_ask(schema: dict[str, Any]) -> SuspendedInteraction:
     tool_token = set_resume_continuation_tool("resume_tool")
     id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
@@ -64,7 +65,7 @@ async def _park_free_caller_ask() -> SuspendedInteraction:
             parked = await ask(
                 "pick a number",
                 answer_format="free",
-                schema=_INTEGER,
+                schema=schema,
                 to="caller",
                 mode="async",
                 expiry_at=datetime.now(UTC) + timedelta(hours=1),
@@ -76,8 +77,22 @@ async def _park_free_caller_ask() -> SuspendedInteraction:
     return parked
 
 
+async def _resume(parked: SuspendedInteraction, payload: Any) -> None:
+    await remove_every_surface_tool()
+    manifest = Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})
+    async with instance.app.app_context(manifest):
+        with state_context(_context()):
+            await visit_module.visit(
+                target_name="t",
+                cancel=[],
+                resume=[ResumeItem(id=parked.interaction_id, payload=payload)],
+                start=None,
+                extras={},
+            )
+
+
 async def test_a_free_ask_stores_its_schema(settings, fake_redis):
-    parked = await _park_free_caller_ask()
+    parked = await _park_free_caller_ask(_INTEGER)
 
     stored = await InteractionStore(settings.key_prefix).get_state(fake_redis, parked.interaction_id)
 
@@ -86,18 +101,20 @@ async def test_a_free_ask_stores_its_schema(settings, fake_redis):
 
 
 async def test_a_resume_with_an_answer_outside_the_free_schema_is_refused(settings):
-    parked = await _park_free_caller_ask()
+    parked = await _park_free_caller_ask(_INTEGER)
 
-    await remove_every_surface_tool()
-    manifest = Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})
-    async with instance.app.app_context(manifest):
-        with state_context(_context()), pytest.raises(AnswerMismatchError) as refused:
-            await visit_module.visit(
-                target_name="t",
-                cancel=[],
-                resume=[ResumeItem(id=parked.interaction_id, payload="not an integer")],
-                start=None,
-                extras={},
-            )
+    with pytest.raises(AnswerMismatchError) as refused:
+        await _resume(parked, "not an integer")
 
     assert str(refused.value) == "answer does not match schema: 'not an integer' is not of type 'integer'"
+
+
+@pytest.mark.parametrize("dialect", [{}, {"$schema": "http://json-schema.org/draft-07/schema#"}])
+async def test_a_decimal_step_is_judged_by_the_number_as_written(settings, dialect: dict[str, str]):
+    parked = await _park_free_caller_ask(
+        {**dialect, "properties": {"amount": {"anyOf": [{**dialect, "multipleOf": 0.01}]}}}
+    )
+
+    with pytest.raises(AnswerMismatchError):
+        await _resume(parked, {"amount": 19.995})
+    await _resume(parked, {"amount": 19.99})

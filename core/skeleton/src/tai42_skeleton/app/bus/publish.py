@@ -157,8 +157,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
             )
             # ``r.pubsub()`` is a non-I/O constructor, bound BEFORE the try so pubsub is
             # never unbound in the finally. A raising subscribe still reaches the finally,
-            # which unsubscribes then ALWAYS closes the pub/sub (the aclose runs even if
-            # the unsubscribe raises) — no leaked connection on a failed join. A reconnect
+            # so no connection leaks on a failed join. A reconnect
             # the retry hides inside a read is recorded on ``link`` and reported.
             link = _ReplyLink()
             pubsub = r.pubsub(on_reconnect=link.mark_reconnected)
@@ -180,11 +179,22 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
                 await r.publish(self._settings.channel, json.dumps(wire))
                 collected = await self._collect(r, pubsub, link, expected, gaps, mid_resync, op_id, op_name)
             finally:
-                try:
-                    await pubsub.unsubscribe(reply_channel)
-                finally:
-                    await pubsub.aclose()
+                await self._leave_reply_channel(pubsub, reply_channel, op_name)
         return list(collected.values())
+
+    async def _leave_reply_channel(self, pubsub: Any, reply_channel: str, op_name: str) -> None:
+        """Unsubscribe from the op's reply channel, then ALWAYS close the pub/sub, even if the unsubscribe raises.
+
+        The op's outcome is settled by then, so a transport error here is logged at WARNING and
+        never replaces the collected verdicts, or the error that ended the broadcast.
+        """
+        try:
+            try:
+                await pubsub.unsubscribe(reply_channel)
+            finally:
+                await pubsub.aclose()
+        except TRANSPORT_ERRORS:
+            logger.warning("worker bus: leaving the reply channel of %r failed", op_name, exc_info=True)
 
     async def _classify_workers(
         self,

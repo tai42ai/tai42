@@ -434,7 +434,7 @@ async def test_handler_returns_the_tool_result(monkeypatch):
 
 def test_types_only_schema_strips_enum_and_required():
     out = _types_only_schema({"type": "object", "required": ["slot"], "properties": _SCHEMA["properties"]})
-    assert out["required"] == []
+    assert "required" not in out
     assert out["additionalProperties"] is False
     assert "enum" not in out["properties"]["slot"]
 
@@ -689,3 +689,30 @@ def test_types_only_schema_keeps_only_the_types():
         "tags": {"type": "array", "items": {"type": "string"}},
         "pick": {"type": "string"},
     }
+
+
+async def test_an_answer_with_a_field_the_form_does_not_declare_reaches_the_submit_check(wired, monkeypatch):
+    captured: dict = {}
+    request = _reacting(wired.store, reactions=_SUBMITTED_REACTIONS)
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    _stub_handler(monkeypatch, returns={}, captured=captured)
+    answer = {"slot": "9am", "note": "late"}
+    assert await enforce_submitted_check("r1", AnswerFormat.FORM, request.format_payload, answer) is None
+    assert captured["values"] == answer
+    # Mid-form, a value names a declared field alone.
+    with pytest.raises(FormReactionRequestError, match="note"):
+        await react("r1", {"kind": "submitted"}, answer)
+
+
+async def test_the_types_of_a_form_are_judged_by_the_version_it_names(wired, monkeypatch):
+    # ``any`` is a type of draft-03 alone.
+    schema = {
+        "$schema": "http://json-schema.org/draft-03/schema#",
+        "type": "object",
+        "properties": {**_SCHEMA["properties"], "extra": {"type": "any"}},
+    }
+    request = _reacting(wired.store, schema=schema, reactions=_SUBMITTED_REACTIONS)
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    _stub_handler(monkeypatch, returns={"values": {"extra": 1}})
+    answer = {"slot": "9am", "extra": [1]}
+    assert await enforce_submitted_check("r1", AnswerFormat.FORM, request.format_payload, answer) is None

@@ -8,11 +8,13 @@ from typing import Any
 
 import pytest
 from fastmcp.utilities.types import Audio, Image
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ContextEditingMiddleware
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
+from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.model_profile import ModelProfile
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.outputs import ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -25,8 +27,14 @@ from tai42_kit.llm import loop as loop_module
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
 from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError
+from tai42_kit.llm.model_requests import CutOffToolCallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
-from tai42_kit.llm.settings import trimming_middleware_settings
+from tai42_kit.llm.settings import (
+    context_editing_settings,
+    context_overflow_settings,
+    summarization_middleware_settings,
+    trimming_middleware_settings,
+)
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
@@ -81,6 +89,33 @@ async def _loop(model: ScriptedChatModel, call: _RecordingCall | None = None, **
 
 def _contents(messages: list[BaseMessage]) -> list[tuple[str, Any]]:
     return [(type(message).__name__, message.content) for message in messages]
+
+
+def _cut_off_call(name: str = "lookup") -> dict[str, Any]:
+    return {"name": name, "args": '{"q": "x', "id": "c9", "error": None, "type": "invalid_tool_call"}
+
+
+class _ProviderAnswerError(Exception):
+    """A provider's error answer, its HTTP status where the provider's client carries it."""
+
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+        super().__init__(f"the provider answered {status}")
+
+
+class _FailingModel(ScriptedChatModel):
+    """Raises ``error`` once its script is spent."""
+
+    error: Any
+
+    def _generate(self, messages: list[BaseMessage], *arguments: Any, **options: Any) -> ChatResult:
+        if len(self.sent) < len(self.script):
+            return super()._generate(messages, *arguments, **options)
+        raise self.error
+
+
+def _failing(error: Exception, *script: AIMessage) -> _FailingModel:
+    return _FailingModel(script=list(script), error=error, profile=_TOOL_TIER)
 
 
 # --- one run -------------------------------------------------------------------------------------
@@ -282,6 +317,67 @@ class _OrderMiddleware(AgentMiddleware):
         self.counts.append(state.get("run_model_call_count", 0))
 
 
+async def test_the_requests_a_run_made_before_count_against_the_step_bound() -> None:
+    call = _RecordingCall(lookup="found")
+    asking = [answer(tool_calls=[_call("lookup", {}, f"c{index}")]) for index in range(3)]
+    model = _model(*asking)
+    loop = await _loop(model, call, max_steps=3, requests_made=2)
+
+    with pytest.raises(ModelCallLimitExceededError):
+        await loop.run([HumanMessage("go")])
+
+    assert len(model.sent) == 1
+    assert loop.requests_made == 3
+
+
+async def test_an_answer_that_holds_only_a_cut_off_tool_call_raises_and_stays_out_of_the_thread() -> None:
+    saver = InMemorySaver()
+    model = _model(answer(invalid_tool_calls=[_cut_off_call()]))
+    loop = await _loop(model, _RecordingCall(lookup="found"), thread=LoopThread(saver, "t-1"))
+
+    with pytest.raises(CutOffToolCallError, match="'lookup'"):
+        await loop.run([HumanMessage("go")])
+
+    assert _contents(await loop.history()) == [("HumanMessage", "go")]
+
+
+async def test_a_text_beside_a_cut_off_tool_call_is_the_answer() -> None:
+    loop = await _loop(_model(answer("It is x.", invalid_tool_calls=[_cut_off_call()])))
+
+    assert (await loop.run([HumanMessage("go")]))["messages"][-1].text == "It is x."
+
+
+@pytest.mark.parametrize(("status", "refused"), [(400, True), (413, True), (422, True), (401, False), (503, False)])
+async def test_only_a_refusal_of_the_first_request_itself_is_told(status: int, refused: bool) -> None:
+    loop = await _loop(_failing(_ProviderAnswerError(status)))
+
+    with pytest.raises(_ProviderAnswerError):
+        await loop.run([HumanMessage("go")])
+
+    assert loop.first_request_refused is refused
+
+
+async def test_a_status_the_providers_error_was_raised_from_is_read() -> None:
+    wrapped = RuntimeError("wrapped by the client")
+    wrapped.__cause__ = _ProviderAnswerError(422)
+    loop = await _loop(_failing(wrapped))
+
+    with pytest.raises(RuntimeError, match="wrapped by the client"):
+        await loop.run([HumanMessage("go")])
+
+    assert loop.first_request_refused
+
+
+async def test_a_refusal_of_a_later_request_is_not_the_first_ones() -> None:
+    model = _failing(_ProviderAnswerError(400), answer(tool_calls=[_call("lookup", {}, "c1")]))
+    loop = await _loop(model, _RecordingCall(lookup="found"))
+
+    with pytest.raises(_ProviderAnswerError):
+        await loop.run([HumanMessage("go")])
+
+    assert not loop.first_request_refused
+
+
 async def test_a_callers_middleware_runs_before_the_step_bound() -> None:
     caller = _OrderMiddleware()
     call = _RecordingCall(lookup="again")
@@ -325,11 +421,17 @@ class _OneToolReach:
         return (await self.list())[:max_results]
 
 
-async def test_tools_on_demand_runs_after_the_step_bound_and_before_the_history_shaping(
+async def test_tools_on_demand_runs_after_the_step_bound_the_history_shaping_and_the_context_overflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", '["context_editing"]')
+    context_overflow_settings.cache_clear()
     order: list[str] = []
-    for name, middleware in (("tools on demand", ToolsOnDemandMiddleware), ("history", RollingCacheMarkMiddleware)):
+    for name, middleware in (
+        ("tools on demand", ToolsOnDemandMiddleware),
+        ("history", RollingCacheMarkMiddleware),
+        ("overflow", ContextEditingMiddleware),
+    ):
         wrapped = middleware.awrap_model_call
 
         async def noting(self: Any, request: Any, handler: Any, _name: str = name, _wrapped: Any = wrapped) -> Any:
@@ -341,13 +443,16 @@ async def test_tools_on_demand_runs_after_the_step_bound_and_before_the_history_
     call = _RecordingCall(lookup="again")
     model = _model(*(answer(tool_calls=[_call("lookup", {}, f"c{n}")]) for n in range(2)))
     tools_on_demand = await ToolsOnDemandMiddleware.start(_OneToolReach(), search_max_results=10)
-    loop = await _loop(model, call, max_steps=1, middlewares=[caller], tools_on_demand=tools_on_demand)
+    try:
+        loop = await _loop(model, call, max_steps=1, middlewares=[caller], tools_on_demand=tools_on_demand)
+    finally:
+        context_overflow_settings.cache_clear()
 
     with pytest.raises(ModelCallLimitExceededError):
         await loop.run([HumanMessage("loop")])
 
     assert caller.counts == [0, 1]
-    assert order == ["tools on demand", "history"]
+    assert order == ["history", "overflow", "tools on demand"]
 
 
 async def test_the_context_overflow_counts_the_instructions_alone_and_the_request_carries_the_block(
@@ -355,7 +460,7 @@ async def test_the_context_overflow_counts_the_instructions_alone_and_the_reques
 ) -> None:
     counted: list[str | None] = []
 
-    async def overflow(system_prompt: str | None = None) -> list[AgentMiddleware]:
+    async def overflow(_model: BaseChatModel, system_prompt: str | None = None) -> list[AgentMiddleware]:
         counted.append(system_prompt)
         return []
 
@@ -370,6 +475,47 @@ async def test_the_context_overflow_counts_the_instructions_alone_and_the_reques
     assert counted == ["Be brief."]
     text = f"Be brief.\n\n{tools_on_demand.prompt_block}"
     assert model.sent[0][0].content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+
+
+async def test_the_loop_hands_the_context_overflow_its_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[BaseChatModel] = []
+
+    async def overflow(model: BaseChatModel, system_prompt: str | None = None) -> list[AgentMiddleware]:
+        given.append(model)
+        return []
+
+    monkeypatch.setattr(loop_module, "context_overflow_middlewares", overflow)
+    model = _model()
+    await _loop(model)
+
+    assert given == [model]
+
+
+async def test_a_history_clearing_brings_under_the_trigger_is_not_summarized(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in {
+        "CONTEXT_OVERFLOW_METHODS": '["context_editing", "summarization"]',
+        "CONTEXT_EDITING_TRIGGER_TOKENS": "100",
+        "CONTEXT_EDITING_KEEP_TOOL_RESULTS": "1",
+        "SUMMARIZATION_MIDDLEWARE_TRIGGER_TOKENS": "300",
+        "SUMMARIZATION_MIDDLEWARE_KEEP_MESSAGES": "1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    caches = (context_overflow_settings, context_editing_settings, summarization_middleware_settings)
+    for cached in caches:
+        cached.cache_clear()
+    try:
+        calls = [answer(tool_calls=[_call("lookup", {}, f"c{index}")]) for index in range(3)]
+        model = _model(*calls, answer("done"))
+        loop = await _loop(model, _RecordingCall(lookup="x" * 800))
+        state = await loop.run([HumanMessage("go")])
+    finally:
+        for cached in caches:
+            cached.cache_clear()
+
+    assert state["messages"][-1].text == "done"
+    assert len(model.sent) == 4
+    results = [message.content for message in model.sent[-1] if isinstance(message, ToolMessage)]
+    assert results == ["[cleared]", "[cleared]", "x" * 800]
 
 
 async def test_instructions_and_a_newest_message_over_the_budget_together_raise() -> None:

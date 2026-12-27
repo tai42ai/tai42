@@ -530,7 +530,7 @@ async def test_save_with_named_slots_only_reads_no_attachment_renderings() -> No
 
 
 class _NoRender:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         raise AssertionError(f"rendered {text!r}")
 
 

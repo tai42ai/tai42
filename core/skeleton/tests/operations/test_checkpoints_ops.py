@@ -30,6 +30,7 @@ from tai42_kit.llm.checkpoint import (
     CheckpointThreadNotClearedError,
     MsgpackValueEncoding,
     ThreadRetention,
+    checkpoint_provider,
     checkpoint_providers,
     liveness,
     providers,
@@ -69,6 +70,8 @@ async def store_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     resource it opened is closed on the test's loop.
     """
     opened: list[Any] = []
+    # The in-memory store is the process's one: each test starts on an empty one.
+    monkeypatch.setattr(checkpoint_provider("memory"), "_store", None)
 
     def _configure(provider: str, conn_string: str | None = None) -> Any:
         monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT", provider)
@@ -438,6 +441,10 @@ class _DurableSweptStore(CheckpointProvider):
 
     def value_encoding(self, saver: Any, compress_threshold: int | None) -> Any:
         return MsgpackValueEncoding(saver.serde, compress_threshold)
+
+    async def delete_thread(self, saver: Any, values: Any, thread_id: str) -> None:
+        await saver.adelete_thread(thread_id)
+        await values.delete_thread(thread_id)
 
     async def recorded_generation(self, resource: Any) -> int | None:
         # A store that starts empty with its process holds nothing written in an older format.

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import datetime
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import Any
 
+import jsonschema
 from tai42_contract.interactions.models import FormShapeKind
 from tai42_kit.interactions.form_vocabulary import FORM_WEEKDAYS, FORMAT_PATTERNS
 
-from tai42_skeleton.interactions.form_schema import paired_time
+from tai42_skeleton.interactions.form_schema import form_schema_validator, paired_time
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
 
 # The two formats that carry a real calendar date, so date constraints (bounds,
@@ -124,16 +125,16 @@ def _instant_range_error(
 ) -> tuple[FormShapeKind, dict[str, Any]] | None:
     # A range of two ``date-time`` ends, judged in one frame, the START's offset: the END instant
     # before the START instant breaks the order, and the span counts the calendar days between the
-    # two dates read in that offset (so an in-order range always spans at least one day).
+    # two dates read in that offset (so an in-order range always spans at least one day). The days are
+    # counted from the START's midnight: an END at the calendar's edge has no date in that offset.
     start_at = _answer_instant(start_value)
     end_at = _answer_instant(end_value)
     if start_at is None or end_at is None:
         return None
-    end_local = end_at.astimezone(start_at.tzinfo)
+    days = (end_at - start_at.replace(hour=0, minute=0, second=0, microsecond=0)).days
     if end_at < start_at:
-        by = "date" if end_local.date() < start_at.date() else "time"
-        return FormShapeKind.RANGE_ORDER, {"rangeStart": start_name, "by": by}
-    return _span_error(prop, (end_local.date() - start_at.date()).days + 1)
+        return FormShapeKind.RANGE_ORDER, {"rangeStart": start_name, "by": "date" if days < 0 else "time"}
+    return _span_error(prop, days + 1)
 
 
 def _range_error(
@@ -226,6 +227,46 @@ def date_constraint_mismatch(schema: dict[str, Any], answer: dict[str, Any]) -> 
     return None
 
 
+def _send_options(data: Any) -> dict[str, Any]:
+    # The per-send option lists of a stored FormData dump, by field.
+    options = data.get("options") if isinstance(data, dict) else None
+    return options if isinstance(options, dict) else {}
+
+
+def _with_keywords(field: dict[str, Any], keywords: dict[str, Any], conjunction: str) -> dict[str, Any]:
+    # ``field`` judged by ``keywords`` too. Versions before 2019-09 ignore every keyword beside a
+    # ``$ref``, so a field holding one is joined with them instead.
+    if "$ref" in field:
+        return {conjunction: [field, keywords]}
+    return {**field, **keywords}
+
+
+def _in_own_choice_list(fault: jsonschema.ValidationError) -> bool:
+    # Whether ``fault`` comes from the choice list written as the field's own: on its property, on a
+    # list's ``items``, or joined to either. A fault's path never names the references it went through.
+    # Any other place that limits the field, such as a condition over the whole answer, is another rule.
+    root, *rest = fault.absolute_schema_path
+    return root == "properties" and all(
+        isinstance(step, int) or step in ("items", "allOf", "extends", "enum") for step in rest[1:]
+    )
+
+
+def is_replaced_choice_fault(fault: jsonschema.ValidationError, data: Any, choices: Collection[str]) -> bool:
+    """Whether ``fault`` is of a field's own choice list, on a field whose list the send or a reaction replaced.
+
+    :func:`effective_answer_schema` replaces a list written on the field; one the field reaches by
+    reference may be shared with other fields, so it stays in the schema and its faults are told here.
+    A choice list another rule of the form lays on the field is not replaced: its faults stand.
+    """
+    if fault.validator != "enum" or not fault.absolute_path or not _in_own_choice_list(fault):
+        return False
+    field = fault.absolute_path[0]
+    if field in choices:
+        return True
+    options = _send_options(data).get(str(field))
+    return bool(options) and fault.validator_value != [option["value"] for option in options]
+
+
 def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()) -> dict[str, Any]:
     """Return ``schema`` shaped for answer validation: per-send option lists applied, reaction-fed choices typed-only.
 
@@ -237,15 +278,16 @@ def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()
     dump (or ``None``); ``choices`` is the reaction-fed-choice field names. Non-mutating
     (shallow copies only).
     """
-    options = (data or {}).get("options") if isinstance(data, dict) else None
+    options = _send_options(data)
     choice_set = {str(name) for name in (choices or ())}
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return schema
     if not options and not choice_set:
         return schema
+    conjunction = "extends" if form_schema_validator(schema) is jsonschema.Draft3Validator else "allOf"
     new_properties = dict(properties)
-    for name, option_list in (options or {}).items():
+    for name, option_list in options.items():
         if name in choice_set:
             # A reaction-fed choice: the send-time list is not stamped (the reaction may
             # replace it); membership is checked by the consumer at submit, not here.
@@ -260,9 +302,10 @@ def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()
             # equal one option, rejecting every real multi-select answer.
             items = prop.get("items")
             items = items if isinstance(items, dict) else {}
-            new_properties[name] = {**prop, "items": {**items, "enum": enum}}
+            offered = {"items": _with_keywords(items, {"enum": enum}, conjunction)}
         else:
-            new_properties[name] = {**prop, "enum": enum}
+            offered = {"enum": enum}
+        new_properties[name] = _with_keywords(prop, offered, conjunction)
     for name in choice_set:
         prop = new_properties.get(name)
         if not isinstance(prop, dict):

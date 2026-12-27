@@ -101,10 +101,11 @@ class RaisedAsk:
 class AttachFrame:
     """A relay's first frame: what the log already holds of the engine's up frames.
 
-    ``acknowledged`` is the newest frame id on the log. Where it names the daemon's own engine life, the
-    daemon drops each kept ``event`` at or below it, and each kept ``turn_done`` at or below it with its
-    turn's ``figures``; it presents every other kept frame again unless ``turn`` or ``asks`` answers it, or
-    ``held`` names it: the holder has that one and answers it on this connection or a later one.
+    ``acknowledged`` is the newest frame id among the events on the log, or a later one the holder
+    acknowledged. Where it names the daemon's own engine life, the daemon drops each kept ``event`` at or
+    below it, and each kept ``turn_done`` at or below it with its turn's ``figures``; it presents every
+    other kept frame again unless ``turn`` or ``asks`` answers it, or ``held`` names it: the holder has that
+    one and answers it on this connection or a later one.
     """
 
     type: ClassVar[str] = "attach"

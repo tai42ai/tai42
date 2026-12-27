@@ -141,11 +141,10 @@ def test_a_fork_before_a_turn_with_no_line_is_refused(session: Session) -> None:
     )
 
 
-@pytest.mark.parametrize("stored", [True, False], ids=["no file", "no id"])
-def test_a_fork_before_a_turn_the_transcript_does_not_hold_is_refused(session: Session, stored: bool) -> None:
+def test_a_fork_before_a_turn_the_transcript_does_not_hold_is_refused(session: Session) -> None:
     session.turns.record_sent_turn(1, TURN_2)
     with pytest.raises(NoTurnPointError) as refusal:
-        session.fork_of(session.script.conversation_id if stored else None, 1)
+        session.fork(1)
     assert str(refusal.value) == "the transcript holds no message of turn 1"
 
 
@@ -293,13 +292,28 @@ def test_a_fork_as_it_stands_ends_before_a_turn_of_the_engines_own_a_compaction_
     assert session.copied() == kept
 
 
-def test_a_fork_after_a_turn_under_a_rewind_copies_whole(session: Session) -> None:
+@pytest.mark.parametrize("turn", [None, 4])
+def test_a_fork_after_a_turn_under_a_rewind_leaves_out_what_the_rewind_dropped(
+    session: Session, turn: int | None
+) -> None:
     kept = session.opening_turn()
     dropped = session.turn(2, TURN_2)
     cut(session, kept[-1], dropped[0])
     session.script.last = kept[-1]
-    instead = session.turn(2, TURN_3)
-    assert session.copied() == [*kept, *dropped, *instead]
+    instead = session.turn(3, TURN_3)
+    if turn is not None:
+        session.turn(turn, OWN_TURN)
+    assert session.copied(turn) == [*kept, *instead]
+
+
+def test_a_fork_leaves_out_a_dropped_message_taken_in_while_a_tool_ran(session: Session) -> None:
+    kept = [*session.opening_turn(), session.script.assistant("a tool's call")]
+    session.turns.record_sent_turn(2, TURN_2)
+    dropped = session.script.queued_command("two", source_uuid=TURN_2)
+    cut(session, kept[-1], dropped)
+    session.script.last = kept[-1]
+    instead = session.turn(3, TURN_3)
+    assert session.copied() == [*kept, *instead]
 
 
 @pytest.mark.parametrize("record", [False, True], ids=["no record", "claude code's own"])
@@ -317,8 +331,10 @@ def test_a_rewind_to_the_empty_conversation_leaves_nothing_to_copy(session: Sess
     assert not session.store.exists()
 
 
-def test_no_conversation_has_nothing_to_copy(session: Session) -> None:
-    assert session.fork_of(None) == ""
+@pytest.mark.parametrize("turn", [None, 1, 2])
+def test_no_conversation_has_nothing_to_copy(session: Session, turn: int | None) -> None:
+    session.turns.record_sent_turn(1, TURN_2)
+    assert session.fork_of(None, turn) == ""
     assert not session.store.exists()
 
 

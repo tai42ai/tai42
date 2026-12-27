@@ -12,7 +12,12 @@ from typing import Any
 import pytest
 from langchain_core.messages import ToolMessage
 from tai42_contract.errors import ErrorKind
-from tai42_contract.interactions import RunFailed, SuspendedInteraction
+from tai42_contract.interactions import (
+    RunFailed,
+    SuspendedInteraction,
+    reset_drive_redelivery,
+    set_drive_redelivery,
+)
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.interactions.park_wait import give_up
@@ -33,7 +38,7 @@ from ._rig import DURABLE, HeldTool, Rig, RigTool, asking_tool, rig_bound
 @pytest.fixture
 def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
     with rig_bound(monkeypatch) as bound:
-        monkeypatch.setattr(prepare, "llm_provider_settings", lambda: SimpleNamespace(checkpoint=DURABLE, llm="openai"))
+        monkeypatch.setattr(prepare, "llm_provider_settings", lambda: SimpleNamespace(checkpoint=DURABLE))
         yield bound
 
 
@@ -139,7 +144,11 @@ async def test_a_resumed_run_that_is_cancelled_after_it_asked_leaves_no_question
     rig.tools.add(replace(second, run=ask))
     asking = {"id": "c2", "name": "ask", "args": {}}
     rig.script(answer(tool_calls=[asking, {"id": "c3", "name": "slow", "args": {}}]))
-    resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+    redelivery = set_drive_redelivery(False)
+    try:
+        resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+    finally:
+        reset_drive_redelivery(redelivery)
     await wait_reached(held.running, "the resumed run's slow tool")
     await wait_reached(asked, "the resumed run's question")
     resumed.cancel()

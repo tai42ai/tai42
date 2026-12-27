@@ -111,17 +111,10 @@ class RecordQueryMixin(RecordStoreBase):
                 if counted == depth:
                     break
 
-    async def latest_thread_record(
-        self, route_name: str, thread_id: str, *, skip_sends: bool
-    ) -> ConversationRecord | None:
-        """The newest readable record of a thread, read through :meth:`iter_thread_records`.
-
-        With ``skip_sends`` it is the newest record that is not a send record (``origin`` ``"send"``).
-        ``None`` when the thread has no such readable record.
-        """
+    async def latest_thread_record(self, route_name: str, thread_id: str) -> ConversationRecord | None:
+        """The newest readable record of a thread, by :meth:`iter_thread_records`; ``None`` when it has none."""
         async for record in self.iter_thread_records([route_name], thread_id):
-            if not (skip_sends and record.origin == "send"):
-                return record
+            return record
         return None
 
     async def iter_thread_records(

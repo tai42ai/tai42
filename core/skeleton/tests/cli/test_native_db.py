@@ -1,7 +1,7 @@
 """``tai db migrate`` / ``tai db status`` — apply and inspect migrations.
 
-No live Postgres: the kit runner (``apply_migrations`` / ``migration_status``) and
-the migrator settings are faked. The tests assert the command wiring — migrate
+No live Postgres: the kit runner (``apply_migrations`` / ``migration_status``) or the
+connection it opens is faked. The tests assert the command wiring — migrate
 applies and reports, ``--plan`` inspects without applying, status is a clean/CI
 gate — and the loud, credential-free failure surfaces (connection failure,
 unconfigured connection, a rewritten chain).
@@ -16,7 +16,6 @@ import psycopg
 import pytest
 from click.testing import CliRunner
 from tai42_cli import app as app_module
-from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import (
     AppliedMigration,
     ChecksumMismatchError,
@@ -27,9 +26,10 @@ from tai42_kit.db import (
 )
 
 from tai42_skeleton.cli.native import db_migrations
+from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.db import MigrationChainDiscovery
 
-_TARGET = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
+from .._fakes.migration_connection import install_migration_connections
 
 
 def _script(version: int, name: str) -> MigrationScript:
@@ -41,14 +41,9 @@ def _status(component: str, *, applied: tuple[int, ...], pending: tuple[Migratio
 
 
 @pytest.fixture(autouse=True)
-def _fake_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The migrator target is only read for messages; the fakes make real connection
-    # fields irrelevant and keep the credential-redaction assertions deterministic.
+def _no_discovered_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     # Chain discovery is stubbed so the command wiring is exercised without resolving
     # a real database or scanning the installed distributions.
-    monkeypatch.setattr(db_migrations, "component_migrator_settings", lambda component: _TARGET)
-    monkeypatch.setattr(db_migrations, "component_binding", lambda component: "default")
-
     monkeypatch.setattr(
         db_migrations, "discover_all_migration_chains", lambda: MigrationChainDiscovery(entries=[], skipped=[])
     )
@@ -82,7 +77,7 @@ def test_migrate_applies_every_discovered_chain(monkeypatch: pytest.MonkeyPatch)
         calls.append("discover")
         entries = cast(
             "list[MigrationEntry]",
-            [SimpleNamespace(component=name, settings=_TARGET) for name in ("skeleton", "states", "tai42-widget")],
+            [SimpleNamespace(component=name) for name in ("skeleton", "states", "tai42-widget")],
         )
         return MigrationChainDiscovery(entries=entries, skipped=[])
 
@@ -159,16 +154,26 @@ def test_migrate_plan_shows_pending_without_applying(monkeypatch: pytest.MonkeyP
     assert "nothing applied (--plan)" in result.output
 
 
-def test_migrate_loud_and_credential_free_on_connection_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _boom(entries: object) -> list[AppliedMigration]:
-        raise psycopg.OperationalError("password authentication failed for user 'postgres' (s3cr3t)")
+@pytest.mark.parametrize("command", [["migrate"], ["migrate", "--plan"], ["status"]])
+def test_a_failed_connect_names_the_database_that_is_down(monkeypatch: pytest.MonkeyPatch, command: list[str]) -> None:
+    # Two databases, the second one down: the line names that one, credential-free.
+    _one_installed_widget(monkeypatch)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_HOST", "main-host")
+    monkeypatch.setenv("TAI_DB_BINDING_TAI42_SKELETON", "notesdb")
+    monkeypatch.setenv("TAI_DATABASE_NOTESDB_PG_HOST", "notes-host")
+    monkeypatch.setenv("TAI_DATABASE_NOTESDB_PG_DB", "notes")
+    monkeypatch.setenv("TAI_DATABASE_NOTESDB_PG_PASSWORD", "s3cr3t")
+    connected = install_migration_connections(
+        monkeypatch, down={"notes-host": psycopg.OperationalError("connection refused")}
+    )
 
-    monkeypatch.setattr(db_migrations, "apply_migrations", _boom)
-
-    result = CliRunner().invoke(app_module.app, ["db", "migrate"])
+    result = CliRunner().invoke(app_module.app, ["db", *command])
 
     assert result.exit_code == 1
-    assert "could not connect to Postgres database 'default' at db:5432/tai" in result.output
+    assert connected == ["main-host"]
+    assert result.output == (
+        "Error: could not connect to Postgres database 'notesdb' at notes-host:5432/notes: connection refused\n"
+    )
 
 
 def _closed_loopback_port() -> int:
@@ -183,33 +188,21 @@ def _closed_loopback_port() -> int:
 
 
 def test_migrate_surfaces_the_real_connect_error_from_a_closed_port(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The pooled client now proves its first connection at ``client_ctx`` entry, so a refused
-    # connect raises the REAL ``psycopg.OperationalError`` (not a pool timeout) straight into
-    # the CLI's mapping — reported cleanly and credential-free, exit 1.
-    from pydantic import SecretStr
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.postgres import PostgresClient
+    # A refused connect is reported cleanly and credential-free, exit 1.
+    from tai42_skeleton.db import discover_all_migration_chains
 
-    settings = PostgresConnectionSettings(
-        pg_host="127.0.0.1",
-        pg_port=_closed_loopback_port(),
-        pg_password=SecretStr("s3cr3t-probe-pw"),
-        pg_min_connections=1,
-        pg_max_connections=1,
-        pg_connect_timeout=2,
-    )
-
-    async def _connect(entries: object) -> list[AppliedMigration]:
-        async with client_ctx(PostgresClient, settings) as pool, pool.connection():
-            pass
-        return []
-
-    monkeypatch.setattr(db_migrations, "apply_migrations", _connect)
+    port = _closed_loopback_port()
+    monkeypatch.setattr(db_migrations, "discover_all_migration_chains", discover_all_migration_chains)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_HOST", "127.0.0.1")
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PORT", str(port))
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_DB", "tai")
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "s3cr3t-probe-pw")
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_CONNECT_TIMEOUT", "2")
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
     assert result.exit_code == 1
-    assert "could not connect to Postgres database 'default' at db:5432/tai" in result.output
+    assert f"could not connect to Postgres database 'default' at 127.0.0.1:{port}/tai" in result.output
     # The real connection is refused, not a pool timeout, and the password never surfaces.
     assert "s3cr3t-probe-pw" not in result.output
 
@@ -318,6 +311,23 @@ def test_status_out_of_date_exits_non_zero(monkeypatch: pytest.MonkeyPatch) -> N
     assert "OUT OF DATE" in result.output
 
 
+@pytest.mark.parametrize("command", [["migrate", "--plan"], ["status"]])
+def test_every_pending_migration_is_named(monkeypatch: pytest.MonkeyPatch, command: list[str]) -> None:
+    import json
+
+    async def _status_fn(entries: object) -> list[ComponentStatus]:
+        return [_status("skeleton", applied=(1,), pending=(_script(2, "add_thing"), _script(3, "drop_thing")))]
+
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
+
+    table = CliRunner().invoke(app_module.app, ["db", *command])
+    record = json.loads(CliRunner().invoke(app_module.app, ["--json", "db", *command]).output)["status"][0]
+
+    assert "2 (0002_add_thing.sql, 0003_drop_thing.sql)" in table.output
+    assert record["pending"] == "2"
+    assert record["pending_migrations"] == ["0002_add_thing.sql", "0003_drop_thing.sql"]
+
+
 def test_status_json_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 
@@ -400,6 +410,134 @@ def test_migrate_applies_installed_chain(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert result.exit_code == 0, result.output
     assert applied == ["skeleton", "states", "tai42-skeleton"]
+
+
+class _StoredSettings:
+    """A config manager that stores ``env`` and no manifest."""
+
+    def __init__(self, env: dict[str, str]) -> None:
+        self._env = env
+
+    def read_env(self) -> dict[str, str]:
+        return self._env
+
+    def read_manifest(self) -> dict:
+        raise FileNotFoundError("no manifest")
+
+
+@pytest.mark.parametrize("command", [["migrate"], ["migrate", "--plan"], ["status"]])
+def test_a_database_kept_only_in_the_stored_settings_is_read(
+    monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    from tai42_skeleton.app import applied_env
+
+    _one_installed_widget(monkeypatch)
+    monkeypatch.setattr(applied_env, "_loaded_env_keys", set())
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+    stored = _StoredSettings({"TAI_DATABASE_DEFAULT_PG_HOST": "stored-host", "TAI_DATABASE_DEFAULT_PG_PASSWORD": "pw"})
+    monkeypatch.setattr(ConfigManagerFactory, "create", lambda: stored)
+    hosts: list[str | None] = []
+
+    async def _apply(entries: object) -> list[AppliedMigration]:
+        hosts.extend(entry.settings.pg_host for entry in cast("list[MigrationEntry]", entries))
+        return []
+
+    async def _status_fn(entries: object) -> list[ComponentStatus]:
+        await _apply(entries)
+        return [_status(entry.component, applied=(1,)) for entry in cast("list[MigrationEntry]", entries)]
+
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
+
+    result = CliRunner().invoke(app_module.app, ["db", *command])
+
+    assert result.exit_code == 0, result.output
+    assert hosts == ["stored-host"] * 3
+
+
+def test_an_absent_config_provider_is_one_error_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _absent() -> object:
+        raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
+
+    monkeypatch.setattr(ConfigManagerFactory, "create", _absent)
+
+    result = CliRunner().invoke(app_module.app, ["db", "status"])
+
+    assert result.exit_code == 1
+    assert result.output == (
+        "Error: config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)\n"
+    )
+
+
+class _ProviderError(Exception):
+    """An error class of a config provider's own."""
+
+
+@pytest.mark.parametrize("command", [["migrate"], ["migrate", "--plan"], ["status"]])
+@pytest.mark.parametrize("fault", [PermissionError(13, "Permission denied", "store/.env"), _ProviderError("no answer")])
+def test_stored_settings_that_cannot_be_read_are_one_error_line(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], fault: Exception
+) -> None:
+    class _Unreadable:
+        def read_env(self) -> dict[str, str]:
+            raise fault
+
+    monkeypatch.setattr(ConfigManagerFactory, "create", _Unreadable)
+
+    result = CliRunner().invoke(app_module.app, ["db", *command])
+
+    assert result.exit_code == 1
+    assert result.output == f"Error: {fault}\n"
+
+
+def test_a_manifest_file_that_cannot_be_read_is_one_error_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _discovery() -> MigrationChainDiscovery:
+        raise PermissionError(13, "Permission denied", "manifest.yml")
+
+    monkeypatch.setattr(db_migrations, "discover_all_migration_chains", _discovery)
+
+    result = CliRunner().invoke(app_module.app, ["db", "status"])
+
+    assert result.exit_code == 1
+    assert result.output == "Error: [Errno 13] Permission denied: 'manifest.yml'\n"
+
+
+def test_migrate_on_a_platform_with_no_database_applies_a_plugin_with_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The platform's chains and the second plugin sit on the unconfigured default database:
+    # they are left out and named, and the first plugin is applied all the same.
+    import importlib.resources
+
+    root = importlib.resources.files("tai42_skeleton")
+    specs = [(_widget_spec(), root), (_widget_spec(name="second", package="tai42-second"), root)]
+    _wire_installed_chain(monkeypatch, lambda: specs)
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+    monkeypatch.setenv("TAI_DB_BINDING_TAI42_SKELETON", "notesdb")
+    monkeypatch.setenv("TAI_DATABASE_NOTESDB_PG_PASSWORD", "secret")
+    applied: list[str] = []
+
+    async def _apply(entries: object) -> list[AppliedMigration]:
+        applied.extend(entry.component for entry in cast("list", entries))
+        return []
+
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
+
+    result = CliRunner().invoke(app_module.app, ["db", "migrate"])
+
+    assert result.exit_code == 0, result.output
+    assert applied == ["tai42-skeleton"]
+    for component in ("skeleton", "states", "tai42-second"):
+        assert f"the {component!r} component is off — its database 'default' is not configured" in result.output
+
+
+def test_migrate_refuses_an_override_bound_to_an_unconfigured_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    _one_installed_widget(monkeypatch, migrations_component="acme_alerts")
+    monkeypatch.setenv("TAI_DB_BINDING_ACME_ALERTS", "alertsdb")
+
+    result = CliRunner().invoke(app_module.app, ["db", "migrate"])
+
+    assert result.exit_code == 1
+    assert "TAI_DATABASE_ALERTSDB_PG_PASSWORD" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_status_gate_nonzero_for_installed_pending_chain(monkeypatch: pytest.MonkeyPatch) -> None:

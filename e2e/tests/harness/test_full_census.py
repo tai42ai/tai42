@@ -29,6 +29,7 @@ _BACKEND_PID = 101
 _QUEUE_WORKER_PID = 102
 _GEVENT_WORKER_PID = 103
 _EVENTLET_WORKER_PID = 104
+_BEAT_PID = 105
 _SERVE_PID = 201
 
 
@@ -68,6 +69,7 @@ def _stack(census: list[BusWorker]) -> TaiStack:
         run_backend=True,
         queue_workers=("b",),
     )
+    stack.infra = SimpleNamespace(variants=SimpleNamespace(backend=BACKENDS["arq"]))  # type: ignore[assignment]
     stack.procs = {  # type: ignore[attr-defined]
         "backend": _Running("backend", _BACKEND_PID),
         "backend-queue-b": _Running("backend-queue-b", _QUEUE_WORKER_PID),
@@ -78,7 +80,7 @@ def _stack(census: list[BusWorker]) -> TaiStack:
 
 
 def _green_pool_stack(census: list[BusWorker]) -> TaiStack:
-    """A bare one-serve-worker celery stack with the backend worker and a worker per green pool running."""
+    """A bare one-serve-worker celery stack with the backend worker, its beat and a worker per green pool running."""
     stack = object.__new__(TaiStack)
     stack.config = StackConfig(  # type: ignore[misc]
         name="census",
@@ -92,6 +94,7 @@ def _green_pool_stack(census: list[BusWorker]) -> TaiStack:
     stack.infra = SimpleNamespace(variants=SimpleNamespace(backend=BACKENDS["celery"]))  # type: ignore[assignment]
     stack.procs = {  # type: ignore[attr-defined]
         "backend": _Running("backend", _BACKEND_PID),
+        "backend-beat": _Running("backend-beat", _BEAT_PID),
         "backend-gevent": _Running("backend-gevent", _GEVENT_WORKER_PID),
         "backend-eventlet": _Running("backend-eventlet", _EVENTLET_WORKER_PID),
     }
@@ -179,19 +182,40 @@ def test_the_fleet_is_read_after_a_respawn_in_progress_has_started_its_process()
     assert result == [True]
 
 
-def test_the_backend_processes_include_a_worker_per_green_pool() -> None:
-    assert expected_backend_processes(_green_pool_stack([])) == ["backend", "backend-gevent", "backend-eventlet"]
+def test_the_backend_processes_include_the_beat_and_a_worker_per_green_pool() -> None:
+    assert expected_backend_processes(_green_pool_stack([])) == [
+        "backend",
+        "backend-beat",
+        "backend-gevent",
+        "backend-eventlet",
+    ]
 
 
 def test_the_fleet_is_not_present_while_a_green_pool_worker_is_missing_from_the_census() -> None:
-    rows = [_row("serve", _SERVE_PID), _row("backend", _BACKEND_PID), _row("backend", _GEVENT_WORKER_PID)]
-    assert not expected_fleet_present(_green_pool_stack(rows), rows)
-
-
-def test_the_fleet_is_present_once_every_green_pool_worker_has_joined() -> None:
     rows = [
         _row("serve", _SERVE_PID),
         _row("backend", _BACKEND_PID),
+        _row("backend", _BEAT_PID),
+        _row("backend", _GEVENT_WORKER_PID),
+    ]
+    assert not expected_fleet_present(_green_pool_stack(rows), rows)
+
+
+def test_the_fleet_is_not_present_while_the_beat_is_missing_from_the_census() -> None:
+    rows = [
+        _row("serve", _SERVE_PID),
+        _row("backend", _BACKEND_PID),
+        _row("backend", _GEVENT_WORKER_PID),
+        _row("backend", _EVENTLET_WORKER_PID),
+    ]
+    assert not expected_fleet_present(_green_pool_stack(rows), rows)
+
+
+def test_the_fleet_is_present_once_the_beat_and_every_green_pool_worker_have_joined() -> None:
+    rows = [
+        _row("serve", _SERVE_PID),
+        _row("backend", _BACKEND_PID),
+        _row("backend", _BEAT_PID),
         _row("backend", _GEVENT_WORKER_PID),
         _row("backend", _EVENTLET_WORKER_PID),
     ]

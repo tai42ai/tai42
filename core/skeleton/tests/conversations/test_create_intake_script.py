@@ -152,10 +152,30 @@ async def test_a_lost_claim_writes_nothing_and_returns_the_owner(lua_redis):
     assert await lua_redis.ttl(_s().keyspace.mode_key(_THREAD)) <= 60
 
 
-async def test_an_absent_mode_key_stays_absent(lua_redis):
+@pytest.mark.parametrize("key_of", ["mode_key", "thread_locale_key"])
+async def test_an_absent_mode_or_stated_language_stays_absent(lua_redis, key_of):
     await create_record(_store(), _intake("m1"), intake_token="tok", refresh_mode=True)
 
-    assert await lua_redis.exists(_s().keyspace.mode_key(_THREAD)) == 0
+    assert await lua_redis.exists(getattr(_s().keyspace, key_of)(_THREAD)) == 0
+
+
+async def test_the_stated_language_is_extended_with_the_mode_beside_the_other_optional_keys(lua_redis):
+    language = _s().keyspace.thread_locale_key(_THREAD)
+    await lua_redis.set(language, "he", ex=60)
+
+    await create_record(_store(), _intake("m0"), intake_token="tok")
+    assert await lua_redis.ttl(language) <= 60
+
+    await create_record(
+        _store(),
+        _intake("m1"),
+        intake_token="tok",
+        claim_key=_s().keyspace.dedupe_key("twilio", "PID1"),
+        refresh_mode=True,
+    )
+    assert await lua_redis.ttl(language) > 60
+    assert await lua_redis.get(language) == "he"
+    assert await lua_redis.get(_s().keyspace.dedupe_key("twilio", "PID1")) == "m1"
 
 
 async def test_a_same_id_re_create_proceeds(lua_redis):
@@ -361,6 +381,8 @@ async def test_the_tool_completion_creates_and_refreshes_in_one_script(conversat
     with delivery_fire("c-tool"):
         await turn_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
+            route_name="tool-line",
+            client_address="+15550002222",
             inbound_kind="message",
             target_name="echo-tool",
             completion_id="c-tool",

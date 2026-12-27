@@ -141,6 +141,23 @@ async def test_notify_user_route_refuses_an_unknown_key_inside_a_rich_field_with
     }
 
 
+@pytest.mark.parametrize(
+    ("body", "rule"),
+    [
+        (b'{"message": "  "}', "message must be non-blank unless media or location"),
+        (b'{"message": "hi", "footer": "ps"}', "footer requires options or sections"),
+    ],
+    ids=["blank", "footer without options"],
+)
+async def test_notify_user_route_answers_a_wrong_composition_with_a_400_naming_the_rule(
+    monkeypatch, body: bytes, rule: str
+) -> None:
+    monkeypatch.setattr(notifications_ops, "_notify_user", None)
+    resp = await router.notify_user(_post_request(body))
+    assert resp.status_code == 400
+    assert rule in response_error(resp)
+
+
 # -- the read per principal on the read door -----------------------------------
 
 

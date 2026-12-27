@@ -39,16 +39,15 @@ class RespawnSupervisor:
 
     def start(self) -> None:
         """Start watching once every process is spawned, on a supervised stack. Only the
-        recyclable kinds are watched: the serve workers, the backend worker, every
-        queue-label worker (``backend-queue-<label>``) and every green-pool worker
-        (``backend-<pool>``) — metrics and the backend variant's extra processes are no
-        recycle target and join no bus census."""
+        recyclable kinds are watched: the serve workers and every backend process the
+        fleet expects (:func:`~tai42_e2e.readiness.expected_backend_processes`) — metrics is
+        no recycle target and joins no bus census."""
         stack = self._stack
         if not stack.config.supervised:
             return
-        backend_workers = set(readiness.expected_backend_processes(stack))
+        backend_processes = set(readiness.expected_backend_processes(stack))
         with self.lock:
-            self._watched = {name for name in stack.procs if name.startswith("serve") or name in backend_workers}
+            self._watched = {name for name in stack.procs if name.startswith("serve") or name in backend_processes}
         self._thread = threading.Thread(target=self._loop, name=f"tai-e2e-supervisor-{stack.config.name}", daemon=True)
         self._thread.start()
 

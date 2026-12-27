@@ -86,9 +86,11 @@ tai completion install bash > /etc/bash_completion.d/tai
 
 ## Development
 
+From `core/cli` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev]"
+uv sync --locked --extra dev
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

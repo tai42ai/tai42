@@ -11,11 +11,14 @@ import uuid
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Annotated, Any
 
 import orjson
 import pytest
-from pydantic import BaseModel, ConfigDict
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.prompt_values import ChatPromptValue
+from pydantic import AnyUrl, BaseModel, ConfigDict, Field, HttpUrl, PlainSerializer, PostgresDsn
+from pydantic_core import MultiHostUrl, Url
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 
 from tai42_kit.monitoring import MonitoringEncodeError, encode_payload, payload_ref, unrecorded
@@ -217,3 +220,112 @@ def test_a_value_nested_deeper_is_refused(levels: int, held_by_model: bool):
     value = _Holder(token=nested(levels - 1)) if held_by_model else nested(levels)
     with pytest.raises(MonitoringEncodeError, match="a value nested more than 247 levels deep is not recorded"):
         encode_payload(value)
+
+
+class _Links(BaseModel):
+    page: HttpUrl
+    database: PostgresDsn
+    note: str = "n"
+
+
+def test_a_url_field_of_a_model_is_written_as_its_text():
+    value = _Links.model_validate(
+        {"page": "https://example.com/a?b=c", "database": "postgres://alice@one:1,two:2/data"}
+    )
+    assert _round_trip({"links": value, "beside": 1}) == {
+        "links": {
+            "page": "https://example.com/a?b=c",
+            "database": "postgres://alice@one:1,two:2/data",
+            "note": "n",
+        },
+        "beside": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("url", "text"),
+    [
+        (AnyUrl("https://example.com/a"), "https://example.com/a"),
+        (PostgresDsn("postgres://one:1,two:2/data"), "postgres://one:1,two:2/data"),
+        (Url("https://example.com/a"), "https://example.com/a"),
+        (MultiHostUrl("postgres://one:1,two:2/data"), "postgres://one:1,two:2/data"),
+    ],
+    ids=["one host", "many hosts", "core one host", "core many hosts"],
+)
+def test_a_url_of_every_kind_is_written_as_its_text(url: Any, text: str):
+    assert _round_trip([url]) == [text]
+
+
+@pytest.mark.parametrize(
+    ("url", "text"),
+    [
+        (AnyUrl("redis://alice:p1@one:1/0?a=b#c"), "redis://alice:[secret]@one:1/0?a=b#c"),
+        (Url("https://alice:1,b@one/a"), "https://alice:[secret]@one/a"),
+        (AnyUrl("redis://:p1@one/0"), "redis://:[secret]@one/0"),
+        (
+            PostgresDsn("postgres://alice:p1@one:1,two:2,bob:p1@three/data"),
+            "postgres://alice:[secret]@one:1,two:2,bob:[secret]@three/data",
+        ),
+        (MultiHostUrl("postgres://one:1,bob:1@two/data"), "postgres://one:1,bob:[secret]@two/data"),
+        (AnyUrl("https://alice:p%40%3A%2F1@one/a:p@b"), "https://alice:[secret]@one/a:p@b"),
+        (
+            PostgresDsn("postgres://alice:p%401@one,bob:p%2C2@two/data"),
+            "postgres://alice:[secret]@one,bob:[secret]@two/data",
+        ),
+        (AnyUrl("https://alice@one/a:p@b"), "https://alice@one/a:p@b"),
+        (PostgresDsn("postgres://alice@one:1,two:2/data"), "postgres://alice@one:1,two:2/data"),
+        (MultiHostUrl("postgres://one:1,two:2/data"), "postgres://one:1,two:2/data"),
+    ],
+    ids=[
+        "one host",
+        "a comma in it",
+        "no user before it",
+        "many hosts",
+        "a port like it",
+        "percent codes",
+        "percent codes, many hosts",
+        "user alone",
+        "user alone, many hosts",
+        "no user",
+    ],
+)
+def test_a_url_is_written_without_its_password(url: Any, text: str):
+    assert _round_trip([url]) == [text]
+
+
+class _Base(BaseModel):
+    a: int = 1
+
+
+class _Sub(_Base):
+    b: int = 2
+    left_out: int = Field(default=3, exclude=True)
+
+
+class _Fields(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    one: _Base
+    many: list[_Base]
+    named: dict[str, _Base]
+    token: SecretValue
+    covered: Annotated[str, PlainSerializer(lambda _: "covered")] = "plain"
+
+
+def test_a_value_in_a_model_is_written_by_its_own_class():
+    value = _Fields(one=_Sub(), many=[_Sub(), _Base()], named={"x": _Sub()}, token=SecretValue("hunter2"))
+    assert _round_trip(value) == {
+        "one": {"a": 1, "b": 2},
+        "many": [{"a": 1, "b": 2}, {"a": 1}],
+        "named": {"x": {"a": 1, "b": 2}},
+        "token": SECRET_PLACEHOLDER,
+        "covered": "covered",
+    }
+
+
+def test_a_prompt_value_keeps_the_tool_call_and_its_result():
+    call = {"name": "look", "args": {"q": "x"}, "id": "c1", "type": "tool_call"}
+    value = ChatPromptValue(messages=[AIMessage("", tool_calls=[call]), ToolMessage("found", tool_call_id="c1")])  # type: ignore[list-item]
+    asked, answered = _round_trip(value)["messages"]
+    assert asked["tool_calls"] == [call]
+    assert (answered["content"], answered["tool_call_id"]) == ("found", "c1")

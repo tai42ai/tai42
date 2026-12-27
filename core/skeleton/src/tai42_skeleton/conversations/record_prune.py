@@ -305,7 +305,12 @@ class RecordPruneMixin(RecordStoreBase):
                     break
                 for thread_id in members:
                     await awaited(r.delete(self.settings.keyspace.thread_index_key(route_name, thread_id)))
-                    await awaited(r.delete(self.settings.keyspace.mode_key(thread_id)))
+                    await awaited(
+                        r.delete(
+                            self.settings.keyspace.mode_key(thread_id),
+                            self.settings.keyspace.thread_locale_key(thread_id),
+                        )
+                    )
                 await awaited(r.zrem(key, *members))
             await awaited(r.delete(key))
 
@@ -354,8 +359,8 @@ class RecordPruneMixin(RecordStoreBase):
         """Delete one thread under ``route_name`` outright.
 
         Removes every answer record its transcript index names, that index, the thread's
-        membership in the route index, its mode override and its record of the memories its turns
-        were kept in, which the caller deletes first. Returns the number of record ROWS removed
+        membership in the route index, its mode override, its stated language and its record of the memories
+        its turns were kept in, which the caller deletes first. Returns the number of record ROWS removed
         (an index member whose row already expired counts 0 yet is still unindexed).
 
         RETRYABLE: draining the transcript index reclaims the route member with the last
@@ -394,6 +399,10 @@ class RecordPruneMixin(RecordStoreBase):
                     )
             await awaited(r.delete(thread_key))
             await awaited(r.zrem(route_key, thread_id))
-            await awaited(r.delete(self.settings.keyspace.mode_key(thread_id)))
+            await awaited(
+                r.delete(
+                    self.settings.keyspace.mode_key(thread_id), self.settings.keyspace.thread_locale_key(thread_id)
+                )
+            )
             await awaited(r.delete(self.settings.keyspace.thread_memories_key(thread_id)))
         return removed

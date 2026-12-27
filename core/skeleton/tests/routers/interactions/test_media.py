@@ -132,6 +132,8 @@ async def test_served_route_head_returns_headers_without_body(inbound):
     resp = await router.media(make_request("HEAD", path_params={"media_id": media_id}))
     assert resp.status_code == 200
     assert bytes(resp.body) == b""
+    got = await router.media(make_request("GET", path_params={"media_id": media_id}))
+    assert resp.headers["Content-Length"] == got.headers["Content-Length"] == str(len(b"%PDF"))
     assert resp.media_type == "application/pdf"
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
     assert resp.headers["Content-Security-Policy"] == "sandbox"

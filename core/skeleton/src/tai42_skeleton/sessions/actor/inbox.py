@@ -18,6 +18,20 @@ logger = logging.getLogger(__name__)
 #: The workspace directory each turn's attachments are written under.
 INBOX = ".inbox"
 
+#: The longest file name a file system takes, in bytes of UTF-8.
+_NAME_MAX_BYTES = 255
+
+
+def _cut(text: str, size: int) -> str:
+    """``text`` cut to its whole characters within ``size`` bytes of UTF-8."""
+    return text.encode()[:size].decode(errors="ignore")
+
+
+def _fitted_name(stem: str, ending: str) -> str:
+    """``stem`` and ``ending`` as one file name, the stem cut where the name is too long; a longer ending is cut too."""
+    ending = _cut(ending, _NAME_MAX_BYTES - 1)
+    return _cut(stem, _NAME_MAX_BYTES - len(ending.encode())) + ending
+
 
 class _TurnInbox:
     """The inbox directory of one turn: each file its own, one whose name an earlier one of the turn took numbered."""
@@ -30,12 +44,12 @@ class _TurnInbox:
         self._taken: set[str] = set()
 
     def _unique_name(self, name: str) -> str:
-        unique = name
         pure = PurePosixPath(name)
+        unique = _fitted_name(pure.stem, pure.suffix)
         number = 1
         while unique in self._taken:
             number += 1
-            unique = f"{pure.stem}-{number}{pure.suffix}"
+            unique = _fitted_name(pure.stem, f"-{number}{pure.suffix}")
         self._taken.add(unique)
         return unique
 

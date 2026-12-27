@@ -25,6 +25,7 @@ from rq_scheduler import Scheduler
 from tai42_kit.plugins.testing import package_reimport, registrations_kept
 
 import tai42_backend_rq
+from tai42_backend_rq import backend as backend_module
 from tai42_backend_rq import beat, job_loop, worker_pools
 from tai42_backend_rq import worker as worker_module
 from tai42_backend_rq.backend import RqBeatRuntime
@@ -166,13 +167,13 @@ async def test_after_a_reimport_the_beat_runs_what_its_build_took_and_reports_th
 
     monkeypatch.setattr(Scheduler, "run", _one_pass)
     monkeypatch.setattr(Scheduler, "heartbeat", lambda self: None)
-    monkeypatch.setattr(beat, "setup_loghandlers", lambda level: None)
+    monkeypatch.setattr(backend_module, "setup_loghandlers", lambda level: None)
 
     await runtime.build()
     reimport_package()
     runtime.run_blocking()
 
     [scheduler] = ran
-    assert type(scheduler) is beat.ProgressReportingScheduler
+    assert type(scheduler) is beat.HostedScheduler
     assert scheduler.queue_class is TaskBudgetQueue
     assert promises == [12.0]

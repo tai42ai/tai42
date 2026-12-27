@@ -14,18 +14,16 @@ import pytest
 from tai42_contract.presets.models import PresetBody
 from tai42_contract.states.models import CompletedOrigin, StateSubject
 from tai42_kit.clients import client_ctx
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.routers.interactions.form_render import _render_form_page
-from tai42_skeleton.states.db import states_entry
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from ..._env_gated_tiers import require_real_pg
+from ..._platform_chains import apply_platform_chains
 from ..._written_order import DOCUMENT, FORM, FORM_FIELDS
 
 pytestmark = pytest.mark.integration
@@ -37,7 +35,7 @@ async def name(monkeypatch: pytest.MonkeyPatch) -> str:
     require_real_pg("a json column's member order")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
-    await apply_migrations([skeleton_entry(), states_entry()])
+    await apply_platform_chains()
     return f"form_{uuid.uuid4().hex[:12]}"
 
 
@@ -72,7 +70,7 @@ async def test_a_form_in_a_records_member_draws_as_written(name: str) -> None:
             catalog=CatalogSnapshot(store),
             validate_subject_in_txn=admit,
         )
-        data, _seq = await store.read_record(name, subject)
+        data = (await store.read_record_view(name, subject))["data"]
         assert data is not None
         assert _drawn_fields(data["schema"]) == FORM_FIELDS
     finally:

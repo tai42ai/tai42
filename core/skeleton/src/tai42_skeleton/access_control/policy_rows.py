@@ -29,7 +29,7 @@ POLICY_COLUMNS = "scopes, policy_data, condition"
 # (:func:`_refuse_disabled_change`); the key mint stamps the fingerprint and the owner itself
 # and refuses a supplied ``disabled`` (:func:`refuse_disabled_claim_at_mint`). A row that was
 # never minted carries no fingerprint or owner, and an enabled principal's row carries no
-# ``disabled`` claim.
+# ``disabled`` claim. An edit also carries a principal's role pointer (:func:`_edit_carried_claims`).
 _SERVER_OWNED_POLICY_CLAIMS = (KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, DISABLED_CLAIM)
 
 # The refusal of a policy edit whose ``disabled`` claim differs from the stored state.
@@ -65,9 +65,25 @@ def refuse_disabled_claim_at_mint(policy_data: Mapping[str, Any]) -> None:
         raise ValueError(DISABLED_NOT_POLICY_CONTENT_MESSAGE)
 
 
-def _carry_server_owned_claims(new_policy_data: dict[str, Any], stored_policy_data: dict[str, Any]) -> dict[str, Any]:
-    """Drop any client-supplied server-owned claim and carry the stored value forward."""
-    for claim in _SERVER_OWNED_POLICY_CLAIMS:
+def _edit_carried_claims(stored_policy_data: dict[str, Any]) -> tuple[str, ...]:
+    """The claims an edit carries from the stored row: the server-owned ones and a principal's role pointer.
+
+    Only a role's assignment, or a rollback restoring the pointer with the condition the role gave,
+    changes the pointer: an edit that dropped it would lift the role's grants and leave its condition.
+    A minted key's row holds no pointer, so what its client stores under that name is the client's.
+    """
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+
+    if stored_policy_data.get(KEY_FINGERPRINT_CLAIM) is not None:
+        return _SERVER_OWNED_POLICY_CLAIMS
+    return (*_SERVER_OWNED_POLICY_CLAIMS, ROLE_POINTER_KEY)
+
+
+def _carry_server_owned_claims(
+    claims: tuple[str, ...], new_policy_data: dict[str, Any], stored_policy_data: dict[str, Any]
+) -> dict[str, Any]:
+    """Drop any client-supplied value of ``claims`` and carry the stored one forward."""
+    for claim in claims:
         new_policy_data.pop(claim, None)
         stored = stored_policy_data.get(claim)
         if stored is not None:
@@ -108,7 +124,7 @@ async def resolve_policy_update(
     """The body a partial policy edit commits, read and locked on ``cur``; ``None`` when no row exists.
 
     Supplied scopes are validated with their route rows locked ``FOR SHARE``; the row is
-    locked ``FOR UPDATE``. Server-owned claims are carried from the stored row; a supplied
+    locked ``FOR UPDATE``. Server-owned claims and a principal's role are carried from the stored row; a supplied
     ``disabled`` claim that differs from the stored state raises ``ValueError``. The caller
     refuses a body left with neither a scope nor a condition (:func:`refuse_empty_policy_edit`)
     before it writes. Writes nothing.
@@ -127,12 +143,14 @@ async def resolve_policy_update(
         body["scopes"] = updates["scopes"]
     if "policy_data" in updates:
         # An edit rewrites policy_data wholesale, but the server-owned anchors (the per-mint
-        # fingerprint, the owner claim and the disabled projection) are carried from the
-        # stored row: a client can never write or strip them, a hook bound to an edited (not
-        # reminted) key keeps resolving, and the principal's enabled state never changes.
+        # fingerprint, the owner claim and the disabled projection) and a principal's role are
+        # carried from the stored row: a client can never write or strip them, a hook bound to an
+        # edited (not reminted) key keeps resolving, and the principal's enabled state and role
+        # never change.
         new_policy_data = dict(updates["policy_data"] or {})
         _refuse_disabled_change(new_policy_data, body["policy_data"])
-        body["policy_data"] = _carry_server_owned_claims(new_policy_data, body["policy_data"])
+        stored = body["policy_data"]
+        body["policy_data"] = _carry_server_owned_claims(_edit_carried_claims(stored), new_policy_data, stored)
     if "condition" in updates:
         body["condition"] = updates["condition"]
     return body
@@ -179,5 +197,7 @@ async def resolve_policy_restore(cur: Any, user_id: str, body: dict[str, Any]) -
     row = await cur.fetchone()
     if row is None:
         return None
-    _carry_server_owned_claims(resolved["policy_data"], policy_body_from_row(row)["policy_data"])
+    _carry_server_owned_claims(
+        _SERVER_OWNED_POLICY_CLAIMS, resolved["policy_data"], policy_body_from_row(row)["policy_data"]
+    )
     return resolved

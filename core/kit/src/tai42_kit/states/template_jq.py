@@ -20,9 +20,14 @@ from typing import Any, Literal
 from tai42_contract.states import StateTemplateJq
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 
+from tai42_kit.compute import compute_pool
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_library import compose_prelude
 from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, handed_variables, narrowed, parse
+from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
+from tai42_kit.utils.data.jq_reads.free_calls import free_calls
+from tai42_kit.utils.data.jq_reads.tokens import tokenize
+from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 from tai42_kit.utils.data.jq_worker import is_empty_expression
 
@@ -56,23 +61,43 @@ def _input_def(name: str, jq: str) -> str:
     return f"def {TEMPLATE_PROGRAM_PREFIX}{name}($params): {jq}\n\n; "
 
 
-# A sibling call ``tjq_<name>`` as a whole jq token; one tokenising pass per body finds every one.
-_SIBLING_CALL_RE = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(TEMPLATE_PROGRAM_PREFIX)}([A-Za-z0-9_]+)")
+# A sibling's name anywhere in a body, as a whole jq token.
+_SIBLING_NAME_RE = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(TEMPLATE_PROGRAM_PREFIX)}([A-Za-z0-9_]+)")
+
+
+@lru_cache(maxsize=1024)
+def _sibling_calls(name: str, body: str) -> frozenset[str]:
+    """The names of the sibling programs ``body``, the program ``name``, calls as ``tjq_<name>(…)``.
+
+    A name in a comment, in a string's text or as a field is no call, nor is a def's own. In a body
+    the tokenizer does not read, every name spelled like a sibling's counts.
+    """
+    try:
+        calls = free_calls(tokenize(_input_def(name, body))[:-1])
+    except UnboundedProgramError:
+        return frozenset(_SIBLING_NAME_RE.findall(body))
+    return frozenset(
+        call.removeprefix(TEMPLATE_PROGRAM_PREFIX).removesuffix("/1")
+        for call in calls
+        if call.startswith(TEMPLATE_PROGRAM_PREFIX) and call.endswith("/1")
+    )
 
 
 def input_order(rendered_inputs: Mapping[str, str]) -> list[str]:
     """A deterministic dependency-first ordering of input-program names.
 
-    Keyed on each program's RENDERED body text: a program that calls a sibling as ``tjq_<name>``
-    is emitted AFTER it (jq resolves names backward only); among the programs ready at a step the
+    Keyed on each program's RENDERED body text: a program that calls a sibling as
+    ``tjq_<name>(…)`` is emitted AFTER it (jq resolves names backward only); among the programs ready at a step the
     smallest name goes first. A reference cycle — which jq cannot express — appends the remaining
     names sorted, so the compile fails loudly at validation rather than silently.
+
+    Every body is read whole, holding the GIL.
     """
     siblings = set(rendered_inputs)
     dependents: dict[str, list[str]] = {name: [] for name in siblings}
     pending: dict[str, int] = {}
     for name, body in rendered_inputs.items():
-        refs = (set(_SIBLING_CALL_RE.findall(body)) & siblings) - {name}
+        refs = (_sibling_calls(name, body) & siblings) - {name}
         pending[name] = len(refs)
         for ref in refs:
             dependents[ref].append(name)
@@ -94,23 +119,13 @@ def input_order(rendered_inputs: Mapping[str, str]) -> list[str]:
 def sibling_prelude(rendered_inputs: Mapping[str, str], order: Sequence[str]) -> str:
     """The ``def tjq_<name>($params): <jq>;`` sibling declarations in ``order`` (dependency-first).
 
-    An input program whose body is the empty jq program declares no def: a def with no body is
+    The prelude of a program's jq at compile and at evaluation, so a call of a sibling input
+    program resolves. An input program whose body is the empty jq program declares no def: a def with no body is
     no jq, and the program's own compile refuses the empty body, named for that program.
     """
     return "".join(
         _input_def(name, rendered_inputs[name]) for name in order if not is_empty_expression(rendered_inputs[name])
     )
-
-
-def template_jq_prelude(rendered_inputs: Mapping[str, str]) -> str:
-    """The dependency-first run of ``def tjq_<name>($params): <jq>;`` sibling declarations.
-
-    Built from the RENDERED body text of the template's INPUT-purpose programs (``name ->
-    rendered jq``) — the prelude of a program's jq at compile and at evaluation, so a
-    reference to a sibling input program resolves. Empty when the template declares no input
-    program with a non-empty body. Pure over already-rendered text.
-    """
-    return sibling_prelude(rendered_inputs, input_order(rendered_inputs))
 
 
 class TemplateJqCompileError(JqProgramError):
@@ -130,16 +145,16 @@ async def compile_template_jq(programs: Mapping[str, StateTemplateJq], bodies: M
     compile first, dependency-first (:func:`input_order`), each with the sibling defs up to and
     including its own as its prelude: the defs before it are already proven, so a body that does
     not compile — as the program or as its sibling def — fails its own program, never a sibling.
-    Every other program then compiles over the full sibling prelude (:func:`template_jq_prelude`),
+    Every other program then compiles over the full sibling prelude (:func:`sibling_prelude`),
     as its evaluation runs it. A reference cycle among input programs (which jq cannot express)
     fails the compile. The first program the jq compile check refuses raises
     :class:`TemplateJqCompileError` naming it, chained to the refusal.
     """
     inputs = {name: bodies[name] for name, p in programs.items() if p.purpose == "input"}
-    order = input_order(inputs)
+    order = await compute_pool().run(input_order, inputs, timeout=jq_settings().timeout_seconds)
     for position, name in enumerate(order):
         await _compile_program(name, bodies[name], sibling_prelude(inputs, order[: position + 1]), "input")
-    prelude = template_jq_prelude(inputs)
+    prelude = sibling_prelude(inputs, order)
     for name, program in programs.items():
         if program.purpose != "input":
             await _compile_program(name, bodies[name], prelude, program.purpose)
@@ -209,14 +224,18 @@ def record_subtree(data: Mapping[str, Any] | None, path: Sequence[str]) -> dict[
 
 
 def rebase_op(op: Any, path: Sequence[str]) -> dict[str, Any]:
-    """One template-relative op with its ``path`` rebased under the attachment ``path``.
+    """One template-relative op with its ``path``, and its guard's, rebased under the attachment ``path``.
 
     So an update program (like a fill) authors its ops in its own coordinates. A
-    malformed op is a loud refusal.
+    malformed op is a loud refusal; a malformed guard is left as it is, for the op's own check.
     """
     if not isinstance(op, dict) or not isinstance(op.get("path"), list):
         raise ValueValidationError(f"a template op must be an object carrying a list path, got {op!r}")
-    return {**op, "path": [*path, *op["path"]]}
+    rebased = {**op, "path": [*path, *op["path"]]}
+    guard = op.get("guard")
+    if isinstance(guard, dict) and isinstance(guard.get("path"), list):
+        rebased["guard"] = {**guard, "path": [*path, *guard["path"]]}
+    return rebased
 
 
 @dataclass(frozen=True, slots=True)

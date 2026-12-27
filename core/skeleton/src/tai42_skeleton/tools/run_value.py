@@ -169,7 +169,7 @@ def tool_result_structured_value(result: ToolResult) -> Any:
     return structured
 
 
-def _tool_result_value(result: ToolResult) -> Any:
+def _tool_result_value(result: ToolResult, path: str = "$") -> Any:
     """Reduce a ``ToolResult`` to the same raw, JSON-able value the callable run path returns.
 
     A ``ToolResult`` is a transformed tool's ``run`` output, or a tool body's own return. Its
@@ -179,16 +179,23 @@ def _tool_result_value(result: ToolResult) -> Any:
     every other block as its JSON wire dict: the list of them, or the value itself of a lone block.
     Only an empty result reduces to ``None``. An error result (a mounted connector's failed call
     keeps ``is_error``) reduces to its whole MCP result envelope, flag included, the value a direct
-    call of that base returns.
+    call of that base returns. A block the encoder cannot render raises :class:`UnencodableLeafError`
+    at its place in that value, from ``path``.
     """
     if result.is_error:
-        return serialize_tool_result(result.to_mcp_result())
+        return serialize_tool_result(result.to_mcp_result(), path)
     if result.structured_content is not None:
         return tool_result_structured_value(result)
-    values = [block.text if isinstance(block, TextContent) else to_jsonable_python(block) for block in result.content]
+    alone = len(result.content) == 1
+    values = [
+        block.text
+        if isinstance(block, TextContent)
+        else _jsonable_keeping_secrets(block, path if alone else f"{path}[{index}]", by_alias=True)
+        for index, block in enumerate(result.content)
+    ]
     if not values:
         return None
-    return values[0] if len(values) == 1 else values
+    return values[0] if alone else values
 
 
 def _media_as_content(value: Any) -> Any:
@@ -314,7 +321,7 @@ def _leaf(value: Any, by_alias: bool, depth: int) -> Any:
         value = [value]
     try:
         reduced = _jsonable(value, by_alias=by_alias)
-    except (PydanticSerializationError, ValueError) as exc:
+    except (PydanticSerializationError, TypeError, ValueError) as exc:
         raise UnencodableLeafError from exc
     for _ in range(depth):
         reduced = reduced[0]
@@ -353,7 +360,7 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
         output = serialize_tool_result(result.result, _child_path(path, "result"))
         return RunEnd(run_delivery_id=result.run_delivery_id, result=output)
     if isinstance(result, ToolResult):
-        return _tool_result_value(result)
+        return _tool_result_value(result, path)
     return _jsonable_keeping_secrets(result, path, by_alias=resolve_serialize_by_alias(result))
 
 

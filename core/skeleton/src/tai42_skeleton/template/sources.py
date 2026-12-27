@@ -10,17 +10,28 @@ import mimetypes
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
+import httpx
 from tai42_contract.storage import Storage
 from tai42_contract.template import ImageReference
 from tai42_kit.data_uri import data_uri, data_uri_type, read_data_uri
 from tai42_kit.media import MediaBlock
-from tai42_kit.net import fetch_url
+from tai42_kit.net import UrlGuardError, fetch_url
 from tai42_kit.template.path_guard import safe_template_path
+
+from tai42_skeleton.template.errors import SourceRefusedError
+
+
+def _scheme(source: str) -> str:
+    """The URL scheme of ``source``, empty for none; an address that does not parse is refused."""
+    try:
+        return urlsplit(source).scheme
+    except ValueError as exc:
+        raise SourceRefusedError(f"Cannot resolve source {source!r}: {exc}") from exc
 
 
 def _names_storage_id(source: str) -> bool:
     """Whether ``source`` is a bare storage id: no URL scheme and no embedded ``://``."""
-    return urlsplit(source).scheme == "" and "://" not in source
+    return _scheme(source) == "" and "://" not in source
 
 
 def _assert_image(mime: str | None, source: object) -> None:
@@ -58,8 +69,10 @@ class SourceLoader:
           so every read that funnels here is guarded at this one seam.
 
         Any other scheme (``file:``, ``ftp:``) or an id containing ``://`` is
-        ambiguous and raises loudly rather than being guessed. Each branch's own
-        errors propagate.
+        ambiguous and refused rather than being guessed. An address that is refused —
+        one of these, a malformed one, or one the URL guard blocks — raises
+        :class:`~tai42_skeleton.template.errors.SourceRefusedError`; each branch's
+        other errors propagate.
 
         ``with_mime=False`` reads only the bytes (``Storage.load_bytes``) and returns
         ``mime`` as ``None`` for a storage id — for a caller that re-detects the
@@ -69,13 +82,19 @@ class SourceLoader:
         """
         if _names_storage_id(source):
             return await self.load_stored(source, with_mime=with_mime)
-        scheme = urlsplit(source).scheme
+        scheme = _scheme(source)
         if scheme in ("http", "https"):
-            return await fetch_url(source)
+            try:
+                return await fetch_url(source)
+            except (UrlGuardError, httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:
+                raise SourceRefusedError(str(exc)) from exc
         if scheme == "data":
-            inline = read_data_uri(source)
-            return inline.content(), inline.mime
-        raise ValueError(
+            try:
+                inline = read_data_uri(source)
+                return inline.content(), inline.mime
+            except ValueError as exc:
+                raise SourceRefusedError(f"Cannot read the data: address: {exc}") from exc
+        raise SourceRefusedError(
             f"Cannot resolve source {source!r}: only http(s) URLs, data URIs, and bare "
             "storage ids are supported (a file:/ftp: scheme or an embedded '://' is rejected)."
         )

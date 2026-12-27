@@ -123,6 +123,25 @@ async def test_a_rebuild_makes_the_new_build_current_and_prunes_the_old(tmp_path
     assert rebuild.layer_rebuilt_with_plugins is False
 
 
+async def test_a_server_whose_folder_moved_is_rebuilt_where_it_now_is(tmp_path: Path, pip_checks: list[str]) -> None:
+    rows = [install_row(_SERVER)]
+    before, moved = tmp_path / "before", tmp_path / "moved"
+    await rebuild_environments(before, rows, pip_runner=_fixture_pip())
+    build = server_dir(before, "tai42-fixture-srv").current.resolve()
+    (build / "bin" / "srv-mcp").write_text(f"#!{build / 'bin' / 'python'}\n", encoding="utf-8")
+    before.rename(moved)
+    environment = server_dir(moved, "tai42-fixture-srv")
+    old = current_build(environment)
+
+    rebuild = await rebuild_environments(moved, rows, pip_runner=_fixture_pip())
+
+    outcome = rebuild.outcomes[-1]
+    assert (outcome.label, outcome.action) == ("server tai42-fixture-srv", REBUILT)
+    assert "was made in another folder" in outcome.detail
+    assert build_ids(environment.root) == [current_build(environment)] != [old]
+    assert verify_environments(moved, rows).findings == []
+
+
 async def test_a_layer_whose_current_record_is_unreadable_is_rebuilt(tmp_path: Path, pip_checks: list[str]) -> None:
     rows = [install_row(_TOOLBOX)]
     await rebuild_environments(tmp_path, rows, pip_runner=_fixture_pip())

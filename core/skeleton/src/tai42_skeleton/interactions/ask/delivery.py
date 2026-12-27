@@ -185,7 +185,8 @@ def build_delivery_frame(
         sender_identity=sender_identity,
         question=ask_text_form(question, payload),
         answer_format=fmt.value,
-        options=options,
+        # An empty list of suggested replies is no list, as the stored payload reads it.
+        options=options or None,
         # For a form the normalized schema rides the delivery; the payload builder
         # already required and normalized it above (before any persist).
         schema=fields.get("schema") if is_form else None,

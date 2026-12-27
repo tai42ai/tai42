@@ -106,6 +106,11 @@ async def test_apply_ops_applies_and_records_touched_paths(
     assert states_pg.writes[-1]["paths"] == [["n"]]
 
 
+def _op_ids(pg: FakeStatesPg) -> list[str]:
+    """The op-ids the ledger holds, oldest first."""
+    return [key[-1] for key in pg.applied_ops]
+
+
 async def test_apply_ops_op_id_ledger_and_replay(
     states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
@@ -115,7 +120,7 @@ async def test_apply_ops_op_id_ledger_and_replay(
         "alerts", _subj(), op, op_id="op-1", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
     assert first[0] is True
-    assert "op-1" in states_pg.applied_ops
+    assert _op_ids(states_pg) == ["op-1"]
     replay = await store.apply_ops(
         "alerts", _subj(), op, op_id="op-1", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
@@ -141,7 +146,7 @@ async def test_apply_ops_guard_skips_and_deletes_fresh_record(
     assert data is None  # the freshly-inserted empty record was rolled back out
     assert seq is None
     assert len(skipped) == 1
-    assert await store.read_record("alerts", _subj()) == (None, None)
+    assert (await store.read_record_view("alerts", _subj()))["data"] is None
 
 
 async def test_apply_ops_guard_pass_on_existing_record(
@@ -254,7 +259,7 @@ async def test_apply_ops_refuses_composing_shape_before_ledger(
             catalog=catalog,
             validate_subject_in_txn=_admit,
         )
-    assert "op-x" not in states_pg.applied_ops  # the shape refusal precedes the ledger insert
+    assert _op_ids(states_pg) == []  # the shape refusal precedes the ledger insert
 
 
 async def test_apply_ops_undeclared_raises(
@@ -278,7 +283,7 @@ async def test_apply_ops_does_not_prune_the_op_ledger(
     from datetime import timedelta
 
     states_pg.seed_declaration("alerts")
-    states_pg.applied_ops["stale"] = states_pg.now() - timedelta(days=40)
+    states_pg.applied_ops[("alerts", "agent", "a", "thread", "t1", "stale")] = states_pg.now() - timedelta(days=40)
     await store.apply_ops(
         "alerts",
         _subj(),
@@ -289,8 +294,7 @@ async def test_apply_ops_does_not_prune_the_op_ledger(
         validate_subject_in_txn=_admit,
     )
     # The write path never prunes: the op ledger's retention is the state-retention sweep's job.
-    assert "stale" in states_pg.applied_ops
-    assert "fresh" in states_pg.applied_ops
+    assert _op_ids(states_pg) == ["stale", "fresh"]
     assert not any("state_applied_ops" in sql and "DELETE" in sql for sql, _ in states_pg.executed)
 
 
@@ -446,9 +450,9 @@ async def test_apply_ops_schema_failure_rolls_back_write_and_ledger(
             validate_subject_in_txn=_admit,
         )
     # The whole transaction rolled back: no op-ledger row, no write row, no record.
-    assert "op-z" not in states_pg.applied_ops
+    assert _op_ids(states_pg) == []
     assert states_pg.writes == []
-    assert await store.read_record("alerts", _subj()) == (None, None)
+    assert (await store.read_record_view("alerts", _subj()))["data"] is None
 
 
 async def test_erase_declared_is_alias_aware_and_audited(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -465,7 +469,7 @@ async def test_erase_declared_is_alias_aware_and_audited(states_pg: FakeStatesPg
         "mode": "switch",
     }
     await store.erase_subject("alerts", _subj(key="old"), origin=_ORIGIN)
-    assert await store.read_record("alerts", _subj(key="new")) == (None, None)
+    assert (await store.read_record_view("alerts", _subj(key="new")))["data"] is None
     assert states_pg.aliases == {}  # the alias pointing at the survivor died with it
     assert len(states_pg.writes) == 1
     assert states_pg.writes[0]["paths"] == [[]]
@@ -506,8 +510,8 @@ async def test_clear_subject_erases_across_every_state_with_aliases_and_audit(
     erased = await store.clear_subject(_subj(key="t1"), origin=_ORIGIN)
 
     assert erased == 2  # the record in EACH state
-    assert await store.read_record("alerts", _subj(key="t1")) == (None, None)
-    assert await store.read_record("notes", _subj(key="t1")) == (None, None)
+    assert (await store.read_record_view("alerts", _subj(key="t1")))["data"] is None
+    assert (await store.read_record_view("notes", _subj(key="t1")))["data"] is None
     assert states_pg.aliases == {}  # the alias pointing at the erased survivor died with it
     assert sorted(w["state"] for w in states_pg.writes) == ["alerts", "notes"]  # one RTBF audit per erased state
     assert all(w["paths"] == [[]] for w in states_pg.writes)
@@ -525,10 +529,10 @@ async def test_clear_subject_leaves_a_different_subject_or_target_untouched(
     erased = await store.clear_subject(_subj(key="t1"), origin=_ORIGIN)
 
     assert erased == 1
-    assert await store.read_record("alerts", _subj(key="t1")) == (None, None)
-    assert (await store.read_record("alerts", _subj(key="t2")))[0] == {"n": 2}
-    assert (await store.read_record("alerts", _subj(key="t1", tn="b")))[0] == {"n": 3}
-    assert (await store.read_record("alerts", _subj(key="t1", kind="person")))[0] == {"n": 4}
+    assert (await store.read_record_view("alerts", _subj(key="t1")))["data"] is None
+    assert (await store.read_record_view("alerts", _subj(key="t2")))["data"] == {"n": 2}
+    assert (await store.read_record_view("alerts", _subj(key="t1", tn="b")))["data"] == {"n": 3}
+    assert (await store.read_record_view("alerts", _subj(key="t1", kind="person")))["data"] == {"n": 4}
 
 
 async def test_clear_subject_idempotent_returns_zero_when_absent(
@@ -560,7 +564,7 @@ async def test_fold_switch_lands_old_key_on_survivor(
         "alerts", s1, s2, "switch", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=_admit
     )
     assert report["already"] is False
-    assert (await store.read_record("alerts", s1))[0] == {"n": 2}  # old key resolves to survivor
+    assert (await store.read_record_view("alerts", s1))["data"] == {"n": 2}  # old key resolves to survivor
     assert ("alerts", "agent", "a", "thread", "old") in states_pg.aliases
 
 
@@ -586,7 +590,7 @@ async def test_fold_merge_moves_absent_members(
         "alerts", s1, s2, "merge", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=_admit
     )
     assert report["merged_members"] == ["x"]
-    assert (await store.read_record("alerts", s2))[0] == {"x": "from-old", "y": "new-wins"}
+    assert (await store.read_record_view("alerts", s2))["data"] == {"x": "from-old", "y": "new-wins"}
 
 
 async def test_fold_merge_without_source_record(
@@ -696,3 +700,103 @@ async def test_fold_merge_invalid_document_refused(
         await store.fold_subject(
             "alerts", s1, s2, "merge", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=_admit
         )
+
+
+def _alias(state: str, old: str, new: str) -> tuple[tuple[str, str, str, str, str], dict[str, str]]:
+    key = (state, "agent", "a", "thread", old)
+    return key, {
+        "state": state,
+        "target_kind": "agent",
+        "target_name": "a",
+        "alias_kind": "thread",
+        "alias_key": old,
+        "canonical_kind": "thread",
+        "canonical_key": new,
+        "mode": "switch",
+    }
+
+
+async def test_every_write_carries_the_message_it_answers(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    states_pg.seed_declaration("alerts")
+    await store.replace("alerts", _subj(), {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
+    await _apply_once(store, catalog, "op-1")
+    assert [w.get("inbound_id") for w in states_pg.writes] == ["i1", "i1"]
+
+
+async def test_an_op_id_applies_once_on_each_subject_of_each_state(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    for state in ("alerts", "notes"):
+        states_pg.seed_declaration(state)
+    writes = [("alerts", "t1"), ("notes", "t1"), ("alerts", "t2"), ("alerts", "t1")]
+    applied = []
+    for state, key in writes:
+        result = await store.apply_ops(
+            state,
+            _subj(key=key),
+            [{"op": "set", "path": ["n"], "value": 1}],
+            op_id="same",
+            origin=_ORIGIN,
+            catalog=catalog,
+            validate_subject_in_txn=_admit,
+        )
+        applied.append(result[0])
+    assert applied == [True, True, True, False]
+
+
+async def test_a_repeated_op_id_after_a_merge_is_still_a_repeat(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    states_pg.seed_declaration("alerts")
+
+    async def add(key: str) -> bool:
+        op = {"op": "set", "path": ["n"], "value": 1}
+        return (
+            await store.apply_ops(
+                "alerts",
+                _subj(key=key),
+                [op],
+                op_id="same",
+                origin=_ORIGIN,
+                catalog=catalog,
+                validate_subject_in_txn=_admit,
+            )
+        )[0]
+
+    assert await add("old")
+    await store.fold_subject(
+        "alerts",
+        _subj(key="old"),
+        _subj(key="new"),
+        "merge",
+        origin=_ORIGIN,
+        catalog=catalog,
+        validate_subjects_in_txn=_admit,
+    )
+    assert [await add("old"), await add("new")] == [False, False]
+
+
+async def test_a_repeated_op_id_leaves_no_record_where_there_is_none(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    states_pg.seed_declaration("alerts")
+    await _apply_once(store, catalog, "op-1")
+    await store.erase_subject("alerts", _subj(), origin=_ORIGIN)
+    await _apply_once(store, catalog, "op-1")
+    assert states_pg.records == {}
+
+
+@pytest.mark.parametrize("declared", [True, False])
+async def test_clear_subject_drops_the_links_to_a_survivor_with_no_record(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, declared: bool
+) -> None:
+    if declared:
+        states_pg.seed_declaration("alerts")
+    for old, new in (("old", "t1"), ("other", "t2")):
+        key, row = _alias("alerts", old, new)
+        states_pg.aliases[key] = row
+    assert await store.clear_subject(_subj(key="t1"), origin=_ORIGIN) == 0
+    assert [key[-1] for key in states_pg.aliases] == ["other"]
+    assert states_pg.writes == []

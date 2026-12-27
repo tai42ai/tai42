@@ -36,13 +36,12 @@ not a swallowed query error (see ``get_metrics``). Success bodies are
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.monitoring import (
@@ -54,7 +53,7 @@ from tai42_contract.monitoring import (
 )
 from tai42_kit.doors import register_door
 from tai42_kit.model_refusals import validation_error_fields
-from tai42_kit.monitoring import resolve_refs
+from tai42_kit.monitoring import resolve_trace_refs
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -72,8 +71,8 @@ from tai42_skeleton.operations.observability import (
 from tai42_skeleton.operations.observability import get_resolved_span_value as _get_resolved_span_value_op
 from tai42_skeleton.operations.observability import get_run_trace as _get_run_trace_op
 from tai42_skeleton.operations.observability import get_run_trace_outline as _get_run_trace_outline_op
+from tai42_skeleton.routers.observability_export import write_trace_export
 from tai42_skeleton.routers.observability_query import RequestParseError, parse_time_range, select_granularity
-from tai42_skeleton.routers.observability_views import map_trace
 
 #: The observability family's door.
 API_OBSERVABILITY_DOOR = DoorDeclaration(
@@ -226,16 +225,7 @@ async def export_run_trace(request: Request) -> Response:
     try:
         trace = await reader.get_trace(trace_id)
         if resolve:
-            observations = trace.observations or []
-            resolved = await resolve_refs([[o.input, o.output] for o in observations], reader, trace_id=trace_id)
-            trace = trace.model_copy(
-                update={
-                    "observations": [
-                        o.model_copy(update={"input": value[0], "output": value[1]})
-                        for o, value in zip(observations, resolved, strict=True)
-                    ]
-                }
-            )
+            trace = await resolve_trace_refs(trace, reader)
     except (MonitoringReadNotServedError, MonitoringReadNotSupportedError) as exc:
         return _monitoring_read_error_response(exc)
     except TraceNotFoundError:
@@ -243,9 +233,8 @@ async def export_run_trace(request: Request) -> Response:
     except PayloadRefUnresolvedError as exc:
         return _error(str(exc), 502)
 
-    body = json.dumps(map_trace(trace), default=str, indent=2)
-    return Response(
-        content=body,
+    return StreamingResponse(
+        write_trace_export(trace),
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="trace-{trace_id}.json"'},
     )

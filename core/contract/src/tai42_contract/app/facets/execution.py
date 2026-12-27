@@ -115,7 +115,7 @@ class AppStorage(Protocol):
     def resource_manager(self) -> Any:
         """The active resource manager (impl type; loads/renders content over storage).
 
-        Its ``render_templated_text(text, locale)`` raises a
+        Its ``render_templated_text(text, locales)`` raises a
         :class:`~tai42_contract.template.TemplateRenderError` for a templated text that cannot be
         rendered as authored and lets every other failure propagate as itself.
         """
@@ -140,7 +140,7 @@ class AppStorage(Protocol):
     def template_reads(self) -> AbstractContextManager[set[str]]:
         """Record, into the yielded set, the id of every stored template a render inside the block resolves or probes.
 
-        A by-id render's whole locale fallback chain and every ``{% include %}`` /
+        A by-id render's variant of each language it tries and every ``{% include %}`` /
         ``{% extends %}`` / ``{% import %}`` target, at any depth. Blocks nest; each records.
         """
         ...

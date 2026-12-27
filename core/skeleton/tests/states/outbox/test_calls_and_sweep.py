@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from psycopg import OperationalError
+from tai42_contract.errors import CompletionOwedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
@@ -126,6 +127,21 @@ async def test_a_failing_call_backs_off_then_fails_the_row_in_its_calls_phase(
     )[0]
     assert (status, phase, done) == ("failed", "calls", 0)
     assert error == "DeferredCallRefusedError: refused"
+
+
+async def test_a_call_that_landed_with_its_completion_owed_fails_the_row_at_its_first_attempt(
+    bed: OutboxBed, probe: ProbeKind, notified: list[str]
+) -> None:
+    probe.raises = CompletionOwedError("record r landed", "its reader is not yet told", ValueError("store down"))
+    row = await _calls_row(bed, ("echo", {}))
+    await run_calls(bed.svc, row)
+    assert await execute("SELECT attempts FROM state_outbox WHERE id = %s", (row,)) == [(1,)]
+    assert await _failure(row) == (
+        "failed",
+        "calls",
+        "CompletionOwedError: record r landed; its reader is not yet told: store down",
+    )
+    assert len(notified) == 1
 
 
 @refused_characters
@@ -277,6 +293,56 @@ async def test_a_run_cut_after_its_last_call_was_recorded_finishes_its_save_with
     await run_calls(bed.svc, row)
     assert await bed.status(row) is None
     assert (probe.applied, notified) == ([], [])
+
+
+async def test_a_call_whose_end_could_not_be_recorded_stays_claimed_and_is_not_run_again(
+    bed: OutboxBed,
+    probe: ProbeKind,
+    monkeypatch: pytest.MonkeyPatch,
+    notified: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    row = await _calls_row(bed, ("echo", {}))
+
+    async def _lost(*args: Any) -> bool:
+        raise OperationalError("connection lost")
+
+    with monkeypatch.context() as faulty, caplog.at_level(logging.ERROR, logger=apply_mod.__name__):
+        faulty.setattr(bed.svc._store, "outbox_call_done", _lost)
+        await run_calls(bed.svc, row)
+    assert f"pending save {row} could not be recorded" in caplog.text
+    assert await _attempts_and_failure(row) == ("running", 1, None, None)
+    # The claim still stands, so nothing runs the call; once it lapses the call is one that was interrupted.
+    await run_calls(bed.svc, row)
+    assert await bed.status(row) == "running"
+    await execute("UPDATE state_outbox SET lease_until = now() - interval '1 second' WHERE id = %s", (row,))
+    await run_calls(bed.svc, row)
+    assert len(probe.applied) == 1
+    assert await _attempts_and_failure(row) == (
+        "failed",
+        1,
+        "calls",
+        "deferred call 'echo' was interrupted before its end was recorded, and its tool does not declare crash-resume",
+    )
+    assert len(notified) == 1
+
+
+async def test_a_save_whose_removal_failed_after_its_last_call_is_removed_once_the_claim_lapses(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    row = await _calls_row(bed, ("echo", {}))
+
+    async def _lost(*args: Any) -> bool:
+        raise OperationalError("connection lost")
+
+    with monkeypatch.context() as faulty:
+        faulty.setattr(bed.svc._store, "outbox_delete_claimed", _lost)
+        await run_calls(bed.svc, row)
+    assert await bed.status(row) == "running"
+    await execute("UPDATE state_outbox SET lease_until = now() - interval '1 second' WHERE id = %s", (row,))
+    await run_calls(bed.svc, row)
+    assert await bed.status(row) is None
+    assert (len(probe.applied), notified) == (1, [])
 
 
 async def _a_row_past_its_first_call(bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch) -> int:

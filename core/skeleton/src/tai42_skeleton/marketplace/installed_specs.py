@@ -13,7 +13,9 @@ import importlib.metadata
 import importlib.util
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from importlib.resources.abc import Traversable, TraversableResources
+from importlib.machinery import NamespaceLoader
+from importlib.resources.abc import Traversable
+from importlib.resources.readers import NamespaceReader
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -79,17 +81,31 @@ def located_package_root(top_level: str) -> Traversable | None:
     reader (``get_resource_reader``, the protocol :mod:`importlib.resources` reads a package
     through), so a package served from a source tree, a namespace package and a package a
     finder serves from a virtual tree (meson-python's editable loader) are read alike.
+    A namespace package's spec carries no loader until its import attaches the namespace
+    loader, so its reader is built here as that loader builds it, from the portions that are
+    directories, and the answer is the same before and after the import; a namespace none of
+    whose portions the reader reads (a finder's sentinel or virtual location) packages nothing.
+    A reader is read through its ``files()`` whatever its class, as :mod:`importlib.resources`
+    reads it; one of the superseded protocol, with no ``files()``, serves nothing here.
     ``None`` when nothing serves the name, it is a single-file module, its loader serves no
     resources, or no spec is packaged there.
     """
     module_spec = importlib.util.find_spec(top_level)
-    if module_spec is None or module_spec.loader is None or module_spec.submodule_search_locations is None:
+    if module_spec is None or module_spec.submodule_search_locations is None:
         return None
-    get_reader = getattr(module_spec.loader, "get_resource_reader", None)
-    reader = get_reader(module_spec.name) if get_reader is not None else None
-    if not isinstance(reader, TraversableResources):
+    loader = module_spec.loader
+    if loader is None or isinstance(loader, NamespaceLoader):
+        try:
+            reader: object = NamespaceReader(module_spec.submodule_search_locations)
+        except (FileNotFoundError, ValueError):
+            return None
+    else:
+        get_reader = getattr(loader, "get_resource_reader", None)
+        reader = get_reader(module_spec.name) if get_reader is not None else None
+    files = getattr(reader, "files", None)
+    if files is None:
         return None
-    root = reader.files()
+    root: Traversable = files()
     return root if root.joinpath(PLUGIN_SPEC_FILENAME).is_file() else None
 
 

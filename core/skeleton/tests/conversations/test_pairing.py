@@ -13,12 +13,12 @@ from tai42_contract.conversations import (
     ChannelConversationRoute,
     ConversationRoute,
     OverlapPolicy,
-    ReplyTexts,
     TargetConversationConfig,
     TurnSupersededError,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.data.string_util import hash_api_key
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -345,7 +345,7 @@ async def test_a_store_fault_mid_redeem_uses_the_route_reply_texts_error_when_se
     seed_target_config(conversations_env)
     route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
     route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999").model_copy(
-        update={"reply_texts": ReplyTexts(error=spanish)}
+        update={"reply_texts": reply_texts_in("es", error=spanish), "locale": "es"}
     )
     code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
@@ -1231,7 +1231,8 @@ async def test_a_carried_greeting_code_is_still_live_and_redeemable(conversation
 
 # === the route's own pairing replies (reply_texts) ===========================
 
-_ROUTE_PAIRING_TEXTS = ReplyTexts(
+_ROUTE_PAIRING_TEXTS = reply_texts_in(
+    "es",
     pairing_linked="Listo, conversaciones unidas.",
     pairing_unlinked="Listo, ya no están unidas.",
     pairing_not_linked="No hay nada que separar.",
@@ -1242,7 +1243,7 @@ _ROUTE_PAIRING_TEXTS = ReplyTexts(
 
 def _worded_route(route_name: str, our_identity: str) -> ConversationRoute:
     return pairing_channel_route(route_name=route_name, our_identity=our_identity).model_copy(
-        update={"reply_texts": _ROUTE_PAIRING_TEXTS}
+        update={"reply_texts": _ROUTE_PAIRING_TEXTS, "locale": "es"}
     )
 
 

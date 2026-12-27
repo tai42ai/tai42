@@ -17,7 +17,7 @@ def test_the_values_stand_for_the_block_and_what_they_replaced_returns_after_a_f
 ) -> None:
     spec = SimpleNamespace(env={"KEPT": "before"})
     stack = object.__new__(TaiStack)
-    stack.config = SimpleNamespace(env={"KEPT": "before"})  # type: ignore[attr-defined]
+    stack.config = SimpleNamespace(env={"KEPT": "before"}, run_backend=False)  # type: ignore[attr-defined]
     stack.specs = {"serve": spec}  # type: ignore[attr-defined]
     restarted: list[dict[str, str]] = []
     monkeypatch.setattr(restarts, "restart", lambda stack, name: restarted.append(dict(stack.specs[name].env)))

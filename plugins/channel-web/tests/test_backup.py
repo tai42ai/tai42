@@ -6,7 +6,10 @@ from __future__ import annotations
 import types
 
 import pytest
+from tai42_contract.backup import BackupSectionReport
+from tai42_kit.backup.import_mode import bound_import_mode
 from tai42_kit.backup.payload import BackupPayloadVersionError
+from tai42_kit.backup.report import keeping_report
 
 from tai42_channel_web import backup
 from tai42_channel_web.backup import WordsArchiveError, export_words, import_words
@@ -29,12 +32,38 @@ async def test_export_is_empty_when_the_store_is_off(no_web_env):
     assert await export_words() == {"version": 1, "words": {}}
 
 
-async def test_import_restores_every_identity_words(web_env, fake_redis: FakeRedis):
+async def test_an_overwriting_import_replaces_the_words_set_and_adds_the_rest(web_env, fake_redis: FakeRedis):
     await set_words(IDENTITY, WebWords.model_validate(_TWO))
-    report = await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
-    assert (report.created, report.updated, report.errors) == (1, 1, [])
+    with bound_import_mode("overwrite"):
+        report = await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
     assert await get_words(IDENTITY) == WebWords.model_validate(_ONE)
     assert await get_words(OTHER_IDENTITY) == WebWords.model_validate(_TWO)
+    assert report == BackupSectionReport(created=1, updated=1, details={"skipped_existing": 0})
+
+
+async def test_a_skipping_import_leaves_the_words_set_and_adds_the_rest(web_env, fake_redis: FakeRedis):
+    await set_words(IDENTITY, WebWords.model_validate(_TWO))
+    with bound_import_mode("skip"):
+        report = await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
+    assert await get_words(IDENTITY) == WebWords.model_validate(_TWO)
+    assert await get_words(OTHER_IDENTITY) == WebWords.model_validate(_TWO)
+    assert report == BackupSectionReport(created=1, details={"skipped_existing": 1})
+
+
+async def test_an_import_that_fails_part_way_keeps_the_count_of_the_words_it_stored(
+    web_env, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    async def _set_words(identity: str, words: WebWords) -> None:
+        if identity == OTHER_IDENTITY:
+            raise ConnectionError("the store is down")
+        await set_words(identity, words)
+
+    monkeypatch.setattr(backup, "set_words", _set_words)
+    with keeping_report() as kept:
+        with pytest.raises(ConnectionError, match="the store is down"):
+            await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
+        assert kept.report == BackupSectionReport(created=1, details={"skipped_existing": 0})
+    assert await get_words(IDENTITY) == WebWords.model_validate(_ONE)
 
 
 async def test_an_export_imports_back_unchanged(web_env, fake_redis: FakeRedis):

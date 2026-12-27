@@ -10,12 +10,14 @@ real network request is made (guarded tests target literal loopback addresses,
 which resolve locally without DNS).
 """
 
+import gzip
+import tracemalloc
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
 from typing import cast
 
 import pytest
-from httpx import AsyncClient, HTTPStatusError, Request, Response
+from httpx import AsyncClient, HTTPStatusError, MockTransport, Request, Response
 
 from tai42_kit.net import url_guard
 from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
@@ -56,6 +58,7 @@ class _FakeStreamResponse:
         self.headers = {"Content-Type": content_type} if content_type else {}
         self.status_code = status
         self.reason_phrase = "OK" if status == 200 else "Error"
+        self.is_stream_consumed = False
         self.chunks_yielded = 0
 
     def raise_for_status(self) -> None:
@@ -66,7 +69,7 @@ class _FakeStreamResponse:
                 response=Response(self.status_code),
             )
 
-    async def aiter_bytes(self) -> AsyncIterator[bytes]:
+    async def aiter_raw(self) -> AsyncIterator[bytes]:
         for chunk in self._chunks:
             self.chunks_yielded += 1
             yield chunk
@@ -79,7 +82,7 @@ class _FakeStreamClient:
         self._response = response
         self.stream_calls: list[str] = []
 
-    def stream(self, method: str, url: str):
+    def stream(self, method: str, url: str, *, headers: dict[str, str]):
         self.stream_calls.append(url)
         response = self._response
 
@@ -210,6 +213,34 @@ async def test_url_to_filelike_injected_client_guarded_enforces_size_cap(monkeyp
     with pytest.raises(UrlGuardError, match="max_response_bytes"):
         await url_to_filelike("http://127.0.0.1/file", client=_as_client(client))
     assert response.chunks_yielded == 2
+
+
+async def test_url_to_filelike_injected_client_guarded_caps_a_compressed_body_as_it_unpacks(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # The cap counts unpacked bytes, and holds before the whole of them is in memory.
+    monkeypatch.setattr(url_guard, "url_guard_settings", _guard(allow_cidrs=["127.0.0.0/8"], max_response_bytes=1000))
+    unpacked_bytes = 32 * 1024 * 1024
+    body = gzip.compress(bytes(unpacked_bytes))
+    asked_for: list[str] = []
+
+    async def sent() -> AsyncIterator[bytes]:
+        yield body
+
+    def answer(request: Request) -> Response:
+        asked_for.append(request.headers["Accept-Encoding"])
+        return Response(200, headers={"Content-Encoding": "gzip"}, content=sent())
+
+    async with AsyncClient(transport=MockTransport(answer)) as client:
+        tracemalloc.start()
+        try:
+            with pytest.raises(UrlGuardError, match="max_response_bytes"):
+                await url_to_filelike("http://127.0.0.1/file", client=client)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak < unpacked_bytes // 4
+    assert asked_for == ["gzip, deflate"]
 
 
 async def test_url_to_filelike_injected_client_guarded_raises_on_http_error(monkeypatch: pytest.MonkeyPatch):

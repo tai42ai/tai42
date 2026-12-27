@@ -85,7 +85,7 @@ def _now() -> datetime:
 
 def _client_bucket(request: Request) -> str:
     """The throttle bucket of the client behind ``request``, resolved by the kit under the declared proxy trust."""
-    return client_bucket(request.client.host if request.client else None, request.headers.get(XFF_HEADER, ""))
+    return client_bucket(request.client.host if request.client else None, request.headers.getlist(XFF_HEADER))
 
 
 def _limiter() -> RateLimiter:

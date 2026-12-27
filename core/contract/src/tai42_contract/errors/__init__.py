@@ -36,6 +36,8 @@ class ErrorKind(StrEnum):
     UNAVAILABLE = "unavailable"
     UPSTREAM_ERROR = "upstream_error"
     CANCELLED = "cancelled"
+    # An act that landed, its completion still owed: nothing repeats it.
+    COMPLETION_OWED = "completion_owed"
     UNKNOWN = "unknown"
 
 
@@ -240,8 +242,10 @@ class CompletionOwedError(UnavailableError):
     kind states what stands then and what finishes it. Its answer carries ``completion_owed``:
     a change the request made landed. A caller with steps of its own after the act runs them on it
     and raises it again; one that leaves a part of its request undone raises one from it that names
-    that part.
+    that part. Its kind says the change landed, so no retrier repeats it.
     """
+
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.COMPLETION_OWED
 
     def __init__(self, landed: str, owed: str, cause: BaseException) -> None:
         """Report what ``landed`` and what is ``owed`` for ``cause``."""

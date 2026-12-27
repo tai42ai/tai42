@@ -330,10 +330,14 @@ class _BroadcastMixin(_ConfigServiceBase):
         (:func:`~tai42_skeleton.app.discarded_build.discarded_build_statement`). A non-member (a
         forked job child) has no serving surface to converge and is never a fleet target: it reloads
         nothing and gives no self entry, its member converging as a sibling; its result states
-        the store write it made.
+        the store write it made, and a stored env it cannot read back is its failure, the write
+        having landed.
         """
         if not bus.identity.member:
-            return None, {"status": "ok", "env_keys": len(self._read_stored_env())}, None
+            try:
+                return None, {"status": "ok", "env_keys": len(self._read_stored_env())}, None
+            except Exception as exc:
+                return None, None, exc
         try:
             result = await reload_gate.run(self._admin.reload_config, reimports=True)
         except Exception as exc:

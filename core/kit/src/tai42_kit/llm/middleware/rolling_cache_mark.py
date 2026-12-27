@@ -16,19 +16,16 @@ def _is_mark(block: Any, mark_key: str) -> bool:
 def _strip_blocks(content: list[Any], mark_key: str) -> list[Any] | str:
     """Drop ``mark_key`` from every marked block in ``content``.
 
-    A block reduced to a bare ``{"type": "text", "text": ...}`` collapses to its
-    plain string; a whole content list left as a single string collapses to that
-    string, keeping the wire form minimal.
+    A content left as one bare ``{"type": "text", "text": ...}`` block collapses to its
+    plain string. Beside another block it stays a block: a provider's class reads a list
+    of blocks alone.
     """
-    stripped: list[Any] = []
-    for block in content:
-        if _is_mark(block, mark_key):
-            block = {key: value for key, value in block.items() if key != mark_key}
-            if set(block) == {"type", "text"} and block["type"] == "text":
-                block = block["text"]
-        stripped.append(block)
-    if len(stripped) == 1 and isinstance(stripped[0], str):
-        return stripped[0]
+    stripped = [
+        {key: value for key, value in block.items() if key != mark_key} if _is_mark(block, mark_key) else block
+        for block in content
+    ]
+    if len(stripped) == 1 and set(stripped[0]) == {"type", "text"} and stripped[0]["type"] == "text":
+        return stripped[0]["text"]
     return stripped
 
 

@@ -21,6 +21,7 @@ from tai42_contract.states.errors import OutcomeWriteRefusedError
 
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
+from tai42_skeleton.states.outbox.drain import current_applying_save
 from tai42_skeleton.states.outbox.keys import subject_keys_of
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem
 
@@ -54,13 +55,21 @@ class HeldOutcomeSet:
 
 
 def _turn_context(what: str) -> tuple[StateContext, str]:
-    """The ambient conversation turn's context and id; refused off a conversation turn."""
+    """The ambient conversation turn's context and id; refused off a conversation turn and in a deferred call.
+
+    A deferred call carries the context of the turn that deferred it, whose reply may have landed.
+    """
     ctx = current_state_context()
     if ctx is None or ctx.turn_id is None:
         door = "none" if ctx is None else ctx.door
         raise OutcomeWriteRefusedError(
             f"a {what} on the reply's outcome needs a conversation turn; this run has no reply to deliver "
             f"(door: {door}{', no turn' if ctx is not None and ctx.turn_id is None else ''})"
+        )
+    if current_applying_save() is not None:
+        raise OutcomeWriteRefusedError(
+            f"a {what} on the reply's outcome cannot be made in a deferred call: the reply of the turn that "
+            f"deferred it may have landed already"
         )
     return ctx, ctx.turn_id
 

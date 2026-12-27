@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from tai42_contract.agent_kinds.acknowledged import Acknowledged
 from tai42_contract.agent_kinds.connection_entries import ConnectionEntry
 from tai42_contract.agent_kinds.events import KindEvent
 from tai42_contract.connectors.models import ResolvedConnection
@@ -221,6 +222,13 @@ class SessionRuntime(Asker, Protocol):
         Called inside a turn or between turns; the compute is kept. A call during ``start`` is refused; one during
         ``shutdown``, after the holder's shutdown, or a second report of one end changes nothing. A report during
         ``attach`` makes its answer ``gone``.
+        """
+        ...
+
+    async def acknowledged(self) -> Acknowledged:
+        """What the log holds of the engine's frames now.
+
+        What ``attach`` is handed, for a kind that joins its engine again by itself.
         """
         ...
 

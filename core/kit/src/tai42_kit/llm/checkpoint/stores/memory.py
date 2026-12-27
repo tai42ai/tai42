@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
     from tai42_kit.llm.checkpoint.retention import ThreadRetention
     from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
-    from tai42_kit.llm.checkpoint.value_store import StoredBlob
+    from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore, StoredBlob
 
 
 class MemoryFinishedThreadLedger:
@@ -109,8 +109,12 @@ class MemoryCheckpointProvider(CheckpointProvider):
         durable=False, retention="process", channel_storage="per_version"
     )
 
+    def __init__(self) -> None:
+        """The process's one store is made at its first :meth:`open`."""
+        self._store: CheckpointResource | None = None
+
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
-        """A fresh in-memory saver, its ledger and its value store; ``conn_string`` is not used."""
+        """The process's one in-memory store, the same at every call; ``conn_string`` is not used."""
         from langgraph.checkpoint.memory import InMemorySaver
 
         from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
@@ -118,10 +122,11 @@ class MemoryCheckpointProvider(CheckpointProvider):
         async def close() -> None:
             return None
 
-        resource = CheckpointResource(
-            self.name, InMemorySaver(), MemoryFinishedThreadLedger(), MemoryCheckpointValueStore()
-        )
-        return resource, close
+        if self._store is None:
+            self._store = CheckpointResource(
+                self.name, InMemorySaver(), MemoryFinishedThreadLedger(), MemoryCheckpointValueStore()
+            )
+        return self._store, close
 
     def saver(self, resource: CheckpointResource) -> BaseCheckpointSaver:
         """The resource's own saver: the store is the saver."""
@@ -133,6 +138,11 @@ class MemoryCheckpointProvider(CheckpointProvider):
 
         return MsgpackValueEncoding(saver.serde, None)
 
+    async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
+        """Both deletes, neither of which waits, so nothing runs between them."""
+        await saver.adelete_thread(thread_id)
+        await values.delete_thread(thread_id)
+
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         """The current generation: a store that starts empty with its process holds nothing older."""
         return CHECKPOINT_STORE_FORMAT_GENERATION
@@ -141,5 +151,5 @@ class MemoryCheckpointProvider(CheckpointProvider):
         """Nothing to record."""
 
     async def holds_checkpoints(self, resource: CheckpointResource) -> bool:
-        """``False``: the store opened is empty."""
+        """``False``: the store holds nothing an earlier process wrote."""
         return False

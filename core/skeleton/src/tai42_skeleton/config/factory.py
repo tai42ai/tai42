@@ -11,7 +11,6 @@ an absent provider raises loudly.
 from __future__ import annotations
 
 import importlib
-import importlib.util
 
 from tai42_contract.config.manager import ConfigManager
 
@@ -34,20 +33,21 @@ class ConfigManagerFactory:
         """Build the :class:`ConfigManager` for the current config mode.
 
         Raises:
-            ImportError: If the selected provider is not installed, a loud install
-                hint. A provider that IS installed but fails its own import raises
-                that error unwrapped, so a broken provider is never mislabeled absent.
+            ImportError: If the selected provider's package is not installed, a loud
+                install hint. A provider that IS installed but fails its own import, a
+                module of its own missing included, raises that error unwrapped, so a
+                broken provider is never mislabeled absent.
         """
         mode = config_mode()
         module_name = provider_module(mode)
+        package = module_name.rsplit(".", 1)[0]
         try:
-            found = importlib.util.find_spec(module_name) is not None
-        except ModuleNotFoundError:
-            found = False
-        if not found:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if exc.name != package:
+                raise
             raise ImportError(
-                f"config mode {mode!r} needs the {module_name.rsplit('.', 1)[0]!r} provider "
+                f"config mode {mode!r} needs the {package!r} provider "
                 f"(install tai42-config-{mode}); it is not present in this deployment."
-            )
-        module = importlib.import_module(module_name)
+            ) from exc
         return module.build_config_manager()

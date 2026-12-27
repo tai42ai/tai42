@@ -21,17 +21,12 @@ from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.states.errors import StatesError
 from tai42_kit.model_refusals import refusals_text
 
+from tai42_skeleton.backup.registry import _empty_report
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, restore_target_config
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)
-
-
-def _empty_report() -> BackupSectionReport:
-    # ``skipped_existing`` (configs left untouched under ``skip``) is this section's own
-    # count, so it rides ``details``.
-    return BackupSectionReport(details={"skipped_existing": 0})
 
 
 async def export_target_configs() -> dict[str, Any]:
@@ -88,9 +83,10 @@ async def import_target_configs(
     A malformed envelope raises BEFORE any write. Each row is model-validated and written
     through the restore's write service (a carried binding is validated, its templates already
     attached); a row failing validation or carrying a refused binding is a per-row
-    rejection in the report, while a store or transport failure fails the section. The target's
-    existence is not checked: a config may name a target a later section restores or a later
-    registration provides. Under ``skip`` (the default) an existing config is left untouched;
+    rejection in the report, while a store or transport failure fails the section, which keeps
+    the report of the rows before it. The target's existence is not checked: a config may name a
+    target a later section restores or a later registration provides. Under ``skip`` (the
+    default) an existing config is left untouched;
     under ``overwrite`` it is replaced.
     """
     if not isinstance(payload, dict):

@@ -64,7 +64,7 @@ from tai42_kit.sandbox.exec_kill import KillOutcome, KillResult
 from tai42_kit.sandbox.open_file_scan import OPEN_FILE_SCAN
 
 # The exit status of an exec a kill kept from starting: the starter exits with it, the status
-# the wrapper's ``wait`` reports for an argv ended by SIGKILL (128 + 9).
+# the wrapper's shell reports for an argv ended by SIGKILL (128 + 9).
 KILLED_EXIT_CODE = 128 + signal.SIGKILL
 
 # The kill's findings, each the whole of the line it reports on its stdout. It signalled the
@@ -162,15 +162,16 @@ def start_in_own_group(directory: str) -> str:
     line on its stderr, before the argv starts. It then records, ATOMICALLY (write-then-``mv``), its
     own pid, its own start time and what its stdout and stderr link to (a link to a deleted fifo
     read without its `` (deleted)`` mark); an identity it cannot record ends the exec with status
-    126 and a line on its stderr, before the argv starts. It then runs the starter as a background
-    child, which records its pid and then leads a session and a process group of its own
-    (``setsid``), whose id is that pid, the argv's own group, the hold's read end passed to the
-    starter alone, for the group's anchor (:data:`_EXEC_STARTER`). The argv reads the exec's stdin
-    through fd 3, saved in the foreground, since an async command's stdin is ``/dev/null``; an
-    end-of-input on the exec's stdin still reaches it, fd 3 being the same pipe. The exec's stderr
-    is saved on fd 4 for the starter and the argv, and the wrapper's own stderr goes to
-    ``/dev/null`` from here on: a shell whose waited job ends by a signal reports it there
-    (``Killed``), which is not the argv's output. The argv holds none of fds 3, 4, 8 and 9. A step
+    126 and a line on its stderr, before the argv starts. It then runs the starter to its end, which
+    records its pid and then leads a session and a process group of its own (``setsid``), whose id is
+    that pid, the argv's own group, the hold's read end passed to the starter alone, for the group's
+    anchor (:data:`_EXEC_STARTER`). The starter runs in the foreground: a shell with no job control
+    starts a background command with the interrupt and quit signals ignored, the argv would inherit
+    that, and no shell in between can undo it. A subshell becomes the starter, since a shell may make
+    a foreground command's redirections in itself while the command runs. The exec's stderr is
+    saved on fd 4 for the starter and the argv, and the wrapper's own stderr goes to
+    ``/dev/null`` from here on: a shell whose command ends by a signal reports it there
+    (``Killed``), which is not the argv's output. The argv holds none of fds 4, 8 and 9. A step
     the wrapper runs after this that reports to the exec's stderr writes to fd 4 (``2>&4``). The
     pidfile and the mark stay for the wrapper's own end to remove, and the anchor lives until the
     wrapper's end.
@@ -196,7 +197,7 @@ def start_in_own_group(directory: str) -> str:
         '&& printf \'%s\\n\' "$$" "$t" "${a% (deleted)}" "${b% (deleted)}" > "$o".tmp '
         '&& mv "$o".tmp "$o"; '
         'then :; else echo "the sandbox exec cannot record its output identity" >&2; exit 126; fi; '
-        "exec 3<&0 4>&2 2>/dev/null; sh -c '"
+        "exec 4>&2 2>/dev/null; ( exec sh -c '"
         + _EXEC_STARTER
         + "' "
         + pidfile(directory)
@@ -205,7 +206,7 @@ def start_in_own_group(directory: str) -> str:
         + " '"
         + _EXEC_STARTER_IN_GROUP
         + "'"
-        + ' "$@" <&3 2>&4 3<&- 4>&- 8>&- & exec 9<&-; wait "$!"; r=$?; '
+        + ' "$@" 2>&4 4>&- 8>&- ); r=$?; exec 9<&-; '
     )
 
 

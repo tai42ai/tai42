@@ -3,7 +3,7 @@
 When identity-provider resolution finds an EMPTY registry (a reload's
 reset->reimport window) WHILE a reload body holds the gate, an authenticated request
 gets the SAME retriable ``reloading`` envelope the run surface gives — never a
-spurious 401. Outside a reload a missing provider stays a loud fail-closed 401,
+spurious 401. Outside a reload a missing provider is a loud fail-closed 503,
 and a genuinely invalid key (a resolved provider that rejects it) stays a 401 in
 every case, reload or not.
 """
@@ -18,6 +18,7 @@ from starlette.requests import Request
 from tai42_skeleton.access_control.adapter import AuthAdapter, handle_auth_error
 from tai42_skeleton.access_control.backend import (
     AccessControlAuthBackend,
+    CredentialCheckUnavailableError,
     IdentityProviderUnavailableError,
     ReloadInProgressError,
 )
@@ -78,22 +79,21 @@ async def test_provider_missing_during_reload_returns_retriable_reloading():
     assert body["error"] == REJECT_MESSAGE
 
 
-async def test_provider_missing_outside_reload_stays_loud_401(caplog):
+async def test_provider_missing_outside_reload_is_a_loud_503(caplog):
     # No reload in flight: a missing provider is a real fault. It fails closed as a
-    # generic 401 and is logged loudly server-side.
+    # generic 503 and is logged loudly server-side.
     backend = _backend(_ProviderMissingVerifier())
     conn = _conn({"Authorization": "Bearer sk-x"})
 
     assert reload_gate.reloading is False
-    with caplog.at_level("ERROR"), pytest.raises(AuthenticationError) as excinfo:
+    with caplog.at_level("ERROR"), pytest.raises(CredentialCheckUnavailableError) as excinfo:
         await backend.authenticate(conn)
 
-    assert not isinstance(excinfo.value, ReloadInProgressError)
-    assert str(excinfo.value) == "Invalid API key"
     assert "identity provider unavailable" in caplog.text
 
     response = handle_auth_error(conn, excinfo.value)
-    assert response.status_code == 401
+    assert response.status_code == 503
+    assert "Retry-After" not in response.headers
 
 
 async def test_invalid_key_during_reload_still_401():
@@ -113,15 +113,12 @@ async def test_invalid_key_during_reload_still_401():
     assert response.status_code == 401
 
 
-async def test_real_adapter_empty_registry_during_reload_is_retriable(bound_app):
-    # End-to-end through the REAL AuthAdapter: clearing the registry models the
-    # reset->reimport window, the adapter's factory wraps the registry-miss KeyError
-    # into IdentityProviderUnavailableError, the verifier propagates it, and the
-    # backend converts it to the retriable answer while a reload body holds the gate.
-    from tai42_kit.access_control import registry
-
-    registry.reset_registry()
-    settings = AccessControlSettings(auth_providers=["redis"])  # name configured, registry mid-reload
+async def test_real_adapter_no_live_provider_during_reload_is_retriable(bound_app, active_auth_providers):
+    # End-to-end through the REAL AuthAdapter: the live core holds no provider of the
+    # configured name, the adapter raises IdentityProviderUnavailableError, the verifier
+    # propagates it, and the backend converts it to the retriable answer while a reload
+    # body holds the gate.
+    settings = AccessControlSettings(auth_providers=["redis"])
     adapter = AuthAdapter(settings)
     backend = AccessControlAuthBackend(adapter._internal_verifier, settings)
     conn = _conn({"X-Api-Key": "sk-x"})
@@ -131,18 +128,13 @@ async def test_real_adapter_empty_registry_during_reload_is_retriable(bound_app)
             await backend.authenticate(conn)
 
 
-async def test_real_adapter_empty_registry_outside_reload_denies_401():
-    # The mirror of the integration path: no reload, empty registry -> loud 401 deny.
-    from tai42_kit.access_control import registry
-
-    registry.reset_registry()
+async def test_real_adapter_no_live_provider_outside_reload_denies_503(bound_app, active_auth_providers):
+    # The mirror of the integration path: no reload, no live provider -> loud 503 deny.
     settings = AccessControlSettings(auth_providers=["redis"])
     adapter = AuthAdapter(settings)
     backend = AccessControlAuthBackend(adapter._internal_verifier, settings)
     conn = _conn({"X-Api-Key": "sk-x"})
 
     assert reload_gate.reloading is False
-    with pytest.raises(AuthenticationError) as excinfo:
+    with pytest.raises(CredentialCheckUnavailableError):
         await backend.authenticate(conn)
-    assert not isinstance(excinfo.value, ReloadInProgressError)
-    assert str(excinfo.value) == "Invalid API key"

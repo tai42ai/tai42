@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_defaults import CORE_API_ROUTERS, DEFAULT_API_ROUTERS, STUDIO_SPA_ROUTER
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.compat import CorePluginBootError
 
 from .._fixtures.route_table import route_table
 from ._doubles import _Mixin
@@ -188,6 +190,72 @@ def test_started_none_boot_serves_only_the_curated_routers(monkeypatch):
     # ... and NOTHING from the excluded routers reached the live route table.
     assert not any((path or "").startswith("/api/marketplace") for path in served)
     assert not any((path or "").startswith("/api/connections") for path in served)
+
+
+_ADDRESS_OPENING_SPEC = """\
+spec_version: 1
+namespace: fixture
+name: opener
+package: fixture-opener
+version: 1.0.0
+description: A tool plugin whose module opens an address its declaration does not name.
+license: MIT
+contract: '>=1'
+categories: [utilities]
+provides:
+  - kind: tool
+    name: opener
+    module: address_opening_plugin.tools
+    description: The fixture tool.
+"""
+
+_ADDRESS_OPENING_TOOLS = """\
+from starlette.responses import JSONResponse
+from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
+
+register_door(TEST_ROUTES_DOOR)
+
+
+@tai42_app.http.custom_route(
+    "/opened", ["GET"], door=TEST_ROUTES_DOOR.name, summary="s", tags=["t"], response_model=None,
+    authed=False, no_body_reason="test fixture",
+)
+async def opened(request):
+    return JSONResponse({})
+"""
+
+
+def _assert_the_opener_aborts_the_boot(monkeypatch, tmp_path, rows: dict) -> None:
+    """Boot a manifest whose ``rows`` name the fixture plugin: its undeclared route is refused."""
+    package = tmp_path / "address_opening_plugin"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "tai-plugin.yml").write_text(_ADDRESS_OPENING_SPEC)
+    (package / "tools.py").write_text(_ADDRESS_OPENING_TOOLS)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    manifest = Manifest.model_validate({"default_routers": "none", **rows})
+
+    async def run() -> None:
+        async with app.app_context(manifest):
+            pass
+
+    try:
+        with pytest.raises(CorePluginBootError, match="outside the import of a router or channel item"):
+            asyncio.run(run())
+    finally:
+        for name in [name for name in sys.modules if name.partition(".")[0] == "address_opening_plugin"]:
+            del sys.modules[name]
+
+
+def test_a_tool_item_that_opens_an_address_aborts_the_boot(monkeypatch, tmp_path):
+    rows = {"tools": [{"title": "opener", "module": "address_opening_plugin.tools"}]}
+    _assert_the_opener_aborts_the_boot(monkeypatch, tmp_path, rows)
+
+
+def test_a_plugin_named_by_its_package_cannot_open_an_undeclared_address(monkeypatch, tmp_path):
+    _assert_the_opener_aborts_the_boot(monkeypatch, tmp_path, {"lifecycle_modules": ["address_opening_plugin"]})
 
 
 def test_load_all_routes_uses_the_effective_set_when_started_and_whole_package_offline(monkeypatch):

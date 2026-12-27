@@ -228,8 +228,8 @@ class DeferredCallRefusedError(StatesError):
 class OutcomeWriteRefusedError(StatesError):
     """A write or call on the reply's outcome was refused at stage (422).
 
-    The run has no reply whose outcome could arrive (no state context, a door other than a
-    conversation turn, or no turn id), or the write or call cannot take the outcome: a write names
+    The run has no reply whose outcome could arrive (no state context, no turn id, or a
+    deferred call), or the write or call cannot take the outcome: a write names
     no update ``template_jq`` program or its input is not an object, or its input or the call's
     arguments already carry the outcome key.
     """

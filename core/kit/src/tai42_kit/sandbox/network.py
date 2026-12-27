@@ -3,12 +3,14 @@
 A reach policy is the deployment's reach beyond a tier's private side: the egress tier's public
 reach, from the allow-list, and the engine hosts every tier reaches, from the agent kinds'
 declarations. An entry that did not build carries its error and no address; a reach holds no
-private address.
+private address. A lookup that fails with no word on the name keeps the addresses the reach in force
+holds for it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -19,16 +21,29 @@ from tai42_contract.sandbox import SandboxNetwork
 
 from tai42_kit.net.url_guard import resolve_addresses
 
+logger = logging.getLogger(__name__)
+
 type IpNetwork = IPv4Network | IPv6Network
 
 PRIVATE_RANGES: tuple[IpNetwork, ...] = tuple(
     ip_network(cidr)
-    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")
+    for cidr in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+        "fc00::/7",
+        "fe80::/10",
+    )
 )
 
 _ALLOW_LIST = "TAI_SANDBOX_EGRESS_ALLOW"
 _ENGINE_HOSTS = "engine hosts"
 _WAY_HOSTS = "way hosts"
+
+# The resolver's answers that the name has no address; every other failure says nothing of the name.
+_NO_SUCH_NAME = frozenset({socket.EAI_NONAME, socket.EAI_NODATA})
 
 
 @dataclass(frozen=True)
@@ -66,16 +81,6 @@ class ReachPolicy:
     allow_list: tuple[ReachEntry, ...]
     engine_hosts: tuple[ReachEntry, ...]
     unread_kinds: tuple[ReachEntry, ...]
-
-    @property
-    def entries(self) -> tuple[ReachEntry, ...]:
-        """Every entry of the build, the allow-list's first."""
-        return (*self.allow_list, *self.engine_hosts, *self.unread_kinds)
-
-    @property
-    def unbuilt(self) -> tuple[ReachEntry, ...]:
-        """The entries that did not build."""
-        return tuple(entry for entry in self.entries if entry.error is not None)
 
     @property
     def public_reach(self) -> PublicReach:
@@ -149,10 +154,13 @@ def read_engine_hosts(declarations: Mapping[str, Callable[[], object]]) -> dict[
     return {kind: _read_kind_engine_hosts(kind, declaration) for kind, declaration in declarations.items()}
 
 
-async def build_reach_policy(allow: Sequence[str], engine_hosts: Mapping[str, KindHosts]) -> ReachPolicy:
+async def build_reach_policy(
+    allow: Sequence[str], engine_hosts: Mapping[str, KindHosts], *, in_force: ReachPolicy | None
+) -> ReachPolicy:
     """Build the reach of the allow-list and of the engine hosts each kind's declaration answered.
 
-    An entry that cannot be built never stops the others.
+    An entry that cannot be built never stops the others. A name whose lookup fails with no word on the name is
+    the built entry ``in_force``, the reach the build is to replace, holds for it.
     """
     hosts: list[str] = []
     unread_kinds: list[ReachEntry] = []
@@ -162,15 +170,15 @@ async def build_reach_policy(allow: Sequence[str], engine_hosts: Mapping[str, Ki
         else:
             hosts += declared
     allow_entries, host_entries = await asyncio.gather(
-        asyncio.gather(*(_allow_entry(entry) for entry in dict.fromkeys(allow))),
-        _host_entries(_ENGINE_HOSTS, hosts),
+        _allow_entries(allow, () if in_force is None else in_force.allow_list),
+        _host_entries(_ENGINE_HOSTS, hosts, () if in_force is None else in_force.engine_hosts),
     )
-    return ReachPolicy(tuple(allow_entries), host_entries, tuple(unread_kinds))
+    return ReachPolicy(allow_entries, host_entries, tuple(unread_kinds))
 
 
 async def resolve_way_hosts(hosts: Sequence[str]) -> tuple[ReachEntry, ...]:
     """One entry per distinct way host of a session: its addresses, or the error its create is refused with."""
-    return await _host_entries(_WAY_HOSTS, hosts)
+    return await _host_entries(_WAY_HOSTS, hosts, ())
 
 
 class EngineHostsDeclarationError(Exception):
@@ -195,11 +203,15 @@ def _read_kind_engine_hosts(kind: str, declaration: Callable[[], object]) -> Kin
         return ReachEntry(f"agent kind {kind}", error=str(exc))
 
 
-async def _allow_entry(entry: str) -> ReachEntry:
+async def _allow_entries(allow: Iterable[str], held: Sequence[ReachEntry]) -> tuple[ReachEntry, ...]:
+    return tuple(await asyncio.gather(*(_allow_entry(entry, held) for entry in dict.fromkeys(allow))))
+
+
+async def _allow_entry(entry: str, held: Sequence[ReachEntry]) -> ReachEntry:
     try:
         network = _ipv4_form(ip_network(entry, strict=False))
     except ValueError:
-        return await _host_entry(_ALLOW_LIST, entry)
+        return await _host_entry(_ALLOW_LIST, entry, held)
     if _is_private(network):
         return ReachEntry(
             entry, error=f"{_ALLOW_LIST}: {entry} overlaps a private range; the egress tier never reaches one"
@@ -207,12 +219,20 @@ async def _allow_entry(entry: str) -> ReachEntry:
     return ReachEntry(entry, addresses=(network,))
 
 
-async def _host_entries(source: str, hosts: Iterable[str]) -> tuple[ReachEntry, ...]:
-    return tuple(await asyncio.gather(*(_host_entry(source, host) for host in dict.fromkeys(hosts))))
+async def _host_entries(source: str, hosts: Iterable[str], held: Sequence[ReachEntry]) -> tuple[ReachEntry, ...]:
+    return tuple(await asyncio.gather(*(_host_entry(source, host, held) for host in dict.fromkeys(hosts))))
 
 
-async def _host_entry(source: str, host: str) -> ReachEntry:
-    answers = await _resolve(host)
+async def _host_entry(source: str, host: str, held: Sequence[ReachEntry]) -> ReachEntry:
+    """The entry of the name ``host``; the built one of ``held`` where its lookup fails with no word on the name."""
+    try:
+        answers = await _resolve(host)
+    except socket.gaierror as exc:
+        kept = next((entry for entry in held if entry.name == host and entry.error is None), None)
+        if kept is None:
+            return ReachEntry(host, error=f"{source}: the lookup of {host} failed: {exc}")
+        logger.warning("sandbox reach: %s: the lookup of %s failed, its addresses kept: %s", source, host, exc)
+        return kept
     if not answers:
         return ReachEntry(host, error=f"{source}: {host} does not resolve")
     # A link-local answer may carry its interface (``fe80::1%eth0``), which no network takes.
@@ -226,11 +246,16 @@ async def _host_entry(source: str, host: str) -> ReachEntry:
 
 
 async def _resolve(host: str) -> list[str]:
-    """Every address of ``host``; empty where it does not resolve, as a string that is no host name does not."""
+    """Every address of ``host``; empty where it does not resolve, as a string that is no host name does not.
+
+    A lookup that failed with no word on the name raises.
+    """
     try:
         return await resolve_addresses(host)
-    except socket.gaierror:
-        return []
+    except socket.gaierror as exc:
+        if exc.errno in _NO_SUCH_NAME:
+            return []
+        raise
 
 
 def _ipv4_form(network: IpNetwork) -> IpNetwork:

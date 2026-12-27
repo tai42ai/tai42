@@ -10,6 +10,7 @@ declare.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,23 @@ def package_console_scripts(build: Path, package: str) -> dict[str, Path]:
     """
     scripts = server_build_distribution(build, package).entry_points.select(group="console_scripts")
     return {script.name: build / "bin" / script.name for script in sorted(scripts, key=lambda entry: entry.name)}
+
+
+def script_interpreter(script: Path) -> Path | None:
+    """The interpreter the console script at ``script`` starts, or ``None`` when its first lines name none.
+
+    The script names it on its ``#!`` line, or, where that line cannot hold the path (too long, or
+    with a space in it), as the program a ``/bin/sh`` script executes on its second line.
+    """
+    with script.open("rb") as file:
+        first, second = (file.readline().decode("utf-8", "surrogateescape").strip() for _ in range(2))
+    if not first.startswith("#!"):
+        return None
+    if first == "#!/bin/sh":
+        words = shlex.split(second) if second.startswith("'''exec' ") else []
+        return Path(words[1]) if len(words) > 1 else None
+    words = first[2:].split()
+    return Path(words[0]) if words else None
 
 
 def server_script_owners(plugins_dir: Path, packages: Iterable[str]) -> dict[str, ScriptOwner]:

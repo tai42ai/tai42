@@ -9,6 +9,7 @@ import importlib
 import subprocess
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from tai42_contract.config.manager import CONFIG_MODE_ENV, FILE_CONFIG_MODE, ConfigManager
@@ -75,6 +76,21 @@ def test_absent_provider_mode_raises_loudly(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(factory_mod, "config_mode", lambda: "vault")
     with pytest.raises(ImportError, match="config mode 'vault'"):
         ConfigManagerFactory.create()
+
+
+@pytest.mark.parametrize("missing", ["probe_absent_library", "tai42_config_probe.absent"])
+def test_provider_lacking_a_module_of_its_own_is_reported_with_that_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str
+) -> None:
+    """An installed provider whose import finds no module of its own is broken, not absent."""
+    package = tmp_path / "tai42_config_probe"
+    package.mkdir()
+    (package / "__init__.py").write_text(f"import {missing}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(factory_mod, "config_mode", lambda: "probe")
+    with pytest.raises(ModuleNotFoundError) as raised:
+        ConfigManagerFactory.create()
+    assert raised.value.name == missing
 
 
 def test_factory_dispatches_via_dynamic_import(monkeypatch: pytest.MonkeyPatch) -> None:

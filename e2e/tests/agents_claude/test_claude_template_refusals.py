@@ -55,8 +55,8 @@ def _engine_env(name: str, value: str) -> dict[str, Any]:
         ),
         (
             _engine_env("ANTHROPIC_API_KEY", "acme"),
-            "kind_settings.settings.env.ANTHROPIC_API_KEY: a model credential variable; a turn runs under one model "
-            "credential",
+            "kind_settings.settings.env.ANTHROPIC_API_KEY: a variable that decides the model credential; "
+            "a turn runs under one model credential",
         ),
         (
             _engine_env("ANTHROPIC_BEDROCK_BASE_URL", "https://gateway.acme.test"),
@@ -75,6 +75,28 @@ def _engine_env(name: str, value: str) -> dict[str, Any]:
             _engine_env("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "1"),
             f"kind_settings.settings.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH: {_CONNECT_INSTEAD}: "
             '"Amazon Bedrock through a gateway"',
+        ),
+        (
+            _engine_env("AWS_PROFILE", "work"),
+            "kind_settings.settings.env.AWS_PROFILE: a variable that decides the model credential; "
+            "a turn runs under one model credential",
+        ),
+        (
+            _engine_env("AWS_ENDPOINT_URL", "https://elsewhere.acme.test"),
+            "kind_settings.settings.env.AWS_ENDPOINT_URL: a variable of the model's provider; the provider is the "
+            "credential's way",
+        ),
+        (
+            {"output_format": {"type": "json_schema", "schema": {"type": "string"}}},
+            "kind_settings.output_format.schema: the root must have type object",
+        ),
+        (
+            {"agents": {"reviewer": {"description": "Reviews.", "prompt": "Review it.", "model": ""}}},
+            "kind_settings.agents.reviewer: model must name a model",
+        ),
+        (
+            {"agents": {"reviewer": {"description": "Reviews.", "prompt": "Review it.", "max_turns": 0}}},
+            "kind_settings.agents.reviewer: max_turns must be a positive integer",
         ),
         *(
             (

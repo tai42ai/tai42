@@ -80,6 +80,7 @@ from tai42_skeleton.conversations.record_dedupe import RecordDedupeMixin
 from tai42_skeleton.conversations.record_delivery_state import RecordDeliveryMixin
 from tai42_skeleton.conversations.record_greeting import RecordGreetingMixin
 from tai42_skeleton.conversations.record_index import RecordIndexMixin
+from tai42_skeleton.conversations.record_locale import RecordLocaleMixin
 from tai42_skeleton.conversations.record_outbound_order import RecordOutboundOrderMixin
 from tai42_skeleton.conversations.record_pages import PendingWork, ThreadPage, ThreadSummary, TranscriptPage
 from tai42_skeleton.conversations.record_prune import PRUNE_START, PruneCursor, RecordPruneMixin
@@ -129,11 +130,12 @@ class ConversationRecordStore(
     RecordQueryMixin,
     RecordPruneMixin,
     RecordGreetingMixin,
+    RecordLocaleMixin,
     RecordOutboundOrderMixin,
 ):
     """The Redis-backed answer/record store, one persistence concern per mixin.
 
-    It holds keyspaces 1, 2, 3, 6, 7, 8, 9, the outbound-order keys and the send-record keys.
+    It holds keyspaces 1, 2, 3, 6, 7, 8, 9, the stated-language, the outbound-order and the send-record keys.
     Construction refuses with a loud 501 without the redis conversations backend — nothing here may
     be persisted to state that vanishes with the process.
     """

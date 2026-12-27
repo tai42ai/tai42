@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -206,6 +207,46 @@ def test_a_name_the_image_s_sh_holds_read_only_fails_the_exec_as_the_wrapper_s_o
         assert f"{name}: readonly variable".encode() in done.stderr
     else:
         assert (done.returncode, done.stdout, done.stderr) == (0, b"ran\n", b"")
+
+
+# The names among these each shell keeps for itself, whatever it is told to export.
+_KEPT_NAMES = {"bash": {"GROUPS", "RANDOM", "SHLVL"}, "dash": set(), "busybox": {"RANDOM"}}
+
+
+@pytest.mark.parametrize("overlaid", [False, True], ids=["by-the-session", "by-the-exec"])
+@pytest.mark.parametrize("value", ["given", "", str(os.getgid())], ids=["a-word", "empty", "the-user-s-group"])
+@pytest.mark.parametrize("name", ["GROUPS", "RANDOM", "SHLVL", "PLAIN"])
+def test_a_value_the_image_s_sh_keeps_from_the_command_fails_the_exec_naming_its_variable(
+    tmp_path: Path, shell_path: tuple[str, str], name: str, value: str, overlaid: bool
+) -> None:
+    shell, path = shell_path
+    given = _env(**{name: value})
+    execs = _Exec(tmp_path, path, {} if overlaid else given)
+    done = execs.run([*_REPORTING], overlay=given if overlaid else None)
+    if name in _KEPT_NAMES[shell]:
+        assert (done.returncode, done.stdout) == (126, b"")
+        assert done.stderr == f"tai-exec: the shell keeps {name} for itself\n".encode() + _ENVIRONMENT_REFUSED
+    else:
+        assert (done.returncode, done.stderr) == (0, b"")
+        assert json.loads(done.stdout)[3][name] == value
+
+
+def test_every_shell_hands_over_a_hard_value_and_the_wrapper_s_own_names(
+    tmp_path: Path, shell_path: tuple[str, str]
+) -> None:
+    _, path = shell_path
+    given = {
+        "HARD": _HARD_VALUE,
+        "IFS": "/",
+        "set_given": "a",
+        "kept": "b",
+        "already": "c",
+        "OPTIND": "1",
+        "PATH": path,
+    }
+    _, env, _ = _Exec(tmp_path, path, _env(**given)).report(overlay=_env(HARD="=", DASHED="-n", BANG="!"))
+    assert {name: env[name] for name in given} == {**given, "HARD": "="}
+    assert (env["DASHED"], env["BANG"]) == ("-n", "!")
 
 
 def test_the_base_env_file_is_its_user_s_alone(tmp_path: Path, image_path: str) -> None:

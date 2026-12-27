@@ -81,15 +81,24 @@ Settings are read from the `STORAGE_S3_` environment group (see
 
 - `upload` (text) stores `ContentType: text/plain; charset=utf-8`.
 - `upload_bytes` stores the parametrized `content_type` as the object's
-  `ContentType` (omitted when `None`).
+  `ContentType`; when it is `None`, the type the path suffix gives (`logo.png` is
+  `image/png`), and none where the suffix gives none.
 - `stat` returns the object's stored `ContentType` and its `ContentLength` (as
-  `size`) via `head_object`, mapping a missing object (404) to
-  `FileNotFoundError` — no raw `ClientError` or metadata leaks. `stat` on a text
-  object reports `text/plain; charset=utf-8`.
+  `size`) via `head_object`. `stat` on a text object reports
+  `text/plain; charset=utf-8`.
+- A missing object raises `FileNotFoundError`. A `head_object` 404 does not say
+  whether the key or the bucket is missing, so on one `stat` and `delete` ask the
+  bucket with one `head_bucket` more; a missing bucket raises the store's own error.
+- A key the store refuses (over 1024 bytes on S3, a name over 255 bytes on MinIO)
+  raises `ValueError` naming the key and the store's reason. A `head_object` refused
+  with a 400 carries no reason, so the key is asked once more with `get_object`, whose
+  answer does; any other reason raises the store's own error.
 - `load_object` is one `get_object`: it answers the bytes with the object's stored
   `ContentType`, so a caller wanting both makes no `head_object` call.
 - `list(directory)` lists only the keys under `<directory>/` (a `Prefix` on
   `list_objects_v2`); the upload path-conflict check lists the same way.
+  A key ending in `/`, the marker a console makes for an empty folder, is no object:
+  it is not listed, and its name is free for a file.
 - `delete_objects(paths)` sends one `delete_objects` request per 1000 keys, with no
   listing and no per-key `head_object`; S3 answers an absent key as deleted, and a
   response naming `Errors` raises `RuntimeError`.
@@ -100,9 +109,11 @@ Settings are read from the `STORAGE_S3_` environment group (see
 
 ## Development
 
+From `plugins/storage-s3` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

@@ -1,4 +1,8 @@
-"""The arq worker inspection: arq's public ``Job`` API and its queue and result queries.
+"""The arq worker inspection: arq's public ``Job`` API and its queues and kept results.
+
+The lists and the cancel serve this deployment's tasks: the jobs on its own queues, and the
+results of jobs that ran on them. A job another deployment keeps on the same Redis is none of
+them, and neither is a schedule's own job (``task_scheduler``), which only drives its schedule.
 
 arq keeps no per-worker record: its workers share the queues and leave no registry of their
 names, task names, stats or queues, and a running job is not attributed to a worker. So no view
@@ -14,15 +18,41 @@ import asyncio
 from typing import Any
 
 from arq.constants import abort_jobs_ss, in_progress_key_prefix
-from arq.jobs import Job, JobStatus, ResultNotFound
+from arq.jobs import Job, JobResult, JobStatus, ResultNotFound
 from arq.utils import timestamp_ms
 from tai42_kit.backend import BackendInspection
 from tai42_kit.backend.job_context import in_job
 
 from tai42_backend_arq import pool
-from tai42_backend_arq.jobs import holding_queue, in_progress_handle, job_handle, known_queues, queue_entries
+from tai42_backend_arq.jobs import (
+    QueueEntry,
+    holding_queue,
+    job_handle,
+    job_info,
+    kept_results,
+    known_queues,
+    queue_entries,
+)
 from tai42_backend_arq.scheduler import task_scheduler, wait_job_result
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
+
+
+async def _task_entries(redis: Any, queue: str) -> list[QueueEntry]:
+    """The tasks on ``queue``, waiting or running: its jobs but the schedules' own."""
+    return [entry for entry in await queue_entries(redis, queue) if entry.function != task_scheduler.__qualname__]
+
+
+async def _is_own_task(redis: Any, job_id: str, queue: str | None) -> bool:
+    """Whether ``job_id``, held on this deployment's ``queue`` or on none, is a task of this deployment.
+
+    A job on none of its queues is one only by the queue its kept result names.
+    """
+    info = await job_info(redis, job_id)
+    if info is not None and info.function == task_scheduler.__qualname__:
+        return False
+    if queue is not None:
+        return True
+    return isinstance(info, JobResult) and info.queue_name in await known_queues(redis)
 
 
 def _failure_detail(result: Any) -> str:
@@ -193,12 +223,17 @@ class ArqInspection(BackendInspection):
         for may be a job queued behind the caller, which does not start while the caller runs. An
         outcome the task already has is reported as above; an abort with none yet is reported as
         requested but not awaited, so not confirmed, with the status the job has.
+
+        A job that is no task of this deployment (another's, or a schedule's own) is reported not
+        found and is never marked.
         """
         async with pool.arq_connection() as arq_redis:
             queue = await holding_queue(arq_redis, task_id)
+            if not await _is_own_task(arq_redis, task_id, queue):
+                return _ended_reply(task_id, JobStatus.not_found)
             job = await job_handle(arq_redis, task_id, queue)
             status = await job.status()
-            if status in (JobStatus.not_found, JobStatus.complete):
+            if queue is None or status in (JobStatus.not_found, JobStatus.complete):
                 return _ended_reply(task_id, status)
             if not await _mark_abort(arq_redis, task_id, queue, only_if_not_started=not terminate):
                 raise self._unsupported("backend_cancel_task without terminate for a running task")
@@ -209,57 +244,42 @@ class ArqInspection(BackendInspection):
             return await _abort_outcome(job, task_id, timeout=arq_settings().task_timeout, unconfirmed=unconfirmed)
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
-        """Each running job's id, in id order, with its ``{"status": "in_progress"}``.
+        """Each running task's id, in id order, with its ``{"status": "in_progress"}``.
 
-        arq marks a running job with an in-progress key; the job's status API is the authority (a
-        lingering key after completion reads complete).
+        arq keeps a running job on its queue, beside an in-progress key.
         """
         async with pool.arq_connection() as arq_redis:
-            pattern = f"{in_progress_key_prefix}*".encode()
-            job_ids: list[str] = []
-            async for key in arq_redis.scan_iter(match=pattern):
-                raw = key.decode() if isinstance(key, bytes) else key
-                job_ids.append(raw.removeprefix(in_progress_key_prefix))
-            tasks: dict[str, Any] = {}
-            for job_id in sorted(job_ids):
-                status = await in_progress_handle(arq_redis, job_id).status()
-                if status == JobStatus.in_progress:
-                    tasks[job_id] = {"status": status.value}
-            return tasks
+            running = [
+                entry.job_id
+                for queue in await known_queues(arq_redis)
+                for entry in await _task_entries(arq_redis, queue)
+                if entry.running
+            ]
+            return {job_id: {"status": JobStatus.in_progress.value} for job_id in sorted(running)}
 
     async def reserved_tasks(self) -> dict[str, list[str]]:
-        """Each queue's due job ids not yet picked up: the settings queue and every derived queue."""
+        """Each queue's due task ids not yet picked up: the settings queue and every derived queue."""
         async with pool.arq_connection() as arq_redis:
             now_ms = timestamp_ms()
-            reserved: dict[str, list[str]] = {}
-            for queue in await known_queues(arq_redis):
-                reserved[queue] = [
-                    job.job_id
-                    for job in await queue_entries(arq_redis, queue)
-                    if job.job_id is not None and job.score is not None and job.score <= now_ms
+            return {
+                queue: [
+                    entry.job_id
+                    for entry in await _task_entries(arq_redis, queue)
+                    if not entry.running and entry.score <= now_ms
                 ]
-            return reserved
+                for queue in await known_queues(arq_redis)
+            }
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each ``eta``/``countdown`` job id with the POSIX timestamp it is due at (its queue zset score is in ms).
-
-        A schedule's pending run is a future-dated job too; it is left out by its function.
-        """
+        """Each ``eta``/``countdown`` job id with the POSIX timestamp it is due at (its queue zset score is in ms)."""
         async with pool.arq_connection() as arq_redis:
             now_ms = timestamp_ms()
-            scheduled: dict[str, float] = {}
-            for queue in await known_queues(arq_redis):
-                scheduled.update(
-                    {
-                        job.job_id: job.score / 1000
-                        for job in await queue_entries(arq_redis, queue)
-                        if job.job_id is not None
-                        and job.score is not None
-                        and job.score > now_ms
-                        and job.function != task_scheduler.__qualname__
-                    }
-                )
-            return scheduled
+            return {
+                entry.job_id: entry.score / 1000
+                for queue in await known_queues(arq_redis)
+                for entry in await _task_entries(arq_redis, queue)
+                if entry.score > now_ms
+            }
 
     async def failed_tasks(self) -> list[dict[str, Any]]:
         """The failed (aborted included) tasks whose results arq still keeps, as ``{"task_id", "error"}``.
@@ -269,8 +289,9 @@ class ArqInspection(BackendInspection):
         keep-result window.
         """
         async with pool.arq_connection() as arq_redis:
+            queues = await known_queues(arq_redis)
             return [
                 {"task_id": result.job_id, "error": _failure_detail(result.result)}
-                for result in await arq_redis.all_job_results()
-                if not result.success and result.job_id is not None
+                for result in await kept_results(arq_redis)
+                if not result.success and result.queue_name in queues and result.function != task_scheduler.__qualname__
             ]

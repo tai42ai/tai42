@@ -2,8 +2,8 @@
 
 The views read the worker hashes, the queue lists and the job hashes RQ keeps in Redis, over
 the pooled async client; a task's result is read through RQ's blocking job API
-(:mod:`tai42_backend_rq.job_outcome`) and a cancel goes through RQ's blocking job, scheduler and
-command APIs, each on a thread. A worker is alive when its ``last_heartbeat`` is fresh
+(:mod:`tai42_backend_rq.job_outcome`) and a cancel goes through RQ's blocking job and command
+APIs, each on a thread. A worker is alive when its ``last_heartbeat`` is fresh
 (:mod:`tai42_backend_rq.liveness`). RQ keeps no index of the task names its workers can run nor
 a queryable record of failed tasks, so ``registered_tasks`` and ``failed_tasks`` keep the base's
 refusal. A cancel is RQ's own ``Job.cancel`` for a job no worker has claimed. A job a worker
@@ -30,7 +30,6 @@ from tai42_kit.backend import BackendInspection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
 
-from tai42_backend_rq.fire_scheduler import latest_fire_id
 from tai42_backend_rq.job_outcome import (
     JobEnded,
     JobFailed,
@@ -42,7 +41,6 @@ from tai42_backend_rq.job_outcome import (
 )
 from tai42_backend_rq.job_status import ENDED_STATUSES
 from tai42_backend_rq.liveness import heartbeat_fresh
-from tai42_backend_rq.schedules import scheduler_for
 from tai42_backend_rq.settings import RqSettings, rq_client_kwargs, rq_settings
 
 #: How often a stop re-reads the stopped job's status.
@@ -59,7 +57,7 @@ def _async_redis() -> AbstractAsyncContextManager[Any]:
 
 
 def _sync_redis() -> AbstractAsyncContextManager[Any]:
-    """The pooled sync Redis client for the blocking scheduler API, typed ``Any`` likewise."""
+    """The pooled sync Redis client for RQ's blocking APIs, typed ``Any`` likewise."""
     return client_ctx(SyncRedisClient, **rq_client_kwargs())
 
 
@@ -278,40 +276,31 @@ class RqInspection(BackendInspection):
         timeout; a stop not seen within it is reported as requested but not confirmed. A
         ``prefork`` worker kills the job's work-horse with ``SIGKILL``, so the job's cleanup does
         not run; a ``solo`` or ``gevent`` worker raises the stop into the job the way its task
-        timeout is raised, and the job's async work is cancelled and its cleanup run. A recurring
-        job is taken off the scheduler first, and its latest fire's job then follows the same rules,
-        the reply for that job following the scheduler's. A job that has ended is reported with its
-        status, and a job RQ does not hold as not found.
+        timeout is raised, and the job's async work is cancelled and its cleanup run. A job that has
+        ended is reported with its status, and a job RQ does not hold as not found. A schedule's name
+        is no task and is reported as not found, its schedule left as it is; each of its fires is a
+        job, cancelled by its own id.
         """
         async with _sync_redis() as r:
-            scheduler = scheduler_for(r)
 
-            def _cancel() -> tuple[bool, str | None, bool, JobStatus | None]:
-                """Whether ``task_id`` is recurring, the id of the job run, whether it was cancelled, its status."""
-                recurring = task_id in scheduler
-                run_id: str | None = task_id
-                if recurring:
-                    scheduler.cancel(task_id)
-                    run_id = latest_fire_id(r, task_id)
-                if run_id is None:
-                    return recurring, None, False, None
+            def _cancel() -> tuple[bool, JobStatus | None]:
+                """Whether the task was cancelled, and the status it was read with (``None``: no such task)."""
+                if r.zscore(rq_settings().rq_scheduler_zset, task_id) is not None:
+                    return False, None
                 try:
-                    job = Job.fetch(run_id, connection=r)
+                    job = Job.fetch(task_id, connection=r)
                 except NoSuchJobError:
-                    return recurring, run_id, False, None
-                return recurring, run_id, *_cancel_unclaimed(r, job)
+                    return False, None
+                return _cancel_unclaimed(r, job)
 
-            recurring, run_id, canceled, status = await asyncio.to_thread(_cancel)
-        if run_id is None or canceled or status is None or status in ENDED_STATUSES:
-            if recurring:
-                return f"Scheduled Task {task_id} canceled"
-            if canceled:
-                return f"Task {task_id} canceled"
-            if status is None:
-                return f"Task {task_id} not found"
+            canceled, status = await asyncio.to_thread(_cancel)
+        if canceled:
+            return f"Task {task_id} canceled"
+        if status is None:
+            return f"Task {task_id} not found"
+        if status in ENDED_STATUSES:
             return f"Task {task_id} cannot be canceled (status: {status.value})"
-        run = await _stop(run_id, status) if terminate else _left_to_finish(run_id)
-        return f"Scheduled Task {task_id} canceled; {run}" if recurring else run
+        return await _stop(task_id, status) if terminate else _left_to_finish(task_id)
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, list[dict[str, Any]]]:
         """Each busy worker's current job, read through RQ's ``Job`` API (one job per worker at a time).

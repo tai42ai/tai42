@@ -108,22 +108,18 @@ def test_an_error_names_that_it_fails_its_turn_only_where_it_does(
     assert event.data.model_dump(mode="json") == {**failure, **dumped}
 
 
-def test_a_usage_with_every_figure_null_and_no_frame_is_accepted() -> None:
-    usage = UsageEvent(data=TurnUsage(input_tokens=None, output_tokens=None, cost_usd=None))
-    assert kind_event_refusal("neutral", usage) is None
-
-
 @pytest.mark.parametrize(
     "figures",
     [
+        {"input_tokens": None, "output_tokens": None, "cost_usd": None},
         {"input_tokens": 3, "output_tokens": None, "cost_usd": None},
         {"input_tokens": None, "output_tokens": 0, "cost_usd": None},
         {"input_tokens": None, "output_tokens": None, "cost_usd": 0.01},
     ],
 )
-def test_a_usage_with_a_figure_and_no_frame_is_refused(figures: dict[str, float | None]) -> None:
+def test_a_usage_of_a_turn_no_frame_ended_carries_no_frame_and_is_admitted(figures: dict[str, float | None]) -> None:
     usage = UsageEvent(data=TurnUsage.model_validate(figures))
-    assert kind_event_refusal("neutral", usage) == "kind neutral emitted usage with no frame_id"
+    assert kind_event_refusal("neutral", usage) is None
 
 
 def test_a_usage_of_a_frame_carries_each_figure_or_null() -> None:

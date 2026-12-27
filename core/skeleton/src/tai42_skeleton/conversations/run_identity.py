@@ -1,43 +1,44 @@
-"""The sending identity of the conversation the running work answers, for a send it makes to that conversation."""
+"""The conversation the running work answers, and the identity a send it makes into that conversation goes from."""
 
 from __future__ import annotations
 
-from tai42_contract.conversations import door_channel
+from tai42_contract.conversations import ConversationRoute, current_conversation_turn, door_channel
 from tai42_contract.tools import get_run_delivery
 
+from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
-from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.conversations.turn_lead import turn_lead_record
 
 
 async def conversation_sender_identity(channel: str, recipient: str | None) -> str | None:
     """The identity a send on ``channel`` to ``recipient`` goes from when it is a send into the run's conversation.
 
     When ``channel`` and ``recipient`` are the channel and participant address the running work
-    answers (:func:`_answered`), the send goes from that conversation's own identity, exactly as
+    answers (:func:`answered_conversation`), the send goes from that conversation's own identity, exactly as
     the answer does. Any other send — outside a conversation, on another channel, to another
     address — returns ``None``: the channel resolves its own default. A conversation whose route
     or record cannot be resolved raises, as the answer's delivery does.
     """
     if recipient is None:
         return None
-    answered = await _answered()
+    answered = await answered_conversation()
     if answered is None:
         return None
-    answered_channel, address, our_identity = answered
-    if answered_channel != channel or our_identity is None:
+    route, address = answered
+    if door_channel(route.door) != channel or route.our_identity is None:
         return None
     if canonical_address(address) != canonical_address(recipient):
         return None
-    return our_identity
+    return route.our_identity
 
 
-async def _answered() -> tuple[str | None, str, str | None] | None:
-    """The channel, participant address and own identity of the conversation the running work answers, or ``None``.
+async def answered_conversation() -> tuple[ConversationRoute, str] | None:
+    """The route and participant address of the conversation the running work answers; ``None`` where it answers none.
 
-    An act of a session answers the address its turn came through. A conversation's tool turn binds
-    the conversation completion tool on the run's delivery address and carries the conversation's
-    thread on its state context; every resume of the run restores both, so it answers where its late
-    reply goes (:func:`resolve_completion_target`).
+    An act of a session answers the conversation its turn came through. An act inside a conversation turn
+    answers the turn's lead message, its route and the address it came from, where the turn's reply
+    goes; a turn whose lead record or route is gone raises. An act of a resumed run out of any turn
+    answers where its late reply goes (:func:`resolve_completion_target`).
     """
     # Deferred: the turn package imports the channel layer, which the interactions and notify
     # modules calling this sit under.
@@ -49,10 +50,23 @@ async def _answered() -> tuple[str | None, str, str | None] | None:
 
     asker = current_session_asker()
     if asker is not None:
-        return await asker.answered_address()
-    delivery = get_run_delivery()
-    context = current_state_context()
-    if delivery is None or delivery.tool != DELIVER_TOOL_COMPLETION_NAME or context is None or context.thread is None:
+        answered = await asker.answered_conversation()
+        return None if answered is None else (answered.route, answered.address)
+    turn = current_conversation_turn()
+    if turn is not None:
+        manager = cache.get_conversations_manager()
+        lead = await turn_lead_record(manager.records)
+        if lead is None:
+            raise RuntimeError(f"conversations: the record {turn.message_id!r} of the turn in flight is gone")
+        route = await manager.get_route(lead.route_name)
+        if route is None:
+            raise RuntimeError(
+                f"conversations: route {lead.route_name!r} of the turn's record {lead.message_id!r} no longer exists"
+            )
+        return route, lead.client_address
+    bound = get_run_delivery()
+    if bound is None or bound.tool != DELIVER_TOOL_COMPLETION_NAME:
         return None
-    route, client_address = await resolve_completion_target(context.thread)
-    return door_channel(route.door), client_address, route.our_identity
+    context = bound.context or {}
+    delivery = await resolve_completion_target(context["route_name"], context["client_address"])
+    return delivery.route, delivery.client_address

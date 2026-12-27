@@ -6,22 +6,28 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import httpx
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import Request
 from starlette.responses import Response
+from starlette.types import Receive, Scope, Send
 from tai42_contract.errors import CompletionOwedError, UnavailableError
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
 from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.middleware import body_limit
+from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.operations import OperationRegistry, adapter, operation, register_operation_route
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
+from tai42_skeleton.settings.body_limit import BodyLimitSettings
 
 from .._http_requests import http_request, json_request
 from .._http_responses import response_data, response_json
@@ -211,6 +217,40 @@ def test_malformed_body_is_400():
 
     resp = _run(handler(http_request("POST", "/api/sample/greet", body=b"not json")))
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("chunks", "status", "error"),
+    [
+        ([b'{"name": "', b"a" * 64, b'"}'], 413, "request body exceeds TAI_BODY_LIMIT_MAX_BODY_BYTES (32 bytes)"),
+        ([b'{"name": "ann', b'", oops'], 400, "malformed request body"),
+        ([b"\xff\xfe"], 400, "malformed request body"),
+    ],
+)
+async def test_a_streamed_body_over_the_size_limit_is_413_and_a_malformed_one_400(
+    monkeypatch: pytest.MonkeyPatch, chunks: list[bytes], status: int, error: str
+):
+    monkeypatch.setattr(body_limit, "body_limit_settings", lambda: BodyLimitSettings(max_body_bytes=32))
+    _, handler = _register(OperationRegistry())
+
+    async def door(scope: Scope, receive: Receive, send: Send) -> None:
+        response = await handler(Request(scope, receive))
+        await response(scope, receive, send)
+
+    async def streamed() -> AsyncIterator[bytes]:
+        for chunk in chunks:
+            yield chunk
+
+    transport = httpx.ASGITransport(app=BodyLimitMiddleware(door))
+    async with httpx.AsyncClient(transport=transport, base_url="http://door.example") as client:
+        answer = await client.post("/api/sample/greet", content=streamed())
+    assert (answer.status_code, answer.json()) == (status, {"error": error})
+
+
+def test_a_deeply_nested_body_is_malformed():
+    _, handler = _register(OperationRegistry())
+    resp = _run(handler(http_request("POST", "/api/sample/greet", body=b"[" * 200_000)))
+    assert (resp.status_code, response_json(resp)) == (400, {"error": "malformed request body"})
 
 
 def test_reload_gate_honored_on_route_edge():

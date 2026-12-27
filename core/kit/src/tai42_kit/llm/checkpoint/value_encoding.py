@@ -1,23 +1,22 @@
 """The msgpack value encoding: a store whose saver writes values through its serializer's msgpack form.
 
 A value is encoded by the saver's own serializer (no codec), exactly as the library stores it, and a
-reference is the ``ref`` envelope as a plain dictionary inside the msgpack blob. Any store whose saver
-encodes values with ``serde.dumps_typed`` may use it.
+reference is a :class:`~tai42_kit.llm.checkpoint.chunking.CheckpointValueRef` inside the msgpack blob, a type
+of its own that no data can be taken for. Any store whose saver encodes values with ``serde.dumps_typed`` may
+use it.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import zlib
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 from tai42_contract.byte_text import byte_count_text
 
-from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError
-from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, ZLIB_LEVEL, envelope_reference, reference_envelope
+from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef
+from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, ZLIB_LEVEL
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
-
-if TYPE_CHECKING:
-    from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef
 
 _MSGPACK: Final = "msgpack"
 
@@ -42,12 +41,14 @@ class MsgpackValueEncoding:
         return MsgpackValueEncoding(serde, self._compress_threshold)
 
     def reference(self, ref: CheckpointValueRef) -> Any:
-        """The ``ref`` envelope, a plain dictionary in the msgpack blob."""
-        return reference_envelope(ref)
+        """The reference itself, which the serializer writes under its own type."""
+        return ref
 
     def as_reference(self, value: Any) -> CheckpointValueRef | None:
-        """A reference as msgpack reads it back: the ``ref`` envelope dictionary."""
-        return envelope_reference(value)
+        """A reference as msgpack reads it back, its closure, a list there, a tuple again."""
+        if not isinstance(value, CheckpointValueRef):
+            return None
+        return dataclasses.replace(value, closure=tuple(value.closure))
 
     def store_form(self, encoded: tuple[str, bytes]) -> StoredBlob:
         """The blob, zlib compressed under its own type tag when it is msgpack above the compress threshold."""

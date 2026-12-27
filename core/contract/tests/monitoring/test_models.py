@@ -30,6 +30,14 @@ def test_monitoring_get_trace_return_is_non_optional():
     assert hints["return"] is MonitoringTrace
 
 
+def test_get_trace_reads_the_payloads_unless_told_not_to():
+    from tai42_contract.monitoring.reader import MonitoringReader
+
+    with_payloads = inspect.signature(MonitoringReader.get_trace).parameters["with_payloads"]
+    assert with_payloads.kind is inspect.Parameter.KEYWORD_ONLY
+    assert with_payloads.default is True
+
+
 def test_observation_carries_a_neutral_kind_and_typed_token_counts():
     from tai42_contract.monitoring import MonitoringObservation, SpanKind
 

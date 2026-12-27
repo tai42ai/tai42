@@ -38,7 +38,7 @@ def test_a_template_that_says_nothing_on_a_deployment_that_says_nothing():
         "max_turns": 100,
         "permission_mode": "default",
         "enable_file_checkpointing": False,
-        "max_buffer_size": 1048576,
+        "max_buffer_size": 16777216,
         "client_app": _CLIENT_APP,
     }
 
@@ -98,7 +98,7 @@ def test_every_option_a_template_says():
         "betas": ["context-1m-2025-08-07"],
         "task_budget": {"total": 5000},
         "enable_file_checkpointing": True,
-        "max_buffer_size": 1048576,
+        "max_buffer_size": 16777216,
         "client_app": _CLIENT_APP,
     }
     assert json.loads(json.dumps(options)) == options

@@ -17,7 +17,7 @@ from psycopg import AsyncConnection
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import TupleRow
 from psycopg.types.json import Json
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from tai42_contract.errors import ErrorKind, register_error_kind
 
 from tai42_kit.clients.backoff import connect_retry_delay
@@ -404,9 +404,10 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
         """Whether ``exc`` says the connection is lost, read from the error's severity.
 
         The server ends the session on ``FATAL`` and ``PANIC``, never on ``ERROR``; an error with
-        no severity came from the driver or the pool.
+        no severity came from the driver. A checkout the pool could not serve in time is the wait of
+        a busy pool, whose connections live on.
         """
-        if not super()._is_disconnection_error(exc):
+        if not super()._is_disconnection_error(exc) or isinstance(exc, PoolTimeout):
             return False
         return not (isinstance(exc, psycopg.Error) and exc.diag.severity_nonlocalized == "ERROR")
 

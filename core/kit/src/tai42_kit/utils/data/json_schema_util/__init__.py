@@ -10,6 +10,7 @@ conditional subschemas fall back to ``Any``); ``validate_against_json_schema`` i
 the faithful path that enforces every keyword directly.
 """
 
+from tai42_kit.utils.data.json_schema_util.instance_validator import SCHEMA_REFS, multiple_of, schema_validator
 from tai42_kit.utils.data.json_schema_util.int_bounds import (
     INT64_MAX,
     INT64_MIN,
@@ -32,14 +33,12 @@ from tai42_kit.utils.data.json_schema_util.portable import (
     has_numeric_constraint,
     has_open_additional_properties,
     has_ref_with_allof,
-    has_string_length_or_pattern,
-    iter_schema_nodes,
     native_representability_reason,
     to_portable_schema,
 )
 from tai42_kit.utils.data.json_schema_util.pydantic_model import json_schema_to_pydantic_model
+from tai42_kit.utils.data.json_schema_util.schema_places import iter_schema_nodes
 from tai42_kit.utils.data.json_schema_util.schema_rules import (
-    SCHEMA_REFS,
     check_schema_rules,
     evaluated_subschemas,
     schema_validator_class,
@@ -76,13 +75,14 @@ __all__ = [
     "has_numeric_constraint",
     "has_open_additional_properties",
     "has_ref_with_allof",
-    "has_string_length_or_pattern",
     "inject_int64_bounds",
     "iter_schema_nodes",
     "json_pointer_array_index",
     "json_schema_to_pydantic_model",
     "json_schema_to_typed_dict",
+    "multiple_of",
     "native_representability_reason",
+    "schema_validator",
     "schema_validator_class",
     "to_portable_schema",
     "validate_against_json_schema",

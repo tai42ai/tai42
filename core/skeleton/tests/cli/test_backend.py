@@ -38,7 +38,6 @@ import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
-from tai42_skeleton.backend.settings import base_backend_settings
 
 from .conftest import record_handler
 
@@ -759,6 +758,10 @@ class _DrainingWorker(BackendRuntime):
     def request_drain(self) -> None:
         self.stopped.set()
 
+    @property
+    def drain_window(self) -> float:
+        return 600.0
+
 
 class _DrainingBackend(ManagedBackend):
     label = "chain-test"
@@ -766,7 +769,7 @@ class _DrainingBackend(ManagedBackend):
 
     @property
     def dispatch_settings(self) -> BackendDispatchSettings:
-        return base_backend_settings()
+        return BackendDispatchSettings()
 
 
 @pytest.mark.parametrize("sig", STOP_SIGNALS, ids=lambda sig: sig.name)

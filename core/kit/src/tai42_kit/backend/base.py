@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -35,13 +36,12 @@ from tai42_kit.signals import STOP_SIGNALS, SignalSubscription, signal_chain
 logger = logging.getLogger(__name__)
 
 # Upper bound on the wait for the app to become boot-ready before a runtime
-# consumes — a loud backstop for a boot that never completes.
+# runs — a loud backstop for a boot that never completes.
 DEFAULT_READY_TIMEOUT_SECONDS: Final[float] = 120.0
 
-#: The margin a drain budget adds on top of the engine's job budget: the warm drain has to
+#: The margin a drain budget adds on top of the runtime's drain window: the warm drain has to
 #: outlast the longest in-flight job AND the engine's own teardown, or the wait is abandoned on
-#: exactly the work it exists to protect. A binding that sizes ``drain_timeout`` from its own
-#: drain window adds this margin to it.
+#: exactly the work it exists to protect.
 DRAIN_MARGIN_SECONDS: Final = 30.0
 
 # The whole-turnover budget is the apply budget the host hands the fleet-op handler,
@@ -73,16 +73,22 @@ class ManagedBackend(Backend):
 
     @property
     def drain_timeout(self) -> float:
-        """How long a drain may take before the wait is abandoned: the live job budget plus a margin.
+        """How long a drain may take before the wait is abandoned: the launched runtime's window plus a margin.
 
-        The backend's drain bound (:attr:`tai42_contract.backend.Backend.drain_timeout`): this
-        deployment's ``task_timeout`` (:attr:`dispatch_settings`, read live) plus
-        :data:`DRAIN_MARGIN_SECONDS`. A warm drain waits for in-flight work to finish, so a bound
-        below the job budget abandons, and so severs, exactly the work the drain exists to protect;
-        the deployment's termination grace must be at least as long or the supervisor's kill lands
-        first. A binding whose engine drains on a window of its own overrides this property.
+        The backend's drain bound (:attr:`tai42_contract.backend.Backend.drain_timeout`): the selected
+        runtime's :attr:`~tai42_contract.backend.runtime.BackendRuntime.drain_window`, read live, plus
+        :data:`DRAIN_MARGIN_SECONDS`. A warm drain waits for in-flight work to finish, so a shorter
+        bound abandons, and so severs, exactly the work the drain exists to protect; the deployment's
+        termination grace must be at least as long or the supervisor's kill lands first. Before a
+        launch selected its runtime, or for an inline runtime, there is no body the host waits for:
+        the margin alone.
         """
-        return float(self.dispatch_settings.task_timeout) + DRAIN_MARGIN_SECONDS
+        runtime = self._runtime
+        window = 0.0 if runtime is None or runtime.mode is ExecutionMode.inline else runtime.drain_window
+        return window + DRAIN_MARGIN_SECONDS
+
+    # The runtime THIS launch selected.
+    _runtime: BackendRuntime | None = None
 
     # Whether THIS launch abandoned its drain wait. Set per launch (the process
     # launches once), and read only by :meth:`_release`, which uses it to tell an
@@ -92,11 +98,10 @@ class ManagedBackend(Backend):
     @property
     @abstractmethod
     def dispatch_settings(self) -> BackendDispatchSettings:
-        """This backend's env group carrying the host-agreed dispatch surface, read live.
+        """This backend's env group carrying the settings it dispatches tools by, read live.
 
-        Its ``task_timeout`` sizes the default :attr:`drain_timeout`; before a pool turnover
-        the exported manifest is refreshed under its ``manifest_key``, which the replacement
-        workers inherit.
+        Before a pool turnover the exported manifest is refreshed under its ``manifest_key``,
+        which the replacement workers inherit.
         """
 
     async def launch(self, args: Sequence[str]) -> None:
@@ -106,7 +111,7 @@ class ManagedBackend(Backend):
         vendor binding.
 
         The runtime builds before the readiness wait, so its fork guard and signal receivers are in
-        place before the first fork or the first job, and consumes only after it. Config reloads
+        place before the first fork or the first job, and runs only after it. Config reloads
         re-import the runtime's package from the build onward: the boot's own resync can do it
         inside the readiness wait (a first connect that withdraws a stored key reloads before the
         app reads ready), and later reloads land during the run body. The runtime runs on what its
@@ -117,13 +122,11 @@ class ManagedBackend(Backend):
         runtime = self._select(args)
         self._require_prelude(runtime)
         liveness = self._bind_liveness(runtime)
-        if not runtime.consumes_work:
-            # A runtime that pulls no work has nothing to gate on and nothing to
-            # drain: an ``inline`` one keeps whatever signal disposition its
-            # engine installs, which is safe because nothing else runs on its loop.
-            # It still BUILDS: constructing engine objects is every runtime's own
-            # step, and only the readiness gate and the drain wiring are the
-            # consumer's. A progress runtime still reports its loop.
+        if runtime.mode is ExecutionMode.inline:
+            # An inline runtime keeps its engine's signal disposition and nothing of the
+            # host runs on its loop: this process is no fleet member. It still BUILDS:
+            # constructing engine objects is every runtime's own step. A progress runtime
+            # still reports its loop.
             try:
                 await runtime.build()
                 await self._run_body(runtime)
@@ -161,6 +164,7 @@ class ManagedBackend(Backend):
             )
         runtime = runtime_cls.from_args(rest)
         self._validate(runtime)
+        self._runtime = runtime
         return runtime
 
     @staticmethod
@@ -206,11 +210,12 @@ class ManagedBackend(Backend):
     # -- readiness -----------------------------------------------------------
 
     async def _await_ready(self, runtime: BackendRuntime) -> None:
-        """Block until the boot self-resync has built the tool registry.
+        """Block until the boot self-resync has converged this process on the fleet's configuration.
 
-        A runtime consuming before that finished would run work against a
-        half-built registry and fail it permanently, so a boot that never
-        completes is a refusal rather than a degraded start. The resync can
+        No runtime the host drives acts before that: a consumer would run work against a
+        half-built registry and fail it permanently, a scheduler would fire under values the
+        resync replaces. So a boot that never completes is a refusal rather than a degraded
+        start. The resync can
         reload the configuration before it reads ready, re-importing the built
         runtime's package (see :meth:`launch`).
         """
@@ -219,29 +224,19 @@ class ManagedBackend(Backend):
         except TimeoutError as exc:
             raise RuntimeError(
                 f"{self.label} {runtime.name}: the app did not become ready within {self.ready_timeout}s "
-                "(boot self-resync never completed); refusing to consume queued work against a half-built "
-                "tool registry"
+                "(boot self-resync never completed); refusing to run on a half-built tool registry"
             ) from exc
 
     # -- running -------------------------------------------------------------
 
     async def _run_body(self, runtime: BackendRuntime) -> None:
-        """Drive the run body in the way its mode declares, draining a consuming runtime on cancellation.
+        """Drive the run body in the way its mode declares, draining it on cancellation.
 
-        For a CONSUMING runtime the body is drained if this coroutine is cancelled out from under it.
-        A consuming body is awaited through :func:`asyncio.shield` so an outer
-        cancellation — which on a recycle arrives on the SAME signal as the drain
-        request — unwinds THIS coroutine without severing in-flight work: the
-        drain is requested and the body is awaited to completion before the
-        cancellation is re-raised.
-
-        A NON-consuming body holds no in-flight work and declares no
-        ``request_drain``, so there is nothing to shield: the body is awaited
-        directly. What the cancellation then reaches depends on the mode — an
-        ``on_loop`` body receives it and unwinds, while a THREAD body cannot be
-        cancelled at all: only the bridge is, and the thread runs on. That case is
-        reported and the thread is abandoned as a daemon; see
-        :meth:`_report_abandoned_body`.
+        The drain is the one stop of every body the host drives. The body is awaited
+        through :func:`asyncio.shield` so an outer cancellation — which on a recycle
+        arrives on the SAME signal as the drain request — unwinds THIS coroutine
+        without severing in-flight work or a scheduler's pass: the drain is requested
+        and the body is awaited to completion before the cancellation is re-raised.
 
         An ``inline`` body blocks the loop, so no signal-chain subscriber can run until it
         returns. For its span the stop signals carry the process's default dispositions,
@@ -252,18 +247,10 @@ class ManagedBackend(Backend):
                 runtime.run_blocking()
             return
 
-        thread: threading.Thread | None = None
         if runtime.mode is ExecutionMode.on_loop:
             body: asyncio.Future[None] = asyncio.ensure_future(runtime.run_on_loop())
         else:
-            body, thread = self._spawn_daemon(runtime)
-        if not runtime.consumes_work:
-            try:
-                await body
-            except asyncio.CancelledError:
-                self._report_abandoned_body(runtime, thread)
-                raise
-            return
+            body = self._spawn_daemon(runtime)
         try:
             await asyncio.shield(body)
         except asyncio.CancelledError:
@@ -271,24 +258,7 @@ class ManagedBackend(Backend):
             self._drain_overran = await self._await_drain(runtime, body)
             raise
 
-    def _report_abandoned_body(self, runtime: BackendRuntime, thread: threading.Thread | None) -> None:
-        """Report a run body the cancellation could not stop.
-
-        Cancelling the bridge future ends the AWAIT, never the thread: a thread
-        already inside the run body keeps running. Nothing here can stop it, so it
-        is abandoned as a daemon and reported at ERROR — the same bounded-and-loud
-        discipline as an overrun drain, with the supervisor's kill as the backstop.
-        """
-        if thread is None or not thread.is_alive():
-            return
-        logger.error(
-            "%s %s: the cancellation cannot stop a run body already on its thread; abandoning it on its "
-            "daemon thread so teardown can run",
-            self.label,
-            runtime.name,
-        )
-
-    def _spawn_daemon(self, runtime: BackendRuntime) -> tuple[asyncio.Future[None], threading.Thread]:
+    def _spawn_daemon(self, runtime: BackendRuntime) -> asyncio.Future[None]:
         """Run a blocking body on a dedicated DAEMON thread, bridged to the loop.
 
         Deliberately not ``to_thread``/``run_in_executor``: a wedged engine on a
@@ -312,29 +282,37 @@ class ManagedBackend(Backend):
 
         thread = threading.Thread(target=_body, name=f"tai-backend-{self.label}-{runtime.name}", daemon=True)
         thread.start()
-        # The thread comes back with the future because cancelling the future does
-        # NOT stop the thread — the caller has to be able to see that.
-        return asyncio.wrap_future(bridge), thread
+        return asyncio.wrap_future(bridge)
 
     async def _await_drain(self, runtime: BackendRuntime, body: asyncio.Future[None]) -> bool:
         """Wait out the drain, BOUNDED and LOUD. True when the wait was abandoned.
 
         Overrunning is reported at ERROR and then abandoned rather than waited on
         forever: teardown must still run, and the supervisor's kill is the
-        backstop for an engine that will not let go. The body is shielded again
-        so the timeout abandons the WAIT, never the drain itself.
+        backstop for an engine that will not let go. The wait never cancels the
+        body, so the timeout abandons the WAIT, never the drain itself.
+
+        A cancellation arriving meanwhile is a repeated stop request: the drain it
+        would ask for is under way, so the wait goes on to the body's end or to its
+        limit, and the caller re-raises the cancellation that started it.
         """
-        try:
-            await asyncio.wait_for(asyncio.shield(body), timeout=self.drain_timeout)
-        except TimeoutError:
-            logger.exception(
-                "%s %s: the run body did not return within %ss of the drain request; abandoning the wait so "
-                "teardown can run",
-                self.label,
-                runtime.name,
-                self.drain_timeout,
-            )
-            return True
+        budget = self.drain_timeout
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + budget
+        while not body.done():
+            left = deadline - loop.time()
+            if left <= 0:
+                logger.error(
+                    "%s %s: the run body did not return within %ss of the drain request; abandoning the wait so "
+                    "teardown can run",
+                    self.label,
+                    runtime.name,
+                    budget,
+                )
+                return True
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({body}, timeout=left)
+        body.result()
         return False
 
     # -- liveness ------------------------------------------------------------
@@ -427,7 +405,7 @@ class ManagedBackend(Backend):
 
     @contextmanager
     def _drain_wiring(self, runtime: BackendRuntime) -> Iterator[None]:
-        """Subscribe warm-then-cold shutdown to the stop signals for the span of the run body.
+        """Subscribe warm-then-cold shutdown to the stop signals for the span of the run body, for every runtime.
 
         Through the composed chain, so the host's own subscriber — the one whose
         main-task cancellation guarantees teardown — survives this registration

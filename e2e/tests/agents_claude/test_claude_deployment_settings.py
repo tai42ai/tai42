@@ -42,6 +42,7 @@ async def test_settings_that_do_not_hold_refuse_a_template_s_check_and_an_open_e
             {
                 "env": {
                     "ANTHROPIC_API_KEY": "acme",
+                    "AWS_PROFILE": "work",
                     "ANTHROPIC_VERTEX_BASE_URL": "https://gateway.acme.test",
                     "CLAUDE_CODE_USE_BEDROCK": "1",
                     "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
@@ -53,7 +54,10 @@ async def test_settings_that_do_not_hold_refuse_a_template_s_check_and_an_open_e
     reasons = [
         "BASE_IMAGE: claude_code base image must be a digest reference '<name>@sha256:<64 hex>', not a bare tag: "
         f"{bare_tag}",
-        "SETTINGS: env.ANTHROPIC_API_KEY: a model credential variable; a turn runs under one model credential",
+        "SETTINGS: env.ANTHROPIC_API_KEY: a variable that decides the model credential; "
+        "a turn runs under one model credential",
+        "SETTINGS: env.AWS_PROFILE: a variable that decides the model credential; "
+        "a turn runs under one model credential",
         "SETTINGS: env.ANTHROPIC_VERTEX_BASE_URL: a field of the credential's way; the way carries it, never a setting",
         "SETTINGS: env.CLAUDE_CODE_USE_BEDROCK: the provider is the credential's way; connect with one of these ways "
         f"instead: {_BEDROCK_WAYS}",
@@ -133,11 +137,13 @@ async def test_a_fall_back_value_that_is_no_credential_of_the_connector_is_refus
         ),
         (
             [{"connection_id": "first", "env": "ANTHROPIC_API_KEY"}],
-            "env ANTHROPIC_API_KEY is a variable of the engine's sign-in way; a turn runs under one way",
+            "env ANTHROPIC_API_KEY decides the engine's credential or provider; "
+            "a turn takes those from its sign-in alone",
         ),
         (
             [{"connection_id": "first", "env": "CLAUDE_CODE_USE_BEDROCK"}],
-            "env CLAUDE_CODE_USE_BEDROCK is a variable of the engine's sign-in way; a turn runs under one way",
+            "env CLAUDE_CODE_USE_BEDROCK decides the engine's credential or provider; "
+            "a turn takes those from its sign-in alone",
         ),
     ],
 )

@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from tai42_contract.access_control import caller_may_read_secrets
 from tai42_contract.interactions import (
     CallerAskLanding,
     DeliveryAddress,
@@ -17,17 +18,21 @@ from tai42_contract.interactions import (
     drive_is_redelivered,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.tools import get_run_delivery_id
+from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 from tai42_kit.utils.state_context import current_state_context
 
-from tai42_skeleton.authz.execution import IdentityBindError
-from tai42_skeleton.authz.execution_identity import capture_fire_identity
+from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.execution_identity import capture_fire_identity, get_execution_identity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
-from tai42_skeleton.interactions.waiter_frame import waiter_frame
+from tai42_skeleton.interactions.waiter_frame import door_frame, waiter_frame
+
+from .._fakes.access_control_gate import set_access_control
 
 _KEY = "tai42:chained-park:w1"
 _LANDS = CallerAskLanding(can_land=True, label="chat")
+_WAKER = CallerIdentity(user_id="waker-key", principal="waker", is_admin=True, key_fingerprint="fp-w")
 
 
 def _about(person: str) -> SubjectCandidates:
@@ -103,6 +108,7 @@ async def test_a_merge_moves_the_door_of_a_waiting_run_to_the_new_subject(fake_r
     assert [await fake_redis.ttl(key) for key in _keys(store, "pB")] == [100] * 4
 
 
+@pytest.mark.usefixtures("access_control_off")
 @pytest.mark.parametrize("held", [True, False], ids=["held", "none-held"])
 async def test_a_waiting_run_goes_on_as_its_door_has_it(monkeypatch, held: bool) -> None:
     door = _door() if held else None
@@ -114,11 +120,73 @@ async def test_a_waiting_run_goes_on_as_its_door_has_it(monkeypatch, held: bool)
     monkeypatch.setattr(waiter_frame_module, "waiter_door", _read)
 
     async with waiter_frame(_KEY):
-        seen = (get_run_delivery_id(), current_caller_ask_landing(), drive_is_redelivered(), capture_fire_identity()[0])
+        seen = (current_caller_ask_landing(), drive_is_redelivered(), capture_fire_identity()[0])
+        run = get_run_delivery_id()
         context = current_state_context()
 
-    assert seen == ("rd-1" if held else None, _LANDS if held else None, True, None)
+    assert seen == (_LANDS if held else None, True, DEPLOYMENT_IDENTITY.user_id)
+    assert run == "rd-1" if held else run
     assert (None if context is None else context.candidates) == (_about("pA") if held else None)
+
+
+@pytest.mark.usefixtures("access_control_off")
+async def test_a_waiting_run_with_no_door_has_neither_the_id_nor_the_address_of_the_run_that_woke_it() -> None:
+    waker = RunDelivery("rd-waker", DeliveryAddress(tool="waker_tool", context=None))
+
+    with run_delivery(waker):
+        async with door_frame(None):
+            first = (get_run_delivery_id(), get_run_delivery())
+        async with door_frame(None):
+            second = get_run_delivery_id()
+        after = (get_run_delivery_id(), get_run_delivery())
+
+    assert first[0] is not None
+    assert first[1] is None
+    assert len({first[0], second, "rd-waker"}) == 3
+    assert after == ("rd-waker", waker.delivery)
+
+
+_NAMES_NO_IDENTITY = pytest.mark.parametrize("door", [None, _door()], ids=["no-door", "door-without-identity"])
+
+
+@_NAMES_NO_IDENTITY
+async def test_a_waiting_run_that_names_no_identity_is_refused_with_access_control_on(
+    monkeypatch, door: RunDoor | None
+) -> None:
+    set_access_control(monkeypatch, enable=True)
+
+    with execution_identity_scope(_WAKER):
+        with pytest.raises(RunIdentityUnboundError, match="it names no key"):
+            async with door_frame(door):
+                pytest.fail("the body was entered")
+        after = (get_execution_identity(), caller_may_read_secrets())
+
+    assert after == (_WAKER, True)
+
+
+@pytest.mark.usefixtures("access_control_off")
+@_NAMES_NO_IDENTITY
+async def test_a_waiting_run_that_names_no_identity_goes_on_as_the_deployment_with_access_control_off(
+    door: RunDoor | None,
+) -> None:
+    with execution_identity_scope(_WAKER):
+        async with door_frame(door):
+            inside = get_execution_identity()
+        after = get_execution_identity()
+
+    assert (inside, after) == (DEPLOYMENT_IDENTITY, _WAKER)
+
+
+async def test_a_waiting_run_left_unbound_never_acts_as_the_run_that_woke_it() -> None:
+    door = _door().model_copy(update={"identity": "own-key", "fingerprint": "fp"})
+
+    with execution_identity_scope(_WAKER):
+        async with door_frame(door, unbound=True):
+            inside = (get_execution_identity(), caller_may_read_secrets())
+        after = (get_execution_identity(), caller_may_read_secrets())
+
+    assert inside == (None, False)
+    assert after == (_WAKER, True)
 
 
 async def test_a_waiting_run_whose_identity_is_refused_goes_on_only_to_be_ended(monkeypatch) -> None:

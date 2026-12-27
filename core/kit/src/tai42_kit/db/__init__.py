@@ -31,6 +31,7 @@ from tai42_kit.db.migrations import (
     assert_chain_applied,
     discover_migrations,
     migration_status,
+    out_of_date_text,
 )
 from tai42_kit.db.registry import (
     AdminIdentityIncompleteError,
@@ -74,4 +75,5 @@ __all__ = [
     "discover_migrations",
     "migration_status",
     "named_database_settings",
+    "out_of_date_text",
 ]

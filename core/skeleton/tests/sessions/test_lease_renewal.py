@@ -1,4 +1,5 @@
-"""A holder's renewal: every third of the session lease, until the hold is another's or a renewal fails."""
+"""A holder's renewal: every third of the session lease as it is set at each wait, until the hold is another's or a
+renewal fails."""
 
 from __future__ import annotations
 
@@ -39,3 +40,20 @@ async def test_a_renewal_that_fails_is_raised() -> None:
 
     with pytest.raises(ConnectionError, match="store down"):
         await renew_every_third(renew)
+
+
+@in_virtual_time
+async def test_a_lease_changed_between_two_renewals_is_the_next_wait_s(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    renewed_at: list[float] = []
+
+    async def renew() -> bool:
+        renewed_at.append(loop.time() - started)
+        monkeypatch.setenv("TAI_SESSIONS_LEASE_SECONDS", "6")
+        reset_all_settings()
+        return len(renewed_at) < 3
+
+    await renew_every_third(renew)
+
+    assert renewed_at == [1.0, 3.0, 5.0]

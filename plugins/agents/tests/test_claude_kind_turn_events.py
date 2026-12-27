@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import (
     BackgroundFinishedEvent,
     BackgroundStartedEvent,
+    EngineOrigin,
     EngineToolCall,
     EngineToolResult,
     ErrorEvent,
@@ -17,19 +19,24 @@ from tai42_contract.agent_kinds import (
     MessageFinalEvent,
     MessageText,
     ReasoningDeltaEvent,
+    ResolvedInput,
     ToolCallEvent,
     ToolResultEvent,
+    TurnRuntime,
     TurnUsage,
     UsageEvent,
     WorkFinished,
     WorkStarted,
 )
 
+from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.codec import ProtocolFault
-from tai42_agents.claude_code.engine.protocol import EngineEvent, EventFrame, FiguresFrame
+from tai42_agents.claude_code.engine.protocol import EngineEvent, EngineTurnFrame, EventFrame, FiguresFrame
 from tai42_agents.claude_code.kind.turn_events import TurnFigures, kind_event
 
-from ._kind_engine import usage
+from ._kind_engine import final, final_event, read, send, started, usage
+from ._session_runtime_fake import FakeSessionRuntime
+from ._waits import DEADLINE_SECONDS, until
 
 
 def event(name: str, data: dict[str, Any]) -> EventFrame:
@@ -106,15 +113,15 @@ def figures(seq: int, turn: int = 2, *, tokens: int | None = None, cost: float |
 
 def test_the_usage_at_turn_done_sums_each_figure_its_frames_carry_under_turn_dones_id() -> None:
     held = TurnFigures()
-    held.hold(figures(3, tokens=10, cost=0.25), "life/3")
-    held.hold(figures(5, tokens=None, cost=0.5), "life/5")
-    held.hold(figures(6, tokens=4), "life/6")
+    held.hold(figures(3, tokens=10, cost=0.25))
+    held.hold(figures(5, tokens=None, cost=0.5))
+    held.hold(figures(6, tokens=4))
     assert held.usage_at_done(2, "life/7") == usage("life/7", 14, 0.75)
 
 
 def test_a_figure_no_frame_carries_is_none() -> None:
     held = TurnFigures()
-    held.hold(figures(3, cost=0.25), "life/3")
+    held.hold(figures(3, cost=0.25))
     assert held.usage_at_done(2, "life/4") == usage("life/4", None, 0.25)
     assert held.usage_at_done(3, "life/9") == usage("life/9")
 
@@ -122,16 +129,48 @@ def test_a_figure_no_frame_carries_is_none() -> None:
 def test_a_frame_presented_again_is_summed_once_and_the_turns_figures_are_let_go_at_its_end() -> None:
     held = TurnFigures()
     for _ in range(3):
-        held.hold(figures(3, tokens=10, cost=0.25), "life/3")
-    held.hold(figures(8, turn=9, tokens=1), "life/8")
+        held.hold(figures(3, tokens=10, cost=0.25))
+    held.hold(figures(8, turn=9, tokens=1))
     assert held.usage_at_done(2, "life/4") == usage("life/4", 10, 0.25)
     assert held.usage_at_done(2, "life/5") == usage("life/5")
     assert held.usage_at_done(9, "life/10") == usage("life/10", 1)
 
 
-def test_the_usage_at_an_end_with_no_turn_done_carries_the_newest_figures_frames_id_or_none() -> None:
+def test_the_usage_at_an_end_with_no_turn_done_carries_no_frames_id() -> None:
     held = TurnFigures()
-    held.hold(figures(6, tokens=2), "life/6")
-    held.hold(figures(3, tokens=1), "life/3")
-    assert held.usage_at_end(2) == usage("life/6", 3)
+    held.hold(figures(6, tokens=2))
+    held.hold(figures(3, tokens=1))
+    assert held.usage_at_end(2) == usage(None, 3)
     assert held.usage_at_end(2) == usage(None)
+
+
+@pytest.mark.usefixtures("claude_deployment")
+def test_a_turn_whose_event_is_written_as_an_act_fails_ends_with_that_failure_and_its_usage() -> None:
+    async def scenario() -> None:
+        kind, rt = ClaudeCodeKind(), FakeSessionRuntime()
+        opening, release = asyncio.Event(), asyncio.Event()
+
+        async def failing_open(origin: EngineOrigin, frame_id: str) -> TurnRuntime:
+            opening.set()
+            await release.wait()
+            raise RuntimeError("the database is down")
+
+        rt.open_turn = failing_open  # type: ignore[method-assign]
+        relay = await started(kind, rt)
+        events = aiter(kind.turn(rt, ResolvedInput(turn=2, text="Go")))
+        first = asyncio.ensure_future(anext(events))
+        assert (await read(relay))["type"] == "turn"
+        send(relay, EngineTurnFrame(seq=1, kind="timer"), figures(2, tokens=5, cost=0.5), final(3, 2))
+        assert await first == final_event("Done", "life/3")
+        await opening.wait()
+        # The platform still writes the event, so the reading waits on it as it is cancelled.
+        release.set()
+        await until(lambda: relay.killed)
+        message = "the engine's frames are read no further: the database is down"
+        assert [event async for event in events] == [
+            ErrorEvent(data=KindFailure(code="engine_protocol", message=message, fails_turn=True)),
+            usage(None, 5, 0.5),
+        ]
+        assert rt.failures == []
+
+    asyncio.run(asyncio.wait_for(scenario(), DEADLINE_SECONDS))

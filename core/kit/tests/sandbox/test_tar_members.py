@@ -21,7 +21,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.host_files import stat_host_path
 from tai42_kit.sandbox.session import PathEntry
-from tai42_kit.sandbox.tar_members import check_tar_members, filter_tar_members
+from tai42_kit.sandbox.tar_members import check_tar_members, filter_tar_members, walk_member_landing
 from tai42_kit.sandbox.tar_stream import tar_members
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
@@ -120,9 +120,7 @@ _OUTSIDE = [
     pytest.param([("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-tar-s-link"),
     pytest.param([("l", _SYM, "sub"), ("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-last-link-of-a-name"),
     pytest.param([("new/l", _SYM, "/etc"), ("new/l/x", _FILE, "x")], id="through-a-link-in-a-directory-the-tar-makes"),
-    pytest.param(
-        [("new/deep/l", _SYM, "../.."), ("new/deep/l/../x", _FILE, "x")], id="stepping-up-from-a-link-the-tar-makes"
-    ),
+    pytest.param([("l", _SYM, "sub/deep"), ("l/../../x", _FILE, "x")], id="stepping-up-past-a-link-the-tar-makes"),
 ]
 
 
@@ -147,6 +145,13 @@ _AT_THE_MARKER = [
     pytest.param([(f"rootlink/{SESSION_MARKER_NAME}", _FILE, "forged")], id="through-the-workspace-s-link"),
     pytest.param([("x", _SYM, "."), (f"x/{SESSION_MARKER_NAME}", _FILE, "forged")], id="through-the-tar-s-link"),
     pytest.param([("mark/.", _SYM, "x")], id="a-link-named-by-the-workspace-s-link-to-it-and-a-dot"),
+    pytest.param([(f"{SESSION_MARKER_NAME}/.", _FILE, "forged")], id="by-its-name-and-a-dot"),
+    pytest.param([(f"{SESSION_MARKER_NAME}/x/..", _FILE, "forged")], id="by-a-step-up-from-under-it"),
+    pytest.param([(f"inside.txt/x/../../{SESSION_MARKER_NAME}", _FILE, "forged")], id="by-steps-up-from-under-a-file"),
+    pytest.param(
+        [("l", _SYM, "sub/deep"), (f"l/../{SESSION_MARKER_NAME}", _FILE, "forged")],
+        id="by-a-step-up-past-a-link-the-tar-makes",
+    ),
 ]
 
 
@@ -159,6 +164,27 @@ async def test_a_member_landing_at_the_marker_is_refused_by_its_name(
     assert str(refused.value) == f"path {entries[-1][0]} is the platform's"
     assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
     assert not (workspace.root / "first.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "landing"),
+    [
+        ("l/../x", "x"),
+        ("l/x/../y", "sub/deep/y"),
+        ("./l/../sub/./x", "sub/x"),
+        ("inside.txt/../x", "x"),
+        ("missing/../x", "x"),
+        ("l/..", "."),
+    ],
+)
+async def test_a_member_s_parent_steps_are_taken_out_of_its_name_before_its_links_are_followed(
+    workspace: _Workspace, name: str, landing: str
+) -> None:
+    (workspace.root / "sub/deep").mkdir()
+    (workspace.root / "l").symlink_to("sub/deep")
+    root = str(workspace.root)
+    landed, _ = await walk_member_landing(name, directory=False, path=root, root=root, stat=workspace.stat)
+    assert landed == os.path.normpath(workspace.root / landing)
 
 
 async def test_the_marker_s_name_in_a_deeper_directory_is_any_file(workspace: _Workspace) -> None:

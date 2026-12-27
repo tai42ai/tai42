@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Final
 from uuid import uuid4
 
 from tai42_contract.agent_kinds import RewindResult, SessionRuntime
@@ -14,9 +15,18 @@ from tai42_agents.claude_code.kind.conversation_commands import (
     run_conversation_command,
     unreadable_output,
 )
-from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
+from tai42_agents.claude_code.kind.delivery import (
+    Delivery,
+    DeliveryEndedError,
+    EngineGoneError,
+    HoldDroppedError,
+)
 from tai42_agents.claude_code.kind.home import SessionCommandError, SessionHome
 from tai42_agents.claude_code.settings import deployment_settings
+
+_MAY_HAVE_MOVED: Final = (
+    "the files may be restored to its point already and the conversation may be cut already: rewind again to finish it"
+)
 
 
 class RewindRefusedError(Exception):
@@ -31,8 +41,9 @@ async def rewind_conversation(
     Asked again for the same turn, it finishes what an engine's end left, or gives the result of what was done.
 
     Raises:
-        RewindRefusedError: The engine refused, or ended before the rewind was done, or left nothing readable.
-        DeliveryEndedError: The relays ended and the engine did not; how far the rewind got is not known.
+        RewindRefusedError: The engine refused, or ended before the rewind was done, or left nothing readable, or
+            the relays failed inside the rewind with the engine up: how far it got is not known.
+        DeliveryEndedError: The hold ended, or the relays had failed before the engine was asked.
     """
     try:
         reply = await _request(delivery, RewindFrame(id=uuid4().hex, turn=turn))
@@ -52,7 +63,14 @@ async def _request(delivery: Delivery, frame: RewindFrame) -> RewindResultFrame:
         if end is None:
             raise RuntimeError("a rewind before the session's engine was started")
         raise DeliveryEndedError(end)
-    reply = await delivery.request(frame)
+    try:
+        reply = await delivery.request(frame)
+    except DeliveryEndedError as ended:
+        if isinstance(ended.cause, EngineGoneError | HoldDroppedError):
+            raise
+        raise RewindRefusedError(
+            f"the end of the rewind to turn {frame.turn} is not known: {ended}; {_MAY_HAVE_MOVED}"
+        ) from ended
     assert isinstance(reply, RewindResultFrame)  # noqa: S101 - the one reply to a rewind on a relay
     return reply
 
@@ -73,8 +91,7 @@ async def _read_what_was_left(
         raise RewindRefusedError(str(engine_end)) from engine_end
     if state is RewindState.PENDING:
         raise RewindRefusedError(
-            f"the engine ended during the rewind to turn {turn}; the files may be restored to its point already "
-            "and the conversation may be cut already: rewind again to finish it"
+            f"the engine ended during the rewind to turn {turn}; {_MAY_HAVE_MOVED}"
         ) from engine_end
     return RewindResult(files_restored=state is RewindState.DONE_WITH_FILES)
 

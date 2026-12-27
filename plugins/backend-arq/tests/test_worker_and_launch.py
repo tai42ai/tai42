@@ -536,20 +536,20 @@ async def test_launch_cancellation_lets_the_arq_drain_finish_before_unwinding(wo
     assert built.closed is True
 
 
-def test_the_drain_budget_tracks_the_live_job_completion_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``job_completion_wait`` is how long arq lets in-flight jobs finish, so the
-    host's drain wait has to outlast it — read LIVE, not frozen at import."""
+def test_the_drain_window_tracks_the_live_job_completion_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``job_completion_wait`` is how long arq lets in-flight jobs finish, so it
+    is the worker's drain window — read LIVE, not frozen at import."""
     from tai42_kit.settings import reset_all_settings
 
     from tai42_backend_arq.settings import arq_settings
 
-    instance = ArqBackend()
-    assert instance.drain_timeout == float(arq_settings().job_completion_wait) + 30.0
+    runtime = ArqWorkerRuntime.from_args([])
+    assert runtime.drain_window == float(arq_settings().job_completion_wait)
 
     monkeypatch.setenv("ARQ_JOB_COMPLETION_WAIT", "600")
     reset_all_settings()
     try:
-        assert instance.drain_timeout == 630.0
+        assert runtime.drain_window == 600.0
     finally:
         monkeypatch.delenv("ARQ_JOB_COMPLETION_WAIT", raising=False)
         reset_all_settings()

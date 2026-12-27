@@ -71,6 +71,7 @@ from tai42_contract.tools import collect_dispatch_usage
 from tai42_kit.db import component_store_configured
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.monitoring import RunTraceRoot, open_run_trace
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
@@ -173,29 +174,27 @@ def delivery_fire(completion_id: str) -> Iterator[None]:
         _delivery_fire.reset(token)
 
 
-# The ambient resumed-interaction collector: a run-lifecycle record (this chokepoint's
-# outermost-run span, or the tool-runs supervisor's dispatch span) arms a fresh
+# The ambient resumed-interaction collectors, outermost first: a run-lifecycle record (this
+# chokepoint's outermost-run span, or the tool-runs supervisor's dispatch span) arms a fresh
 # list for the span of the dispatch it records, and every visit that resumes or takes a
 # parked entry under that span appends the interaction id it acted on through
 # ``note_resumed_interaction``. An inline resume is a NESTED dispatch that opens no
 # runs-index row of its own, so its lifecycle is recorded on the RESUMER's row — the
-# collected list is written at that row's terminal write. ``None`` when no collector is
+# collected list is written at that row's terminal write. Empty when no collector is
 # armed: a door driving a visit with no record open records nothing (the designed
-# no-record case, not an error). Contextvar discipline gives innermost-wins nesting — a
-# record span nested inside another (a preset dispatched BY the supervisor) collects its
-# own resumes onto its own row.
-_resumed_collector: ContextVar[list[str] | None] = ContextVar("tai42_runs_resumed_collector", default=None)
+# no-record case, not an error). A record span nested inside another (a run row opened under
+# the supervisor) leaves the outer list armed: both records are of the run that resumed.
+_resumed_collectors: ContextVar[tuple[list[str], ...]] = ContextVar("tai42_runs_resumed_collectors", default=())
 
 
 def note_resumed_interaction(interaction_id: str) -> None:
-    """Append ``interaction_id`` to the ambient resumed-interaction collector when one is armed.
+    """Append ``interaction_id`` to the collector of every record open around the caller.
 
     Called by the shared visit after it has resumed or taken a parked entry. With no
     collector armed (a door driving a visit outside any recorded run) nothing is recorded —
-    the designed no-record case, never an error. A plain contextvar read plus list append.
+    the designed no-record case, never an error.
     """
-    collector = _resumed_collector.get()
-    if collector is not None:
+    for collector in _resumed_collectors.get():
         collector.append(interaction_id)
 
 
@@ -204,15 +203,15 @@ def collect_resumed_interactions() -> Iterator[list[str]]:
     """Arm a fresh resumed-interaction collector for the wrapped dispatch span.
 
     Yields the list the record writes at its terminal write; resets the contextvar in a
-    ``finally`` (token discipline). A record span nested inside another arms its own list,
-    so each record collects the resumes of its own span (innermost wins).
+    ``finally`` (token discipline). A record span nested inside another arms its own list beside
+    the outer one, so each record collects every resume of its span, those of a nested record too.
     """
     collector: list[str] = []
-    token = _resumed_collector.set(collector)
+    token = _resumed_collectors.set((*_resumed_collectors.get(), collector))
     try:
         yield collector
     finally:
-        _resumed_collector.reset(token)
+        _resumed_collectors.reset(token)
 
 
 def _summed[N: (int, float)](figures: Sequence[N | None]) -> N | None:
@@ -342,7 +341,8 @@ async def record_outermost_run(
     the attempts, the nested calls, the interaction ids this run resumed or took and the usage
     reported through the contract's dispatch-usage seam, summed. The handle carries the row's id.
     A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF; a failed START
-    write keeps the id and writes nothing terminal.
+    write keeps the id and writes nothing terminal. The terminal write is made whole whatever cancels
+    the run meanwhile, and the cancellation then goes on.
 
     RESUMED-INTERACTION ROLL-UP — every visit under this run's span, nested dispatches included,
     appends its resumed/taken interaction ids to the ONE collector armed here, because a nested
@@ -442,29 +442,28 @@ async def record_outermost_run(
                 # Backfill the trace id only when START missed it — a body that opened its trace
                 # after START may make it sampleable now.
                 end_trace_id = None if start_trace_id is not None else _safe_trace_id()
-                try:
-                    # On the ``aborted`` path this write runs while the CancelledError is
-                    # propagating — a best-effort UNSHIELDED attempt, the tool-run drain
-                    # idiom (a drain cancels each task exactly once, then waits, so the
-                    # await normally completes). Deliberately no shield: recording must
-                    # never block a cancellation. If a second cancellation lands mid-write,
-                    # the ``except Exception`` below does not catch it, the CancelledError
-                    # propagates, and the row honestly stays ``running`` (the same
-                    # crash-interrupted posture an abrupt process death leaves).
-                    await store.update_outcome(
-                        run_id,
-                        outcome,
-                        ended.isoformat(),
-                        error=error,
-                        trace_id=end_trace_id,
-                        interaction_id=record.interaction_id,
-                        resumed_interactions=list(resumed),
-                        attempts=list(record.attempts),
-                        connections=list(record.connections),
-                        calls=list(calls),
-                        usage=summed_usage(usage),
-                    )
-                except Exception:
-                    logger.warning(
-                        "runs-index: failed to record terminal outcome %r for run %s", outcome, run_id, exc_info=True
-                    )
+
+                async def record_end() -> None:
+                    try:
+                        await store.update_outcome(
+                            run_id,
+                            outcome,
+                            ended.isoformat(),
+                            error=error,
+                            trace_id=end_trace_id,
+                            interaction_id=record.interaction_id,
+                            resumed_interactions=list(resumed),
+                            attempts=list(record.attempts),
+                            connections=list(record.connections),
+                            calls=list(calls),
+                            usage=summed_usage(usage),
+                        )
+                    except Exception:
+                        logger.warning(
+                            "runs-index: failed to record terminal outcome %r for run %s",
+                            outcome,
+                            run_id,
+                            exc_info=True,
+                        )
+
+                await finish_through_cancellation(record_end(), what=f"recording the end of run {run_id}")

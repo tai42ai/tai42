@@ -18,13 +18,18 @@ from typing import Any, cast
 
 import fakeredis
 import pytest
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rq import Queue
 from rq.scheduler import RQScheduler
 from rq.worker.base import BaseWorker
 from tai42_kit.backend import fork_safety
 from tai42_kit.fork_gate import JOB_SPAN_WAIT_SECONDS, fork_gate
 from tai42_kit.fork_guard import ForkGuard
+from tai42_kit.plugins.testing import package_reimport, registrations_kept
+from tai42_kit.settings import reset_all_settings
 
+import tai42_backend_rq
+from tai42_backend_rq import settings as settings_module
 from tai42_backend_rq import unpatched, worker_pools
 from tai42_backend_rq import worker as worker_module
 from tai42_backend_rq.job_loop import HostLoopJob
@@ -627,6 +632,65 @@ def test_run_blocking_runs_rqs_own_work_loop():
     runtime.run_blocking()
 
     assert worker.work_kwargs == {"burst": True, "logging_level": "DEBUG", "with_scheduler": True}
+
+
+def _live_loop_runtime(monkeypatch: pytest.MonkeyPatch, args: list[str], dequeue: Callable[..., Any]) -> Any:
+    """A runtime over a real solo worker whose every dequeue is ``dequeue``, rq's scheduler not started."""
+    monkeypatch.setattr(BaseWorker, "dequeue_job_and_maintain_ttl", dequeue)
+    monkeypatch.setattr(worker_pools.CustomRQSimpleWorker, "_start_scheduler", lambda self, *args, **kwargs: None)
+    return _built_runtime(args, worker=_fakeredis_worker(worker_pools.CustomRQSimpleWorker))
+
+
+@pytest.mark.parametrize("error", [RedisTimeoutError("redis stalled"), RuntimeError("the loop broke")])
+def test_a_work_loop_that_ends_with_no_stop_asked_raises(monkeypatch, error: Exception):
+    """rq logs the error and returns as after a stop; the run raises, so the process exits as failed."""
+
+    def fail(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise error
+
+    runtime = _live_loop_runtime(monkeypatch, [], fail)
+
+    with pytest.raises(RuntimeError, match="work loop ended with no stop asked"):
+        runtime.run_blocking()
+
+
+def test_a_drained_work_loop_ends_with_no_error(monkeypatch):
+    def drain(self: Any, *args: Any, **kwargs: Any) -> None:
+        runtime.request_drain()
+
+    runtime = _live_loop_runtime(monkeypatch, [], drain)
+
+    runtime.run_blocking()
+
+
+def test_a_burst_work_loop_ends_with_no_error(monkeypatch):
+    _live_loop_runtime(monkeypatch, ["--burst"], lambda self, *args, **kwargs: None).run_blocking()
+
+
+async def test_the_redis_url_flag_is_the_address_of_every_setting_reader_across_a_reload(app, monkeypatch):
+    """The jobs, the callbacks and the schedule store read the address from the settings, whose module a
+    reload imports again under the stored env."""
+    monkeypatch.setenv("RQ_REDIS_URL", "redis://configured:6390/2")
+    monkeypatch.setenv("RQ_RETRY_ATTEMPTS", "2")
+    reset_all_settings()
+    monkeypatch.setattr(worker_module, "_build_worker", lambda *args: (FakeRqWorker(), FakeRedisConn()))
+    runtime = worker_module.RqWorkerRuntime.from_args(["--redis-url", "redis://given:6391/3"])
+    assert settings_module.rq_client_kwargs()["url"] == "redis://configured:6390/2"
+
+    await runtime.build()
+
+    built = settings_module.rq_client_kwargs()
+    assert (built["url"], built["retry_attempts"]) == ("redis://given:6391/3", 2)
+
+    monkeypatch.setenv("RQ_REDIS_URL", "redis://reloaded:6392/4")
+    with registrations_kept(app), package_reimport(tai42_backend_rq) as reimport:
+        reset_all_settings()
+        reimport()
+        reloaded = sys.modules[settings_module.__name__]
+        assert reloaded is not settings_module
+        assert reloaded.rq_client_kwargs()["url"] == "redis://given:6391/3"
+    # The variable the host compares with the value it was loaded under stays the host's own.
+    assert os.environ["RQ_REDIS_URL"] == "redis://reloaded:6392/4"
 
 
 def test_request_drain_sets_rqs_stop_flag_and_never_calls_request_stop():

@@ -1,7 +1,8 @@
 """Deadline, TTL and media-id computation.
 
 The millisecond clocks, the served-media id extraction, the per-key TTL an async
-park's horizon needs, and the deadline and TTL of a record the machinery owes a park.
+park's horizon needs, the reply list's life, and the deadline and TTL of a record the
+machinery owes a park.
 """
 
 from __future__ import annotations
@@ -30,6 +31,15 @@ def owed_record_timing(horizon: int, ttl_horizons: int) -> tuple[int, int]:
     The deadline is one ``horizon`` (seconds) from now; the TTL a backstop of ``ttl_horizons`` horizons.
     """
     return now_ms() + horizon * 1000, ttl_horizons * horizon
+
+
+def reply_ttl(request: InteractionRequest, blocking_grace_seconds: float) -> int:
+    """The reply list's life in whole seconds: the time to the question's deadline plus the blocking read's grace.
+
+    The asker's last read of the list may end that much past the deadline.
+    """
+    remaining = (request.timeout_at - datetime.now(UTC)).total_seconds()
+    return math.ceil(max(0.0, remaining)) + math.ceil(blocking_grace_seconds)
 
 
 def _created_ms(request: InteractionRequest) -> int:
@@ -66,9 +76,9 @@ def _key_ttl(request: InteractionRequest, idle_ttl: int, now_ms: int) -> int:
     An async park with an ``expiry_at`` keeps its keys one retention horizon (``idle_ttl``) past
     its deadline: the seconds remaining to ``expiry_at`` (none when already past it) plus
     ``idle_ttl``. The expiry reaper resolves the park however late it runs within that horizon,
-    the same horizon every durable record of the reaper keeps. Every other question uses the flat
-    ``idle_ttl``.
+    the same horizon every durable record of the reaper keeps. Every other question's keys live
+    ``idle_ttl``, or to its ``timeout_at`` where that is later, so it stands while its asker waits.
     """
     if request.mode == "async" and request.expiry_at is not None:
         return max(0, math.ceil((_expiry_ms(request) - now_ms) / 1000)) + idle_ttl
-    return idle_ttl
+    return max(idle_ttl, math.ceil((_timeout_ms(request) - now_ms) / 1000))

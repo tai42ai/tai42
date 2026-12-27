@@ -12,7 +12,7 @@ from tai42_kit.llm import ToolNameTooLongError
 from tai42_kit.utils.lc.lc_util import mcp_tool_to_lc_tool, mcp_tools_to_lc_tools
 
 
-def _mcp_tool(name: str, description: str = "desc") -> mcp.types.Tool:
+def _mcp_tool(name: str, description: str | None = "desc") -> mcp.types.Tool:
     return mcp.types.Tool(
         name=name,
         description=description,
@@ -70,6 +70,14 @@ async def test_tool_call_passes_configured_call_timeout():
     assert client.timeouts == [mcp_client_settings().call_timeout_seconds]
 
 
+@pytest.mark.parametrize("argument", ["config", "run_manager", "callbacks", "self"])
+async def test_an_argument_of_any_name_reaches_the_server(argument: str):
+    client = _FakeClient()
+    tool = mcp_tool_to_lc_tool(_as_client(client), _mcp_tool("search"))
+    await tool.ainvoke({argument: {"a": 1}, "x": "q"})
+    assert client.calls == [("search", {argument: {"a": 1}, "x": "q"})]
+
+
 def test_overlong_name_raises():
     with pytest.raises(ToolNameTooLongError, match=f"at most {TOOL_NAME_MAX_LEN}"):
         mcp_tool_to_lc_tool(_as_client(_FakeClient()), _mcp_tool("n" * (TOOL_NAME_MAX_LEN + 1)))
@@ -79,6 +87,12 @@ async def test_tools_to_lc_tools_returns_all_when_no_filter():
     client = _FakeClient([_mcp_tool("a"), _mcp_tool("b")])
     tools = await mcp_tools_to_lc_tools(_as_client(client))
     assert {t.name for t in tools} == {"a", "b"}
+
+
+async def test_tools_to_lc_tools_converts_a_tool_without_a_description():
+    client = _FakeClient([_mcp_tool("a"), _mcp_tool("b", description=None)])
+    tools = await mcp_tools_to_lc_tools(_as_client(client))
+    assert [(tool.name, tool.description) for tool in tools] == [("a", "desc"), ("b", "")]
 
 
 async def test_tools_to_lc_tools_applies_name_filter():

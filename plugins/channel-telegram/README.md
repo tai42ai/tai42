@@ -55,16 +55,15 @@ uv add --editable ../tai42/plugins/channel-telegram
 
 ## Discovery
 
-The skeleton discovers this channel by **importing its modules** — the
-manifest's `channel_modules` loader imports every module under the package, and
-importing `tai42_channel_telegram.register` fires the registrations as a
-side-effect: the `"telegram"` channel name on `tai42_app.channels`, the public
-inbound route, and the `setWebhook` startup hook. Name the package in your
-manifest:
+The skeleton discovers this channel through the manifest's `channel_modules`
+field — at app load it imports `tai42_channel_telegram.register`, which fires
+the registrations as a side-effect: the `"telegram"` channel name on
+`tai42_app.channels`, the public inbound route, and the `setWebhook` startup
+hook:
 
 ```yaml
 channel_modules:
-  - tai42_channel_telegram
+  - tai42_channel_telegram.register
 ```
 
 A bare `import tai42_channel_telegram` (library use) does NOT register anything.
@@ -289,9 +288,11 @@ formats it.
 
 ## Development
 
+From `plugins/channel-telegram` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

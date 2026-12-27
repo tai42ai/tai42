@@ -4,7 +4,8 @@ rq forks its scheduler as a child; the worker starts it on a thread of the worke
 instead, so the scheduler registers this process's pid, holds the queue's scheduler lock from
 here, and a stop joins the thread, releasing the lock and deleting the scheduler's key. A lock
 another thread holds as the scheduler starts delays it only until that thread lets go. A thread
-that dies is restarted by the worker's maintenance pass.
+that loses Redis goes on once Redis answers, and one that dies is restarted by the worker's
+maintenance pass.
 
 The restart case is an ``integration`` test against the live Redis ``TAI_TEST_RQ_REDIS`` names; selected without it,
 it fails.
@@ -22,6 +23,8 @@ from datetime import UTC, datetime, timedelta
 import fakeredis
 import pytest
 from redis import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rq import Queue
 from rq.scheduler import RQScheduler
 
@@ -153,6 +156,65 @@ def test_a_burst_worker_enqueues_the_due_jobs_and_starts_no_thread(worker_class:
     assert queue.get_job_ids() == [job.id]
     assert not conn.exists(ThreadedScheduler.get_locking_key("q"))
     assert not conn.exists(scheduler.key)
+
+
+@pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError])
+@_each_pool
+def test_a_delayed_job_is_moved_at_its_time_after_a_pass_that_lost_redis(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    worker_class: type[_PoolWorker],
+    error: type[Exception],
+) -> None:
+    worker, queue, conn = _pool_worker(worker_class)
+    enqueue_scheduled_jobs = ThreadedScheduler.enqueue_scheduled_jobs
+    failed: list[str] = []
+
+    def lose_redis_once(self: ThreadedScheduler) -> None:
+        if not failed:
+            failed.append("pass")
+            raise error("redis went away")
+        enqueue_scheduled_jobs(self)
+
+    monkeypatch.setattr(ThreadedScheduler, "enqueue_scheduled_jobs", lose_redis_once)
+    monkeypatch.setattr(threading, "excepthook", lambda hook_args: None)
+    worker._start_scheduler(False, "INFO")
+    thread = _scheduler_thread(worker.scheduler)
+    try:
+        assert _wait_for(lambda: failed)
+        job = queue.enqueue_in(timedelta(seconds=1), "builtins.len", "x")
+        assert _wait_for(lambda: job.id in queue.get_job_ids()), "the delayed job was never moved"
+        assert "redis went away" in caplog.text
+    finally:
+        worker.stop_scheduler()
+
+    assert not thread.is_alive()
+    assert not conn.exists(ThreadedScheduler.get_locking_key("q"))
+
+
+@_each_pool
+def test_a_stop_ends_a_scheduler_that_cannot_reach_redis(
+    monkeypatch: pytest.MonkeyPatch, worker_class: type[_PoolWorker]
+) -> None:
+    worker, _, _ = _pool_worker(worker_class)
+    failed: list[str] = []
+
+    def lose_redis(self: ThreadedScheduler) -> None:
+        failed.append("pass")
+        raise RedisConnectionError("redis went away")
+
+    monkeypatch.setattr(ThreadedScheduler, "heartbeat", lose_redis)
+    monkeypatch.setattr(threading, "excepthook", lambda hook_args: None)
+    worker._start_scheduler(False, "INFO")
+    thread = _scheduler_thread(worker.scheduler)
+    assert _wait_for(lambda: len(failed) > 1), "the scheduler did not go on after a failed pass"
+
+    stop = threading.Thread(target=worker.stop_scheduler, daemon=True)
+    stop.start()
+    stop.join(5.0)
+
+    assert not stop.is_alive(), "the stop still waits for the scheduler"
+    assert not thread.is_alive()
 
 
 @pytest.mark.integration

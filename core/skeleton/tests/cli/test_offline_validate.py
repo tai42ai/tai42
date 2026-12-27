@@ -1,9 +1,8 @@
 """Offline ``manifest validate`` and ``config lint`` — no server required.
 
 Both load a manifest file and run it through the in-repo :class:`Manifest` model;
-a valid file is accepted, a broken one is rejected loudly with the model's error and
-a non-zero exit. ``config lint`` additionally checks that required registered
-settings resolve. No client, database, or Redis is touched.
+a valid file is accepted, a broken one is rejected loudly, its refused fields and
+their rules named, with a non-zero exit. Neither checks any setting. No client, database, or Redis is touched.
 """
 
 from __future__ import annotations
@@ -13,34 +12,20 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 import typer
 from click.testing import CliRunner
 from tai42_cli import app as app_module
+from tai42_contract.config.manager import CONFIG_DIR_ENV
 from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .._ascii_locale import run_python_under_ascii_locale
+from .._deployment_env import recapture_deployment_env
 from ..db import _chain_plugin as probe
 from ..db import _hook_editable
-
-
-def _config_lint_in_a_clean_process(*args: str) -> tuple[int, str]:
-    """``tai config lint`` in its own interpreter, with this process's environment and directory.
-
-    The lint reads the process-wide settings registry, so it runs where only the groups
-    its own command imports are registered, never a group another test imported here.
-    Returns the exit code and the combined output.
-    """
-    result = subprocess.run(
-        [sys.executable, "-c", "from tai42_cli.app import app; app()", "config", "lint", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.returncode, result.stdout + result.stderr
-
 
 _VALID_MANIFEST = """
 tools:
@@ -70,7 +55,7 @@ def test_manifest_validate_rejects_broken(tmp_path) -> None:
 
     result = CliRunner().invoke(app_module.app, ["manifest", "validate", str(path)])
     assert result.exit_code != 0
-    assert "invalid manifest" in result.output
+    assert "is not a valid manifest" in _unwrapped(result.output)
 
 
 def test_manifest_validate_missing_file() -> None:
@@ -102,10 +87,10 @@ def test_config_lint_accepts_valid(tmp_path) -> None:
     path = tmp_path / "manifest.yml"
     path.write_text(_VALID_MANIFEST, encoding="utf-8")
 
-    exit_code, output = _config_lint_in_a_clean_process(str(path))
-    assert exit_code == 0, output
-    assert "is valid" in output
-    assert "required settings resolve" in output
+    result = CliRunner().invoke(app_module.app, ["config", "lint", str(path)])
+    assert result.exit_code == 0, result.output
+    assert "is valid" in result.output
+    assert "setting" not in result.output
 
 
 def test_config_lint_rejects_broken_manifest(tmp_path) -> None:
@@ -114,7 +99,7 @@ def test_config_lint_rejects_broken_manifest(tmp_path) -> None:
 
     result = CliRunner().invoke(app_module.app, ["config", "lint", str(path)])
     assert result.exit_code != 0
-    assert "invalid manifest" in result.output
+    assert "is not a valid manifest" in _unwrapped(result.output)
 
 
 _NESTED_UNKNOWN_KEY_MANIFEST = """
@@ -129,7 +114,7 @@ def test_config_lint_refuses_an_unknown_nested_key_naming_it(tmp_path) -> None:
 
     result = CliRunner().invoke(app_module.app, ["config", "lint", str(path)])
     assert result.exit_code != 0
-    assert "invalid manifest" in result.output
+    assert "is not a valid manifest" in _unwrapped(result.output)
     assert "api_tools.expose_destrutive" in result.output
 
 
@@ -184,48 +169,137 @@ def test_config_lint_reads_a_utf8_manifest_whatever_the_locale(tmp_path) -> None
     assert "is valid" in result.stderr
 
 
-def test_config_lint_without_manifest_still_checks_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_lint_without_a_manifest_claims_nothing_about_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
-    exit_code, output = _config_lint_in_a_clean_process()
-    assert exit_code == 0, output
-    assert "required settings resolve" in output
-
-
-def test_config_lint_flags_unresolved_required_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A required setting whose env var is absent must fail the lint loudly.
-    from tai42_kit.settings import SettingsClassInfo, SettingsFieldInfo
-
-    field = SettingsFieldInfo(
-        name="token",
-        env_var="TAI_LINT_TEST_REQUIRED",
-        type="str",
-        default=None,
-        required=True,
-        secret=False,
-        description="",
-        nested_group=None,
-        accepted_env_vars=["TAI_LINT_TEST_REQUIRED"],
-    )
-    group = SettingsClassInfo(
-        name="LintProbe",
-        module="probe",
-        qualname="probe.LintProbe",
-        fields=[field],
-        env_prefix="TAI_LINT_TEST_",
-        env_prefix_owned=False,
-    )
-
-    import tai42_kit.settings as kit_settings
-
-    import tai42_skeleton.app.route_registry as route_registry
-
-    monkeypatch.setattr(kit_settings, "registered_settings", lambda: [group])
-    monkeypatch.setattr(route_registry, "load_api_routes", list)
-    monkeypatch.delenv("TAI_LINT_TEST_REQUIRED", raising=False)
-
     result = CliRunner().invoke(app_module.app, ["config", "lint"])
-    assert result.exit_code != 0
-    assert "required settings do not resolve" in result.output
+    assert result.exit_code == 0, result.output
+    assert "skipping manifest shape check" in result.output
+    assert "setting" not in result.output
+
+
+@pytest.mark.parametrize("command", [["config", "lint"], ["manifest", "validate"]])
+def test_an_empty_manifest_file_is_valid(tmp_path, command: list[str]) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_text("", encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, [*command, str(path)])
+    assert result.exit_code == 0, result.output
+    assert "is valid" in result.output
+
+
+@pytest.mark.parametrize("command", [["config", "lint"], ["manifest", "validate"]])
+@pytest.mark.parametrize("text", ["[]\n", "false\n", "0\n"])
+def test_a_manifest_file_holding_an_empty_list_or_false_is_a_usage_error(
+    tmp_path, text: str, command: list[str]
+) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, [*command, str(path)])
+    assert result.exit_code == 2, result.output
+    assert "manifest must be a YAML mapping" in result.output
+
+
+def _unwrapped(output: str) -> str:
+    """The text of a framed error, its wrapped lines joined."""
+    return " ".join(output.replace("│", " ").split())
+
+
+_MARKED_MANIFEST = 'default_routers: !ENV "${OFFLINE_ROUTERS}"\n'
+
+
+@pytest.fixture
+def stored_env(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The stored settings file of the deployment the check runs for; no variable of the test's manifest is set."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    monkeypatch.setenv(CONFIG_DIR_ENV, str(config_dir))
+    monkeypatch.delenv("OFFLINE_ROUTERS", raising=False)
+    return config_dir / ".env"
+
+
+@pytest.mark.usefixtures("process_env_restored")
+def test_a_variable_kept_only_in_the_stored_settings_counts_as_set(tmp_path, stored_env: Path) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_text(_MARKED_MANIFEST, encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, ["manifest", "validate", str(path)])
+    assert result.exit_code == 2
+    assert "OFFLINE_ROUTERS" in result.output
+
+    stored_env.write_text("OFFLINE_ROUTERS=none\n", encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, ["manifest", "validate", str(path)])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.usefixtures("process_env_restored")
+def test_the_process_value_of_a_variable_wins_over_the_stored_one(
+    tmp_path, stored_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    path = tmp_path / "manifest.yml"
+    path.write_text(_MARKED_MANIFEST, encoding="utf-8")
+    stored_env.write_text("OFFLINE_ROUTERS=bogus\n", encoding="utf-8")
+    monkeypatch.setenv("OFFLINE_ROUTERS", "none")
+    recapture_deployment_env()
+    validate_manifest_file(path)
+
+    monkeypatch.setenv("OFFLINE_ROUTERS", "")
+    recapture_deployment_env()
+    with pytest.raises(typer.BadParameter, match="is not a valid manifest"):
+        validate_manifest_file(path)
+
+
+@pytest.mark.usefixtures("process_env_restored")
+def test_stored_settings_a_server_refuses_are_a_usage_error(tmp_path, stored_env: Path) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_text(_VALID_MANIFEST, encoding="utf-8")
+    stored_env.write_text("OFFLINE_KEY=1\noffline_key=2\n", encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, ["manifest", "validate", str(path)])
+    assert result.exit_code == 2, result.output
+    assert "OFFLINE_KEY and offline_key" in _unwrapped(result.output)
+
+
+_VALUE = "kept4nobody"
+
+
+@pytest.mark.usefixtures("process_env_restored")
+@pytest.mark.parametrize("command", [["config", "lint"], ["manifest", "validate"]])
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("mcp: !ENV ${OFFLINE_STORED}\n", "mcp: Input should be a valid list"),
+        (f"mcp: {_VALUE}\n", "mcp: Input should be a valid list"),
+        (f"default_routers: {_VALUE}\n", "default_routers: "),
+        (f"key: {_VALUE}\nother: [{_VALUE}\n", "is not valid YAML at line 3, column 1"),
+        (f"mcp:\n  key: {_VALUE}1\n  key: {_VALUE}2\n", "is not valid YAML at line 3, column 3"),
+        (f"mcp: !!int {_VALUE}\n", "holds a value its YAML tag does not take (ValueError)"),
+        ("mcp: !ENV tag:yaml.org,2002:float ${OFFLINE_STORED}\n", "holds a value its YAML tag does not take"),
+    ],
+    ids=["stored value", "written value", "model rule", "no yaml", "key twice", "tag", "stored value and tag"],
+)
+def test_a_refused_manifest_is_named_by_its_field_and_rule_never_by_a_value(
+    tmp_path, stored_env: Path, command: list[str], text: str, named: str
+) -> None:
+    stored_env.write_text(f"OFFLINE_STORED={_VALUE}\n", encoding="utf-8")
+    path = tmp_path / "manifest.yml"
+    path.write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, [*command, str(path)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert named in _unwrapped(result.output)
+    assert _VALUE not in result.output
+
+
+@pytest.mark.parametrize("command", [["config", "lint"], ["manifest", "validate"]])
+def test_a_broken_spec_of_an_installed_plugin_is_one_error_naming_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"tools": [{"title": "Chainprobe", "module": probe.TOOLS_MODULE}]}), encoding="utf-8")
+    with probe.installed_on_sys_path(tmp_path / "site", monkeypatch, spec_text="package: [unterminated\n"):
+        result = CliRunner().invoke(app_module.app, [*command, str(path)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert f"invalid plugin spec packaged in distribution '{probe.DIST}'" in _unwrapped(result.output)
 
 
 def test_validate_manifest_file_rejects_unreadable_yaml(tmp_path) -> None:
@@ -233,7 +307,7 @@ def test_validate_manifest_file_rejects_unreadable_yaml(tmp_path) -> None:
 
     bad = tmp_path / "manifest.yml"
     bad.write_text("key: [unterminated\n", encoding="utf-8")
-    with pytest.raises(typer.BadParameter, match="could not read manifest YAML"):
+    with pytest.raises(typer.BadParameter, match="is not valid YAML at line"):
         validate_manifest_file(str(bad))
 
 
@@ -247,13 +321,13 @@ def test_validate_manifest_file_rejects_non_mapping(tmp_path) -> None:
 
 
 def test_validate_manifest_file_rejects_invalid_manifest_shape(tmp_path) -> None:
-    # A well-formed YAML mapping that violates the ``Manifest`` model surfaces the
-    # model's validation error, not a raw traceback.
+    # A well-formed YAML mapping that violates the ``Manifest`` model names the
+    # refused field and its rule, not a raw traceback.
     from tai42_skeleton.cli.offline import validate_manifest_file
 
     invalid = tmp_path / "manifest.yml"
     invalid.write_text("mcp: not-a-list\n", encoding="utf-8")
-    with pytest.raises(typer.BadParameter, match="invalid manifest"):
+    with pytest.raises(typer.BadParameter, match="is not a valid manifest"):
         validate_manifest_file(str(invalid))
 
 
@@ -261,9 +335,9 @@ def test_config_lint_treats_an_empty_manifest_path_as_unset(monkeypatch: pytest.
     # The settings layer's empty-is-absent rule: an exported empty TAI_MANIFEST_PATH names no file.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TAI_MANIFEST_PATH", "")
-    exit_code, output = _config_lint_in_a_clean_process()
-    assert exit_code == 0, output
-    assert "skipping manifest shape check" in output
+    result = CliRunner().invoke(app_module.app, ["config", "lint"])
+    assert result.exit_code == 0, result.output
+    assert "skipping manifest shape check" in result.output
 
 
 _DISCOVERED_CONNECTOR = {

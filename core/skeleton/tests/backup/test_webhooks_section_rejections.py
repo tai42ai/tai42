@@ -635,8 +635,8 @@ async def test_a_tombstoned_record_skips_benignly_before_its_key_is_read(store, 
     report = await webhooks_section._import_webhooks(doc)
 
     assert report.errors == []
-    assert report.skipped == 1
-    assert report.created == 0
+    assert report.details["not_restored_links"] == [{"name": "dead", "reason": "revoked"}]
+    assert (report.skipped, report.created) == (0, 0)
     assert policy_store.rendered == []
     assert store.settings.trigger_record_key("a" * 64) not in store.redis._strings
 

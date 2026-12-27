@@ -827,6 +827,49 @@ async def test_read_range_escape_raises(tmp_path):
         await _driver(tmp_path).read_range("../escape.bin", 0, 4)
 
 
+# --- a listing over a folder that cannot be read --------------------------------
+
+
+def _scandir_first_does(monkeypatch, at: Path, act: Callable[[], None]) -> None:
+    """Patch ``os.scandir`` to run ``act`` before its call on ``at``, then call through."""
+    real_scandir = os.scandir
+
+    def _scandir(entry: Any) -> Any:
+        # ``shutil.rmtree`` scans an open directory's descriptor.
+        if not isinstance(entry, int) and Path(entry) == at:
+            act()
+        return real_scandir(entry)
+
+    monkeypatch.setattr(driver_module.os, "scandir", _scandir)
+
+
+@pytest.mark.parametrize("directory", [None, "d", "d/e"])
+async def test_a_listing_over_a_folder_that_cannot_be_read_raises_its_error(tmp_path, monkeypatch, directory):
+    root = tmp_path.resolve()
+    (root / "d" / "e").mkdir(parents=True)
+    (root / "a.txt").write_text("a")
+    (root / "d" / "e" / "b.txt").write_text("b")
+
+    def _not_permitted() -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", str(root / "d" / "e"))
+
+    _scandir_first_does(monkeypatch, root / "d" / "e", _not_permitted)
+
+    with pytest.raises(PermissionError) as exc:
+        await _driver(root).list_recursive(directory)
+    assert exc.value.filename == str(root / "d" / "e")
+
+
+async def test_a_folder_removed_during_the_listing_holds_nothing(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    (root / "d").mkdir()
+    (root / "a.txt").write_text("a")
+    (root / "d" / "b.txt").write_text("b")
+    _scandir_first_does(monkeypatch, root / "d", lambda: shutil.rmtree(root / "d"))
+
+    assert await _driver(root).list_recursive() == ["a.txt"]
+
+
 # --- a path that is no regular file is no object ------------------------------
 
 _READS_AND_DELETE = {
@@ -877,6 +920,26 @@ async def test_an_environment_error_reading_an_object_raises_as_it_is(tmp_path, 
 
     assert exc.value.filename == str(target)
     assert target.read_bytes() == b"obj"
+
+
+# --- a name too long for the filesystem -------------------------------------------
+
+_EVERY_CALL = {
+    **_READS_AND_DELETE,
+    "write_file": lambda driver, path: driver.write_file(path, "x"),
+    "write_bytes": lambda driver, path: driver.write_bytes(path, b"x"),
+    "list_recursive": lambda driver, path: driver.list_recursive(path),
+}
+
+
+@pytest.mark.parametrize("method", list(_EVERY_CALL), ids=list(_EVERY_CALL))
+@pytest.mark.parametrize("path", ["א" * 130, "new/" + "א" * 130, "א" * 130 + "/a.txt"], ids=["name", "in", "above"])
+async def test_a_name_too_long_for_the_filesystem_is_refused_naming_the_path(tmp_path, method, path):
+    (tmp_path / "new").mkdir()
+
+    with pytest.raises(ValueError, match=f"{path}.*too long") as exc:
+        await _EVERY_CALL[method](_driver(tmp_path), path)
+    assert str(tmp_path) not in str(exc.value)
 
 
 # --- a write replaces its object whole ------------------------------------------

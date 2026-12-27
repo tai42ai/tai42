@@ -38,7 +38,12 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
-from tai42_skeleton.versioning.restore_checks import register_configuration_reader
+from tai42_skeleton.versioning.restore_checks import (
+    AfterRestoreOutcome,
+    RestoredLive,
+    register_after_restore,
+    register_configuration_reader,
+)
 
 if TYPE_CHECKING:
     from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
@@ -193,6 +198,15 @@ def _role_configuration(record: DocumentRecord, body: dict[str, Any]) -> tuple[s
 
 
 register_configuration_reader(_KIND, _role_configuration)
+
+
+async def _bind_restored_roles(_restored: RestoredLive) -> AfterRestoreOutcome:
+    """Move the policy version once a restore of roles has committed: it governs their holders from the next request."""
+    await policy_version.record_policy_change()
+    return AfterRestoreOutcome()
+
+
+register_after_restore(_KIND, _bind_restored_roles)
 
 
 @asynccontextmanager
@@ -377,8 +391,9 @@ async def create_under_role[P: (dict[str, Any], dict[str, Any] | None)](
     The role is read and refused as :func:`apply_role` refuses it before any write; a raise inside
     the transaction rolls both back. ``create`` answers ``None`` when there is nothing to create:
     then nothing is written and ``None`` is returned. A failed version bump or history write after
-    the commit raises its completion-owed error, both landed; the hold's release propagates as it
-    is. Returns the created row.
+    the commit raises its completion-owed error, both landed. A release of the files the role's
+    policy names that raises after the commit is logged: the write stands and is answered. Returns
+    the created row.
     """
     change = f"created with the role {role}"
     first_read = await _active_role_body(role)

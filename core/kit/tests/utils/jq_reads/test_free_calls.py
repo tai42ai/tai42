@@ -38,6 +38,7 @@ def _calls(text: str) -> frozenset[str]:
             "def a: if c then def b: 1; b else b end;", {"c/0", "b/0"}, id="an-inner-def-ends-with-its-branch"
         ),
         pytest.param('def a: {b: c, if: d, (e): f, $v, "\\(g)": 1};', {"c/0", "d/0", "e/0", "f/0", "g/0"}, id="keys"),
+        pytest.param('def a: {@base64 "\\(b)": c, @json "d"};', {"b/0", "c/0"}, id="format-string-keys"),
         pytest.param("def a: .[b:c] | .[d];", {"b/0", "c/0", "d/0"}, id="slices-and-indexes"),
         pytest.param("def a: true, false, null;", set(), id="literals-are-no-calls"),
         pytest.param(
@@ -61,6 +62,7 @@ def test_a_def_calls_what_it_does_not_bind(text: str, expected: set[str]) -> Non
     [
         pytest.param("def a: lib::b;", "a module reference '::'", id="module-reference"),
         pytest.param("def a: 1 then 2;", "an unexpected 'then'", id="a-stray-keyword"),
+        pytest.param("def a: {@base64: 1};", "an unexpected ':'", id="a-format-key-with-no-string"),
     ],
 )
 def test_a_def_naming_a_module_or_unbalanced_is_refused(text: str, reason: str) -> None:

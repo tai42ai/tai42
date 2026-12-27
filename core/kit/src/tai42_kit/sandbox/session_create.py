@@ -1,7 +1,8 @@
 """The session create: the take of its key, the bring-up under the claim, and the end of one that fails.
 
 The row is ``creating`` under the claim before anything is made, and ``running`` by the claim's own
-write once the compute serves. A new key's disks are made and marked by its first create; a wake,
+write once the compute serves. A take whose answer is lost is ended where it landed, the key left as
+the take found it. A new key's disks are made and marked by its first create; a wake,
 and a create over a key's kept disks, bring the compute up over them and read their markers before
 anything else runs in it. The session's env then goes into the compute's base-env file, the one
 place it is held: no primitive is handed it. A create that fails or is cancelled has one end, whatever the step it
@@ -14,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from collections.abc import Awaitable
 from dataclasses import replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, NoReturn, cast
@@ -31,6 +33,7 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldError,
 )
 
+from tai42_kit.sandbox.claim_take import take_or_give_back
 from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
 from tai42_kit.sandbox.disk_marker import (
     check_markers_read,
@@ -43,11 +46,11 @@ from tai42_kit.sandbox.environment import path_entries
 from tai42_kit.sandbox.exec_channels import base_env_file, base_env_path, base_env_write_command, check_spec_env
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.sandbox.provider_seam import ProviderRef, ReadyEnvironment, SandboxDiskGoneError
-from tai42_kit.utils.uncancellable_wait import finish_after_failure, wait_through_cancellation
+from tai42_kit.utils.uncancellable_wait import finish_after_failure, finish_through_cancellation
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
-    from tai42_kit.sandbox.ledger import CreateTake
+    from tai42_kit.sandbox.ledger import CreateTake, SessionLedger
     from tai42_kit.sandbox.session import ManagedSandboxSession
 
 
@@ -64,8 +67,6 @@ async def create_session(
     claim = Claim.new(sandbox.sandbox_settings().create_timeout_seconds)
     taken, cancelled = await _take(sandbox, row, claim)
     if taken.row is None:
-        if cancelled is not None:
-            raise cancelled
         if taken.outcome is CreateOutcome.HELD:
             raise SandboxWorkspaceHeldError(row.workspace_key)
         raise SandboxDurabilityChangeError(row.workspace_key)
@@ -81,17 +82,45 @@ async def create_session(
 async def _take(
     sandbox: ManagedSandbox, row: SessionRow, claim: Claim
 ) -> tuple[CreateTake, asyncio.CancelledError | None]:
-    """Take ``row``'s key through a cancellation, returned beside the take: one that landed is then ended."""
-    take = asyncio.ensure_future(sandbox.session_ledger.take_for_create(row, claim))
-    cancelled = await wait_through_cancellation(take, until=asyncio.get_running_loop().time() + claim.timeout_seconds)
-    if take.cancelled():
-        if cancelled is not None:
-            raise cancelled
-        raise SandboxError(f"the take of workspace {row.workspace_key} did not end within {claim.timeout_seconds} s")
-    if cancelled is not None and take.exception() is not None:
-        cancelled.add_note(f"the take of workspace {row.workspace_key} failed: {take.exception()!r}")
-        raise cancelled
-    return take.result(), cancelled
+    """Take ``row``'s key through a cancellation, returned beside a take that took: that one is then ended.
+
+    The ledger's client sends a take whose answer it lost again: the second finds the key held by the first.
+    """
+    ledger, key = sandbox.session_ledger, row.workspace_key
+    what = f"the take of workspace {key}"
+    before = await ledger.read_workspace_row(key) if row.durability == "persistent" else None
+
+    def give_back() -> Awaitable[bool]:
+        return _end_landed_take(ledger, row, claim, before)
+
+    taken, cancelled = await take_or_give_back(
+        ledger.take_for_create(row, claim), give_back=give_back, timeout_seconds=claim.timeout_seconds, what=what
+    )
+    if taken.outcome is CreateOutcome.HELD and cancelled is None:
+        if await finish_through_cancellation(give_back(), what=f"the end of {what}"):
+            raise SandboxError(f"the answer of {what} was lost")
+    elif taken.row is None and cancelled is not None:
+        await finish_after_failure(
+            give_back(), cancelled, timeout_seconds=claim.timeout_seconds, what=f"the end of {what}"
+        )
+    return taken, cancelled
+
+
+async def _end_landed_take(ledger: SessionLedger, row: SessionRow, claim: Claim, before: SessionRow | None) -> bool:
+    """Leave ``row``'s key as the take under ``claim`` found it; ``False`` where the take did not land.
+
+    ``before`` is the key's row as read before the take, whose sleep's cause the take of an ``asleep`` one erased. A
+    row that fell asleep between the two is put back as one put to sleep, its cause not known.
+    """
+    holder = await ledger.read_workspace_row(row.workspace_key)
+    if holder is None or holder.claim != claim.token:
+        return False
+    if holder.id == row.id:
+        return await ledger.remove_claimed(row, claim, disks_removed=False)
+    found = before
+    if found is None or found.id != holder.id or found.state != "asleep":
+        found = replace(holder, state_cause="sleep", state_detail=None)
+    return await ledger.put_back_asleep(found, claim)
 
 
 class _Create:

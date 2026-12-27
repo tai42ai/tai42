@@ -22,6 +22,8 @@ from celery.result import AsyncResult
 from tai42_kit.backend import BackendInspection, UnsupportedBackendTool
 
 from tai42_backend_celery.core.app import celery_app
+from tai42_backend_celery.core.result_release import released
+from tai42_backend_celery.core.result_waits import wait_off_loop
 
 #: How long a broadcast to the workers waits for their answers: Celery's own default for ``inspect``.
 REPLY_SECONDS = 1.0
@@ -58,7 +60,8 @@ def _state(task_id: str) -> str:
 
     An AsyncResult caches a ready state, and REVOKED is ready while the task may still run.
     """
-    return AsyncResult(task_id, app=celery_app).state
+    with released(AsyncResult(task_id, app=celery_app)) as result:
+        return result.state
 
 
 def _revoke(label: str, task_id: str, terminate: bool) -> str:
@@ -101,16 +104,21 @@ def _revoke(label: str, task_id: str, terminate: bool) -> str:
 
 
 def _read_result(task_id: str, timeout: float | None) -> tuple[bool, str, Any]:
-    result = AsyncResult(task_id, app=celery_app)
-    if timeout is None:
-        if not result.ready():
+    """The task's ``(ready, status, value)``, waiting for it up to ``timeout`` seconds, not at all for none or zero.
+
+    Celery reads a wait of zero seconds as one with no limit, and refuses a ``get`` inside a job
+    even of a finished task, so a read that does not wait takes the stored result itself.
+    """
+    with released(AsyncResult(task_id, app=celery_app)) as result:
+        if not timeout:
+            if not result.ready():
+                return False, result.status, None
+            return True, result.status, result.maybe_throw()
+        try:
+            value = result.get(timeout=timeout)
+        except CeleryTimeoutError:
             return False, result.status, None
-        return True, result.status, result.get()
-    try:
-        value = result.get(timeout=timeout)
-    except CeleryTimeoutError:
-        return False, result.status, None
-    return True, result.status, value
+        return True, result.status, value
 
 
 class CeleryInspection(BackendInspection):
@@ -143,7 +151,9 @@ class CeleryInspection(BackendInspection):
 
     async def task_result(self, task_id: str, timeout: float | None) -> tuple[bool, str, Any]:
         """The task's ``(ready, status, value)``; a failed task raises its failure."""
-        return await asyncio.to_thread(_read_result, task_id, timeout)
+        if not timeout:
+            return await asyncio.to_thread(_read_result, task_id, timeout)
+        return await wait_off_loop(_read_result, task_id, timeout)
 
     async def cancel(self, task_id: str, terminate: bool) -> str:
         """Revoke the task, with ``terminate`` ending it where it runs, and reply what the workers did.

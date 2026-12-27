@@ -16,15 +16,14 @@ from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, cu
 from tai42_contract.presets import PresetSpec
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
 from tai42_contract.template import TemplatedText, TemplateRenderError
-from tai42_kit.llm.call_settings import settings_for_call
+from tai42_kit.llm.call_model import chat_model_for_call
 from tai42_kit.llm.checkpoint import (
     UnknownCheckpointProviderError,
     check_checkpoint_thread_name,
     checkpoint_provider,
 )
-from tai42_kit.llm.models import get_llm_async
 from tai42_kit.llm.platform_tools import check_unique_tool_names
-from tai42_kit.llm.settings import llm_provider_settings, llm_settings
+from tai42_kit.llm.settings import llm_provider_settings
 from tai42_kit.llm.structured import (
     InvalidResponseFormatError,
     StructuredOutputUnsupportedError,
@@ -32,7 +31,7 @@ from tai42_kit.llm.structured import (
     response_format_title,
 )
 from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware, structured_output_rail
-from tai42_kit.llm.tools_on_demand import TOOL_SEARCH_NAME
+from tai42_kit.llm.tools_on_demand import CALL_TOOL_NAME, TOOL_SEARCH_NAME
 from tai42_kit.utils.render import SchemaBodyError, render_templated_text, resolve_schema_body
 
 from tai42_skeleton.access_control.user import acting_principal
@@ -58,7 +57,7 @@ class LoopFields(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    llm_provider: str
+    llm_provider: str | None
     llm_kwargs: dict[str, Any]
     instructions: str
     response_format: dict[str, Any] | None
@@ -70,9 +69,13 @@ class LoopFields(BaseModel):
 
 @dataclass(frozen=True)
 class LoopParts:
-    """The loop's model, its tools and its structured rail, built from its fields."""
+    """The loop's model, its tools and its structured rail, built from its fields.
+
+    ``provider`` is the one the model was built for: the fields', or the deployment's for a call that names none.
+    """
 
     fields: LoopFields
+    provider: str
     llm: BaseChatModel
     tools: ModelTools
     rail: StructuredOutputRailMiddleware | None
@@ -90,19 +93,17 @@ class PreparedCall:
 
 async def build_loop_parts(fields: LoopFields) -> LoopParts:
     """The model, the tools and the rail of ``fields``; two names the loop would bind as one raise."""
-    llm = await get_llm_async(
-        fields.llm_provider, **settings_for_call(fields.llm_provider, llm_settings(), fields.llm_kwargs)
-    )
+    provider, llm = await chat_model_for_call(fields.llm_provider, fields.llm_kwargs)
     tools = await model_tools(fields.tools, fields.presets)
-    rail = (
-        structured_output_rail(llm, fields.llm_provider, fields.response_format)
-        if fields.response_format is not None
-        else None
-    )
+    rail = structured_output_rail(llm, provider, fields.response_format) if fields.response_format is not None else None
     check_unique_tool_names(
-        [*tools.names, *([TOOL_SEARCH_NAME] if tools.entries else []), *(rail.tool_names if rail is not None else [])]
+        [
+            *tools.names,
+            *([TOOL_SEARCH_NAME, CALL_TOOL_NAME] if tools.entries else []),
+            *(rail.tool_names if rail is not None else []),
+        ]
     )
-    return LoopParts(fields=fields, llm=llm, tools=tools, rail=rail)
+    return LoopParts(fields=fields, provider=provider, llm=llm, tools=tools, rail=rail)
 
 
 def _refuse_threadless(arguments: ModelCallArguments, given: ModelCallInputBody) -> None:
@@ -195,7 +196,7 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
     text = await _input_text(given)
     _refuse_threadless(arguments, given)
     fields = LoopFields(
-        llm_provider=arguments.llm_provider or llm_provider_settings().llm,
+        llm_provider=arguments.llm_provider,
         llm_kwargs=dict(arguments.llm_kwargs or {}),
         instructions=await _rendered("instructions", arguments.instructions)
         if arguments.instructions is not None
@@ -216,7 +217,7 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
     refuse_caller_ask_without_landing(arguments.tools)
     if thread is not None:
         await refuse_foreign_checkpoint(thread)
-    refuse_unsent_image_links(given, fields.llm_provider)
+    refuse_unsent_image_links(given, parts.provider)
     checked = await check_input(given, text, arguments.user_content_kwargs)
     return PreparedCall(parts=parts, thread=thread, can_pause=can_pause, input=checked)
 

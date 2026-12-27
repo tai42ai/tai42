@@ -119,7 +119,8 @@ async def default_mode(route: ConversationRoute, thread_id: str) -> Conversation
     decision covers them all: it defaults to ``manual`` when ANY route the person's
     addresses span defaults to ``manual``, so a linked person is never silently
     agent-served on a channel an operator meant to hold by hand, else ``agent``. A person
-    row that has vanished, or whose erase has begun, falls back to the named route's default.
+    a link absorbed folds its survivor's routes. A person row that has vanished, or whose erase
+    has begun, falls back to the named route's default.
     """
     person_id = person_id_of(thread_id)
     if person_id is None:
@@ -127,7 +128,7 @@ async def default_mode(route: ConversationRoute, thread_id: str) -> Conversation
     from tai42_skeleton.conversations.cache import get_conversations_manager
 
     manager = get_conversations_manager()
-    person = await manager.persons.get_by_id(person_id)
+    person = await manager.persons.get_by_id_or_survivor(person_id)
     if person is None:
         return route.initial_mode
     return await default_mode_for_routes(manager, person_routes(person))

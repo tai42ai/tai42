@@ -5,18 +5,17 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from tai42_kit.logging.fork_safety import install_logging_fork_safety
+from tai42_kit.logging.redaction import ACCESS_LOGGER_NAME
 
 if TYPE_CHECKING:
     from tai42_kit.logging.settings import LoggingSettings
 
-#: The access logger whose request line carries the raw request path + query string.
-_ACCESS_LOGGER_NAME = "uvicorn.access"
 #: The fixed replacement every query-string value is collapsed to.
 _QUERY_VALUE_MASK = "<redacted>"
 
-#: The logger httpx logs every completed request line on, ``request.url`` included.
-_HTTPX_LOGGER_NAME = "httpx"
-#: The prefix of httpx's request-line log message (``'HTTP Request: %s %s "%s %d %s"'``),
+#: The loggers httpx and httpx2 log every completed request line on, ``request.url`` included.
+_REQUEST_LINE_LOGGER_NAMES = ("httpx", "httpx2")
+#: The prefix of either library's request-line log message (``'HTTP Request: %s %s "%s %d %s"'``),
 #: whose second ``%s`` arg is the full ``request.url``.
 _HTTPX_REQUEST_LINE_PREFIX = "HTTP Request:"
 
@@ -69,9 +68,9 @@ def _request_origin(url_value: object) -> str:
 
 
 class _HttpxRequestLineRedactor(logging.Filter):
-    """Strip path and query from ``request.url`` in httpx's request-line log record.
+    """Strip path and query from ``request.url`` in the request-line log record of httpx and httpx2.
 
-    httpx logs every completed request as ``'HTTP Request: %s %s "%s %d %s"'`` with
+    Either logs every completed request as ``'HTTP Request: %s %s "%s %d %s"'`` with
     ``record.args = (method, request.url, http_version, status, reason)`` — the full URL,
     credential and all, at INFO. The line is REBUILT from ``record.args`` by the formatter,
     so the redaction replaces the URL arg with its origin only (``scheme://host[:port]``);
@@ -102,9 +101,10 @@ def setup_logging(settings: "LoggingSettings") -> None:
 
     The ``uvicorn.access`` logger's request line carries the full request URL — including
     query-string capability codes and opaque params — so it is fitted with a masking filter
-    that redacts every query VALUE before the line is formatted. The ``httpx`` logger's own
-    request-line log carries the full outbound URL, credentials included, so it is fitted
-    with a filter that strips the path and query, leaving only the origin. Both attaches are
+    that redacts every query VALUE before the line is formatted. The request-line log
+    of the ``httpx`` and ``httpx2`` loggers carries the full outbound URL, credentials
+    included, so each is fitted with a filter that strips the path and query, leaving only
+    the origin. The attaches are
     idempotent: a repeat call never stacks a second filter.
 
     Logging's child-side fork hook
@@ -123,9 +123,10 @@ def setup_logging(settings: "LoggingSettings") -> None:
         force=True,
     )
     install_logging_fork_safety()
-    access_logger = logging.getLogger(_ACCESS_LOGGER_NAME)
+    access_logger = logging.getLogger(ACCESS_LOGGER_NAME)
     if not any(isinstance(existing, AccessLogQueryMaskingFilter) for existing in access_logger.filters):
         access_logger.addFilter(AccessLogQueryMaskingFilter())
-    httpx_logger = logging.getLogger(_HTTPX_LOGGER_NAME)
-    if not any(isinstance(existing, _HttpxRequestLineRedactor) for existing in httpx_logger.filters):
-        httpx_logger.addFilter(_HttpxRequestLineRedactor())
+    for logger_name in _REQUEST_LINE_LOGGER_NAMES:
+        request_logger = logging.getLogger(logger_name)
+        if not any(isinstance(existing, _HttpxRequestLineRedactor) for existing in request_logger.filters):
+            request_logger.addFilter(_HttpxRequestLineRedactor())

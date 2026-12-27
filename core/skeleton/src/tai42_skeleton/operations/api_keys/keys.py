@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
 from tai42_contract.access_control import AccessCondition
 from tai42_contract.accounts.errors import LastAdminError
+from tai42_kit.model_refusals import refusals_text
 
 import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import api_key_lifecycle, management
@@ -31,7 +33,15 @@ from tai42_skeleton.operations.response_models.api_keys import (
 )
 
 from . import ownership
-from .models import _DISABLED_CODE, _DISABLED_MESSAGE, ApiKeyCreate, ApiKeyEdit, ClaimLinkCreate, KeyScopesModify
+from .models import (
+    _DISABLED_CODE,
+    _DISABLED_MESSAGE,
+    ApiKeyCreate,
+    ApiKeyEdit,
+    ClaimLinkCreate,
+    KeyScopesModify,
+    NonEmptyText,
+)
 
 
 @operation(summary="List api-key token payloads", tags=["access-control"], response_model=TokenPayloadList)
@@ -70,8 +80,8 @@ async def list_tokens_payload() -> list[dict[str, Any]]:
     response_model=ApiKeyCreateResult,
 )
 async def create_api_key(
-    user_id: str,
-    description: str,
+    user_id: NonEmptyText,
+    description: NonEmptyText,
     scopes: list[str],
     policy_data: dict[str, Any] | None,
     condition: AccessCondition,
@@ -129,6 +139,15 @@ async def create_api_key(
     return {"api_key": raw_key, "key_fingerprint": key_fingerprint}
 
 
+def _read_key_edit(updates: dict[str, Any]) -> dict[str, Any]:
+    """The fields present in ``updates``, each read as :class:`ApiKeyEdit` declares it; a 400 names what it refuses."""
+    try:
+        edit = ApiKeyEdit.model_validate(updates)
+    except ValidationError as exc:
+        raise BadRequestError(f"invalid edit: {refusals_text(ApiKeyEdit, exc, given=updates)}") from exc
+    return {field: getattr(edit, field) for field in edit.model_fields_set}
+
+
 @operation(
     summary="Edit an api key",
     tags=["access-control"],
@@ -143,7 +162,8 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     A field absent is preserved at its stored value, so saving a description or scope change never silently
     drops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present
     fields (a single dict rather than flattened params, so "field absent" stays distinct from "field is
-    ``null``" — the partial-edit semantics a flat signature cannot express).
+    ``null``" — the partial-edit semantics a flat signature cannot express); a field a key does not have is
+    refused by its name.
 
     Every refusal comes before the first write, but one. The policy is saved first, then its history, and
     the description last, on the key's identity record: a record lost in between is a 409 that says the
@@ -153,6 +173,7 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     # reason rather than operate the AC store under the synthetic admin.
     if not _pkg.access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
+    updates = _read_key_edit(updates)
     caller = await _pkg.resolve_caller()
     # Ownership + owner-claim immutability pre-checks (reads the stored body once when a
     # check needs it).
@@ -160,8 +181,6 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
 
     policy_updates = {field: value for field, value in updates.items() if field != "description"}
     if "description" in updates:
-        if not isinstance(updates["description"], str) or not updates["description"]:
-            raise BadRequestError("description must be a non-empty string")
         # Read outside the ``try``: a fault of the identity store is no fault of the request.
         state = await management.api_key_state(user_id)
         try:
@@ -267,16 +286,14 @@ async def modify_api_key_scopes(
     response_model=RevokeAck,
 )
 async def revoke_api_key(user_id: str) -> dict[str, Any]:
-    """Revoke a key (immediate: next request fails to auth).
+    """Revoke a key: once this answers success, the key's next request fails to auth.
+
+    A revoke that answers an error may leave the key working for up to the lifetime of the
+    policy cache, 60 seconds by default; the same revoke sent again finishes it.
 
     Deletes the key record, its enforced policy row, and its live context; the user's ``ac_policy`` version
     history is deliberately NOT touched (it belongs to the identity, so a key later re-created
     for the same ``user_id`` resumes that history).
-
-    No version bump here, unlike every other mutation on this surface: revocation's
-    cache-buster is atomic with the policy-row delete inside
-    :func:`~tai42_skeleton.access_control.api_key_lifecycle.revoke_api_key`, so no fault in the
-    steps behind it can leave the revoked key's authority live in a warm cache slot.
     """
     # OFF: access control disabled → refuse the revoke with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.

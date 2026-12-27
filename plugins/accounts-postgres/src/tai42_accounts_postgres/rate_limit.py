@@ -4,8 +4,11 @@ Only a FAILED attempt records against the counters, so a correct login is never
 blocked and an attacker cannot lock a victim out. Two dimensions:
 
 - per-account: a consecutive-failure counter; past the backoff threshold each
-  further failure is locked with capped exponential backoff. A success clears it.
+  further failure is answered with a wait, a capped exponential. A success clears it.
 - per-IP: a fixed-window failure count across all emails from one source.
+
+A failure's counts and the ends of their counters are written in one transaction, so
+no counter is left without an end.
 
 Every key carries the per-deployment ``redis_key_prefix`` namespace. A Redis
 failure propagates (fail closed). The per-IP key is the kit's client bucket: the
@@ -19,7 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai42_kit.clients import RedisConnectionSettings, client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.impl.redis import RedisClient, queue_window_count
 
 if TYPE_CHECKING:
     from tai42_accounts_postgres.settings import AccountsSettings
@@ -67,29 +70,25 @@ class RateLimiter:
 
         ip_key = self._ip_key(ip)
 
-        async with client_ctx(RedisClient, self._redis()) as r:
-            retry_after = 0
-
+        async with client_ctx(RedisClient, self._redis()) as r, r.pipeline(transaction=True) as pipe:
+            queue_window_count(pipe, ip_key, ip_window)
+            pipe.ttl(ip_key)
             if email is not None:
                 account_key = self._account_key(email)
-                account_failures = await r.incr(account_key)
+                pipe.incr(account_key)
                 # Counter decays after ``cap`` of inactivity so a dormant account
                 # is not permanently escalated.
-                await r.expire(account_key, cap)
-                if account_failures > threshold:
-                    # First lock lands the attempt after the threshold is crossed:
-                    # exponent starts at zero (1 s), doubling each failure, capped.
-                    retry_after = min(2 ** (account_failures - threshold - 1), cap)
+                pipe.expire(account_key, cap)
+            ip_failures, _, ip_ttl, *account_results = await pipe.execute()
 
-            ip_failures = await r.incr(ip_key)
-            if ip_failures == 1:
-                # First failure in a fresh window opens the fixed window.
-                await r.expire(ip_key, ip_window)
-            if ip_failures > ip_max:
-                ip_ttl = await r.ttl(ip_key)
-                # Remaining window, or the full window if Redis reports no expiry.
-                ip_retry = ip_ttl if ip_ttl and ip_ttl > 0 else ip_window
-                retry_after = max(retry_after, ip_retry)
+        retry_after = 0
+        if account_results and account_results[0] > threshold:
+            # The first wait lands on the failure after the threshold is crossed:
+            # exponent starts at zero (1 s), doubling each failure, capped.
+            retry_after = min(2 ** (account_results[0] - threshold - 1), cap)
+        if ip_failures > ip_max:
+            # Redis rounds the last half second of the window down to zero.
+            retry_after = max(retry_after, ip_ttl, 1)
 
         if retry_after > 0:
             raise RateLimitedError(retry_after)

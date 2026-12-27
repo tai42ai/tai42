@@ -523,7 +523,7 @@ class _HandleChannel(FakeChannel):
 
 
 async def test_the_outcome_address_places_the_record_where_an_inbound_from_it_lands(lua_env, channels):
-    from tai42_skeleton.conversations.turn.routing import _resolve_thread_id
+    from tai42_skeleton.conversations.turn.routing import _resolve_thread
 
     await _routed(lua_env)
     channels(_HandleChannel())
@@ -532,7 +532,7 @@ async def test_the_outcome_address_places_the_record_where_an_inbound_from_it_la
 
     [record] = await send_records(lua_env)
     assert record.client_address == "12345"
-    assert record.thread_id == await _resolve_thread_id(_channel_route(), None, "12345")
+    assert record.thread_id == (await _resolve_thread(_channel_route(), None, "12345")).thread_id
     assert await lua_env.store.resolve_message_ref("twilio", _IDENTITY, "12345", "m-9") == [record.message_id]
     assert await lua_env.store.resolve_message_ref("twilio", _IDENTITY, "@handle", "m-9") == []
 

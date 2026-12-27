@@ -168,9 +168,11 @@ def test_a_scope_with_no_method_carries_no_door() -> None:
     assert scope[ROUTE_DOOR_SCOPE_KEY] is None
 
 
-def _raw_record_target(template: str) -> str:
-    """A concrete raw target for a record-door template, its ``{key}`` a slashed key sent as ``%2F``."""
-    target = template.replace("{key}", "bridge:r:p%2Fext")
+def _raw_target(template: str) -> str:
+    """A concrete raw target for a raw-path door's template, its key a slashed one sent as ``%2F``."""
+    target = template
+    for key in ("key", "user_id", "scope_id"):
+        target = target.replace(f"{{{key}}}", "bridge:r:p%2Fext")
     for name in ("name", "target_kind", "target_name", "kind", "program"):
         target = target.replace(f"{{{name}}}", name)
     return target
@@ -178,7 +180,7 @@ def _raw_record_target(template: str) -> str:
 
 async def test_every_raw_path_door_serves_an_encoded_slash_key_under_its_door(principal: str) -> None:
     raw_doors = [meta for meta in route_registry.live_routes() if meta.raw_path_matched]
-    assert len(raw_doors) == 9
+    assert len(raw_doors) == 15
 
     async def deposited_door(_request: Request) -> Response:
         context = current_state_context()
@@ -188,7 +190,7 @@ async def test_every_raw_path_door_serves_an_encoded_slash_key_under_its_door(pr
         app = DoorDepositMiddleware(
             Router([RawPathRoute(meta.path, endpoint=deposited_door, methods=list(meta.methods))])
         )
-        raw = _raw_record_target(meta.path)
+        raw = _raw_target(meta.path)
         [method] = meta.methods
         scope = {**_scope(raw.replace("%2F", "/"), method), "raw_path": raw.encode("ascii")}
         sent: list[Message] = []

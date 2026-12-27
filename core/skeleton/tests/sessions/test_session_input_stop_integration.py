@@ -3,25 +3,43 @@
 The stop ends the turn the input started where it runs, drops the input ``superseded`` where it still waits on the
 queue, and does nothing where its turn has ended; one pending when the input's turn would start drops the input in that
 ``turn.started`` write, with no turn. A turn it ended owes its address no error line, and an input it dropped no line.
+A stop, or an ask's expiry that kills its turn, between the turn's last event and its end leaves it to end as it went.
 A turn Studio or the engine started on the session runs on to its own end.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import ResolvedInput
+from tai42_contract.app import tai42_app
 from tai42_contract.sessions import SessionInput
-from tai42_kit.time_testing import park_until, wait_reached
+from tai42_contract.states import StateContext
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
+from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.operations.sessions.session_acts import stop_input
 from tai42_skeleton.sessions.actor import turns
+from tai42_skeleton.sessions.actor.running_holders import held_here
+from tai42_skeleton.sessions.answer_continuation import session_answer
+from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
-from .conftest import SESSIONS_DOOR, SentReplies, SessionWorld, until_commands_done
+from .conftest import (
+    SESSIONS_DOOR,
+    SentReplies,
+    SessionWorld,
+    asks_stored,
+    call_held_between,
+    notifications_on_the_real_redis,
+    turn_row,
+    until_commands_done,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -179,3 +197,73 @@ async def test_a_stop_leaves_the_turn_the_engine_started_on_the_session_running(
     assert ended.data["stopped"] is False
     assert "interrupt" not in world.kind.calls
     assert world.kind.inputs == []
+
+
+def _turn_ends_held(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold every turn between its last event and its end: the event set there, and the one that lets it end."""
+    events_ended, released = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(turns, "end_turn_binding", call_held_between(events_ended, released, turns.end_turn_binding))
+    return events_ended, released
+
+
+async def _command_executed(world: SessionWorld, session_id: str, kind: str) -> None:
+    """Wait until the session's ``kind`` command is done and its holder's act on it is over."""
+    await until_commands_done(world, session_id, kind)
+    holder = held_here(session_id)
+    assert holder is not None
+    await poll_until(lambda: not holder._acting)
+
+
+async def test_a_stop_between_the_turn_s_last_event_and_its_end_leaves_it_to_end_as_it_went(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events_ended, released = _turn_ends_held(monkeypatch)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    answer = await _delivered(session_id, "one")
+    await wait_reached(events_ended, "the end of the turn's events")
+
+    await stop_input(session_id, answer["input_id"], _NEWER)
+    await _command_executed(world, session_id, "stop")
+    released.set()
+    (ended,) = await world.until_event(session_id, "turn.ended")
+    await until_commands_done(world, session_id, "input")
+
+    assert ended.data["stopped"] is False
+    assert (await turn_row(session_id, 1)).outcome == "success"
+    assert "interrupt" not in world.kind.calls
+    assert [reply.text for reply in replies.sent] == ["echo: one"]
+
+
+@pytest.fixture
+async def asks_world(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SessionWorld]:
+    """The world with the interactions store on the live Redis and the ``session_answer`` continuation registered."""
+    notifications_on_the_real_redis(monkeypatch)
+    await register_session_answer_tool()
+    yield world
+    tai42_app.tools.remove_tool(SESSION_ANSWER_TOOL)
+
+
+async def test_an_ask_that_kills_its_turn_expiring_after_the_turn_s_last_event_leaves_it_to_end_as_it_went(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    events_ended, released = _turn_ends_held(monkeypatch)
+    world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "kill"}
+    session_id = await world.opened()
+    await world.send(session_id, "one")
+    await wait_reached(events_ended, "the end of the turn's events")
+    (asked,) = await asks_stored(world, session_id)
+
+    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+        await session_answer(
+            str(asked.data["ask_id"]), {"answer": None, "reply_to": None, "params": None}, EXPIRY_ANSWERED_BY
+        )
+    await _command_executed(world, session_id, "answer")
+    released.set()
+    (ended,) = await world.until_event(session_id, "turn.ended")
+
+    assert ended.data["stopped"] is False
+    assert "cause" not in ended.data
+    assert (await turn_row(session_id, 1)).outcome == "success"
+    assert "interrupt" not in world.kind.calls

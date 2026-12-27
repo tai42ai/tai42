@@ -20,8 +20,9 @@ SUBJECT ALIASES: a fold leaves ONE live record and an alias row, and every recor
 access resolves the subject through the alias table INSIDE its own transaction, so an
 old key keeps landing on the surviving record. Resolution is ONE hop by invariant:
 ``fold`` flattens every alias that pointed at the folded subject onto the new
-canonical. Folds serialize against writes on the declaration row (``FOR UPDATE`` vs
-``apply_ops``'s ``FOR SHARE``). Aliases are IDENTITY, not data: the retention sweep
+canonical, and a backup restore stores every link pointing straight at its survivor.
+Folds and link restores serialize against writes on the declaration row (``FOR UPDATE``
+vs ``apply_ops``'s ``FOR SHARE``). Aliases are IDENTITY, not data: the retention sweep
 never touches them; an erase deletes the surviving record AND every alias pointing at
 it; a declaration delete cascades them.
 

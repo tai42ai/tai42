@@ -10,9 +10,12 @@ makes — not the store SQL (that is ``test_store.py``).
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
@@ -126,6 +129,23 @@ async def test_mint_rejects_duplicate_user_before_provisioning(
     assert provider.provision_calls == []
 
 
+async def test_the_refusal_of_an_id_in_use_says_who_holds_it_and_what_helps(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    pg.add_policy("person", scopes=["*"])
+    with pytest.raises(ValueError, match="in use") as account:
+        await api_key_lifecycle.add_user_api_key("person", "d", ["*"], owner_user_id=OWNER)
+    assert str(account.value) == (
+        "user id 'person' is already in use by an account; choose another user id for the key"
+    )
+    await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id=OWNER)
+    with pytest.raises(ValueError, match="in use") as key:
+        await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id=OWNER)
+    assert str(key.value) == (
+        "user id 'u1' is already in use by an api key; to replace that key, revoke it, then create it again"
+    )
+
+
 async def test_mint_rejects_a_user_id_in_the_platform_s_provenance_namespace_before_provisioning(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
@@ -200,7 +220,7 @@ async def test_owner_threaded_to_provision_and_written_to_policy(
 # -- revoke --------------------------------------------------------------------
 
 
-async def test_revoke_kills_policy_first_then_context_then_key(
+async def test_revoke_leaves_nothing_of_the_key(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
     await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
@@ -213,11 +233,11 @@ async def test_revoke_kills_policy_first_then_context_then_key(
     assert _ctx_key("u1") not in redis._hashes
 
 
-async def test_revoke_bumps_the_policy_version_with_the_policy_delete(
+async def test_revoke_bumps_the_policy_version_once_the_rights_are_gone(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, monkeypatch
 ) -> None:
     # The policy cache is keyed on (user_id, version), so a warm slot keeps serving the
-    # revoked key until the version moves: the bump must ride with the policy-row delete.
+    # revoked key until the version moves: the bump follows the emptied row at once.
     settings = access_control_settings()
     await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
     before = redis._strings.get(settings.policy_version_key)
@@ -229,7 +249,7 @@ async def test_revoke_bumps_the_policy_version_with_the_policy_delete(
     with pytest.raises(RuntimeError, match="redis down"):
         await api_key_lifecycle.revoke_api_key("u1")
 
-    assert pg.policy("u1") is None
+    assert pg.policy("u1")["scopes"] == []
     assert int(redis._strings[settings.policy_version_key]) > int(before or 0)
 
 
@@ -249,33 +269,98 @@ async def test_revoke_leaves_a_policy_row_that_was_never_a_key_untouched(
     assert pg.policy("account-user") is not None
 
 
-async def test_revoke_failed_policy_delete_raises_leaving_the_key_authority_less(
+async def test_revoke_that_cannot_empty_the_rights_raises_with_the_key_untouched(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
-    await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
-    pg.fault = ("DELETE FROM access_control_policies", RuntimeError("pg down"))
+    _raw, body, _fingerprint = await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
+    pg.fault = ("UPDATE access_control_policies", RuntimeError("pg down"))
     with pytest.raises(RuntimeError, match="pg down"):
         await api_key_lifecycle.revoke_api_key("u1")
-    # The authority a fire runs on dies FIRST, so a failure there leaves the key untouched
-    # rather than an identity-less policy row no retry can reach.
+    # The rights go FIRST, so a failure there leaves the whole key standing.
     assert provider.identities == {"u1": "desc"}
-    assert pg.policy("u1") is not None
+    assert pg.policy_body("u1") == body
 
 
-async def test_revoke_retry_after_a_failed_policy_delete_completes(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+@pytest.mark.parametrize(
+    ("step", "identity_lost"),
+    [
+        ("version", False),
+        ("counters", False),
+        ("identity", False),
+        ("row", False),
+        ("version", True),
+        ("counters", True),
+        ("row", True),
+    ],
+)
+async def test_a_revoke_that_fails_at_any_step_leaves_no_right_and_is_finished_by_a_repeat(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    redis: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    identity_lost: bool,
 ) -> None:
-    # The identity record (the existence signal) is deleted LAST, so a retry finishes the
-    # revocation instead of answering 404 over a row that still carries fire authority.
-    await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
-    pg.fault = ("DELETE FROM access_control_policies", RuntimeError("pg down"))
-    with pytest.raises(RuntimeError, match="pg down"):
-        await api_key_lifecycle.revoke_api_key("u1")
+    _raw, _body, fingerprint = await api_key_lifecycle.add_user_api_key(
+        "u1", "desc", ["*"], {"tier": "x"}, TemplatedText(content="true"), owner_user_id=OWNER
+    )
+    redis._hashes[_ctx_key("u1")] = {"used": "9"}
+    if identity_lost:
+        provider.identities.clear()
 
-    pg.fault = None
+    async def _down(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("store down")
+
+    with monkeypatch.context() as fault:
+        if step == "version":
+            fault.setattr(policy_version, "bump_policy_version", _down)
+        elif step == "counters":
+            fault.setattr(redis, "delete", _down)
+        elif step == "identity":
+            fault.setattr(provider, "revoke", _down)
+        else:
+            fault.setattr(pg, "fault", ("DELETE FROM access_control_policies", RuntimeError("store down")))
+        with pytest.raises(RuntimeError, match="store down"):
+            await api_key_lifecycle.revoke_api_key("u1")
+
+    # No right is left, and the row still says whose key this was: whoever may revoke it can repeat.
+    assert pg.policy_body("u1") == {
+        "scopes": [],
+        "policy_data": {KEY_FINGERPRINT_CLAIM: fingerprint, OWNER_USER_ID_CLAIM: OWNER},
+        "condition": None,
+    }
+    version = redis.policy_version()
     assert await api_key_lifecycle.revoke_api_key("u1") is True
+    assert redis.policy_version() > version
     assert pg.policy("u1") is None
     assert provider.identities == {}
+    assert _ctx_key("u1") not in redis._hashes
+    assert await api_key_lifecycle.revoke_api_key("u1") is False
+
+
+async def test_a_revoke_overtaken_by_another_revoke_and_a_new_key_leaves_the_new_key_whole(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
+    revoked, answered = asyncio.Event(), asyncio.Event()
+    provider_revoke = provider.revoke
+
+    async def _revoke_with_a_slow_reply(user_id: str) -> bool:
+        existed = await provider_revoke(user_id)
+        revoked.set()
+        await park_until(answered)
+        return existed
+
+    monkeypatch.setattr(provider, "revoke", _revoke_with_a_slow_reply)
+    slow = asyncio.create_task(api_key_lifecycle.revoke_api_key("u1"))
+    await wait_reached(revoked, "the first revoke's withdrawal of the old identity")
+    assert await api_key_lifecycle.revoke_api_key("u1") is True
+    _raw, body, _fingerprint = await api_key_lifecycle.add_user_api_key("u1", "new", ["*"], owner_user_id=OWNER)
+    answered.set()
+
+    assert await slow is True
+    assert provider.identities == {"u1": "new"}
+    assert pg.policy_body("u1") == body
 
 
 async def test_revoke_failed_context_delete_raises(
@@ -460,6 +545,20 @@ async def test_remint_orphan_with_no_owner_claim_raises(
     with pytest.raises(ValueError, match="ownerless key row"):
         await api_key_lifecycle.remint_orphaned_api_key("orphan", "restored")
     assert provider.provision_calls == []
+
+
+async def test_remint_refuses_an_orphan_whose_revoke_was_left_half_finished(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id=OWNER)
+    pg.fault = ("DELETE FROM access_control_policies", RuntimeError("pg down"))
+    with pytest.raises(RuntimeError, match="pg down"):
+        await api_key_lifecycle.revoke_api_key("u1")
+    pg.fault = None
+    # The emptied row grants nothing, so a key minted onto it would open no door.
+    with pytest.raises(ValueError, match="holds no scope and no condition"):
+        await api_key_lifecycle.remint_orphaned_api_key("u1", "restored")
+    assert provider.identities == {}
 
 
 async def test_remint_refuses_a_non_orphaned_state(

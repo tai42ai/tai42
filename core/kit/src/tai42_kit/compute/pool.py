@@ -8,7 +8,8 @@ payload, so what the job raises, importing its module included, comes back as it
 A job's ``timeout`` counts from the moment a worker takes it up (time spent waiting for a free
 worker is not counted). When it runs out, the worker is terminated at once, whether the job runs
 Python code or sits inside a C call, a fresh worker replaces it, and the caller gets
-``TimeoutError``. Cancelling the awaiting task terminates the job's worker the same way.
+``TimeoutError``. Cancelling the awaiting task terminates the job's worker the same way. Neither
+touches another job: a worker that finished the job meanwhile, and took the next one, runs on.
 
 The pool's process must run OS threads: the pool's own threads wait on its workers, which a
 process a prelude reshaped does not let them do. Such a process runs its jobs in a pool host
@@ -34,6 +35,7 @@ from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
 from tai42_kit.compute.errors import ComputePoolUnavailableError, ComputeWorkerLostError
 from tai42_kit.compute.job import JobOutcome, job_name, outcome_value, pack, run_job
+from tai42_kit.compute.worker_ends import JobEndingProcessPool
 
 _STOPPED_BEFORE_THE_JOB_FINISHED = "the compute pool stopped before the job finished"
 _BROKE_BEFORE_THE_JOB_FINISHED = "the compute pool broke before the job finished"
@@ -163,7 +165,7 @@ class ComputePool:
                 raise RuntimeError("the compute pool is already running")
             context = _PipeRecordingContext()
             _pool_contexts.add(context)
-            pool = ProcessPool(
+            pool = JobEndingProcessPool(
                 max_workers=self._workers,
                 max_tasks=self._max_tasks,
                 initializer=_terminate_on_sigterm,

@@ -109,6 +109,13 @@ async def test_ask_rejects_data_on_non_form():
         )
 
 
+@pytest.mark.parametrize("extra", [{}, {"answer_format": "confirm"}, {"answer_format": "select", "options": ["a"]}])
+async def test_ask_rejects_a_schema_on_a_format_that_checks_none(extra):
+    answer_format = extra.get("answer_format", "text")
+    with pytest.raises(ValueError, match=f"schema is not valid with answer_format '{answer_format}'"):
+        await ask("q", schema={"type": "object", "properties": {"n": {"type": "integer"}}}, **extra)
+
+
 async def test_ask_rejects_unknown_format():
     with pytest.raises(ValueError, match="unknown answer_format"):
         await ask("q", answer_format="telepathy")
@@ -155,14 +162,38 @@ def test_delivery_frame_carries_reactions():
     assert frame.reactions == FormReactions(field_changed=["c"])
 
 
+@pytest.mark.parametrize(("options", "carried"), [([], None), (["yes please"], ["yes please"])])
+def test_delivery_frame_reads_an_empty_list_of_suggested_replies_as_none(options, carried):
+    from tai42_contract.interactions import AnswerMismatchPolicy
+
+    from tai42_skeleton.interactions.ask.delivery import build_delivery_frame
+
+    frame = build_delivery_frame(
+        interaction_id="i1",
+        recipient=None,
+        sensitive=False,
+        question="?",
+        payload=None,
+        fmt=AnswerFormat.TEXT,
+        options=options,
+        format_payload=build_payload(AnswerFormat.TEXT, options, None),
+        stored_media=None,
+        on_mismatch=AnswerMismatchPolicy.RETRY,
+        callback_url="https://cb.example/x",
+        timeout_at=datetime.now(UTC) + timedelta(seconds=60),
+    )
+    assert frame.options == carried
+
+
 @pytest.mark.parametrize(
     ("question", "payload", "text"),
     [
         ("Approve?", None, "Approve?"),
         ("Approve?", {"tool": "execute", "args": {"n": 1}}, 'Approve?\n\n{"tool": "execute", "args": {"n": 1}}'),
         ("", {"tool": "execute"}, '{"tool": "execute"}'),
+        ("Approve?", {"note": "Привет, 世界"}, 'Approve?\n\n{"note": "Привет, 世界"}'),
     ],
-    ids=["a-plain-ask", "a-structured-ask-with-a-question", "a-payload-only-ask"],
+    ids=["a-plain-ask", "a-structured-ask-with-a-question", "a-payload-only-ask", "a-payload-in-its-own-letters"],
 )
 def test_delivery_frame_question_is_the_ask_s_text_form(question, payload, text):
     from datetime import UTC, datetime, timedelta
@@ -331,3 +362,100 @@ async def test_ask_refuses_an_inbox_form_with_a_nonsensical_date_key(prop, messa
     # The inbox ask is held to the same build-time date rules as a form asked over a channel.
     with pytest.raises(ValueError, match=re.escape(f"form schema property 'end' {message}")):
         await ask("q", answer_format="form", schema={"type": "object", "properties": {"end": prop}})
+
+
+# === what an ask of a form is checked for ===================================
+
+
+async def _checked(schema, **extra):
+    """The up-front checks of an inbox form ask, alone."""
+    from tai42_skeleton.interactions.ask.validate import validate_ask_arguments
+
+    arguments = {
+        "answer_format": "form",
+        "options": None,
+        "data": None,
+        "pages": None,
+        "timeout": 5,
+        "link": None,
+        "verifier": None,
+        "channel": None,
+        "recipient": None,
+        "audience": None,
+        "mode": "sync",
+        "expiry_at": None,
+        "to": "user",
+        "payload": None,
+    }
+    return await validate_ask_arguments("q", schema=schema, **{**arguments, **extra})
+
+
+_OWN_ENUM = {
+    "type": "object",
+    "properties": {"colors": {"type": "array", "enum": ["red", "blue"], "items": {"type": "string"}}},
+}
+
+
+async def test_ask_refuses_a_list_field_whose_own_choices_no_answer_can_match():
+    with pytest.raises(ValueError, match="form schema property 'colors' is an array with an enum of its own"):
+        await ask("q", answer_format="form", schema=_OWN_ENUM)
+
+
+@pytest.mark.parametrize("session", [None, "s1"])
+async def test_ask_takes_a_list_field_whose_choices_a_reaction_feeds(session):
+    reactions = {"field_changed": ["colors"], "choices": ["colors"]}
+    in_session = {} if session is None else {"session": session}
+    checked = await _checked(_OWN_ENUM, reactions=reactions, reaction_tool="feed", **in_session)
+    assert checked.schema == _OWN_ENUM
+
+
+_PREFILLED = {
+    "type": "object",
+    "properties": {
+        "age": {"type": "integer", "maximum": 120},
+        "on": {"type": "string", "format": "date", "minDate": "2026-01-01"},
+        "kind": {"type": "string", "enum": ["a", "b"]},
+        "detail": {"type": "string", "maxLength": 3, "visibleWhen": {"field": "kind", "equals": "a"}},
+        "name": {"type": "string"},
+    },
+    "required": ["name"],
+}
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"age": 200}, "form data value for 'age' is refused by its schema: "),
+        ({"on": "banana"}, "form data value for 'on' is refused by its schema: "),
+        ({"on": "2025-12-31"}, "form data value for 'on' is refused by its schema: "),
+        ({"detail": "too long"}, "form data value for 'detail' is refused by its schema: "),
+        ({"age": "old"}, "form data value for 'age' must be an integer"),
+    ],
+    ids=["over-its-maximum", "no-date", "before-its-first-date", "a-field-hidden-for-now", "of-another-type"],
+)
+async def test_ask_refuses_a_prefilled_value_its_field_s_answer_would_be_refused_for(values, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        await ask("q", answer_format="form", schema=_PREFILLED, data={"values": values})
+
+
+async def test_ask_judges_no_field_left_unfilled():
+    await _checked(_PREFILLED, data={"values": {"age": 30}})
+
+
+async def test_ask_judges_a_prefilled_value_by_no_condition_an_unfilled_field_decides():
+    schema = {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}, "amount": {"type": "integer"}},
+        "if": {"properties": {"kind": {"const": "small"}}},
+        "then": {"properties": {"amount": {"maximum": 10}}},
+    }
+    await _checked(schema, data={"values": {"amount": 500}})
+
+
+async def test_ask_judges_a_prefilled_choice_by_the_list_of_the_send():
+    schema = {
+        "type": "object",
+        "properties": {"color": {"type": "string", "$ref": "#/$defs/color"}},
+        "$defs": {"color": {"enum": ["red"]}},
+    }
+    await _checked(schema, data={"values": {"color": "teal"}, "options": {"color": [{"value": "teal"}]}})

@@ -16,7 +16,6 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.app import tai42_app
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
@@ -27,7 +26,7 @@ from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
-    _FakeApp,
+    fake_app_bound,
     install_access_control_stores,
 )
 
@@ -47,7 +46,7 @@ def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     pg.add_policy("ed-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "ed-owner"})
     pg.add_policy("ed-owner", scopes=["*"], condition={"content": editor_jq()})
     install_access_control_stores(monkeypatch, pg, fake)
-    with tai42_app.bound(_FakeApp()):
+    with fake_app_bound():
         yield
 
 

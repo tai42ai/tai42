@@ -15,20 +15,23 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 import pytest
+from psycopg import AsyncCursor
 from tai42_kit.clients import client_ctx
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
+import tai42_skeleton.tool_meta.backup as tool_meta_backup
 import tai42_skeleton.tool_meta.store as tool_meta_store
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -40,7 +43,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     # seeding needs the REAL durable store, so restore the genuine pooled seam.
     monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     token = uuid.uuid4().hex[:12]
     await _wipe(token)
     yield PostgresToolMetaStore(), token
@@ -108,3 +111,77 @@ async def test_backup_round_trip_preserves_tree_and_tristate_hidden(
     again = await import_tool_meta(payload)
     assert again.created == 0
     assert again.details["skipped_existing"] == 7
+
+
+@pytest.mark.parametrize("mode", ["skip", "overwrite"])
+async def test_a_folder_of_a_present_ones_name_under_another_id_is_taken_as_that_folder(
+    real_store: tuple[PostgresToolMetaStore, str], mode: Literal["skip", "overwrite"]
+) -> None:
+    store, token = real_store
+    made = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
+    archive, child = str(uuid.uuid4()), str(uuid.uuid4())
+    row = {"display_name": None, "tags": [], "hidden": None, "badges": [], "created_at": made}
+    payload = {
+        "folders": [
+            {"id": child, "name": f"old-{token}", "parent_id": archive, "created_at": made},
+            {"id": archive, "name": f"archive-{token}", "parent_id": None, "created_at": made},
+        ],
+        "rows": [
+            {**row, "tool_name": f"{token}-filed", "folder_id": archive},
+            {**row, "tool_name": f"{token}-deeper", "folder_id": child},
+        ],
+    }
+    present = await store.create_folder(f"archive-{token}")
+
+    report = await import_tool_meta(payload, mode)
+
+    assert report.errors == []
+    ours = {f.name: (f.id, f.parent_id) for f in await store.list_folders() if token in f.name}
+    assert ours == {f"archive-{token}": (present.id, None), f"old-{token}": (child, present.id)}
+    filed, deeper = await store.get_meta(f"{token}-filed"), await store.get_meta(f"{token}-deeper")
+    assert filed is not None
+    assert deeper is not None
+    assert (filed.folder_id, deeper.folder_id) == (present.id, child)
+
+
+async def test_an_export_reads_folders_and_rows_as_one_snapshot(
+    real_store: tuple[PostgresToolMetaStore, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, token = real_store
+    made: list[str] = []
+
+    class _FilingBetweenTheReads(AsyncCursor[Any]):
+        """Makes a folder and files a tool in it, as another user would, once the export read the folders."""
+
+        async def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+            answered = await super().execute(query, *args, **kwargs)
+            if not made and "FROM tool_folders" in str(query):
+                folder = await store.create_folder(f"new-{token}")
+                await store.upsert_meta(f"{token}-filed", display_name=None, folder_id=folder.id, tags=[], hidden=None)
+                made.append(folder.id)
+            return answered
+
+    @asynccontextmanager
+    async def exporting_ctx(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async with client_ctx(*args, **kwargs) as pool, pool.connection() as conn:
+            monkeypatch.setattr(conn, "cursor_factory", _FilingBetweenTheReads)
+            yield _OneConnection(conn)
+
+    monkeypatch.setattr(tool_meta_backup, "client_ctx", exporting_ctx)
+
+    payload = await export_tool_meta()
+
+    assert len(made) == 1
+    assert made[0] not in {folder["id"] for folder in payload["folders"]}
+    assert f"{token}-filed" not in {row["tool_name"] for row in payload["rows"]}
+
+
+class _OneConnection:
+    """A pool of the one connection it is given."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        yield self._conn

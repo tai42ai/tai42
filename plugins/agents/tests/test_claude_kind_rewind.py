@@ -218,7 +218,7 @@ def _past_its_deadline(call: ExecCall) -> ExecResult:
 )
 def test_a_home_that_could_not_be_read_is_refused_with_why(end: Callable[[ExecCall], ExecResult], failure: str) -> None:
     async def scenario(hold: Hold) -> None:
-        hold.sandbox.on_exec = end
+        hold.sandbox.on_exec = lambda call: end(call) if call.argv == STATE_ARGV else exited(0)
         assert await refusal_at_the_end(hold) == UNREAD.format(failure)
 
     run(scenario)
@@ -251,15 +251,31 @@ def test_a_rewind_with_no_engine_started_raises() -> None:
 # --- The relays' end that is not the engine's -----------------------------------------------
 
 
-def test_a_fault_of_the_protocol_ends_the_wait_with_its_message() -> None:
+def test_a_rewind_whose_relays_failed_inside_it_says_what_may_have_moved_and_what_finishes_it() -> None:
     async def scenario(hold: Hold) -> None:
         rewinding, handle, _ = await asked(hold)
         handle.send(b"no frame\n")
-        with pytest.raises(DeliveryEndedError) as raised:
+        with pytest.raises(RewindRefusedError) as raised:
             await rewinding
-        assert isinstance(raised.value.cause, RelayFailedError)
-        assert hold.reports == [("protocol_fault", str(raised.value))]
+        [(code, fault)] = hold.reports
+        assert code == "engine_protocol"
+        assert str(raised.value) == (
+            f"the end of the rewind to turn 3 is not known: {fault}; the files may be restored to its point already "
+            "and the conversation may be cut already: rewind again to finish it"
+        )
         assert states_read(hold) == []
+
+    run(scenario)
+
+
+def test_a_rewind_whose_relays_failed_before_it_is_refused_with_their_end_alone() -> None:
+    async def scenario(hold: Hold) -> None:
+        (await opened(hold)).send(b"no frame\n")
+        await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS)
+        with pytest.raises(DeliveryEndedError) as raised:
+            await rewind(hold)
+        assert isinstance(raised.value.cause, RelayFailedError)
+        assert "may" not in str(raised.value)
 
     run(scenario)
 

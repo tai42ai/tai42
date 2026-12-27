@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
-from tai42_contract.storage import ObjectStat, Storage, StoredObject
+from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError, StoredObject
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_s3 import S3Storage
@@ -188,6 +188,14 @@ async def test_list_empty_bucket_returns_empty(s3_client: Any) -> None:
     assert await S3Storage().list() == []
 
 
+async def test_list_leaves_out_folder_markers(s3_client: Any) -> None:
+    s3_client.get_paginator.return_value = FakePaginator(
+        [{"Contents": [{"Key": "docs/"}, {"Key": "docs/a.j2"}, {"Key": "docs/sub/"}]}]
+    )
+
+    assert await S3Storage().list() == ["docs/a.j2"]
+
+
 # --- upload / upload_bytes ---------------------------------------------------
 
 
@@ -210,12 +218,31 @@ async def test_upload_bytes_passes_parametrized_content_type(s3_client: Any) -> 
     s3_client.put_object.assert_awaited_once_with(Bucket="b", Key="pic.png", Body=b"\x89PNG", ContentType="image/png")
 
 
-async def test_upload_bytes_omits_content_type_when_none(s3_client: Any) -> None:
+async def test_upload_bytes_with_no_type_stores_the_type_of_the_name(s3_client: Any) -> None:
+    stored: dict[str, Any] = {}
+
+    async def _put(**kwargs: Any) -> None:
+        stored.update(kwargs)
+
+    async def _head(**kwargs: Any) -> dict[str, Any]:
+        # S3 answers its placeholder type for an object put with none.
+        return {"ContentType": stored.get("ContentType", "binary/octet-stream"), "ContentLength": len(stored["Body"])}
+
+    s3_client.get_paginator.return_value = FakePaginator([{}])
+    s3_client.put_object.side_effect = _put
+    s3_client.head_object.side_effect = _head
+
+    await S3Storage().upload_bytes("logo.png", b"\x89PNG")
+
+    assert await S3Storage().stat("logo.png") == ObjectStat(content_type="image/png", size=4)
+
+
+async def test_upload_bytes_omits_a_type_neither_given_nor_in_the_name(s3_client: Any) -> None:
     s3_client.get_paginator.return_value = FakePaginator([{}])
 
-    await S3Storage().upload_bytes("blob.bin", b"\x00\x01")
+    await S3Storage().upload_bytes("mystery.unknownext", b"\x00\x01")
 
-    s3_client.put_object.assert_awaited_once_with(Bucket="b", Key="blob.bin", Body=b"\x00\x01")
+    s3_client.put_object.assert_awaited_once_with(Bucket="b", Key="mystery.unknownext", Body=b"\x00\x01")
 
 
 async def test_upload_bytes_load_bytes_roundtrip_is_identical(s3_client: Any) -> None:
@@ -242,8 +269,6 @@ async def test_upload_bytes_load_bytes_roundtrip_is_identical(s3_client: Any) ->
 
 
 async def test_upload_prefix_collision_refused(s3_client: Any) -> None:
-    from tai42_contract.storage import StoragePathConflictError
-
     # Keys already live under "a/b/", so "a/b" can't also become a file.
     paginator = FakePaginator([{"Contents": [{"Key": "a/b/c.j2"}, {"Key": "a/b/d.j2"}]}])
     s3_client.get_paginator.return_value = paginator
@@ -257,8 +282,6 @@ async def test_upload_prefix_collision_refused(s3_client: Any) -> None:
 
 
 async def test_upload_under_existing_file_key_refused(s3_client: Any) -> None:
-    from tai42_contract.storage import StoragePathConflictError
-
     # No keys under "a/b/c/", but the ancestor "a/b" is itself a stored file key.
     s3_client.get_paginator.return_value = FakePaginator([{}])
 
@@ -274,6 +297,117 @@ async def test_upload_under_existing_file_key_refused(s3_client: Any) -> None:
 
     assert exc.value.conflicts == ["a/b"]
     s3_client.put_object.assert_not_called()
+
+
+async def test_upload_over_an_empty_folder_marker_lands(s3_client: Any) -> None:
+    s3_client.get_paginator.return_value = FakePaginator([{"Contents": [{"Key": "docs/"}]}])
+
+    await S3Storage().upload("docs", "text")
+
+    s3_client.put_object.assert_awaited_once()
+
+
+async def test_upload_over_a_folder_marker_beside_objects_names_only_the_objects(s3_client: Any) -> None:
+    s3_client.get_paginator.return_value = FakePaginator([{"Contents": [{"Key": "docs/"}, {"Key": "docs/a.j2"}]}])
+
+    with pytest.raises(StoragePathConflictError) as exc:
+        await S3Storage().upload("docs", "text")
+
+    assert exc.value.conflicts == ["docs/a.j2"]
+
+
+# --- a key the store refuses ---------------------------------------------------
+
+_LONG_KEY = "d/" + "א" * 130
+_REFUSED_KEY_CODES = ["KeyTooLongError", "XMinioInvalidObjectName"]
+
+
+def bare_bad_request() -> ClientError:
+    # A HEAD answer has no body, so botocore's code is the status alone.
+    return ClientError({"Error": {"Code": "400", "Message": "Bad Request"}}, "HeadObject")
+
+
+def refusal(code: str, operation: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "the reason"}}, operation)
+
+
+_HEAD_FIRST = {
+    "stat": lambda storage: storage.stat(_LONG_KEY),
+    "delete": lambda storage: storage.delete(_LONG_KEY),
+    "upload": lambda storage: storage.upload_bytes(f"{_LONG_KEY}/x", b"data"),
+}
+
+
+@pytest.mark.parametrize("code", _REFUSED_KEY_CODES)
+@pytest.mark.parametrize("call", _HEAD_FIRST.values(), ids=_HEAD_FIRST)
+async def test_a_key_refused_by_a_bare_400_is_a_value_error_naming_it(s3_client: Any, call: Any, code: str) -> None:
+    s3_client.get_paginator.return_value = FakePaginator([{}])
+    s3_client.head_object.side_effect = bare_bad_request()
+    s3_client.get_object.side_effect = refusal(code, "GetObject")
+
+    with pytest.raises(ValueError, match=f"{_LONG_KEY}.*the reason"):
+        await call(S3Storage())
+
+    s3_client.put_object.assert_not_called()
+    s3_client.delete_object.assert_not_called()
+
+
+@pytest.mark.parametrize("call", _HEAD_FIRST.values(), ids=_HEAD_FIRST)
+async def test_a_bare_400_for_another_reason_is_the_store_s_own_error(s3_client: Any, call: Any) -> None:
+    s3_client.get_paginator.return_value = FakePaginator([{}])
+    s3_client.head_object.side_effect = bare_bad_request()
+    s3_client.get_object.side_effect = refusal("InvalidToken", "GetObject")
+
+    with pytest.raises(ClientError, match="InvalidToken"):
+        await call(S3Storage())
+
+
+async def test_a_bare_400_whose_get_answers_the_object_is_the_head_s_error(s3_client: Any) -> None:
+    s3_client.head_object.side_effect = bare_bad_request()
+    s3_client.get_object.return_value = {"Body": FakeBody(b"data")}
+
+    with pytest.raises(ClientError, match="HeadObject"):
+        await S3Storage().stat("a.bin")
+
+
+@pytest.mark.parametrize("code", _REFUSED_KEY_CODES)
+@pytest.mark.parametrize(
+    ("operation", "call"),
+    [
+        ("get_object", lambda storage: storage.load_bytes(_LONG_KEY)),
+        ("get_object", lambda storage: storage.load_range(_LONG_KEY, 0, 4)),
+        ("put_object", lambda storage: storage.upload_bytes("א" * 130, b"data")),
+    ],
+    ids=["load_bytes", "load_range", "upload_bytes"],
+)
+async def test_a_key_refused_with_a_reason_is_a_value_error_without_a_second_ask(
+    s3_client: Any, operation: str, call: Any, code: str
+) -> None:
+    s3_client.get_paginator.return_value = FakePaginator([{}])
+    getattr(s3_client, operation).side_effect = refusal(code, "Operation")
+
+    with pytest.raises(ValueError, match=r"א.*the reason"):
+        await call(S3Storage())
+
+    assert getattr(s3_client, operation).await_count == 1
+    s3_client.head_object.assert_not_called()
+
+
+# --- a missing bucket ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "call", [lambda storage: storage.stat("a.bin"), lambda storage: storage.delete("a.bin")], ids=["stat", "delete"]
+)
+async def test_a_missing_bucket_is_its_own_error(s3_client: Any, call: Any) -> None:
+    s3_client.head_object.side_effect = not_found_error("HeadObject")
+    s3_client.head_bucket.side_effect = not_found_error("HeadBucket")
+
+    with pytest.raises(ClientError, match="HeadBucket"):
+        await call(S3Storage())
+
+    s3_client.head_bucket.assert_awaited_once_with(Bucket="b")
+    s3_client.delete_object.assert_not_called()
 
 
 # --- delete ------------------------------------------------------------------

@@ -27,7 +27,7 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 from tai42_kit.clients.impl.postgres import pinned_connection
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
@@ -37,7 +37,7 @@ from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
@@ -45,6 +45,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store.writes import person_gate_key
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute, set_states_env
 from .conftest import (
@@ -84,7 +85,7 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
     """
     require_real_pg("jsonb + row locking")
     reset_all_settings()
-    await apply_migrations([states_entry()])
+    await apply_platform_chains()
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     svc = StatesService()

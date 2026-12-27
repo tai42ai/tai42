@@ -34,8 +34,10 @@ class _StoreRekeyWrites(_StoreKeys):
         record (``state_context``) and kill-due record (``subjects``) the detached redelivery legs
         read, its outcome hash (``subjects``) and the door of the run that waits under it — so a later
         re-park, a continuation/kill redelivery and any subsequent index-leave all address the NEW key.
-        The old scopes set is folded into the new one. Returns the ids moved. Idempotent: re-running
-        finds the old sets drained.
+        A killed question left its subject's sets while its run's end is still owed, so every standing
+        kill-due record is re-keyed off its own index too, last, so a kill committed during the walk is met.
+        The old scopes set is folded into the new one. Returns the ids moved between the sets.
+        Idempotent: re-running finds the old sets drained.
         """
         if old_key == new_key:
             return []
@@ -57,6 +59,8 @@ class _StoreRekeyWrites(_StoreKeys):
 
             moved.extend(await self._move_set_members(r, old_parks, new_parks, before_move=_rekey_members))
             await self._move_set_members(r, scopes_key, new_scopes_key, only=token)
+        for owed in await r.zrange(self.kill_due_index_key, 0, -1):
+            await self._rekey_kill_due(r, serde.as_str(owed), kind, old_key, new_key)
         return moved
 
     @staticmethod
@@ -133,14 +137,18 @@ class _StoreRekeyWrites(_StoreKeys):
             self.continuation_due_key(member),
             lambda fields: self._rekey_continuation_due_fields(fields, kind, old_key, new_key),
         )
-        await self._rewrite_hash(
-            r, self.kill_due_key(member), lambda fields: self._rekey_kill_due_fields(fields, kind, old_key, new_key)
-        )
+        await self._rekey_kill_due(r, member, kind, old_key, new_key)
         await self._rewrite_hash(
             r, self.outcome_key(member), lambda fields: self._rekey_subjects_field(fields, kind, old_key, new_key)
         )
         await self._rewrite_hash(
             r, self.waiter_door_key(member), lambda fields: self._rekey_waiter_door(fields, kind, old_key, new_key)
+        )
+
+    async def _rekey_kill_due(self, r: Redis, member: str, kind: str, old_key: str, new_key: str) -> None:
+        """Rewrite the subject copies of ``member``'s kill-due record."""
+        await self._rewrite_hash(
+            r, self.kill_due_key(member), lambda fields: self._rekey_kill_due_fields(fields, kind, old_key, new_key)
         )
 
     @staticmethod

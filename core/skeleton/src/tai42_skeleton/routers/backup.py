@@ -7,8 +7,8 @@ pair. A secret-bearing export stays behind this credential like the config-env s
 - ``GET  /api/backup/sections`` — the registered sections as ``{name, secret}``.
 - ``POST /api/backup/export`` — body ``{"sections": [names]}``. An unregistered
   section is a loud 400. The response is a downloadable JSON document; a section whose
-  exporter raises lands under ``errors`` and is omitted from ``sections`` — never a 500,
-  never a silent drop.
+  exporter raises, or whose payload has no JSON, lands under ``errors`` and is omitted from
+  ``sections`` — never a 500, never a silent drop.
 - ``POST /api/backup/import`` — body ``{"document", "sections"}``. ``version`` other than
   1 is a loud 400. Each selected section is imported and its report collected; unknown,
   absent, or failing sections carry an error without being a transport failure. Response
@@ -22,6 +22,7 @@ edge). The export door stays a handler because its body is the raw document (a s
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -67,8 +68,8 @@ class BackupExportDocument(BaseModel):
 
     ``sections`` maps each successfully exported section name to its exporter's
     payload (an arbitrary JSON value per section). ``errors`` maps a section whose
-    exporter raised to its error message — a failing section lands here and is
-    omitted from ``sections``, never a 500 and never a silent drop.
+    exporter raised, or whose payload has no JSON, to its error message — a failing section
+    lands here and is omitted from ``sections``, never a 500 and never a silent drop.
     """
 
     version: int
@@ -117,8 +118,8 @@ list_sections = register_operation_route(
 async def export_backup(request: Request) -> Response:
     """Export the requested backup ``sections`` as a downloadable JSON document.
 
-    A failed section exporter is recorded under ``errors`` rather than aborting the export; a
-    malformed request body or an unknown section name is a loud 400.
+    A section whose exporter fails or whose payload has no JSON is recorded under ``errors`` rather
+    than aborting the export; a malformed request body or an unknown section name is a loud 400.
     """
     try:
         body = await read_json_object(request)
@@ -133,27 +134,41 @@ async def export_backup(request: Request) -> Response:
     if unknown:
         return _error(f"unknown section(s): {', '.join(sorted(unknown))}", 400)
 
-    sections: dict[str, Any] = {}
+    sections: dict[str, bytes] = {}
     errors: dict[str, str] = {}
     for name in requested:
         try:
-            payload = await _maybe_await(tai42_app.backup.export_section(name))
-        except Exception as exc:  # absent subsystem — record, don't 500
+            sections[name] = _json(await _maybe_await(tai42_app.backup.export_section(name)))
+        except Exception as exc:  # absent subsystem, a payload with no JSON — record, don't 500
             # Also logged, so a genuine exporter code bug is visible server-side.
             text = error_text(exc)
             logger.warning("backup export of section %r failed: %s", name, text, exc_info=True)
             errors[name] = text
-            continue
-        sections[name] = payload
 
-    document = {
-        "version": _DOCUMENT_VERSION,
-        "created_at": datetime.now(UTC).isoformat(),
-        "sections": sections,
-        "errors": errors,
-    }
+    document = _json_object(
+        {
+            "version": _json(_DOCUMENT_VERSION),
+            "created_at": _json(datetime.now(UTC).isoformat()),
+            "sections": _json_object(sections),
+            "errors": _json(errors),
+        }
+    )
     filename = f"tai-backup-{datetime.now(UTC).strftime('%Y-%m-%dT%H-%M-%SZ')}.json"
-    return JSONResponse(document, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return Response(
+        document,
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _json(value: Any) -> bytes:
+    """``value`` as compact UTF-8 JSON; raises for one that has none."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+def _json_object(members: dict[str, bytes]) -> bytes:
+    """The JSON object of ``members``, each value JSON already: a section is rendered once, where it can be named."""
+    return b"{" + b",".join(_json(name) + b":" + value for name, value in members.items()) + b"}"
 
 
 async def _extract_import(request: Request) -> dict:

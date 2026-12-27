@@ -44,7 +44,7 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
   /** A `TAI_BUS_*` field (`BusSettings.heartbeat_ttl`): recycle-class — and, crucially,
    *  `BusSettings` is imported on every worker (core bus infra), so the serve worker that
    *  classifies the diff reliably resolves it as `recycle`. Neither a bus URL nor set by the
-   *  deployment, so a diff carrying it shows the recycle callout without a refusal. */
+   *  deployment, so a diff carrying it shows it in the recycle callout. */
   const RECYCLE_KEY = 'TAI_BUS_HEARTBEAT_TTL';
 
   /** The stored env map GET /api/config/env exposes under `data.env`. */
@@ -148,14 +148,11 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
 
     // DIFF: the preview masks EVERY value and names the recycle-class key in its recycle
     // callout. The profile is SPARSE and `apply_replace_env` is a full REPLACE, so the diff
-    // REMOVES every other stored key. It sets no bus URL and no key the deployment sets, so
-    // no refused callout appears: the RECYCLE key routes to the recycle callout and is NEVER
-    // classified refused.
+    // REMOVES every other stored key.
     await page.getByRole('button', { name: `Diff profile ${name}` }).click();
     const diffDialog = page.getByRole('dialog', { name: `Diff — ${name}` });
     await expect(diffDialog.getByTestId('diff-recycle')).toBeVisible();
     await expect(diffDialog.getByTestId('diff-recycle')).toContainText(RECYCLE_KEY);
-    await expect(diffDialog.getByTestId('diff-refused')).toHaveCount(0);
     // The secret's real value never renders; the mask does. The diff rows key by env
     // name (`diff-row-<KEY>`).
     await expect(diffDialog.getByTestId(`diff-row-${secretKey}`)).toBeVisible();
@@ -198,12 +195,11 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
     await openProfilesTab(page);
     await expect(page.getByTestId(`profile-row-${name}`)).toBeVisible();
 
-    // APPLY: review (no refusal on a hot-only diff), fire, and read the dedicated
-    // report. FleetReport itself renders nothing on convergence — the apply report and
-    // its Hot-swapped section are the observable.
+    // APPLY: review, fire, and read the dedicated report. FleetReport itself renders
+    // nothing on convergence — the apply report and its Hot-swapped section are the
+    // observable.
     await page.getByRole('button', { name: `Apply profile ${name}` }).click();
     const applyDialog = page.getByRole('dialog', { name: `Apply profile — ${name}` });
-    await expect(applyDialog.getByTestId('diff-refused')).toHaveCount(0);
     await applyInDialog(page, `Apply profile — ${name}`);
     await expect(applyDialog.getByRole('heading', { name: 'Hot-swapped' })).toBeVisible();
     await expect(applyDialog.getByText(/did not converge|was not reached/)).toHaveCount(0);

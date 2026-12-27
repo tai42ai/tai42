@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from tai42_contract.agent_kinds import Acknowledged
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
 from tai42_kit.model_replay_settings import model_replay_settings
 
@@ -156,6 +157,19 @@ def test_an_engine_with_no_relay_to_it_is_joined_first() -> None:
         relay.exit(0)
         assert await ending is None
         assert [call.argv for call in hold.sandbox.execs] == [HOME_READ, LOOK]
+
+    run(runtime(), scenario)
+
+
+def test_an_engine_joined_to_end_it_is_told_what_the_log_holds() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.runtime.logged = Acknowledged(frame_id="life/9", turn=None)
+        ending = asyncio.create_task(failure_of(hold))
+        relay = await hold.relay(HELLO)
+        assert (await read(relay))["acknowledged"] == "life/9"
+        send(relay, result(await asked(relay)))
+        relay.exit(0)
+        assert await ending is None
 
     run(runtime(), scenario)
 
@@ -465,6 +479,24 @@ def test_a_credentials_folder_with_no_file_holds_no_value(tmp_path: Path) -> Non
         assert await settled(hold) == "gone"
 
     run(runtime(), scenario)
+
+
+@pytest.mark.parametrize("closed", [".", ".tai42"])
+def test_a_folder_that_cannot_be_searched_may_hold_both(tmp_path: Path, closed: str) -> None:
+    home = tmp_path / "home"
+    (home / ".tai42" / "creds").mkdir(parents=True)
+    (home / ".tai42" / "creds" / "KEY").write_text("v")
+    (home / ".tai42" / "placed-values").write_text("v")
+
+    async def scenario(hold: Hold) -> None:
+        hold.sandbox.on_exec = playing(SandboxError("gone"), owed=home_reader(home))
+        assert await settled(hold) == f"gone{VALUES}{TRANSCRIPT}"
+
+    (home / closed).chmod(0o600)
+    try:
+        run(runtime(), scenario)
+    finally:
+        (home / closed).chmod(0o700)
 
 
 def unreadable(call: ExecCall) -> ExecResult:

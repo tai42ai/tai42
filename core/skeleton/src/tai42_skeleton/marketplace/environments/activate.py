@@ -14,17 +14,22 @@ It puts the layer's site directories, through the ``current`` symlink, at the en
 ``sys.path`` with :func:`site.addsitedir` (which runs their ``.pth`` files) when the build
 ``current`` names differs from the one this process last activated; on such a change it first
 drops from ``sys.modules`` every module loaded from the layer, so a plugin and its
-dependencies re-import together from the new build.
+dependencies re-import together from the new build. A top-level package with a compiled module,
+or one the image provides a part of, stays loaded whole until this process restarts: a compiled
+module loads once in a process, and half a package reloaded holds two copies of its types.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
 import logging
 import os
 import site
 import sys
+from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from tai42_kit.transport import declare_stdio_launch
@@ -74,7 +79,10 @@ def activate_plugins_dir() -> None:
         return
     if _ACTIVE.target is not None:
         dropped = drop_layer_modules(environment.root)
-        logger.info("plugin layer changed: dropped %d modules loaded from the previous build", dropped)
+        logger.info("plugin layer changed: dropped %d modules loaded from the previous build", dropped.count)
+        if dropped.kept:
+            kept = ", ".join(f"{package} ({why})" for package, why in sorted(dropped.kept.items()))
+            logger.warning("plugin layer changed: kept loaded until this process restarts: %s", kept)
     for site_dir in current_layer_site_dirs(plugins_dir):
         site.addsitedir(str(site_dir))
     importlib.invalidate_caches()
@@ -82,29 +90,55 @@ def activate_plugins_dir() -> None:
     logger.info("plugin layer activated: %s", target)
 
 
+@dataclass(frozen=True)
+class DroppedModules:
+    """How many layer modules left ``sys.modules``, and why each top-level package kept loaded was kept."""
+
+    count: int
+    kept: Mapping[str, str]
+
+
 def _module_paths(module: object) -> list[str]:
     spec = getattr(module, "__spec__", None)
     if spec is None:
         return []
-    paths = [spec.origin] if spec.origin else []
+    paths = [spec.origin] if spec.has_location and spec.origin else []
     return paths + list(spec.submodule_search_locations or ())
 
 
-def drop_layer_modules(layer_root: Path) -> int:
+def _is_compiled(module: object) -> bool:
+    spec = getattr(module, "__spec__", None)
+    return spec is not None and isinstance(spec.loader, importlib.machinery.ExtensionFileLoader)
+
+
+def drop_layer_modules(layer_root: Path) -> DroppedModules:
     """Remove from ``sys.modules`` every module whose file or package directory lies under ``layer_root``.
 
     Paths are compared resolved, so a module loaded through the ``current`` symlink and one
-    loaded from a build directory are both the layer's. Returns how many were removed.
+    loaded from a build directory are both the layer's. A top-level package stays loaded whole
+    when one of its loaded layer modules is compiled, or one of its loaded modules has a path
+    outside ``layer_root``.
     """
     root = layer_root.resolve()
-    doomed = [
-        name
-        for name, module in list(sys.modules.items())
-        if any(_under(Path(path), root) for path in _module_paths(module))
-    ]
-    for name in doomed:
-        del sys.modules[name]
-    return len(doomed)
+    layer_modules: defaultdict[str, list[str]] = defaultdict(list)
+    kept: dict[str, str] = {}
+    for name, module in list(sys.modules.items()):
+        package = name.partition(".")[0]
+        under = [_under(Path(path), root) for path in _module_paths(module)]
+        if any(under):
+            layer_modules[package].append(name)
+            if _is_compiled(module):
+                kept[package] = "it has compiled modules"
+        if not all(under):
+            kept.setdefault(package, "the image also provides it")
+    count = 0
+    for package, names in layer_modules.items():
+        if package in kept:
+            continue
+        for name in names:
+            del sys.modules[name]
+        count += len(names)
+    return DroppedModules(count=count, kept={package: kept[package] for package in layer_modules if package in kept})
 
 
 def _under(path: Path, root: Path) -> bool:

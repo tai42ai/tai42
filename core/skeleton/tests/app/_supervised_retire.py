@@ -11,6 +11,7 @@ from tests._fakes.rebuild import no_rebuild
 
 from tai42_skeleton.app.epoch import build_and_swap_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
 from ._boot_generation import serve_sentinel
@@ -34,7 +35,7 @@ def supervised(body: Callable[[], Coroutine[Any, Any, None]]) -> asyncio.Task[No
     """Run ``body`` as a background run enrolled with the live generation, as the submit door enrolls one."""
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
 
-    run = asyncio.create_task(body())
+    run = spawn_root_task(body())
     supervisor_mod._enroll_supervisor(run)
     run.add_done_callback(supervisor_mod._discard_supervisor)
     return run

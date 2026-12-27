@@ -12,7 +12,6 @@ from __future__ import annotations
 import httpx
 import pytest
 from starlette.requests import Request
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.http import record_sub_mcp_mount
 from tai42_skeleton.app.instance import app
@@ -23,7 +22,7 @@ from tai42_skeleton.routers.well_known import protected_resource_metadata
 from .._fakes.access_control_gate import set_access_control
 from .._http_requests import http_request
 from .._http_responses import response_json
-from ..access_control.conftest import _FakeApp
+from ..access_control.conftest import fake_app_bound
 from ._door_fixtures import (
     ISSUER,
     PUBLIC_BASE_URL,
@@ -54,7 +53,7 @@ def _surfaces(monkeypatch: pytest.MonkeyPatch, streamable_http_mounted) -> None:
 def _declaring(monkeypatch: pytest.MonkeyPatch):
     install_access_control(monkeypatch)
     register_declaring_provider(DeclaringTokenProvider())
-    with tai42_app.bound(_FakeApp()):
+    with fake_app_bound():
         yield
 
 
@@ -100,7 +99,7 @@ async def test_nothing_advertised_with_access_control_off_is_404(monkeypatch: py
 @pytest.mark.usefixtures("_surfaces")
 async def test_nothing_advertised_when_no_provider_declares_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
     install_access_control(monkeypatch)
-    with tai42_app.bound(_FakeApp()), public_base_url(monkeypatch, PUBLIC_BASE_URL):
+    with fake_app_bound(), public_base_url(monkeypatch, PUBLIC_BASE_URL):
         response = await protected_resource_metadata(_request("mcp"))
     assert response.status_code == 404
 

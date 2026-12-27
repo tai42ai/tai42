@@ -23,6 +23,7 @@ from tai42_skeleton.interactions.media_claims import (
     settle_media_claim,
 )
 from tai42_skeleton.interactions.served_media import outbound_media_ids
+from tai42_skeleton.operations.errors import NotSupportedError
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,8 @@ async def _claim_or_hold(media_id: str, *, kind: str, record_id: str, principal:
         return MediaClaimed.HELD
     try:
         return await claim_media(media_id, kind=kind, record_id=record_id, principal=principal)
-    except MediaRefusedError:
+    except (MediaRefusedError, NotSupportedError):
+        # A deployment with no conversations store has no upload to claim, and still holds what the outbound store does.
         if await outbound_media_ids([media_id]):
             return MediaClaimed.HELD
         raise

@@ -8,9 +8,10 @@ distribution name, the same identity the marketplace installer and the ``tai db`
 stamp its rows with).
 
 The platform's boot-time schema gate checks the chain whenever the manifest loads a
-module of this plugin and the component's database is configured: a pending migration
-or a checksum mismatch refuses the boot or reload naming ``tai db migrate``. The plugin
-carries no gate of its own.
+module of this plugin and the component's database is configured. A pending migration
+refuses the boot or reload naming ``tai db migrate``; a changed migration file, or a
+database ahead of the code, refuses it with its own advice. The plugin carries no gate
+of its own.
 """
 
 from __future__ import annotations

@@ -18,9 +18,15 @@ from typing import TYPE_CHECKING
 from tai42_kit.settings import on_env_reader_described, reset_all_settings
 
 from tai42_skeleton.config.boundary import refuse_colliding_spellings, refuse_x_band
-from tai42_skeleton.config.deployment_env import DeploymentOwnership, deployment_env_value, known_fleet_env
+from tai42_skeleton.config.deployment_env import (
+    DeploymentOwnership,
+    capture_deployment_env,
+    deployment_env_value,
+    known_fleet_env,
+)
 
 if TYPE_CHECKING:
+    from tai42_contract.config.manager import ConfigManager
     from tai42_kit.settings import EnvReader
 
 logger = logging.getLogger(__name__)
@@ -158,6 +164,20 @@ def apply_env_and_reset_settings(proposed: Mapping[str, str], ownership: Deploym
     """
     _apply_env(proposed, ownership)
     reset_all_settings()
+
+
+def apply_stored_env(store: ConfigManager) -> None:
+    """Apply the env ``store`` holds to this process; a key the process was started with keeps its value.
+
+    An absent store (the managers' shared ``FileNotFoundError``) is an empty one, not a fault; any
+    other read error propagates. Ownership is this process's alone: no census is read.
+    """
+    try:
+        stored = store.read_env()
+    except FileNotFoundError:
+        stored = {}
+    capture_deployment_env()
+    apply_env_and_reset_settings(stored, DeploymentOwnership())
 
 
 def applied_env_keys() -> frozenset[str]:

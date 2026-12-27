@@ -48,7 +48,10 @@ async def _copy(daemon: socket.socket, max_output_bytes: int) -> None:
     # that still holds the daemon's last frames.
     to_daemon = daemon.dup()
     to_daemon.setblocking(False)
-    from_daemon, daemon_writer = await asyncio.open_unix_connection(sock=daemon)
+    from_daemon = asyncio.StreamReader()
+    daemon_transport, _ = await asyncio.get_running_loop().create_unix_connection(
+        lambda: _ResetIsTheEnd(from_daemon), sock=daemon
+    )
     from_holder, holder_input = await _open_stdin()
     to_holder = await _open_stdout()
     up = asyncio.create_task(_copy_up(from_daemon, to_holder, max_output_bytes))
@@ -61,13 +64,20 @@ async def _copy(daemon: socket.socket, max_output_bytes: int) -> None:
     up.cancel()
     down.cancel()
     await asyncio.wait({up, down})
-    daemon_writer.close()
+    daemon_transport.close()
     to_daemon.close()
     holder_input.close()
     to_holder.close()
     # What a holder that is gone did not read is presented to the next.
     with suppress(ConnectionError):
         await to_holder.wait_closed()
+
+
+class _ResetIsTheEnd(asyncio.StreamReaderProtocol):
+    """A reader's protocol to which a reset ends the stream: as an error, it would hide what is read and not taken."""
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        super().connection_lost(None if isinstance(exc, ConnectionError) else exc)
 
 
 async def _copy_up(from_daemon: asyncio.StreamReader, to_holder: asyncio.StreamWriter, max_output_bytes: int) -> None:
@@ -84,8 +94,6 @@ async def _copy_up(from_daemon: asyncio.StreamReader, to_holder: asyncio.StreamW
             # The holder's reader is the one that reports it.
             data = fault.read
             readable = False
-        except ConnectionError:
-            return
         if written + len(data) + len(_RELAY_END) > max_output_bytes:
             data = _RELAY_END
             readable = False

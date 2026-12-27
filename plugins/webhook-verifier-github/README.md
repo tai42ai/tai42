@@ -129,8 +129,8 @@ fails **CLOSED**.
 
 ### Simulate a signed delivery locally
 
-Compute the signature over the exact body with the same secret and POST it — this
-is what a genuine GitHub delivery looks like on the wire:
+Compute the signature over the exact body with the same secret and POST it under a
+new delivery id — this is what a genuine GitHub delivery looks like on the wire:
 
 ```bash
 # The secret lives only in the environment — never hard-coded here.
@@ -144,12 +144,15 @@ SIG="sha256=$(printf '%s' "$BODY" \
 curl -X POST http://127.0.0.1:8000/universal_webhook/github-events \
   -H "Content-Type: application/json" \
   -H "X-GitHub-Event: ping" \
+  -H "X-GitHub-Delivery: $(uuidgen)" \
   -H "X-Hub-Signature-256: $SIG" \
   --data-raw "$BODY"
 ```
 
 `printf '%s'` (not `echo`) sends the body with no trailing newline, so the bytes
-signed match the bytes POSTed exactly — the HMAC is over the raw body.
+signed match the bytes POSTed exactly — the HMAC is over the raw body. `uuidgen`
+gives each run its own delivery id: a delivery without one is refused, and an id
+already seen is taken as a replay and fires no hook.
 
 ## Verification rules
 
@@ -167,9 +170,11 @@ A missing `secret_env` env var raises `KeyError` and an empty one raises
 
 ## Development
 
+From `plugins/webhook-verifier-github` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

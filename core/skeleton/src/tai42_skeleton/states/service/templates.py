@@ -38,8 +38,9 @@ from tai42_contract.states.rendered import (
     RenderedTemplateJq,
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_kit.compute import compute_pool
 from tai42_kit.states.schema_change_rules import SchemaChange
-from tai42_kit.states.template_jq import input_order, template_jq_prelude
+from tai42_kit.states.template_jq import input_order, sibling_prelude
 from tai42_kit.states.template_refs import state_template_program_bodies, state_template_template_refs
 from tai42_kit.states.templates import (
     StateTemplate,
@@ -49,6 +50,7 @@ from tai42_kit.states.templates import (
     validate_template,
 )
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.render import SchemaBodyError, resolve_schema_body
 
 from tai42_skeleton.states.db import states_settings
@@ -87,6 +89,7 @@ class _AttachmentRewrite:
     template: str
     path: list[str]
     parameters: dict[str, Any]
+    declarations: dict[str, Any]
     effective_schema: dict[str, Any]
 
     @property
@@ -322,9 +325,10 @@ class _TemplateMixin(_StatesServiceBase):
         """Store one template document, as :meth:`put_templates` stores a set.
 
         ``migration`` rewrites the records of every state the template is attached to: its program reads the
-        attached subtree as the template's other programs do (``$parameters`` and the new document's sibling defs
-        bound) and returns the new one, and each rewrite's ledger row is completed from ``origin``. A program that
-        does not compile raises :class:`~tai42_contract.states.errors.MigrationProgramError`, attached or not.
+        attached subtree as the template's other programs do (``$parameters``, ``$declarations`` and the new
+        document's sibling defs bound) and returns the new one, and each rewrite's ledger row is completed from
+        ``origin``. A program that does not compile raises
+        :class:`~tai42_contract.states.errors.MigrationProgramError`, attached or not.
         """
         return (
             await self._write_templates(
@@ -377,7 +381,9 @@ class _TemplateMixin(_StatesServiceBase):
             for name, template in written.items():
                 preludes[name] = (await self._render_entry(template, None)).sibling_prelude
                 await check_migration_program(
-                    f"template {name!r}", migration, ProgramBinding(parameters={}, prelude=preludes[name])
+                    f"template {name!r}",
+                    migration,
+                    ProgramBinding(parameters={}, declarations={}, prelude=preludes[name]),
                 )
         versions: dict[str, int] = {}
         migrated = dict.fromkeys(written, 0)
@@ -412,6 +418,7 @@ class _TemplateMixin(_StatesServiceBase):
                         binding=ProgramBinding(
                             path=tuple(item.path),
                             parameters=item.parameters,
+                            declarations=item.declarations,
                             prelude=preludes.get(item.template, ""),
                         ),
                         origin=origin,
@@ -491,6 +498,7 @@ class _TemplateMixin(_StatesServiceBase):
                     template=template.name,
                     path=list(row["path"]),
                     parameters=resolved,
+                    declarations=attachment_declarations,
                     effective_schema=effective,
                 )
             )
@@ -540,7 +548,7 @@ class _TemplateMixin(_StatesServiceBase):
             for name, program in template.template_jq.items()
         }
         inputs = {name: bodies[name] for name, program in template.template_jq.items() if program.purpose == "input"}
-        order = input_order(inputs)
+        order = await compute_pool().run(input_order, inputs, timeout=jq_settings().timeout_seconds)
         check: str | None = None
         if template.declarations is not None and template.declarations.check is not None:
             check = await self._render_body(template, "declarations check", template.declarations.check)
@@ -578,7 +586,7 @@ class _TemplateMixin(_StatesServiceBase):
             bodies=bodies,
             declarations_check=check,
             input_order=tuple(order),
-            sibling_prelude=template_jq_prelude(inputs),
+            sibling_prelude=sibling_prelude(inputs, order),
             served=served,
             cached_at=time.monotonic(),
         )

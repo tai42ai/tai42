@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli
+from .remote_harness import data_response, run_cli, visible
 
 
 def test_keys_create_returns_raw_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,30 +90,19 @@ def test_keys_claim_link_posts_body_and_prints_path(monkeypatch: pytest.MonkeyPa
 def test_keys_claim_link_reads_key_from_hidden_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     # With the positional key omitted the command reads it from a HIDDEN prompt so the
     # secret never lands in shell history; the prompted key rides the POST body.
-    from tai42_cli.commands import keys as keys_module
-
-    prompt_call: dict = {}
-
-    def fake_prompt(text: str, **kwargs: object) -> str:
-        prompt_call["text"] = text
-        prompt_call["kwargs"] = kwargs
-        return "sk-prompted"
-
-    monkeypatch.setattr(keys_module.typer, "prompt", fake_prompt)
+    answer = {"claim_path": "/login#claim=clm-xyz", "token": "clm-xyz", "expires_at": "2026-07-16T00:00:00+00:00"}
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/api/auth/claim-links"
         assert json.loads(request.content) == {"api_key": "sk-prompted"}
-        return data_response(
-            {"claim_path": "/login#claim=clm-xyz", "token": "clm-xyz", "expires_at": "2026-07-16T00:00:00+00:00"}
-        )
+        return data_response(answer)
 
-    result = run_cli(monkeypatch, handler, ["keys", "claim-link"])
+    result = run_cli(monkeypatch, handler, ["keys", "claim-link"], json_output=True, stdin="sk-prompted\n")
     assert result.exit_code == 0, result.output
-    assert "/login#claim=clm-xyz" in result.output
-    # The key was read at a HIDDEN prompt (hide_input=True) and never echoed anywhere.
-    assert prompt_call["kwargs"].get("hide_input") is True
+    # The question is on stderr, the answer alone on stdout, and the key echoed on neither.
+    assert json.loads(result.stdout) == answer
+    assert "API key to share" in result.stderr
     assert "sk-prompted" not in result.output
 
 
@@ -592,3 +583,43 @@ def test_validate_condition_rejects_both_condition_and_file(monkeypatch: pytest.
     )
     assert result.exit_code != 0
     assert "--condition-file" in result.output
+
+
+def _no_request(_request: httpx.Request) -> httpx.Response:
+    raise AssertionError("help sends no request")
+
+
+def test_validate_condition_s_printed_example_runs_as_copied(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    shown = run_cli(monkeypatch, _no_request, ["keys", "validate-condition", "--help"])
+    assert shown.exit_code == 0, shown.output
+    (example,) = re.findall(r"``(tai keys validate-condition .*)``", shown.output)
+    program, *argv = shlex.split(example)
+    assert program == "tai"
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return data_response({"valid": True})
+
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 0, result.output
+    assert seen == {"condition": {"content": ".scopes != []"}}
+
+
+@pytest.mark.parametrize("verb", ["validate-condition", "create", "edit"])
+def test_the_condition_option_s_example_reads_the_request_s_method(monkeypatch: pytest.MonkeyPatch, verb: str) -> None:
+    result = run_cli(monkeypatch, _no_request, ["keys", verb, "--help"])
+    assert result.exit_code == 0, result.output
+    (example,) = re.findall(r"Example: ``'(\{.*?\})'``\.", visible(result.output))
+    assert json.loads(example) == {"content": '.request.method == "GET"'}
+
+
+@pytest.mark.parametrize("verb", ["delete", "edit"])
+def test_the_help_names_every_listing_of_what_runs_as_the_key(monkeypatch: pytest.MonkeyPatch, verb: str) -> None:
+    result = run_cli(monkeypatch, _no_request, ["keys", verb, "--help"])
+    assert result.exit_code == 0, result.output
+    text = visible(result.output)
+    assert "hook, trigger link, conversation route and schedule" in text
+    for listing in ("hooks list", "hooks trigger-links", "conversations list", "schedules list"):
+        assert f"``tai {listing}``" in text

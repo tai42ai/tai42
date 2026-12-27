@@ -1192,7 +1192,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1233,7 +1233,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1303,7 +1303,7 @@
           "reply_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1419,7 +1419,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1474,7 +1474,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1638,7 +1638,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1684,7 +1684,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1759,7 +1759,7 @@
           "reply_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1875,7 +1875,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -1963,7 +1963,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -2149,7 +2149,7 @@
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -2264,12 +2264,13 @@
         "type": "object"
       },
       "ApiKeyEdit": {
-        "description": "A partial api-key edit — only the fields present are overwritten.\n\nA null ``policy_data`` or ``condition`` clears that gate, and so does an empty ``policy_data``;\nan empty ``condition`` is refused. An empty ``scopes`` removes every scope. A null ``scopes`` is\nrefused, and so is a null or empty ``description``. An edit that would leave neither a scope nor\na condition is refused.",
+        "additionalProperties": false,
+        "description": "A partial api-key edit — only the fields present are overwritten.\n\nA null ``policy_data`` or ``condition`` clears that gate, and so does an empty ``policy_data``;\nan empty ``condition`` is refused. An empty ``scopes`` removes every scope. A null ``scopes`` is\nrefused, and so is a null or empty ``description``. An edit that would leave neither a scope nor\na condition is refused, and so is a field that is none of these.",
         "properties": {
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -2839,7 +2840,7 @@
         "type": "object"
       },
       "BackupExportDocument": {
-        "description": "The export door's raw (non-enveloped) body — a downloadable backup document.\n\n``sections`` maps each successfully exported section name to its exporter's\npayload (an arbitrary JSON value per section). ``errors`` maps a section whose\nexporter raised to its error message — a failing section lands here and is\nomitted from ``sections``, never a 500 and never a silent drop.",
+        "description": "The export door's raw (non-enveloped) body — a downloadable backup document.\n\n``sections`` maps each successfully exported section name to its exporter's\npayload (an arbitrary JSON value per section). ``errors`` maps a section whose\nexporter raised, or whose payload has no JSON, to its error message — a failing section\nlands here and is omitted from ``sections``, never a 500 and never a silent drop.",
         "properties": {
           "created_at": {
             "title": "Created At",
@@ -2954,7 +2955,7 @@
       },
       "BackupSectionReport": {
         "additionalProperties": false,
-        "description": "One section's import outcome — the typed result every importer returns.\n\nThe platform reads ONLY these fields: ``created``/``updated``/``skipped`` are\nthe per-record counts (``skipped`` is the per-record REJECTION count, each also\ncarried in ``errors``), ``errors`` is the per-record failure messages, and\n``fanout`` is the platform's own per-worker report for a section whose restore\nbroadcasts a fleet eviction (``None`` for every section that does not), and\n``recycle`` the fleet recycle roll a section's restore ran for a recycle-class env\nchange (``None`` for every section that ran none), and ``awaiting_respawn`` the workers\nstill awaiting a respawn after the section's env change (name + keys; empty for every\nsection that ran none), and ``roll_deferred`` set with ``roll_deferred_to`` naming the bus\nmember the restore deferred the section's roll to — one handed off, which that member\ncarries out after the reply and judges, or one that may have been sent with its answer not\nknown, which is left to that member to carry out and judge (``False`` / ``None``\notherwise), and ``span_release_error`` ``None`` when the config store released\nits exclusive write span after a section's config write (and for every section that writes\nno config), otherwise the store's error — the section's change landed and the reload,\nbroadcast and roll reported here still ran, but the store may still hold its write span\nuntil the writer process exits, so a later write can block or be refused until then.\n\n``details`` is an OPEN map for an importer's OWN counts and data — a\nper-entity breakdown, a ``skipped_existing`` tally, minted credentials to\nsurface once — so a backend declares its own shape there without the platform\nknowing it. The typed surface is CLOSED (``extra=\"forbid\"``): an importer that\nreturns a stray top-level field is a wrong shape the registry refuses loudly\nrather than silently dropping. ``validate_assignment`` coerces ``fanout`` and ``recycle`` on\nassignment, so a mutation building the report cannot leave an unvalidated shape.",
+        "description": "One section's import outcome — the typed result every importer returns.\n\nThe platform carries ONLY these fields: ``created``/``updated``/``skipped`` are\nthe per-record counts (``skipped`` is the per-record REJECTION count, each also\ncarried in ``errors``), ``errors`` is the per-record failure messages, ``notes`` is the lines\nfor the person about what the restore did, in the importer's or its cascades' words, never\nread by the platform, and\n``fanout`` is the platform's own per-worker report for a section whose restore\nbroadcasts a fleet eviction (``None`` for every section that does not), and\n``recycle`` the fleet recycle roll a section's restore ran for a recycle-class env\nchange (``None`` for every section that ran none), and ``awaiting_respawn`` the workers\nstill awaiting a respawn after the section's env change (name + keys; empty for every\nsection that ran none), and ``roll_deferred`` set with ``roll_deferred_to`` naming the bus\nmember the restore deferred the section's roll to — one handed off, which that member\ncarries out after the reply and judges, or one that may have been sent with its answer not\nknown, which is left to that member to carry out and judge (``False`` / ``None``\notherwise), and ``span_release_error`` ``None`` when the config store released\nits exclusive write span after a section's config write (and for every section that writes\nno config), otherwise the store's error — the section's change landed and the reload,\nbroadcast and roll reported here still ran, but the store may still hold its write span\nuntil the writer process exits, so a later write can block or be refused until then.\n\n``details`` is an OPEN map for an importer's OWN counts and data — a\nper-entity breakdown, a ``skipped_existing`` tally, minted credentials to\nsurface once — so a backend declares its own shape there without the platform\nknowing it. The typed surface is CLOSED (``extra=\"forbid\"``): an importer that\nreturns a stray top-level field is a wrong shape the registry refuses loudly\nrather than silently dropping. ``validate_assignment`` coerces ``fanout`` and ``recycle`` on\nassignment, so a mutation building the report cannot leave an unvalidated shape.",
         "properties": {
           "awaiting_respawn": {
             "items": {
@@ -2990,6 +2991,13 @@
               }
             ],
             "default": null
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
           },
           "recycle": {
             "anyOf": [
@@ -3122,7 +3130,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3163,7 +3171,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3233,7 +3241,7 @@
           "reply_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3349,7 +3357,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3404,7 +3412,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3561,7 +3569,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3607,7 +3615,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3682,7 +3690,7 @@
           "reply_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3798,7 +3806,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -3886,7 +3894,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -4518,7 +4526,7 @@
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -5495,7 +5503,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/TargetConversationConfig-Output"
+              "$ref": "#/components/schemas/TargetConversationConfig"
             },
             "title": "Items",
             "type": "array"
@@ -5521,7 +5529,7 @@
         "description": "The created/replaced per-target conversation config.",
         "properties": {
           "config": {
-            "$ref": "#/components/schemas/TargetConversationConfig-Output"
+            "$ref": "#/components/schemas/TargetConversationConfig"
           },
           "created": {
             "title": "Created",
@@ -5681,7 +5689,7 @@
               }
             ],
             "default": null,
-            "description": "The end user's BCP 47 language tag (e.g. ``he-IL``). Captured onto the turn's subject so the platform's rendering layer resolves every template and list format against it — the caller states the language, the run never selects one. ``null`` means none supplied (no silent default).",
+            "description": "The end user's BCP 47 language tag (e.g. ``he-IL``): this message's hint of the conversation's language. The language the conversation's run last stated and the person's stored one are tried before it, the route's ``locale`` after it. ``null`` means none supplied (no silent default).",
             "title": "Locale"
           },
           "location": {
@@ -8351,7 +8359,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8387,7 +8395,7 @@
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8409,7 +8417,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8466,7 +8474,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8551,7 +8559,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8587,7 +8595,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Output"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -8598,7 +8606,7 @@
           "subject": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/HookSubject-Output"
+                "$ref": "#/components/schemas/HookSubject"
               },
               {
                 "type": "null"
@@ -8683,7 +8691,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8719,7 +8727,7 @@
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8736,7 +8744,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8788,7 +8796,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8838,7 +8846,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -8874,7 +8882,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Input"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -8885,7 +8893,7 @@
           "subject": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/HookSubject-Input"
+                "$ref": "#/components/schemas/HookSubject"
               },
               {
                 "type": "null"
@@ -9144,56 +9152,12 @@
         "title": "HookRunsPage",
         "type": "object"
       },
-      "HookSubject-Input": {
+      "HookSubject": {
         "additionalProperties": false,
         "description": "The optional state subject a hook fire targets.\n\nCarries the conversation-target scope ``(target_kind, target_name)``, the subject ``kind`` (matching\n:data:`~tai42_contract.states.SUBJECT_KIND_RE`), and a ``key_expr`` — a templated text\ncarrying (inline or by stored id) a jq program evaluated over the event payload at\nfire — it must yield a non-empty string, else the fire fails loudly like any hook\nerror. Frozen; deposited as the ambient state context so a state write during the fire\nis keyed and attributed to the hook.",
         "properties": {
           "key_expr": {
-            "$ref": "#/components/schemas/TemplatedText-Input",
-            "x-tai42-expression": {
-              "blurb": "the parsed webhook delivery (structured bodies merged top-level with query params; arbitrary text under raw_body)",
-              "caveats": [
-                "an empty, blank or non-string result fails the fire loudly"
-              ],
-              "label": "subject key expression",
-              "language": "jq",
-              "returns": "a non-empty string: the subject key the fire's state reads and writes use"
-            }
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "target_kind": {
-            "enum": [
-              "agent",
-              "tool",
-              "session"
-            ],
-            "title": "Target Kind",
-            "type": "string"
-          },
-          "target_name": {
-            "minLength": 1,
-            "title": "Target Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_kind",
-          "target_name",
-          "kind",
-          "key_expr"
-        ],
-        "title": "HookSubject",
-        "type": "object"
-      },
-      "HookSubject-Output": {
-        "additionalProperties": false,
-        "description": "The optional state subject a hook fire targets.\n\nCarries the conversation-target scope ``(target_kind, target_name)``, the subject ``kind`` (matching\n:data:`~tai42_contract.states.SUBJECT_KIND_RE`), and a ``key_expr`` — a templated text\ncarrying (inline or by stored id) a jq program evaluated over the event payload at\nfire — it must yield a non-empty string, else the fire fails loudly like any hook\nerror. Frozen; deposited as the ambient state context so a state write during the fire\nis keyed and attributed to the hook.",
-        "properties": {
-          "key_expr": {
-            "$ref": "#/components/schemas/TemplatedText-Output",
+            "$ref": "#/components/schemas/TemplatedText",
             "x-tai42-expression": {
               "blurb": "the parsed webhook delivery (structured bodies merged top-level with query params; arbitrary text under raw_body)",
               "caveats": [
@@ -10424,6 +10388,18 @@
           "role"
         ],
         "title": "ListedPrincipal",
+        "type": "object"
+      },
+      "LocalizedReplyText": {
+        "additionalProperties": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "description": "One fixed reply in each language it is written in: BCP 47 tag to text, at least one. Frozen.\n\nA tag is stored in its canonical spelling; two spellings of one tag are refused.",
+        "minProperties": 1,
+        "title": "LocalizedReplyText",
         "type": "object"
       },
       "LocationElement": {
@@ -12105,7 +12081,7 @@
                 "type": "string"
               },
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -12171,7 +12147,7 @@
           "instructions": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -12235,7 +12211,7 @@
           "response_format": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -14127,6 +14103,26 @@
         "title": "PersonLimitsOverride",
         "type": "object"
       },
+      "PersonLocaleRequest": {
+        "description": "A person's stored ``locale``.",
+        "properties": {
+          "locale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A BCP 47 tag; `null` clears the stored locale.",
+            "title": "Locale"
+          }
+        },
+        "title": "PersonLocaleRequest",
+        "type": "object"
+      },
       "PersonLocaleSetResult": {
         "description": "A person's stored locale write: the person and the locale it now holds, ``None`` when cleared.",
         "properties": {
@@ -14285,7 +14281,7 @@
           "input_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -14321,7 +14317,7 @@
           "input_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -14341,7 +14337,7 @@
           "output_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -14372,7 +14368,7 @@
           "output_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -14388,7 +14384,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Input"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -14464,7 +14460,7 @@
           "input_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -14499,7 +14495,7 @@
           "input_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -14518,7 +14514,7 @@
           "output_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -14548,7 +14544,7 @@
           "output_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -14764,7 +14760,7 @@
           "input_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -14799,7 +14795,7 @@
           "input_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -14818,7 +14814,7 @@
           "output_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -14848,7 +14844,7 @@
           "output_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15044,7 +15040,7 @@
           "input_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -15079,7 +15075,7 @@
           "input_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15098,7 +15094,7 @@
           "output_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -15128,7 +15124,7 @@
           "output_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15316,7 +15312,7 @@
         "type": "object"
       },
       "PresetRollbackResult": {
-        "description": "The version a preset was rolled back to, with the rebind fan-out report.",
+        "description": "The version a preset was rolled back to, with the rebind fan-out report.\n\n``notes`` is the lines the base tool's activation cascades returned about what they did.",
         "properties": {
           "active_version": {
             "title": "Active Version",
@@ -15328,6 +15324,13 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
           }
         },
         "required": [
@@ -15438,7 +15441,7 @@
           "input_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -15474,7 +15477,7 @@
           "input_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15494,7 +15497,7 @@
           "output_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -15525,7 +15528,7 @@
           "output_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15541,7 +15544,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Input"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -15640,7 +15643,7 @@
           "input_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -15676,7 +15679,7 @@
           "input_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15692,7 +15695,7 @@
           "output_map": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "string"
@@ -15723,7 +15726,7 @@
           "output_schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -15739,7 +15742,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Input"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -15752,7 +15755,7 @@
         "type": "object"
       },
       "PresetVersionSaveResult": {
-        "description": "A newly saved preset version row with the per-worker rebind fan-out report (fields merged, not nested).",
+        "description": "A newly saved preset version row with the per-worker rebind fan-out report (fields merged, not nested).\n\n``notes`` is the lines the base tool's activation cascades returned about what they did.",
         "properties": {
           "body": {
             "additionalProperties": true,
@@ -15770,6 +15773,13 @@
             "default": false,
             "title": "Is Current",
             "type": "boolean"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
           },
           "tags": {
             "items": {
@@ -16209,7 +16219,7 @@
         "type": "object"
       },
       "ProfileDiff": {
-        "description": "A settings-profile-vs-stored-env diff.\n\n``added``/``removed``/``recycle_keys``/``refused_keys`` are key names; ``changed`` carries the per-key value change.",
+        "description": "A settings-profile-vs-stored-env diff.\n\n``added``/``removed``/``recycle_keys`` are key names; ``changed`` carries the per-key value change.",
         "properties": {
           "added": {
             "items": {
@@ -16232,13 +16242,6 @@
             "title": "Recycle Keys",
             "type": "array"
           },
-          "refused_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Refused Keys",
-            "type": "array"
-          },
           "removed": {
             "items": {
               "type": "string"
@@ -16251,8 +16254,7 @@
           "added",
           "removed",
           "changed",
-          "recycle_keys",
-          "refused_keys"
+          "recycle_keys"
         ],
         "title": "ProfileDiff",
         "type": "object"
@@ -17112,232 +17114,172 @@
       },
       "ReplyTexts": {
         "additionalProperties": false,
-        "description": "The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.\n\n``error`` is sent when a turn the participant sent fails and the target gave no reply;\n``unavailable`` when a message is refused for the state of its session, of its route or of its\nroute's key, or when a session took it and later dropped it;\n``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was\nredeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the\naddress; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;\n``pairing_code_invalid`` when a redeem was refused; ``pairing_code`` is the ``/link`` reply\ncarrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference\n``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;\n``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,\nso the reply asks for a new one); ``pairing_unlink_unavailable`` when ``/unlink`` met the\nsender's person being erased; ``rejected_unsupported_type`` / ``rejected_too_large`` /\n``rejected_could_not_receive`` / ``rejected_unreadable`` / ``rejected_choice_unavailable``\nare the notices for an inbound message the channel cannot bridge, a file over the cap, a\nfile the channel could not fetch, an inbound message whose body the channel could not read,\nand a tap on a choice the channel can no longer read. Every member but\n``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a\n:data:`~tai42_contract.interactions.ReplyText` in the line's language; absent, the built-in\nEnglish reply is sent. An empty catalogue names nothing and is refused; an unknown key is\nrefused.",
+        "description": "The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.\n\n``error`` is sent when a turn the participant sent fails and the target gave no reply;\n``unavailable`` when a message is refused for the state of its session, of its route or of its\nroute's key, or when a session took it and later dropped it;\n``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was\nredeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the\naddress; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;\n``pairing_code_invalid`` when a redeem was refused; ``pairing_code`` is the ``/link`` reply\ncarrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference\n``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;\n``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,\nso the reply asks for a new one); ``pairing_unlink_unavailable`` when ``/unlink`` met the\nsender's person being erased; ``rejected_unsupported_type`` / ``rejected_too_large`` /\n``rejected_could_not_receive`` / ``rejected_unreadable`` / ``rejected_choice_unavailable``\nare the notices for an inbound message the channel cannot bridge, a file over the cap, a\nfile the channel could not fetch, an inbound message whose body the channel could not read,\nand a tap on a choice the channel can no longer read. Every member but\n``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a\n:class:`LocalizedReplyText`, one text per language. A participant reads the text of the\nconversation's language, falling back as the platform orders its languages; where the member is\nabsent or holds none of them, the built-in English reply is sent. An empty catalogue names\nnothing and is refused; an unknown key is refused.",
         "properties": {
           "error": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Error"
+            "default": null
           },
           "pairing_code": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Code"
+            "default": null
           },
           "pairing_code_invalid": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Code Invalid"
+            "default": null
           },
           "pairing_link_unavailable": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Link Unavailable"
+            "default": null
           },
           "pairing_linked": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Linked"
+            "default": null
           },
           "pairing_not_linked": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Not Linked"
+            "default": null
           },
           "pairing_unlink_unavailable": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Unlink Unavailable"
+            "default": null
           },
           "pairing_unlinked": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pairing Unlinked"
+            "default": null
           },
           "rejected_choice_unavailable": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rejected Choice Unavailable"
+            "default": null
           },
           "rejected_could_not_receive": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rejected Could Not Receive"
+            "default": null
           },
           "rejected_too_large": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rejected Too Large"
+            "default": null
           },
           "rejected_unreadable": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rejected Unreadable"
+            "default": null
           },
           "rejected_unsupported_type": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rejected Unsupported Type"
+            "default": null
           },
           "slow_down": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Slow Down"
+            "default": null
           },
           "unavailable": {
             "anyOf": [
               {
-                "maxLength": 2000,
-                "minLength": 1,
-                "pattern": "\\S",
-                "type": "string"
+                "$ref": "#/components/schemas/LocalizedReplyText"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Unavailable"
+            "default": null
           }
         },
         "title": "ReplyTexts",
@@ -17678,7 +17620,7 @@
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -18323,7 +18265,7 @@
         "type": "object"
       },
       "RunView": {
-        "description": "One platform-runs-index row as the caller reads it.\n\nEvery reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost\nfigures and the times. Its principal reads it whole; ``tool`` (the tool a dispatch's run\ndispatched, ``null`` on a turn row) and the other fields only a whole read carries are absent\nfrom a facts-only row. ``error`` is the failure's text on a run whose ``outcome`` is ``error``\n(``null`` on every other), each character the index cannot hold replaced by U+FFFD. ``traceId``\ndeep-links the observability trace (``null`` when the run opened none); ``interactionId`` joins a parked\nrun with every resume row of it; ``endedAt`` is ``null`` while the run is still running; ``calls`` is\none entry per nested call the run made, flat at every depth, in the order they ended,\n``call_id`` the engine's own id of the call (``null`` where no engine made it): an entry's cost\nholds the cost of the calls inside it, so the entries' costs are never summed;\n``resumedInteractions`` is the parked ids this run resumed or took across its span.",
+        "description": "One platform-runs-index row as the caller reads it.\n\nEvery reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost\nfigures and the times. Its principal reads it whole; ``tool`` (the tool a dispatch's run\ndispatched, ``null`` on a turn row) and the other fields only a whole read carries are absent\nfrom a facts-only row. ``error`` is the failure's text on a run whose ``outcome`` is ``error``\n(``null`` on every other), each character the index cannot hold replaced by U+FFFD. ``traceId``\ndeep-links the observability trace (``null`` when the run opened none); ``interactionId`` is the first\nquestion the row carries, the one the run stopped on or the one it was resumed from: a run resumed from\none question and stopped on another stays under the first, and the second question's id finds only the\nrows of its own answer; ``endedAt`` is ``null`` while the run is still running; ``calls`` is\none entry per nested call the run made, flat at every depth, in the order they ended,\n``call_id`` the engine's own id of the call (``null`` where no engine made it): an entry's cost\nholds the cost of the calls inside it, so the entries' costs are never summed;\n``resumedInteractions`` is the parked ids this run resumed or took across its span.",
         "properties": {
           "attempts": {
             "anyOf": [
@@ -18818,7 +18760,7 @@
           "cancel_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -18854,7 +18796,7 @@
           "extras_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -18902,7 +18844,7 @@
           "resume_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -18965,7 +18907,7 @@
           "start_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -19001,7 +18943,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Input"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -21507,89 +21449,47 @@
         "title": "StartConnectResponse",
         "type": "object"
       },
-      "StateAttach-Input": {
-        "additionalProperties": false,
-        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
+      "StateApplyRequest": {
+        "description": "An ordered batch of path ops for one subject's document.",
         "properties": {
-          "input_injections": {
-            "items": {
-              "$ref": "#/components/schemas/StateInjection-Input"
-            },
-            "title": "Input Injections",
-            "type": "array"
-          },
-          "scope_expr": {
+          "op_id": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "x-tai42-expression": {
-              "blurb": "the run input the dispatch is about to run on",
-              "label": "scope expression",
-              "language": "jq",
-              "returns": "a boolean — false skips this state for the run, true (or absent) engages it",
-              "sample": {
-                "account_id": "acct_42"
-              }
-            }
+            "description": "The idempotency key: a repeat of it on the same state and subject applies nothing.",
+            "title": "Op Id"
           },
-          "state": {
-            "title": "State",
-            "type": "string"
-          },
-          "subject_expr": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+          "ops": {
+            "description": "The ops, applied in order: each `{op, path, ...}`, its `path` the list of keys to its place.",
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
               },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "x-tai42-expression": {
-              "blurb": "the run input the dispatch is about to run on",
-              "label": "subject expression",
-              "language": "jq",
-              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string — absent, the ambient candidate of the state's declared subject kind",
-              "sample": {
-                "account_id": "acct_42"
-              }
-            }
-          },
-          "templates": {
-            "items": {
-              "type": "string"
+              "type": "object"
             },
-            "title": "Templates",
-            "type": "array"
-          },
-          "updates": {
-            "items": {
-              "$ref": "#/components/schemas/StateUpdate-Input"
-            },
-            "title": "Updates",
+            "title": "Ops",
             "type": "array"
           }
         },
         "required": [
-          "state"
+          "ops"
         ],
-        "title": "StateAttach",
+        "title": "StateApplyRequest",
         "type": "object"
       },
-      "StateAttach-Output": {
+      "StateAttach": {
         "additionalProperties": false,
         "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
         "properties": {
           "input_injections": {
             "items": {
-              "$ref": "#/components/schemas/StateInjection-Output"
+              "$ref": "#/components/schemas/StateInjection"
             },
             "title": "Input Injections",
             "type": "array"
@@ -21597,7 +21497,7 @@
           "scope_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -21621,7 +21521,7 @@
           "subject_expr": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -21647,7 +21547,7 @@
           },
           "updates": {
             "items": {
-              "$ref": "#/components/schemas/StateUpdate-Output"
+              "$ref": "#/components/schemas/StateUpdate"
             },
             "title": "Updates",
             "type": "array"
@@ -21710,6 +21610,32 @@
         "title": "StateAttachmentRow",
         "type": "object"
       },
+      "StateAttachmentUpdateRequest": {
+        "description": "An attachment's new ``declarations``, and the ``options`` of this one update.",
+        "properties": {
+          "declarations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "The template's declared inputs, as its parameter schema takes them; they replace the stored ones.",
+            "title": "Declarations",
+            "type": "object"
+          },
+          "options": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "Directives for this update alone: `close`, the close input the template declares (`{}` when it declares none), closes the open records the new declarations orphan.",
+            "title": "Options",
+            "type": "object"
+          }
+        },
+        "required": [
+          "declarations"
+        ],
+        "title": "StateAttachmentUpdateRequest",
+        "type": "object"
+      },
       "StateAttachmentView": {
         "description": "One template attached on a state, as the served declaration read carries it.\n\nThe ``template`` name, the ``path`` in the document where its fragment lands, and the\nattachment's resolved ``parameters`` and static ``declarations`` (both arbitrary per-template JSON).",
         "properties": {
@@ -21748,32 +21674,13 @@
         "title": "StateAttachmentView",
         "type": "object"
       },
-      "StateBinding-Input": {
+      "StateBinding": {
         "additionalProperties": false,
         "description": "The optional binding a door carries: one or more :class:`StateAttach` entries. Frozen.\n\nThe same shape is stored on ``PresetBody``/``PresetSeed``, ``TargetConversationConfig``,\n``HookRegister`` and ``ScheduleCreate``, deposited on ``ToolInvocation`` through the\nambient dispatch context, and re-applied per binding site by a consumer.",
         "properties": {
           "states": {
             "items": {
-              "$ref": "#/components/schemas/StateAttach-Input"
-            },
-            "minItems": 1,
-            "title": "States",
-            "type": "array"
-          }
-        },
-        "required": [
-          "states"
-        ],
-        "title": "StateBinding",
-        "type": "object"
-      },
-      "StateBinding-Output": {
-        "additionalProperties": false,
-        "description": "The optional binding a door carries: one or more :class:`StateAttach` entries. Frozen.\n\nThe same shape is stored on ``PresetBody``/``PresetSeed``, ``TargetConversationConfig``,\n``HookRegister`` and ``ScheduleCreate``, deposited on ``ToolInvocation`` through the\nambient dispatch context, and re-applied per binding site by a consumer.",
-        "properties": {
-          "states": {
-            "items": {
-              "$ref": "#/components/schemas/StateAttach-Output"
+              "$ref": "#/components/schemas/StateAttach"
             },
             "minItems": 1,
             "title": "States",
@@ -21856,7 +21763,7 @@
           "schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -21980,7 +21887,7 @@
           "schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -22063,84 +21970,31 @@
         "title": "StateDetachRequest",
         "type": "object"
       },
-      "StateInjection-Input": {
-        "additionalProperties": false,
-        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. It is present exactly\nwhen the named program declares params; a program that declares none takes ``{}``. ``into`` IS\nthe adapter for an\ninjection — the run-input field the value lands under. Frozen.",
+      "StateFoldRequest": {
+        "description": "The subject a fold moves this one ``into``, and the ``mode`` the two documents combine by.",
         "properties": {
           "into": {
-            "minLength": 1,
-            "title": "Into",
+            "$ref": "#/components/schemas/StateSubject",
+            "description": "The subject that survives."
+          },
+          "mode": {
+            "description": "`switch` keeps the survivor's document alone; `merge` fills it with the folded one's members.",
+            "enum": [
+              "switch",
+              "merge"
+            ],
+            "title": "Mode",
             "type": "string"
-          },
-          "jq": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TemplatedText-Input"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "x-tai42-expression": {
-              "blurb": "the attached record's subtree, or {} when no record exists yet",
-              "label": "injection jq",
-              "language": "jq",
-              "returns": "the value placed into the run input at 'into'",
-              "sample": {
-                "count": 3
-              },
-              "variables": [
-                {
-                  "blurb": "the run input the dispatch is about to run on",
-                  "name": "input",
-                  "sample": {
-                    "value": 2
-                  }
-                }
-              ]
-            }
-          },
-          "params": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TemplatedText-Input"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "x-tai42-expression": {
-              "blurb": "the run input the dispatch is about to run on",
-              "label": "injection params",
-              "language": "jq",
-              "returns": "the named template_jq program's $params object, carrying exactly its declared params",
-              "sample": {
-                "value": 2
-              }
-            }
-          },
-          "template_jq": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Template Jq"
           }
         },
         "required": [
-          "into"
+          "into",
+          "mode"
         ],
-        "title": "StateInjection",
+        "title": "StateFoldRequest",
         "type": "object"
       },
-      "StateInjection-Output": {
+      "StateInjection": {
         "additionalProperties": false,
         "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. It is present exactly\nwhen the named program declares params; a program that declares none takes ``{}``. ``into`` IS\nthe adapter for an\ninjection — the run-input field the value lands under. Frozen.",
         "properties": {
@@ -22152,7 +22006,7 @@
           "jq": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -22181,7 +22035,7 @@
           "params": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -22219,7 +22073,7 @@
       },
       "StateMigration": {
         "additionalProperties": false,
-        "description": "How the stored documents move when a door changes a state's effective schema.\n\n``program`` is a jq program evaluated once per stored document, and it emits exactly one value.\n\n- On a re-declare, an attach and a detach, ``.`` is the whole document in the current shape and\n  the result is the whole document in the new one.\n- On a template replace, ``.`` is the subtree at the attach path, read as ``{}`` when the document\n  holds no object there, and the result is the new subtree. ``$parameters`` is the attachment's\n  effective parameters, and the template's own jq file's functions are callable.\n\n``$subject`` is the record's subject (``target_kind``, ``target_name``, ``kind``, ``key``) at every\ndoor. The whole document is validated against the new effective schema before anything is kept.",
+        "description": "How the stored documents move when a door changes a state's effective schema.\n\n``program`` is a jq program evaluated once per stored document, and it emits exactly one value.\n\n- On a re-declare, an attach and a detach, ``.`` is the whole document in the current shape and\n  the result is the whole document in the new one.\n- On a template replace, ``.`` is the subtree at the attach path, read as ``{}`` when the document\n  holds no object there, and the result is the new subtree. ``$parameters`` is the attachment's\n  effective parameters, ``$declarations`` its declarations, and the template's own jq file's\n  functions are callable.\n\n``$subject`` is the record's subject (``target_kind``, ``target_name``, ``kind``, ``key``) at every\ndoor. The whole document is validated against the new effective schema before anything is kept.",
         "properties": {
           "program": {
             "minLength": 1,
@@ -22658,6 +22512,14 @@
         "title": "StateRecord",
         "type": "object"
       },
+      "StateRecordDocument": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "description": "The whole body is the subject's new document; no field wraps it.",
+        "title": "StateRecordDocument",
+        "type": "object"
+      },
       "StateRecordOrNull": {
         "anyOf": [
           {
@@ -22669,6 +22531,14 @@
         ],
         "description": "The ``read_state_record`` body: one subject's record as a ``StateRecord``, or ``null`` when it holds none.",
         "title": "StateRecordOrNull"
+      },
+      "StateRecordPatch": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "description": "The whole body is the patch: each of its top-level members replaces the document's; no field wraps it.",
+        "title": "StateRecordPatch",
+        "type": "object"
       },
       "StateRegimeRule": {
         "additionalProperties": false,
@@ -22730,6 +22600,48 @@
           "next_cursor"
         ],
         "title": "StateSearchPage",
+        "type": "object"
+      },
+      "StateSearchRequest": {
+        "description": "A record search: the ``filters`` a record's document must contain, and the page to read.",
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The `next_cursor` of the page before; absent for the first.",
+            "title": "Cursor"
+          },
+          "filters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "The JSON object a matching document contains; an empty one is refused.",
+            "title": "Filters",
+            "type": "object"
+          },
+          "page_size": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Matches per page. A value over the server's cap is capped, never refused.",
+            "title": "Page Size"
+          }
+        },
+        "title": "StateSearchRequest",
         "type": "object"
       },
       "StateStats": {
@@ -22937,7 +22849,7 @@
           "schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -22984,7 +22896,7 @@
           "check": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -23097,7 +23009,7 @@
           "schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -23158,6 +23070,31 @@
       },
       "StateTemplateJq": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "StateTemplateJqApplyRequest": {
+        "description": "An ``update`` program's ``input``, and the write's idempotency key.",
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/JsonValue",
+            "default": null,
+            "description": "The program's `$input`, any JSON."
+          },
+          "op_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The idempotency key: a repeat of it on the same state and subject applies nothing.",
+            "title": "Op Id"
+          }
+        },
+        "title": "StateTemplateJqApplyRequest",
         "type": "object"
       },
       "StateTemplateParameter": {
@@ -23286,7 +23223,7 @@
           "schema": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "additionalProperties": true,
@@ -23330,7 +23267,7 @@
         "description": "The ``reconcile`` section of a state-template document.\n\nThe programs the platform runs at a declarations update to settle the state's open records:\n``orphans`` names the items of a record's attached subtree the new declarations no longer cover,\n``close`` returns the template-relative op batch that closes one of them, and ``input`` declares\nwhat a close takes from the caller. Each program is a\n:class:`~tai42_contract.template.TemplatedText` (inline ``content`` or a stored ``id``).",
         "properties": {
           "close": {
-            "$ref": "#/components/schemas/TemplatedText-Output",
+            "$ref": "#/components/schemas/TemplatedText",
             "x-tai42-expression": {
               "blurb": "the orphaned record's attached subtree",
               "label": "reconcile close",
@@ -23398,7 +23335,7 @@
             "default": null
           },
           "orphans": {
-            "$ref": "#/components/schemas/TemplatedText-Output",
+            "$ref": "#/components/schemas/TemplatedText",
             "x-tai42-expression": {
               "blurb": "an open record's attached subtree",
               "label": "reconcile orphans",
@@ -23456,7 +23393,7 @@
           "check": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -23516,7 +23453,7 @@
       },
       "StateTemplateTrace": {
         "additionalProperties": false,
-        "description": "The trace switch: when ``enabled``, every write under an attachment of the template stamps ``_trace``.",
+        "description": "The trace switch: when ``enabled``, an operation under an attachment of the template stamps ``_trace``.\n\nThe stamp lands in the object the operation writes, or in each object of the list it writes.",
         "properties": {
           "enabled": {
             "default": false,
@@ -23527,14 +23464,14 @@
         "title": "StateTemplateTrace",
         "type": "object"
       },
-      "StateUpdate-Input": {
+      "StateUpdate": {
         "additionalProperties": false,
         "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression.\n\n``on`` says when the update applies. ``result`` (the default) applies it over the run's result\nafter a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its\nfirst announced delivery status, then applies it with that status set on the program's input\nobject under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must\nbe an object that does not carry that key itself. Frozen.",
         "properties": {
           "adapter": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -23563,7 +23500,7 @@
           "jq": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -23608,7 +23545,7 @@
           "op_id": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -23650,127 +23587,12 @@
         "title": "StateUpdate",
         "type": "object"
       },
-      "StateUpdate-Output": {
-        "additionalProperties": false,
-        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression.\n\n``on`` says when the update applies. ``result`` (the default) applies it over the run's result\nafter a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its\nfirst announced delivery status, then applies it with that status set on the program's input\nobject under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must\nbe an object that does not carry that key itself. Frozen.",
-        "properties": {
-          "adapter": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TemplatedText-Output"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "x-tai42-expression": {
-              "blurb": "the run's output the update runs after",
-              "label": "update adapter",
-              "language": "jq",
-              "returns": "the template program's '.input' object",
-              "sample": {
-                "ok": true
-              },
-              "variables": [
-                {
-                  "blurb": "the run input the dispatch ran on",
-                  "name": "input",
-                  "sample": {
-                    "value": 2
-                  }
-                }
-              ]
-            }
-          },
-          "jq": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TemplatedText-Output"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "x-tai42-expression": {
-              "blurb": "the run's output the update runs after",
-              "label": "custom update jq",
-              "language": "jq",
-              "returns": "the op batch (a list of ops) applied to the record",
-              "sample": {
-                "ok": true
-              },
-              "variables": [
-                {
-                  "blurb": "the run input the dispatch ran on",
-                  "name": "input",
-                  "sample": {
-                    "value": 2
-                  }
-                },
-                {
-                  "blurb": "the attached record's subtree, or {} when no record exists yet",
-                  "name": "record",
-                  "sample": {
-                    "count": 3
-                  }
-                }
-              ]
-            }
-          },
-          "on": {
-            "default": "result",
-            "enum": [
-              "result",
-              "outcome"
-            ],
-            "title": "On",
-            "type": "string"
-          },
-          "op_id": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TemplatedText-Output"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "x-tai42-expression": {
-              "blurb": "the run's output the update runs after",
-              "label": "op_id expression",
-              "language": "jq",
-              "returns": "a string idempotency key, or null for no key",
-              "sample": {
-                "ok": true
-              },
-              "variables": [
-                {
-                  "blurb": "the run input the dispatch ran on",
-                  "name": "input",
-                  "sample": {
-                    "value": 2
-                  }
-                }
-              ]
-            }
-          },
-          "template_jq": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Template Jq"
-          }
+      "StateValidateRequest": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
         },
-        "title": "StateUpdate",
+        "description": "The whole body is the candidate document; no field wraps it.",
+        "title": "StateValidateRequest",
         "type": "object"
       },
       "StatusWording": {
@@ -24724,7 +24546,7 @@
         "title": "TaiMCPConfig",
         "type": "object"
       },
-      "TargetConversationConfig-Input": {
+      "TargetConversationConfig": {
         "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent template, session or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
         "properties": {
           "greeting_template": {
@@ -24747,60 +24569,7 @@
           "state_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/StateBinding-Input"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "target_kind": {
-            "enum": [
-              "agent",
-              "tool",
-              "session"
-            ],
-            "title": "Target Kind",
-            "type": "string"
-          },
-          "target_name": {
-            "minLength": 1,
-            "title": "Target Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_kind",
-          "target_name"
-        ],
-        "title": "TargetConversationConfig",
-        "type": "object"
-      },
-      "TargetConversationConfig-Output": {
-        "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent template, session or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
-        "properties": {
-          "greeting_template": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Greeting Template"
-          },
-          "multichannel": {
-            "default": false,
-            "title": "Multichannel",
-            "type": "boolean"
-          },
-          "state_binding": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/StateBinding-Output"
+                "$ref": "#/components/schemas/StateBinding"
               },
               {
                 "type": "null"
@@ -25196,7 +24965,7 @@
         "description": "Render the one authored ``text`` — inline ``content`` OR a stored ``id`` — on demand.\n\n``text`` carries its own render ``kwargs``.",
         "properties": {
           "text": {
-            "$ref": "#/components/schemas/TemplatedText-Input"
+            "$ref": "#/components/schemas/TemplatedText"
           }
         },
         "required": [
@@ -25316,7 +25085,7 @@
         "title": "TemplateUploadResult",
         "type": "object"
       },
-      "TemplatedText-Input": {
+      "TemplatedText": {
         "additionalProperties": false,
         "description": "A renderable text: its source plus the parameters its render takes.\n\nEXACTLY ONE source is set — ``content`` (the text inline) or ``id`` (the id of a\nstored resource holding the text); neither and both are refused at construction.\n``kwargs`` are the render parameters for the TEXT and apply either way, so moving a\ntext from inline to stored (or back) leaves its parameters untouched.",
         "properties": {
@@ -25355,10 +25124,6 @@
         "x-tai42-templated-text": {
           "language": "jinja"
         }
-      },
-      "TemplatedText-Output": {
-        "additionalProperties": true,
-        "type": "object"
       },
       "ThreadDeleteResult": {
         "description": "A thread forget. ``removed`` counts the answer records this call deleted.\n\n``states_erased`` counts the thread-subject declared-state records this call forgot across the\nroutes the thread spans (0 when the states feature is off or the thread held no declared state).",
@@ -25767,7 +25532,7 @@
           "condition": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TemplatedText-Output"
+                "$ref": "#/components/schemas/TemplatedText"
               },
               {
                 "type": "null"
@@ -29540,7 +29305,7 @@
     },
     "/api/auth/api-keys/{user_id}": {
       "delete": {
-        "description": "Revoke a key (immediate: next request fails to auth).\n\nDeletes the key record, its enforced policy row, and its live context; the user's ``ac_policy`` version\nhistory is deliberately NOT touched (it belongs to the identity, so a key later re-created\nfor the same ``user_id`` resumes that history).\n\nNo version bump here, unlike every other mutation on this surface: revocation's\ncache-buster is atomic with the policy-row delete inside\n:func:`~tai42_skeleton.access_control.api_key_lifecycle.revoke_api_key`, so no fault in the\nsteps behind it can leave the revoked key's authority live in a warm cache slot.",
+        "description": "Revoke a key: once this answers success, the key's next request fails to auth.\n\nA revoke that answers an error may leave the key working for up to the lifetime of the\npolicy cache, 60 seconds by default; the same revoke sent again finishes it.\n\nDeletes the key record, its enforced policy row, and its live context; the user's ``ac_policy`` version\nhistory is deliberately NOT touched (it belongs to the identity, so a key later re-created\nfor the same ``user_id`` resumes that history).",
         "operationId": "delete_api_auth_api_keys_user_id",
         "parameters": [
           {
@@ -29634,7 +29399,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "A PATCH-style partial edit: only the fields present in ``updates`` are overwritten.\n\nA field absent is preserved at its stored value, so saving a description or scope change never silently\ndrops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present\nfields (a single dict rather than flattened params, so \"field absent\" stays distinct from \"field is\n``null``\" — the partial-edit semantics a flat signature cannot express).\n\nEvery refusal comes before the first write, but one. The policy is saved first, then its history, and\nthe description last, on the key's identity record: a record lost in between is a 409 that says the\nrest was saved. After a server error, the same edit sent again completes it.",
+        "description": "A PATCH-style partial edit: only the fields present in ``updates`` are overwritten.\n\nA field absent is preserved at its stored value, so saving a description or scope change never silently\ndrops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present\nfields (a single dict rather than flattened params, so \"field absent\" stays distinct from \"field is\n``null``\" — the partial-edit semantics a flat signature cannot express); a field a key does not have is\nrefused by its name.\n\nEvery refusal comes before the first write, but one. The policy is saved first, then its history, and\nthe description last, on the key's identity record: a record lost in between is a 409 that says the\nrest was saved. After a server error, the same edit sent again completes it.",
         "operationId": "put_api_auth_api_keys_user_id",
         "parameters": [
           {
@@ -30459,7 +30224,7 @@
     },
     "/api/auth/members": {
       "get": {
-        "description": "List every person and every provider's invitations (admin only).\n\nEach provider's :meth:`~tai42_contract.accounts.provider.AccountsProvider.list_members`\nsupplies its own members and invites; the aggregate wraps them into wire rows in provider\nname order, minting each row's opaque handle and action keys and joining each member\nprincipal's display name and ``disabled`` state (the principal store, read once per call)\nand the role it holds. The provider's declared\n:meth:`~tai42_contract.accounts.provider.AccountsProvider.display_name` rides on every\nmember and invite row it owns. After the providers' rows comes one row per ``human``\nprincipal no provider's listing names, in display-name order — its own person, held by the\nplatform; a service principal and the deployment's own are no person's and have no row.\nThe roles of every row's principals are one ``principal_roles`` read; such a ``human``\nprincipal removed between the two reads is gone and has no row. A row's ``disabled``\nis derived True only when EVERY principal is disabled; its ``role`` is the one role every\nprincipal holds, else ``None``. A member none of whose principals the platform holds has a\nrow all the same: ``principals`` empty, ``disabled`` True, ``role`` ``None``. Provider errors\npropagate (loud, never a silently empty listing).",
+        "description": "List every person and every provider's invitations (admin only).\n\nEach provider's :meth:`~tai42_contract.accounts.provider.AccountsProvider.list_members`\nsupplies its own members and invites; the aggregate wraps them into wire rows in provider\nname order, minting each row's opaque handle and action keys and joining each member\nprincipal's display name and ``disabled`` state (the principal store, read once per call)\nand the role it holds. The provider's declared\n:meth:`~tai42_contract.accounts.provider.AccountsProvider.display_name` rides on every\nmember and invite row it owns. After the providers' rows comes one row per ``human``\nprincipal no provider's listing names and no provider answers is its own, in display-name\norder — its own person, held by the platform. A person invited whose principal exists is the\ninviting provider's: their one row is the invite's until they accept. A service principal and\nthe deployment's own are no person's and have no row.\nThe roles of every row's principals are one ``principal_roles`` read; such a ``human``\nprincipal removed between the two reads is gone and has no row. A row's ``disabled``\nis derived True only when EVERY principal is disabled; its ``role`` is the one role every\nprincipal holds, else ``None``. A member none of whose principals the platform holds has a\nrow all the same: ``principals`` empty, ``disabled`` True, ``role`` ``None``. Provider errors\npropagate (loud, never a silently empty listing).",
         "operationId": "get_api_auth_members",
         "responses": {
           "200": {
@@ -30499,6 +30264,16 @@
               }
             },
             "description": "Forbidden."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -31717,7 +31492,7 @@
     },
     "/api/auth/routes": {
       "get": {
-        "description": "Enumerate the app's own HTTP routes with each route's current scope mapping.\n\nCovers the mapper's route picker and its \"unassigned routes\" bucket (the ``mapped: null``\nentries).\n\n``routes`` is the app's live route table (the route-adapter extractor hands the\noperation ``request.app.routes`` so it stays request-free). One entry per\n:class:`starlette.routing.Route`, sorted by ``path``. ``Mount`` entries (the sub-MCP\nmount, the MCP mount) are EXCLUDED — a mount is not a bindable url and the sub-MCP\nsurface has its own door. The exclusion is an explicit ``isinstance`` filter: any\nroute-table entry that is neither a ``Route`` nor a ``Mount`` raises loudly (a new\nStarlette routing type must be classified here, never silently dropped). ``methods``\nis the route's method set sorted with ``HEAD`` removed (Starlette auto-adds it to\nevery GET route — noise for the mapper). ``mapped`` is the url's value from\n``get_all_route_mappings`` looked up by the EXACT path string — a scope id, the\npublic marker for a public pin, or ``null`` when the path has no mapping. Exact-key\nlookup only: this door does not attempt dynamic-pattern matching.\n\n``declared_public`` is ``True`` for a route public by its own declaration: it answers\neveryone whatever scope it is mapped to (the access check's declared-public tier), so the\nscope writer refuses to map it.\n\nEach entry is JOINED with its :class:`RouteMetadata` (from the route registry's committed\ngeneration, the routes the epoch serves: a separate collection) to also carry the\nroute's feature ``tags`` + ``summary`` + authorization ``action`` — the data the\nStudio Roles page groups the per-tag tri-state by and marks the ``fenced``/``secret``\n(admin-only) routes it must never offer a grant for. The join is keyed on the route\nTEMPLATE + its method set with ``HEAD`` stripped on BOTH sides (Starlette auto-adds\n``HEAD`` to a GET), so the two collections compare like-for-like; a registered route\nwhose method set fails to join is a loud STOP (a normalization drift), never a\nsilently dropped row.",
+        "description": "Enumerate the app's own HTTP routes with each route's current scope mapping.\n\nCovers the mapper's route picker and its \"unassigned routes\" bucket (the ``mapped: null``\nentries).\n\nRead from the route table of the app this process serves. One entry per\n:class:`starlette.routing.Route`, sorted by ``path``. ``Mount`` entries (the sub-MCP\nmount, the MCP mount) are EXCLUDED — a mount is not a bindable url and the sub-MCP\nsurface has its own door. The exclusion is an explicit ``isinstance`` filter: any\nroute-table entry that is neither a ``Route`` nor a ``Mount`` raises loudly (a new\nStarlette routing type must be classified here, never silently dropped). ``methods``\nis the route's method set sorted with ``HEAD`` removed (Starlette auto-adds it to\nevery GET route — noise for the mapper). ``mapped`` is the url's value from\n``get_all_route_mappings`` looked up by the EXACT path string — a scope id, the\npublic marker for a public pin, or ``null`` when the path has no mapping. Exact-key\nlookup only: this door does not attempt dynamic-pattern matching.\n\n``declared_public`` is ``True`` for a route public by its own declaration: it answers\neveryone whatever scope it is mapped to (the access check's declared-public tier), so the\nscope writer refuses to map it.\n\nEach entry is JOINED with its :class:`RouteMetadata` (from the route registry's committed\ngeneration, the routes the epoch serves: a separate collection) to also carry the\nroute's feature ``tags`` + ``summary`` + authorization ``action`` — the data the\nStudio Roles page groups the per-tag tri-state by and marks the ``fenced``/``secret``\n(admin-only) routes it must never offer a grant for. The join is keyed on the route\nTEMPLATE + its method set with ``HEAD`` stripped on BOTH sides (Starlette auto-adds\n``HEAD`` to a GET), so the two collections compare like-for-like; a registered route\nwhose method set fails to join is a loud STOP (a normalization drift), never a\nsilently dropped row.",
         "operationId": "get_api_auth_routes",
         "responses": {
           "200": {
@@ -31747,6 +31522,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
           }
         },
         "security": [
@@ -32208,7 +31993,7 @@
     },
     "/api/backup/export": {
       "post": {
-        "description": "Export the requested backup ``sections`` as a downloadable JSON document.\n\nA failed section exporter is recorded under ``errors`` rather than aborting the export; a\nmalformed request body or an unknown section name is a loud 400.",
+        "description": "Export the requested backup ``sections`` as a downloadable JSON document.\n\nA section whose exporter fails or whose payload has no JSON is recorded under ``errors`` rather\nthan aborting the export; a malformed request body or an unknown section name is a loud 400.",
         "operationId": "post_api_backup_export",
         "requestBody": {
           "content": {
@@ -32275,7 +32060,7 @@
     },
     "/api/backup/import": {
       "post": {
-        "description": "Import each SELECTED section of ``document`` in registration order and return a per-section report.\n\n``mode`` is the per-record policy (``skip`` or ``overwrite``). A ``version`` other than 1\nraises ``BadRequestError``; an unknown, absent, or failing section carries its error in\nthe report and makes ``ok`` false. The part of a section its importer defers runs after\nevery selected section, in that section's report. A section whose restore rolled a worker recycle (a manifest\nor env section changing a recycle-class key) carries the roll in its ``recycle``, also when the\nchange landed but its fleet propagation failed; when that roll converged with this worker\nneeding its own restart, this worker recycles itself after replying. A section whose roll was\ndeferred to the bus member a bounded run acts for (a dispatched job's budget, an armed turn\nbudget) — handed off, or one that may have been sent with its answer not known — carries\n``roll_deferred`` set and ``roll_deferred_to`` naming that member instead.",
+        "description": "Import each SELECTED section of ``document`` in registration order and return a per-section report.\n\n``mode`` is the per-record policy (``skip`` or ``overwrite``). A ``version`` other than 1\nraises ``BadRequestError``; an unknown, absent, or failing section carries its error in\nthe report and makes ``ok`` false. The part of a section its importer defers runs after\nevery selected section, in that section's report. A section that fails part-way reports what it\ndid before it failed, its error added. A section whose restore rolled a worker recycle (a manifest\nor env section changing a recycle-class key) carries the roll in its ``recycle``, also when the\nchange landed but its fleet propagation failed; when that roll converged with this worker\nneeding its own restart, this worker recycles itself after replying. A section whose roll was\ndeferred to the bus member a bounded run acts for (a dispatched job's budget, an armed turn\nbudget) — handed off, or one that may have been sent with its answer not known — carries\n``roll_deferred`` set and ``roll_deferred_to`` naming that member instead.",
         "operationId": "post_api_backup_import",
         "requestBody": {
           "content": {
@@ -32565,7 +32350,7 @@
     },
     "/api/config/env": {
       "get": {
-        "description": "Return the stored env map alongside the operator's secret-key marks and the deployment-set keys.\n\n``data.env`` is the stored env key-value map (a never-written store yields\nan empty map). ``data.secret_keys`` is the masked-key set\n(:func:`~tai42_skeleton.settings.env_secret_marks.effective_secret_keys`): the\noperator's stored ``TAI_ENV_SECRET_KEYS`` marks. ``data.deployment_keys`` names the\nstored keys the deployment sets on any worker of the fleet, sorted: a key a worker's\ndeployment env sets, or an accepted name of a settings field set under any of its names. Such\na stored copy never takes effect (the deployment's value wins); a write may remove\nit or carry it unchanged, never set it to a new value. A deployment key with no\nstored copy is not named.",
+        "description": "Return the stored env map alongside the operator's secret-key marks and the deployment-set keys.\n\n``data.env`` is the stored env key-value map (a never-written store yields\nan empty map). ``data.secret_keys`` is the masked-key set\n(:func:`~tai42_skeleton.settings.env_secret_marks.effective_secret_keys`): the\n``TAI_ENV_SECRET_KEYS`` marks stored beside those values, or the deployment's marks\nwhere it sets them. ``data.deployment_keys`` names the\nstored keys the deployment sets on any worker of the fleet, sorted: a key a worker's\ndeployment env sets, or an accepted name of a settings field set under any of its names. Such\na stored copy never takes effect (the deployment's value wins); a write may remove\nit or carry it unchanged, never set it to a new value. A deployment key with no\nstored copy is not named.",
         "operationId": "get_api_config_env",
         "responses": {
           "200": {
@@ -32959,7 +32744,7 @@
         ]
       },
       "put": {
-        "description": "Create the profile, or append a new version when it exists (whole-body replace).\n\nReturns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.\nA reserved ``@``-prefixed name is a loud 400. The profile's DECLARED env is run through the shared\nboundary validator (``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a\nkey the deployment sets to a value other than its stored one, holding a value its settings group\nrefuses, or leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key, or the\ngroup where it refuses its settings as a whole. What is already stored is not held against the profile:\na group that cannot be read under the env stored now refuses only what it names of the settings the\nprofile changes.",
+        "description": "Create the profile, or append a new version when it exists (whole-body replace).\n\nReturns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.\nA reserved ``@``-prefixed name is a loud 400. The env an apply would write (its marked keys as the\nsecret marks, its blank values left out) is run through the shared boundary validator\n(``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a key the deployment\nsets (the secret marks among them) to a value other than its stored one, holding a value its settings\ngroup refuses, or leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key,\nor the group where it refuses its settings as a whole. What is already stored is not held against the\nprofile: a group that cannot be read under the env stored now refuses only what it names of the settings\nthe profile changes.",
         "operationId": "put_api_config_profiles_name",
         "parameters": [
           {
@@ -33178,7 +32963,7 @@
     },
     "/api/config/profiles/{name}/diff": {
       "post": {
-        "description": "The saved profile's env vs the CURRENT stored env, with REAL values (the UI masks) — a preview, not a report.\n\n``added`` / ``removed`` are key names, ``changed`` is ``[{key, old, new}]``: the stored-row diff,\na stored copy of a key the deployment sets included. ``recycle_keys`` and the bus-reaching part of\n``refused_keys`` are read from the change the reload really produces, as the apply classifies it\n(a key the deployment sets is never part of it): ``recycle_keys`` are the changed keys whose\nregistry ``reload_class`` is ``recycle``; ``refused_keys`` are the keys the apply would refuse\nupfront, named: the changed bus-reaching keys, and the keys the deployment sets that the profile\nsets to a value other than the stored one. 404 for an absent name.",
+        "description": "The saved profile's env vs the CURRENT stored env, with REAL values (the UI masks) — a preview, not a report.\n\n``added`` / ``removed`` are key names, ``changed`` is ``[{key, old, new}]``: the stored-row diff,\na stored copy of a key the deployment sets included. ``recycle_keys`` are the changed keys whose\nregistry ``reload_class`` is ``recycle``, read from the change the reload really produces, as the\napply classifies it (a key the deployment sets is never part of it). It lists no\nrefusal: the save and the apply judge the env. 404 for an absent name.",
         "operationId": "post_api_config_profiles_name_diff",
         "parameters": [
           {
@@ -34793,7 +34578,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/TargetConversationConfig-Output"
+                      "$ref": "#/components/schemas/TargetConversationConfig"
                     }
                   },
                   "required": [
@@ -34881,7 +34666,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TargetConversationConfig-Input"
+                "$ref": "#/components/schemas/TargetConversationConfig"
               }
             }
           },
@@ -35081,7 +34866,7 @@
     },
     "/api/conversations/persons/{person_id}": {
       "delete": {
-        "description": "Erase a LINKED person and every person it absorbed by a link from the bridge's stores.\n\n- the session the person's address goes to on each of its routes whose ``agent`` target opens a\n  session per address, and on each route of every thread below, closed first through the one close\n  operation, each thread's sessions all checked before any closes — ``404 session <id> is not yours or does\n  not exist`` where the caller does not own one, and a ``409`` naming the session while a turn runs or waits\n  or work is open: stop its turn or close it with force at the session's own doors, then retry. The refusal is\n  answered before any thread is waited for, since a session's turn holds its thread. A route whose target is\n  an existing session closes nothing: the erase waits for that session's turn on the thread's message;\n- the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,\n  the conversations its model-call turns were kept in, each on the store the route's target kept\n  (a turn whose ``start_expr`` chose another store keeps its conversation there until that\n  store's retention ends), and across EVERY route the person wrote\n  under (its addresses' routes and the routes its thread's writes recorded) its answer records,\n  per-thread transcript indexes, route-thread index memberships and per-thread mode override (the\n  thread-delete machinery, reused);\n- for every person it absorbed by a ``/link`` (a chain flattened into it): that person's\n  aggregated thread the same way;\n- every route-keyed thread, on any route, that only the person and the persons it absorbed\n  wrote in — its checkpoint, records, parks and ``thread``-subject state, exactly as a thread\n  delete forgets it. The thread's records decide, read under its hold: a thread a record of\n  another writer still stands in (another person, or an address nobody held when it wrote)\n  is left to them, unless that person's own erase is running too, and nothing is written to\n  a thread left;\n- the declared state of the person and of every person it absorbed (``person``-subject and\n  their aggregated threads' ``thread``-subject memory);\n- the person row ``conversations:person:{person_id}``, its absorbed SET, the absorbed\n  persons' pointers, their lists of the threads they wrote in, and every ``person_index``\n  ``door_address_key → person_id`` mapping of its addresses.\n\nThe bridge's stores only: the interaction store's answered state hashes (which keep a request's\n``recipient`` and a non-sensitive answer until their idle TTL) and the hook-runs store (whose\nfailed run can carry a participant's address in its event payload until an operator retries or\ndiscards it) are not erased by it.\n\nCaller authority is the door's grantable ``write`` action — the same grant that forgets a\nthread; closing a session the person's address or thread goes to is that session's owner's act,\na ``404`` to every other caller. IDEMPOTENT and retryable: the erase first sets the person's erase mark under the\nper-thread FIFO, and from then on every person write refuses the person, its addresses are\nattributed as unlinked and its thread takes no new record; the person row is the durable marker\nof an owed erase and is deleted LAST (atomically with its mark, its index mappings, its\nabsorbed SET and the lists of the threads they wrote in), so an interruption after the\nteardown began leaves the row and the mark and a retry FINISHES. A refusal before the\nteardown (a 409 or a 503) removes the mark first. A write by the person or a person it absorbed\nthat lands in a thread the erase had not reached, in its last moment, is a 409 after the\nteardown: the mark stands, and a retry finishes the erase and clears that thread too. A retry,\nor an id that was never a person, is not a 404 — its aggregated checkpoint is forgotten\nregardless (it defaults to keep-forever) and the call answers ``erased=false``. An id a\n``/link`` absorbed into another person is a 409 naming that person (``absorbed_into_person_id``), whose\nerase clears it. A turn IN FLIGHT on a thread the erase clears is a 409 (retry once it drains),\nre-checked under the thread's FIFO before its sessions' close and its teardown, so an admitted\nturn cannot re-create memory behind the erase; a full queue is the retriable 503. Every wait\nfor a thread's slot is bounded by ``sync_door_wait_seconds``: a wait past it\n— behind a turn possibly HITL-paused on another worker, behind a turn on an absorbed person's\nthread that holds its lock while it waits for a gate slot, or behind a ``delete-person`` call of\nan absorbed id — is the loud, retriable 503 ``ThreadBusyError``. A blank ``person_id`` is a 400;\nno backend is a loud 501.\n\nA model call still running on the memory of a thread the erase clears is waited for as a later\ncall waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. An erase\nthat loses its hold on that memory is a 503 that says to delete again. An erase made by a tool of\na call on such a thread is refused with the 409 ``thread <thread> is the thread of the call this\ndelete runs inside: delete it once that call has ended``.\n\nReturns ``{\"person_id\", \"removed\", \"erased\", \"states_erased\", \"absorbed_person_ids\"}``, where\n``removed`` counts the answer records this call deleted across the person's routes, in every\nabsorbed person's thread and in every route thread it cleared, ``erased`` says whether THIS call\nremoved the person row, ``states_erased`` counts the declared-state records forgotten for the person and every\nabsorbed person, the cleared route threads' ``thread`` subjects included, and\n``absorbed_person_ids`` lists, sorted, the absorbed ids this call cleared.\n\nA send still going out to one of the person's addresses keeps that address on its ``sending``\nrow until its completion, end or settle (at most one settle deadline), and ``removed`` does not\ncount it. A completion re-attributed once the erase has begun is placed without the person\nlink, in the route-keyed thread an inbound from that address would now start.",
+        "description": "Erase a LINKED person and every person it absorbed by a link from the bridge's stores.\n\n- the session the person's address goes to on each of its routes whose ``agent`` target opens a\n  session per address, and on each route of every thread below, closed first through the one close\n  operation, each thread's sessions all checked before any closes — ``404 session <id> is not yours or does\n  not exist`` where the caller does not own one, and a ``409`` naming the session while a turn runs or waits\n  or work is open: stop its turn or close it with force at the session's own doors, then retry. The refusal is\n  answered before any thread is waited for, since a session's turn holds its thread. A route whose target is\n  an existing session closes nothing: the erase waits for that session's turn on the thread's message;\n- the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,\n  the conversations its model-call turns were kept in, each on the store the route's target kept\n  (a turn whose ``start_expr`` chose another store keeps its conversation there: on redis until\n  its keys expire, on memory until the process ends, on postgres or sqlite until someone removes it or\n  a deployment configured on that store sweeps it), and across EVERY route the person wrote\n  under (its addresses' routes and the routes its thread's writes recorded) its answer records,\n  per-thread transcript indexes, route-thread index memberships, per-thread mode override and the\n  language stated for the conversation (the thread-delete machinery, reused);\n- for every person it absorbed by a ``/link`` (a chain flattened into it): that person's\n  aggregated thread the same way;\n- every route-keyed thread, on any route, that only the person and the persons it absorbed\n  wrote in — its checkpoint, records, parks and ``thread``-subject state, exactly as a thread\n  delete forgets it. The thread's records decide, read under its hold: a thread a record of\n  another writer still stands in (another person, or an address nobody held when it wrote)\n  is left to them, unless that person's own erase is running too, and nothing is written to\n  a thread left;\n- the declared state of the person and of every person it absorbed (``person``-subject and\n  their aggregated threads' ``thread``-subject memory);\n- the person row ``conversations:person:{person_id}``, its absorbed SET, the absorbed\n  persons' pointers, their lists of the threads they wrote in, and every ``person_index``\n  ``door_address_key → person_id`` mapping of its addresses.\n\nThe bridge's stores only: the interaction store's answered state hashes (which keep a request's\n``recipient`` and a non-sensitive answer until their idle TTL) and the hook-runs store (whose\nfailed run can carry a participant's address in its event payload until an operator retries or\ndiscards it) are not erased by it.\n\nCaller authority is the door's grantable ``write`` action — the same grant that forgets a\nthread; closing a session the person's address or thread goes to is that session's owner's act,\na ``404`` to every other caller. IDEMPOTENT and retryable: the erase first sets the person's erase mark under the\nper-thread FIFO, and from then on every person write refuses the person, its addresses are\nattributed as unlinked and its thread takes no new record; the person row is the durable marker\nof an owed erase and is deleted LAST (atomically with its mark, its index mappings, its\nabsorbed SET and the lists of the threads they wrote in), so an interruption after the\nteardown began leaves the row and the mark and a retry FINISHES. A refusal before the\nteardown (a 409 or a 503) removes the mark first. A write by the person or a person it absorbed\nthat lands in a thread the erase had not reached, in its last moment, is a 409 after the\nteardown: the mark stands, and a retry finishes the erase and clears that thread too. A retry,\nor an id that was never a person, is not a 404 — its aggregated checkpoint is forgotten\nregardless (it defaults to keep-forever) and the call answers ``erased=false``. An id a\n``/link`` absorbed into another person is a 409 naming that person (``absorbed_into_person_id``), whose\nerase clears it. A turn IN FLIGHT on a thread the erase clears is a 409 (retry once it drains),\nre-checked under the thread's FIFO before its sessions' close and its teardown, so an admitted\nturn cannot re-create memory behind the erase; a full queue is the retriable 503. Every wait\nfor a thread's slot is bounded by ``sync_door_wait_seconds``: a wait past it\n— behind a turn possibly HITL-paused on another worker, behind a turn on an absorbed person's\nthread that holds its lock while it waits for a gate slot, or behind a ``delete-person`` call of\nan absorbed id — is the loud, retriable 503 ``ThreadBusyError``. A blank ``person_id`` is a 400;\nno backend is a loud 501.\n\nA model call still running on the memory of a thread the erase clears is waited for as a later\ncall waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. An erase\nthat loses its hold on that memory is a 503 that says to delete again. An erase made by a tool of\na call on such a thread is refused with the 409 ``thread <thread> is the thread of the call this\ndelete runs inside: delete it once that call has ended``.\n\nReturns ``{\"person_id\", \"removed\", \"erased\", \"states_erased\", \"absorbed_person_ids\"}``, where\n``removed`` counts the answer records this call deleted across the person's routes, in every\nabsorbed person's thread and in every route thread it cleared, ``erased`` says whether THIS call\nremoved the person row, ``states_erased`` counts the declared-state records forgotten for the person and every\nabsorbed person, the cleared route threads' ``thread`` subjects included, and\n``absorbed_person_ids`` lists, sorted, the absorbed ids this call cleared.\n\nA send still going out to one of the person's addresses keeps that address on its ``sending``\nrow until its completion, end or settle (at most one settle deadline), and ``removed`` does not\ncount it. A completion re-attributed once the erase has begun is placed without the person\nlink, in the route-keyed thread an inbound from that address would now start.",
         "operationId": "delete_api_conversations_persons_person_id",
         "parameters": [
           {
@@ -35185,7 +34970,7 @@
         "x-destructive": true
       },
       "get": {
-        "description": "The person row named by ``person_id`` — its identity, folded addresses and stored ``locale``.\n\n``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when\nnone is known. The subject read that serves a person's locale. The person is read by the\nreaders of its routes, each reading the addresses on the routes it reads, an address's\n``routes`` cut to those. A blank ``person_id`` is a 400; an unknown one, or one none of whose\nroutes the caller reads, the one 404; no backend a loud 501.",
+        "description": "The person row named by ``person_id`` — its identity, folded addresses and stored ``locale``.\n\n``locale`` is the person's stored BCP 47 tag, or ``null`` when none is known; the language a\nconversation's run stated is tried before it, the message's own hint after it. The subject read that serves a\nperson's locale. The person is read by the readers of its routes, each reading the addresses on the routes it\nreads, an address's ``routes`` cut to those. A blank ``person_id`` is a 400; an unknown one, or one none of whose\nroutes the caller reads, the one 404; no backend a loud 501.",
         "operationId": "get_api_conversations_persons_person_id",
         "parameters": [
           {
@@ -35270,7 +35055,7 @@
     },
     "/api/conversations/persons/{person_id}/locale": {
       "put": {
-        "description": "Set (or clear) a person's stored ``locale``.\n\nThe operator override the rendering layer resolves text against, winning over the\nchannel-seeded value on every later turn. ``locale`` is a BCP 47 tag (canonicalized here —\n``he-il`` stores as ``he-IL``); ``null`` clears it back to no-locale-known. A blank\n``person_id`` or a malformed ``locale`` is a 400; an unknown person a 404; a person being\nerased a 503 with nothing changed; no backend a loud 501. Returns ``{\"person_id\", \"locale\"}``,\nthe locale the person now holds.",
+        "description": "Set (or clear) a person's stored ``locale``.\n\nThe language an operator set for the person, replacing the channel-seeded value. A\nconversation of the person tries it after the language its run last stated, before the message's own\nhint and the route's ``locale``. ``locale`` is a BCP 47 tag (canonicalized here — ``he-il`` stores as\n``he-IL``); ``null`` clears it back to no-locale-known. A blank ``person_id`` or a malformed\n``locale`` is a 400; an unknown person a 404; a person being erased a 503 with nothing changed; no backend\na loud 501. Returns ``{\"person_id\", \"locale\"}``, the locale the person now holds.",
         "operationId": "put_api_conversations_persons_person_id_locale",
         "parameters": [
           {
@@ -35282,6 +35067,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonLocaleRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -35562,7 +35357,7 @@
         ]
       },
       "post": {
-        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the programs set (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/\n``reply_expr``), so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message; an ``agent`` or\n``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,\n``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\nin the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
+        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the programs set (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/\n``reply_expr``), so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message; an ``agent`` or\n``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,\n``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\neach a text per language keyed by BCP 47 tag; ``None``, an unset member or one holding none of\nthe conversation's languages sends the built-in English reply.\nA ``locale`` is the conversation's language of last resort, stored canonicalized: it is tried\nafter the one the conversation's run stated, the person's stored one and the message's own hint.\nA route with none leaves a participant of unknown language the built-in English replies, even\nwhere its ``reply_texts`` hold an English text.\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
         "operationId": "post_api_conversations_route_name",
         "parameters": [
           {
@@ -36351,7 +36146,7 @@
     },
     "/api/conversations/{route_name}/thread": {
       "delete": {
-        "description": "Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.\n\nA later message on the same address starts a memory the deleted turns never touched. A LINKED\nperson's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it\nspans.\n\nOn each route the thread spans whose ``agent`` target opens a session per address, the delete is\nfirst the close of the session the thread's address goes to, through the one close operation — the session's\nowner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's ``409``\nwhile a turn runs or waits or work is open unless ``force`` —, its workspace removed with it. Every such\nsession is checked before any is closed: nothing is closed or forgotten where a close is refused. A session's\nturn on the thread's message holds the thread's FIFO to its end, so the refusal is answered before the FIFO is\nwaited for, and ``force`` closes the sessions there, which ends the turn; under the FIFO the sessions are\nreached, checked and closed again, for one a newer message opened or started meanwhile. The session holds that\nthread's memory, so no agent checkpoint is deleted for it. A route whose target is an existing session closes\nnothing: the delete waits for that session's turn on the thread's message.\n\nThe conversations the thread's model-call turns were kept in are deleted from the thread's own record of\nthem, whatever the route targets now, each on the store the route's target kept at that turn. A turn whose\n``start_expr`` chose another store keeps its conversation there until that store's retention ends. A store\nthat cannot forget, or that the deployment no longer registers, is a loud 501 and the record stands for a\nretry.\n\nForgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is\nstored. An aged-out thread whose answer records already expired under the retention TTL,\nor one never seen, answers ``removed=0`` and never a 404 — and its checkpoint is deleted\nregardless, because that memory defaults to keep-forever and is otherwise left behind once\nthe records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;\nan id belonging to another route is a loud 400, the sole guard stopping a delete on one\nroute from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose\nperson is unknown, or whose ``route_name`` is not one of the person's routes, is a loud\n404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is\na 409: its completion re-writes checkpoint state and re-stamps the indexes behind the\ndelete, half-forgetting the memory — retry once it drains. The guard is re-checked under\nthe FIFO, before the sessions' close, so a turn admitted while the lock was being taken is\nrefused before any teardown, never left to re-create memory behind the delete. A ``route_name`` that is not a valid\nslug is a 400. Over HTTP, a query the door's model refuses (a missing or blank ``thread_id``,\na ``force`` that reads as no boolean) is a 422 naming its members; as a tool call, a blank\n``thread_id`` is a 400.\n\nCaller authority is the door's grantable write action — the SAME write grant that creates\na route deletes routes and forgets threads; closing a session the thread's address goes to is\nthat session's owner's act, a ``404`` to every other caller.\n\nThe teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its\nmemory is reachable only through the indexes once this call returns, so it must go while\nthe indexes still name the thread to bring a re-run back — then the records and the indexes\ntogether, the index being the durable marker of an owed reclamation and torn down LAST.\nIdempotent under re-run, so a partial completion is FINISHED by a retry.\n\nThe whole teardown runs under the thread's per-thread FIFO (the lock an operator send and\nan in-flight turn take, and a session's turn on the thread's message holds), so an operator\nsend already in flight on the thread within this worker drains BEFORE the delete rather than\nhalf-behind it; a full queue is the loud, retriable 503 that FIFO raises before anything is\ntorn down. A reply a session still owes the thread's address when the thread is forgotten — the\nline of a turn ``force`` stopped or that failed, a dropped input's, a final of a turn its engine\nopened — is sent to the address after the turn's end as every reply is, and its record is a record\nof the address's conversation from then on, as a later message's is: the thread the address goes by\nat the send holds it, and nothing of what was forgotten. The wait for the thread's slot is\nbounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly HITL-paused on\nanother worker — is the loud, retriable 503 ``ThreadBusyError``. A session ``force`` closed stays\nclosed where the delete is then refused, and a retry finishes the delete.\n\nA model call still running on the thread's memory once the slot is held is waited for as a later\ncall waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. A delete\nthat loses its hold on that memory is a 503 that says to delete again. A delete made by a tool of\na call on that thread is refused with a 409: delete it once that call has ended.\n\nReturns ``{\"removed\", \"route_name\", \"thread_id\", \"states_erased\"}``, where ``removed`` counts\nthe answer records this call deleted (0 when a prior run already cleared them, when their rows\nhad expired under the retention TTL, or when the id was never stored) and ``states_erased``\ncounts the thread-subject declared-state records forgotten across the routes the thread spans\n(0 when the states feature is off or the thread held no declared state).\n\nA send still going out on the thread when this call runs is forgotten when it ends, not by\nthis call: for at most one settle deadline its ``sending`` row, in no thread index, still holds\nthe participant's address, and ``removed`` does not count it.",
+        "description": "Forget ONE conversation thread: its checkpoint, its answer records, its thread indexes and its settings.\n\nIts settings are its mode override and the language stated for the conversation.\n\nA later message on the same address starts a memory the deleted turns never touched. A LINKED\nperson's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it\nspans.\n\nOn each route the thread spans whose ``agent`` target opens a session per address, the delete is\nfirst the close of the session the thread's address goes to, through the one close operation — the session's\nowner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's ``409``\nwhile a turn runs or waits or work is open unless ``force`` —, its workspace removed with it. Every such\nsession is checked before any is closed: nothing is closed or forgotten where a close is refused. A session's\nturn on the thread's message holds the thread's FIFO to its end, so the refusal is answered before the FIFO is\nwaited for, and ``force`` closes the sessions there, which ends the turn; under the FIFO the sessions are\nreached, checked and closed again, for one a newer message opened or started meanwhile. The session holds that\nthread's memory, so no agent checkpoint is deleted for it. A route whose target is an existing session closes\nnothing: the delete waits for that session's turn on the thread's message.\n\nThe conversations the thread's model-call turns were kept in are deleted from the thread's own record of\nthem, whatever the route targets now, each on the store the route's target kept at that turn. A turn whose\n``start_expr`` chose another store keeps its conversation there: on redis until its keys expire, on memory\nuntil the process ends, on postgres or sqlite until someone removes it or a deployment configured on that\nstore sweeps it. A store that cannot forget, or that the deployment no longer registers, is a loud 501 and\nthe record stands for a retry.\n\nForgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is\nstored. An aged-out thread whose answer records already expired under the retention TTL,\nor one never seen, answers ``removed=0`` and never a 404 — and its checkpoint is deleted\nregardless, because that memory defaults to keep-forever and is otherwise left behind once\nthe records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;\nan id belonging to another route is a loud 400, the sole guard stopping a delete on one\nroute from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose\nperson is unknown, or whose ``route_name`` is not one of the person's routes, is a loud\n404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is\na 409: its completion re-writes checkpoint state and re-stamps the indexes behind the\ndelete, half-forgetting the memory — retry once it drains. The guard is re-checked under\nthe FIFO, before the sessions' close, so a turn admitted while the lock was being taken is\nrefused before any teardown, never left to re-create memory behind the delete. A ``route_name`` that is not a valid\nslug is a 400. Over HTTP, a query the door's model refuses (a missing or blank ``thread_id``,\na ``force`` that reads as no boolean) is a 422 naming its members; as a tool call, a blank\n``thread_id`` is a 400.\n\nCaller authority is the door's grantable write action — the SAME write grant that creates\na route deletes routes and forgets threads; closing a session the thread's address goes to is\nthat session's owner's act, a ``404`` to every other caller.\n\nThe teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its\nmemory is reachable only through the indexes once this call returns, so it must go while\nthe indexes still name the thread to bring a re-run back — then the records and the indexes\ntogether, the index being the durable marker of an owed reclamation and torn down LAST.\nIdempotent under re-run, so a partial completion is FINISHED by a retry.\n\nThe whole teardown runs under the thread's per-thread FIFO (the lock an operator send and\nan in-flight turn take, and a session's turn on the thread's message holds), so an operator\nsend already in flight on the thread within this worker drains BEFORE the delete rather than\nhalf-behind it; a full queue is the loud, retriable 503 that FIFO raises before anything is\ntorn down. A reply a session still owes the thread's address when the thread is forgotten — the\nline of a turn ``force`` stopped or that failed, a dropped input's, a final of a turn its engine\nopened — is sent to the address after the turn's end as every reply is, and its record is a record\nof the address's conversation from then on, as a later message's is: the thread the address goes by\nat the send holds it, and nothing of what was forgotten. The wait for the thread's slot is\nbounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly HITL-paused on\nanother worker — is the loud, retriable 503 ``ThreadBusyError``. A session ``force`` closed stays\nclosed where the delete is then refused, and a retry finishes the delete.\n\nA model call still running on the thread's memory once the slot is held is waited for as a later\ncall waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. A delete\nthat loses its hold on that memory is a 503 that says to delete again. A delete made by a tool of\na call on that thread is refused with a 409: delete it once that call has ended.\n\nReturns ``{\"removed\", \"route_name\", \"thread_id\", \"states_erased\"}``, where ``removed`` counts\nthe answer records this call deleted (0 when a prior run already cleared them, when their rows\nhad expired under the retention TTL, or when the id was never stored) and ``states_erased``\ncounts the thread-subject declared-state records forgotten across the routes the thread spans\n(0 when the states feature is off or the thread held no declared state).\n\nA send still going out on the thread when this call runs is forgotten when it ends, not by\nthis call: for at most one settle deadline its ``sending`` row, in no thread index, still holds\nthe participant's address, and ``removed`` does not count it.",
         "operationId": "delete_api_conversations_route_name_thread",
         "parameters": [
           {
@@ -43641,7 +43436,7 @@
         ]
       },
       "post": {
-        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a ``media``, ``header`` or form page's image naming a stored media by its served reference that is unknown,\n  expired or another principal's pending upload → 400; on a send into no conversation (no\n  channel, or an address no conversation route covers) any pending upload → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nplatform sets to the conversation's identity when the message goes to the participant of\nthe conversation the running turn answers; a caller may not supply it here and a set value\nis rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
+        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a ``media``, ``header`` or form page's image naming a stored media by its served reference that is unknown,\n  expired or another principal's pending upload → 400; on a send into no conversation (no\n  channel, or an address no conversation route covers) any pending upload → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The notification's own check enforces the contract's shared\ncomposition matrix and answers a blank or wrongly combined send with a 400 naming the rule:\n``options`` XOR ``sections`` (one choice surface); ``schema`` excludes both;\n``header``/``footer`` require a choice surface; ``template`` is the standalone out-of-window\nsend exclusive with every other content/interactive field; ``options``/``sections`` may each\ncombine with ``media``/``location``. On a named channel each needs a channel that advertises\nthe matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nplatform sets to the conversation's identity when the message goes to the participant of\nthe conversation the running turn answers; a caller may not supply it here and a set value\nis rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
         "operationId": "post_api_notifications",
         "requestBody": {
           "content": {
@@ -45627,7 +45422,7 @@
     },
     "/api/presets/{name}/rollback": {
       "post": {
-        "description": "Re-point the active version then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name or version, 400 if\nthe target version cannot bind against the current live registry. The\nresponse embeds the per-worker fleet report under ``fanout``. The owner's act: the\nre-point is a new active version, made under the record's lock.",
+        "description": "Re-point the active version then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name or version, 400 if\nthe target version cannot bind against the current live registry. The\nresponse embeds the per-worker fleet report under ``fanout`` and the activation\ncascades' lines under ``notes``. The owner's act: the\nre-point is a new active version, made under the record's lock.",
         "operationId": "post_api_presets_name_rollback",
         "parameters": [
           {
@@ -45732,14 +45527,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReloadingError"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReloadingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CompletionOwedError"
+                    }
+                  ]
                 }
               }
             },
-            "description": "The server is applying a config reload; retry shortly.",
+            "description": "The server is applying a config reload; retry shortly. Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done.",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to wait before retrying.",
+                "description": "Seconds to wait before retrying; carried by the reloading answer.",
                 "schema": {
                   "type": "integer"
                 }
@@ -46034,7 +45836,7 @@
         ]
       },
       "post": {
-        "description": "Save a new version (carry-forward sentinels on omitted fields) then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name. The ``list_changed``\nemit is GUARDED on a real change to the serialized wire tool OR its extension\ncombos. The response embeds the per-worker fleet report under ``fanout``.",
+        "description": "Save a new version (carry-forward sentinels on omitted fields) then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name. The ``list_changed``\nemit is GUARDED on a real change to the serialized wire tool OR its extension\ncombos. The response embeds the per-worker fleet report under ``fanout`` and the\nactivation cascades' lines under ``notes``.",
         "operationId": "post_api_presets_name_versions",
         "parameters": [
           {
@@ -46139,14 +45941,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReloadingError"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReloadingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CompletionOwedError"
+                    }
+                  ]
                 }
               }
             },
-            "description": "The server is applying a config reload; retry shortly.",
+            "description": "The server is applying a config reload; retry shortly. Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done.",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to wait before retrying.",
+                "description": "Seconds to wait before retrying; carried by the reloading answer.",
                 "schema": {
                   "type": "integer"
                 }
@@ -46480,7 +46289,7 @@
     },
     "/api/resources/get": {
       "get": {
-        "description": "Load a stored resource by its id, optionally rendering it as a template.\n\nArgs:\n    resource_id: The id (path) of the resource to load.\n    kwargs: When omitted, the resource's loaded content is returned\n        as-is. When provided (any dict, incl. ``{}``), text is rendered as a\n        Jinja template with these variables; media raises loudly (``400``).\n\nReturns:\n    The loaded (and optionally rendered) content — text or a ``MediaBlock``.\n\nA missing resource is a ``404``; a traversal-escaping id, a stored object no loader\ncan turn into text or media (an unsupported type, over the size cap, or text that is\nnot UTF-8, an extractor's failure on the stored bytes), a render of media, or broken\nclient-supplied Jinja is a ``400``. A deployment without the ``files`` extra answers a\n``501``. Genuine storage/transport failures raise other types and propagate as a ``500``.",
+        "description": "Load a stored resource by its id, optionally rendering it as a template.\n\nArgs:\n    resource_id: The id (path) of the resource to load.\n    kwargs: When omitted, the resource's loaded content is returned\n        as-is. When provided (any dict, incl. ``{}``), text is rendered as a\n        Jinja template with these variables; media raises loudly (``400``).\n\nReturns:\n    The loaded (and optionally rendered) content — text or a ``MediaBlock``.\n\nThe ``POST /api/resources/get`` door renders. The ``GET`` door takes no ``kwargs`` and\nanswers the loaded content unrendered. Text is what the loader reads from the stored\nfile: a table, a page or a document answers the text extracted from it, not its source.\n\nA missing resource is a ``404``; a traversal-escaping id, an address content cannot be\nread from (an unsupported scheme, a malformed address, a host the URL guard blocks; the\ntext says which), a stored object no loader can turn into text or media (an unsupported\ntype, over the size cap, or text that is not UTF-8, an extractor's failure on the stored\nbytes), a render of media, or broken client-supplied Jinja is a ``400``. A deployment without\nthe ``files`` extra answers a ``501``. Genuine storage/transport failures raise other types\nand propagate as a ``500``.",
         "operationId": "get_api_resources_get",
         "parameters": [
           {
@@ -46566,7 +46375,7 @@
         ]
       },
       "post": {
-        "description": "Load a stored resource by its id, optionally rendering it as a template.\n\nArgs:\n    resource_id: The id (path) of the resource to load.\n    kwargs: When omitted, the resource's loaded content is returned\n        as-is. When provided (any dict, incl. ``{}``), text is rendered as a\n        Jinja template with these variables; media raises loudly (``400``).\n\nReturns:\n    The loaded (and optionally rendered) content — text or a ``MediaBlock``.\n\nA missing resource is a ``404``; a traversal-escaping id, a stored object no loader\ncan turn into text or media (an unsupported type, over the size cap, or text that is\nnot UTF-8, an extractor's failure on the stored bytes), a render of media, or broken\nclient-supplied Jinja is a ``400``. A deployment without the ``files`` extra answers a\n``501``. Genuine storage/transport failures raise other types and propagate as a ``500``.",
+        "description": "Load a stored resource by its id, optionally rendering it as a template.\n\nArgs:\n    resource_id: The id (path) of the resource to load.\n    kwargs: When omitted, the resource's loaded content is returned\n        as-is. When provided (any dict, incl. ``{}``), text is rendered as a\n        Jinja template with these variables; media raises loudly (``400``).\n\nReturns:\n    The loaded (and optionally rendered) content — text or a ``MediaBlock``.\n\nThe ``POST /api/resources/get`` door renders. The ``GET`` door takes no ``kwargs`` and\nanswers the loaded content unrendered. Text is what the loader reads from the stored\nfile: a table, a page or a document answers the text extracted from it, not its source.\n\nA missing resource is a ``404``; a traversal-escaping id, an address content cannot be\nread from (an unsupported scheme, a malformed address, a host the URL guard blocks; the\ntext says which), a stored object no loader can turn into text or media (an unsupported\ntype, over the size cap, or text that is not UTF-8, an extractor's failure on the stored\nbytes), a render of media, or broken client-supplied Jinja is a ``400``. A deployment without\nthe ``files`` extra answers a ``501``. Genuine storage/transport failures raise other types\nand propagate as a ``500``.",
         "operationId": "post_api_resources_get",
         "requestBody": {
           "content": {
@@ -46818,7 +46627,7 @@
     },
     "/api/runs": {
       "get": {
-        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.\nA ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the\nwrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)\nis a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400, and an\nunknown ``outcome`` is refused by the tool's input schema before the store is read.",
+        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.\nA ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the\nwrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant or names no zone, a\n``page_size`` below 1) is a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size``\nbelow 1 is a 400, and an unknown ``outcome`` or a time bound with no zone is refused by the tool's input\nschema before the store is read.",
         "operationId": "get_api_runs",
         "parameters": [
           {
@@ -46862,7 +46671,7 @@
             }
           },
           {
-            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and every resume dispatch's row.",
+            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and every resume dispatch's row. A row keeps the first question it carries: a run resumed from one question and stopped on another stays under the first, and the second question's id finds only the rows of its own answer.",
             "in": "query",
             "name": "interaction",
             "required": false,
@@ -46889,7 +46698,7 @@
             }
           },
           {
-            "description": "Inclusive lower bound on the run start as an ISO-8601 instant.",
+            "description": "Inclusive lower bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
             "in": "query",
             "name": "from",
             "required": false,
@@ -46900,7 +46709,7 @@
             }
           },
           {
-            "description": "Inclusive upper bound on the run start as an ISO-8601 instant.",
+            "description": "Inclusive upper bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
             "in": "query",
             "name": "to",
             "required": false,
@@ -47040,7 +46849,7 @@
             }
           },
           {
-            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and every resume dispatch's row.",
+            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and every resume dispatch's row. A row keeps the first question it carries: a run resumed from one question and stopped on another stays under the first, and the second question's id finds only the rows of its own answer.",
             "in": "query",
             "name": "interaction",
             "required": false,
@@ -47067,7 +46876,7 @@
             }
           },
           {
-            "description": "Inclusive lower bound on the run start as an ISO-8601 instant.",
+            "description": "Inclusive lower bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
             "in": "query",
             "name": "from",
             "required": false,
@@ -47078,7 +46887,7 @@
             }
           },
           {
-            "description": "Inclusive upper bound on the run start as an ISO-8601 instant.",
+            "description": "Inclusive upper bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
             "in": "query",
             "name": "to",
             "required": false,
@@ -49196,7 +49005,7 @@
     },
     "/api/setup": {
       "post": {
-        "description": "Initialize the deployment once behind the secure-by-default setup-token gate.\n\nOnly meaningful on a serviceable access-controlled install: it refuses loudly with a\n501 when the door cannot initialize — access control off, no configured key-minting\nidentity provider, or the access-control Redis unset. The per-IP backoff is consulted\nBEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away\nwithout ever comparing; a wrong/absent token is a generic 403 (no oracle for the\ninitialized state). Under one mint mutex: 409 \"Already initialized\" when any principal other\nthan the deployment's own exists, 409 for an owner id that is the deployment's own or lies in\nthe platform's reserved ``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created\nbefore it is compensated); else the owner principal (``kind=human``) is created, granted the\nadmin role, its first key (owned by the owner) is minted and returned ONCE, and — when a\nconfigured accounts provider can attach a login and the request carries one — the owner's\nlogin is attached (a password set now, or an invite whose one-time link is returned). A failure\npast the owner create is compensated, and what an earlier failed setup left of the key is\ncleared before the owner's policy is written, so setup stays retriable unless the owner's own\ndelete fails too: the owner then stands, setup answers 409, and the deployment starts again on a\nfresh database. A correctable login credential is compensated then mapped to the caller (a\ntoo-short password → 400, a login/email collision → 409) rather than surfaced as a 500.",
+        "description": "Initialize the deployment once behind the secure-by-default setup-token gate.\n\nOnly meaningful on a serviceable access-controlled install: it refuses loudly with a\n501 when the door cannot initialize — access control off, no configured key-minting\nidentity provider, or the access-control Redis unset. The per-IP backoff is consulted\nBEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away\nwithout ever comparing; a wrong/absent token is a generic 403 (no oracle for the\ninitialized state), and one id named for both the owner and the key is a 409 before anything\nis written. Under one mint mutex: 409 \"Already initialized\" when any principal other\nthan the deployment's own exists, 409 for an owner id that is the deployment's own or lies in\nthe platform's reserved ``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created\nbefore it is compensated); else the owner principal (``kind=human``) is created, granted the\nadmin role, its first key (owned by the owner) is minted, recorded as version 1 of its policy\nhistory and returned ONCE, and — when a\nconfigured accounts provider can attach a login and the request carries one — the owner's\nlogin is attached (a password set now, or an invite whose one-time link is returned). A failure\npast the owner create is compensated, and what an earlier failed setup left of the key is\ncleared before the owner's policy is written, so setup stays retriable unless the owner's own\ndelete fails too: the owner then stands, setup answers 409, and the deployment starts again on a\nfresh database. A correctable login credential is compensated then mapped to the caller (a\ntoo-short password → 400, a login/email collision → 409) rather than surfaced as a 500.",
         "operationId": "post_api_setup",
         "requestBody": {
           "content": {
@@ -49875,7 +49684,7 @@
         ]
       },
       "put": {
-        "description": "Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.\n\nAn existing name without ``replace`` is refused so an overwrite is deliberate. ``jq`` is stored as the\ntemplate's jq library file; without it the template has none, and a replace removes the one it had. The\nlibrary with this file is verified, the document's programs and every other stored template's compile against\nit, before anything is written.\n\nA replace recomposes the schema of every state the template is attached to. A state whose stored records the new\nschema removes or narrows a field of, or does not fit, refuses the whole replace by name, unless ``migration``\n(``{\"program\": \"<jq>\"}``) rewrites them: the program runs once per stored document of every attached state, where\n``.`` is the part of the document at the attach path, ``$subject`` its subject and ``$parameters`` the attachment's\nparameters, and emits that part in the new shape. Every state is rewritten in one transaction, or nothing changes.\n``version`` answers the template's new version and ``migrated`` how many documents were rewritten over all states.",
+        "description": "Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.\n\nAn existing name without ``replace`` is refused so an overwrite is deliberate. ``jq`` is stored as the\ntemplate's jq library file; without it the template has none, and a replace removes the one it had. The\nlibrary with this file is verified, the document's programs and every other stored template's compile against\nit, before anything is written.\n\nA replace recomposes the schema of every state the template is attached to. A state whose stored records the new\nschema removes or narrows a field of, or does not fit, refuses the whole replace by name, unless ``migration``\n(``{\"program\": \"<jq>\"}``) rewrites them: the program runs once per stored document of every attached state, where\n``.`` is the part of the document at the attach path, ``$subject`` its subject, ``$parameters`` the attachment's\nparameters and ``$declarations`` its declarations, and emits that part in the new shape. Every state is rewritten in\none transaction, or nothing changes.\n``version`` answers the template's new version and ``migrated`` how many documents were rewritten over all states.",
         "operationId": "put_api_state_templates_name",
         "parameters": [
           {
@@ -50617,6 +50426,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateAttachmentUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -51173,6 +50992,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -51268,6 +51097,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateValidateRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -51612,7 +51451,7 @@
         ]
       },
       "patch": {
-        "description": "Shallow top-level merge of ``patch`` into a subject's document.",
+        "description": "Shallow top-level merge of ``patch`` into a subject's document.\n\nThe request's whole body is the patch itself: a body ``{\"patch\": {...}}`` sets a field named\n``patch``.",
         "operationId": "patch_api_states_name_records_target_kind_target_name_kind_key",
         "parameters": [
           {
@@ -51656,6 +51495,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateRecordPatch"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -51748,7 +51597,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Replace a subject's whole document with ``data`` (validated against the effective schema).",
+        "description": "Replace a subject's whole document with ``data`` (validated against the effective schema).\n\nThe request's whole body is the document itself: a body ``{\"data\": {...}}`` stores a document\nwhose one field is ``data``.",
         "operationId": "put_api_states_name_records_target_kind_target_name_kind_key",
         "parameters": [
           {
@@ -51792,6 +51641,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateRecordDocument"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -51930,6 +51789,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -52068,6 +51937,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateFoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -52357,6 +52236,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateTemplateJqApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

@@ -5,14 +5,14 @@ Runnable/reference examples for tai42-skeleton.
 - [`hello/`](hello/) — the smallest runnable app: one local tool, no agents, no
   external services. Walkthrough below.
 - [`toolbox/`](toolbox/) — batteries: wires composition tool extensions (`chain`,
-  `batch`) and generic tools from the [`tai42-toolbox`](../../tai-toolbox) contrib
+  `batch`) and generic tools from the [`tai42-toolbox`](../../../plugins/toolbox) contrib
   package, all from the manifest. Needs the `toolbox` extra (`uv sync --extra
-  toolbox` in the checkout).
+  toolbox` in `core/skeleton`).
 - [`manifest.yml`](manifest.yml) — a fully-commented reference **manifest** showing
   the commonly used fields: tools, agents, external MCP servers, and plugin module hooks.
 
 Environment variables are documented separately in [`.env.example`](../.env.example)
-at the repo root.
+in `core/skeleton`.
 
 ## Hello world walkthrough
 
@@ -53,7 +53,7 @@ tools:
 `module` is an import path, so the directory containing `myapp/` must be on
 `PYTHONPATH` when the server starts.
 
-**Run it** (from the repo root, after `uv sync`):
+**Run it** (from `core/skeleton` in the checkout, after `uv sync` there):
 
 ```bash
 ACCESS_CONTROL_ENABLE=false \
@@ -68,11 +68,10 @@ load and startup completes immediately, printing:
 
 ```
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)
 ```
 
 **Call the tool** — the MCP endpoint is `http://127.0.0.1:8765/mcp`. From a second
-terminal in the repo root:
+terminal in `core/skeleton`:
 
 ```bash
 uv run python - <<'EOF'
@@ -92,9 +91,15 @@ EOF
 Expected output:
 
 ```
-tools: ['greet']
+tools: [..., 'greet', ...]
 greet -> Hello, World!
 ```
 
-From here, grow the manifest: add more functions to `myapp/tools.py`, or see
-[`manifest.yml`](manifest.yml) for agents, external MCP servers, and plugin modules.
+Only `greet` came from the manifest's `tools:`. The rest are the server's own management
+operations, which it serves as tools unless the manifest's `api_tools` block switches that
+off (`api_tools: {enabled: false}`).
+
+From here, add a second tool: write its function in `myapp/tools.py`, with the same
+decorator, and add its name to `include` in `hello/manifest.yml` — a function that
+`include` does not name is not served. For agents, external MCP servers, and plugin
+modules, see [`manifest.yml`](manifest.yml).

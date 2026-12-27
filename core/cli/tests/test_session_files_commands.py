@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli
+from .remote_harness import data_response, error_response, run_cli, visible
 
 _ID = "0b9e4c7e-0000-4000-8000-000000000001"
 _ROUTE = f"/api/sessions/{_ID}/files/"
@@ -176,3 +176,23 @@ def test_get_prints_a_refused_member_and_keeps_the_members_before_it(
     assert "\x1b" not in result.stderr
     assert "->" not in result.stdout
     assert [path.name for path in (tmp_path / "d").iterdir()] == ["ok"]
+
+
+@pytest.mark.parametrize("path", ["", "/"])
+def test_get_of_the_whole_workspace_without_a_local_path_is_refused_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str
+) -> None:
+    (tmp_path / "README.md").write_text("mine")
+    monkeypatch.chdir(tmp_path)
+    result = _get(monkeypatch, _tar_response(("README.md", tarfile.REGTYPE, b"theirs")), path)
+    assert result.exit_code == 2
+    assert "give the local directory it lands in" in visible(result.stderr)
+    assert [(entry.name, entry.read_text()) for entry in tmp_path.iterdir()] == [("README.md", "mine")]
+
+
+def test_get_of_the_whole_workspace_lands_in_the_local_directory_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    result = _get(monkeypatch, _tar_response(("README.md", tarfile.REGTYPE, b"theirs")), "", str(tmp_path / "all"))
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "all" / "README.md").read_bytes() == b"theirs"

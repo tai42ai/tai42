@@ -163,8 +163,35 @@ def test_typed_dict_allof_merges_object_members_and_falls_back_for_others():
     assert adapter.validate_python({"a": 1, "b": "x"}) == {"a": 1, "b": "x"}
     with pytest.raises(ValidationError):
         adapter.validate_python({"b": "x"})
-    scalar_member = {"allOf": [{"type": "object", "properties": {"a": {"type": "integer"}}}, {"minimum": 1}]}
-    assert json_schema_to_typed_dict(scalar_member, name="Loose") is Any
+    assert json_schema_to_typed_dict({"allOf": [{"minimum": 1}, {"type": "string"}]}, name="Loose") is Any
+
+
+@pytest.mark.parametrize("own", [{}, {"properties": {"y": {"type": "string"}}}], ids=["alone", "beside-a-property"])
+@pytest.mark.parametrize("beside", [[], [{"minimum": 1}], [{"$ref": "#/$defs/Late"}]], ids=["base", "scalar", "late"])
+def test_typed_dict_allof_checks_its_members_alike_whatever_stands_beside_them(own: dict, beside: list):
+    schema = {
+        **own,
+        "allOf": [{"$ref": "#/$defs/Base"}, *beside],
+        "$defs": {
+            "Base": {
+                "allOf": [{"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}],
+                "properties": {"x": {"type": "integer"}},
+                "required": ["x"],
+            },
+            "Late": {"type": "object", "properties": {"x": {"type": "string"}}},
+        },
+    }
+    adapter = TypeAdapter(json_schema_to_typed_dict(schema, name="Answer"))
+    assert adapter.validate_python({"id": "a", "x": 1}) == {"id": "a", "x": 1}
+    for value in ({"id": "a", "x": "t"}, {"x": 1}, {"id": "a"}):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(value)
+
+
+def test_typed_dict_requires_a_member_s_property_the_node_requires():
+    schema = {"allOf": [{"type": "object", "properties": {"id": {"type": "string"}}}], "required": ["id"]}
+    with pytest.raises(ValidationError):
+        TypeAdapter(json_schema_to_typed_dict(schema, name="Answer")).validate_python({})
 
 
 def test_typed_dict_reuses_a_ref_resolved_once():
@@ -333,3 +360,58 @@ def test_typed_dict_prefix_items_admit_each_position_type_and_enforce_bounds():
 def test_typed_dict_array_without_item_schema_accepts_any_items():
     adapter = TypeAdapter(json_schema_to_typed_dict({"type": "array"}, name="Items"))
     assert adapter.validate_python([1, "a", None]) == [1, "a", None]
+
+
+_LIMITED = {"type": "integer", "maximum": 100}
+
+
+@pytest.mark.parametrize(
+    ("prop", "wrap"),
+    [
+        pytest.param({"$ref": "#/definitions/Limit"}, lambda v: v, id="reference"),
+        pytest.param({"anyOf": [{"$ref": "#/definitions/Limit"}, {"type": "null"}]}, lambda v: v, id="optional"),
+        pytest.param({"type": "object", "additionalProperties": _LIMITED}, lambda v: {"k": v}, id="map-value"),
+        pytest.param({"type": ["array", "null"], "items": _LIMITED}, lambda v: [v], id="item"),
+    ],
+)
+def test_typed_dict_limit_is_checked_wherever_its_value_stands(prop, wrap):
+    schema = {"type": "object", "properties": {"v": prop}, "definitions": {"Limit": _LIMITED}}
+    adapter = TypeAdapter(json_schema_to_typed_dict(schema, name="Answer"))
+    assert "'maximum': 100" in str(adapter.json_schema())
+    assert adapter.validate_python({"v": wrap(100)}) == {"v": wrap(100)}
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"v": wrap(101)})
+
+
+def test_typed_dict_limit_binds_only_values_of_its_own_type():
+    schema = {"type": "object", "properties": {"v": {"type": ["string", "integer"], "minLength": 2, "maximum": 9}}}
+    adapter = TypeAdapter(json_schema_to_typed_dict(schema, name="Answer"))
+    for value in ("ab", 5):
+        assert adapter.validate_python({"v": value}) == {"v": value}
+    for value in ("a", 10):
+        with pytest.raises(ValidationError):
+            adapter.validate_python({"v": value})
+
+
+def test_typed_dict_reference_to_another_property_has_that_property_s_type():
+    schema = {"type": "object", "properties": {"b": {"$ref": "#/properties/a"}, "a": {"type": "integer"}}}
+    adapter = TypeAdapter(json_schema_to_typed_dict(schema, name="Answer"))
+    assert adapter.validate_python({"b": 1}) == {"b": 1}
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"b": "x"})
+
+
+def test_typed_dict_keeps_the_properties_beside_a_combinator():
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "required": ["a"],
+        "allOf": [{"$ref": "#/$defs/Base"}],
+        "anyOf": [{"properties": {"c": {"type": "integer"}}}, {"required": ["b"]}],
+        "$defs": {"Base": {"type": "object", "properties": {"b": {"type": "integer"}}, "required": ["b"]}},
+    }
+    adapter = TypeAdapter(json_schema_to_typed_dict(schema, name="Answer"))
+    assert adapter.validate_python({"a": "x", "b": 1, "c": 2}) == {"a": "x", "b": 1, "c": 2}
+    for value in ({"b": 1}, {"a": "x"}, {"a": "x", "b": 1, "c": "y"}):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(value)

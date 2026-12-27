@@ -1,7 +1,7 @@
 """A Claude Code that is a process of its own, behind the SDK's own transport.
 
 It answers every control request with success and every message with a short result. The first one started writes,
-at the moment the test names, one line longer than the SDK's buffer.
+at the moment the test names, one long line, by default longer than the SDK's buffer.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from typing import Final, Literal
 
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
-from ._claude_sdk_fake import ScriptedClaude
+from ._claude_sdk_fake import SETTINGS_TAKEN, ScriptedClaude
 
-#: The SDK's buffer in these tests.
+#: The SDK's buffer in these tests, unless one says otherwise.
 BUFFER_BYTES: Final = 4096
 
 _PROCESS: Final = """#!{python}
@@ -39,7 +39,8 @@ for line in sys.stdin:
     message = json.loads(line)
     if message["type"] == "control_request":
         filler = "x" * {line_bytes} if is_first and {moment!r} == "connect" else ""
-        answer = {{"subtype": "success", "request_id": message["request_id"], "response": {{"filler": filler}}}}
+        told = {{**{taken!r}, "filler": filler}}
+        answer = {{"subtype": "success", "request_id": message["request_id"], "response": told}}
         write({{"type": "control_response", "response": answer}})
         if is_first and {moment!r} == "connected":
             write({{"type": "system", "subtype": "status", "filler": "x" * {line_bytes}}})
@@ -58,16 +59,26 @@ note("end")
 
 
 def claude_process(
-    directory: Path, *, writes_long_line_at: Literal["connect", "connected", "turn"]
+    directory: Path,
+    *,
+    writes_long_line_at: Literal["connect", "connected", "turn"],
+    line_bytes: int = 10 * BUFFER_BYTES,
+    buffer_bytes: int = BUFFER_BYTES,
 ) -> tuple[Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient], Path]:
     """What makes each client of such a process, and the file each process notes its start, messages and end in."""
     executable, log = directory / "claude", directory / "claude.log"
     executable.write_text(
-        _PROCESS.format(python=sys.executable, log=str(log), line_bytes=10 * BUFFER_BYTES, moment=writes_long_line_at)
+        _PROCESS.format(
+            python=sys.executable,
+            log=str(log),
+            line_bytes=line_bytes,
+            moment=writes_long_line_at,
+            taken=dict(SETTINGS_TAKEN),
+        )
     )
     executable.chmod(0o755)
 
     def make_client(_: ScriptedClaude, options: ClaudeAgentOptions) -> ClaudeSDKClient:
-        return ClaudeSDKClient(replace(options, cli_path=str(executable), max_buffer_size=BUFFER_BYTES))
+        return ClaudeSDKClient(replace(options, cli_path=str(executable), max_buffer_size=buffer_bytes))
 
     return make_client, log

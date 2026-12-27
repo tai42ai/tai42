@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -133,15 +133,20 @@ def _pause_payload(value: Any) -> dict[str, Any]:
 
 
 async def pending_pause(
-    graph: CompiledStateGraph[Any, Any, Any, Any], config: RunnableConfig, identity: PauseIdentity, pause: DrivePause
+    graph: CompiledStateGraph[Any, Any, Any, Any],
+    config: RunnableConfig,
+    identify: Callable[[], PauseIdentity],
+    pause: DrivePause,
 ) -> SuspendedInteraction | None:
     """Index the step a stopped drive paused on and answer with the sentinel; ``None`` where it did not pause.
 
-    The read is of the thread's latest checkpoint. The step is set on ``pause`` before it is indexed. A first pause
+    The read is of the thread's latest checkpoint. ``identify`` gives what the pause records, asked only where the
+    drive paused. The step is set on ``pause`` before it is indexed. A first pause
     records the run waiting under the chain routing bound now. A resumed drive's pause is written over the step it
     resumed, which ends paused with the sentinel and hands the new step its waiters. After the write the pause is held
     as long as each chained call it waits on may wait, and each waiter, with each of theirs, to the step's latest
-    deadline: one that paused during the write is seen by either its own second read or this growth.
+    deadline as the index holds it by then: one that paused during the write is seen by either its own second read or
+    this growth. The sentinel's questions to the caller are the step's own and those of each run it waits on.
     """
     configurable = {
         key: value
@@ -152,6 +157,7 @@ async def pending_pause(
     pending = [(item.id, item.value) for task in snapshot.tasks or () for item in task.interrupts]
     if not pending:
         return None
+    identity = identify()
     parks: list[tuple[str, dict[str, str | None]]] = []
     caller_ids: set[str] = set()
     for interrupt_id, value in pending:
@@ -168,7 +174,7 @@ async def pending_pause(
         interaction_id=ids[0],
         expiry_at=expiry_at,
         interaction_ids=ids,
-        caller_interaction_ids=sorted(caller_ids & set(written)),
+        caller_interaction_ids=sorted(caller_ids),
     )
     if pause.resumed is None:
         await persist_pause(identity, step, parks, written, waiter=await bound_waiter(expiry_at), replaces=None)
@@ -179,7 +185,9 @@ async def pending_pause(
     replaces = ReplacedStep(lease, list(barrier.expected), paused, barrier.fields_read())
     await persist_pause(identity, step, parks, written, waiter=None, replaces=replaces)
     await follow_waited_steps(pause_index(), identity.thread_key, step)
-    await grow_waiters(pause_index(), identity.thread_key, step, expiry_at)
+    indexed = await pause_index().read_barrier(identity.thread_key, step)
+    latest = indexed.latest_deadline() if indexed is not None else expiry_at
+    await grow_waiters(pause_index(), identity.thread_key, step, latest)
     return paused
 
 

@@ -1041,3 +1041,59 @@ def test_date_constraint_mismatch_names_the_end_time_with_the_time_sentence():
         "The end time must be on or after the start time",
         "end_time",
     )
+
+
+# === what an inbox form is held to ==========================================
+
+
+@pytest.mark.parametrize(
+    ("predicate", "message"),
+    [
+        ({"equals": "a"}, "visibleWhen must name a non-empty 'field'"),
+        ({"field": "ghost", "equals": "a"}, "visibleWhen names undeclared property 'ghost'"),
+        ({"field": "mode", "in": 5}, "visibleWhen 'in' must be a list"),
+    ],
+    ids=["no-field", "an-undeclared-field", "an-in-that-is-no-list"],
+)
+@pytest.mark.parametrize("check", [validate_channel_form_schema, validate_form_answer_schema])
+def test_a_visible_when_no_answer_can_be_judged_by_is_refused_at_both_doors(check, predicate, message):
+    with pytest.raises(ValueError, match=re.escape(f"form schema property 'detail' {message}")):
+        check(_vw_schema(predicate))
+
+
+def test_a_visible_when_naming_no_value_is_refused_for_a_channel_and_taken_by_the_inbox():
+    never_shown = _vw_schema({"field": "mode", "in": []})
+    with pytest.raises(ValueError, match="visibleWhen 'in' must be a non-empty list"):
+        validate_channel_form_schema(never_shown)
+    validate_form_answer_schema(never_shown)
+
+
+def test_an_inbox_form_with_a_readable_visible_when_is_admitted():
+    validate_form_answer_schema(_vw_schema({"field": "mode", "in": ["a"]}))
+
+
+def _own_enum(*choices) -> dict:
+    prop = {"type": "array", "enum": list(choices), "items": {"type": "string"}}
+    return {"type": "object", "properties": {"colors": prop}}
+
+
+@pytest.mark.parametrize("check", [validate_channel_form_schema, validate_form_answer_schema])
+def test_choices_on_a_list_field_itself_are_refused_at_both_doors(check):
+    with pytest.raises(ValueError, match="form schema property 'colors' is an array with an enum of its own"):
+        check(_own_enum("red", "blue"))
+
+
+def test_an_inbox_form_takes_a_list_field_whose_own_choices_an_answer_can_match():
+    validate_form_answer_schema(_own_enum(["red"], ["red", "blue"]))
+    validate_form_answer_schema(_own_enum("red", "blue"), reaction_choices=["colors"])
+    with pytest.raises(ValueError, match="'colors' is an array with an enum of its own"):
+        validate_channel_form_schema(_own_enum(["red"], ["red", "blue"]))
+
+
+@pytest.mark.parametrize("check", [validate_channel_form_schema, validate_form_answer_schema])
+def test_a_form_schema_is_judged_by_the_version_it_names(check):
+    # draft-04 writes an exclusive bound as a boolean beside the bound; no later version does.
+    schema = {"type": "object", "properties": {"n": {"type": "number", "minimum": 0, "exclusiveMinimum": True}}}
+    check({**schema, "$schema": "http://json-schema.org/draft-04/schema#"})
+    with pytest.raises(ValueError, match="form schema property 'n' breaks the JSON Schema rules"):
+        check(schema)

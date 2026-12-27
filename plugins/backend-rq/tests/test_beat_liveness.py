@@ -7,6 +7,7 @@ pass within the scheduler's interval.
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 from rq_scheduler.scheduler import Scheduler
 from tai42_contract.backend.runtime import ProgressLiveness
 
+from tai42_backend_rq import backend as backend_module
 from tai42_backend_rq import beat
 from tai42_backend_rq.backend import RqBackend, RqBeatRuntime
 
@@ -42,9 +44,11 @@ def heartbeats(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return events
 
 
-def _scheduler(interval: float, report: _Reports) -> beat.ProgressReportingScheduler:
+def _scheduler(interval: float, report: _Reports) -> beat.HostedScheduler:
     connection: Any = object()
-    return beat.ProgressReportingScheduler(connection=connection, interval=interval, report_progress=report)
+    return beat.HostedScheduler(
+        connection=connection, interval=interval, report_progress=report, stop=threading.Event()
+    )
 
 
 def test_the_beat_declares_progress_liveness() -> None:
@@ -71,24 +75,28 @@ def test_a_scheduler_that_never_sleeps_promises_the_spin_bound(heartbeats: list[
     assert report.promises == [beat._SPIN_PROMISE_SECONDS]
 
 
-def test_run_beat_runs_the_reporting_scheduler_with_its_reporter(
-    heartbeats: list[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("args", "promise"), [(["-i", "12"], 12.0), ([], 1.0)], ids=["interval-given", "default"])
+async def test_the_beat_runs_the_hosted_scheduler_with_its_reporter(
+    heartbeats: list[str], monkeypatch: pytest.MonkeyPatch, args: list[str], promise: float
 ) -> None:
-    ran: list[beat.ProgressReportingScheduler] = []
+    ran: list[beat.HostedScheduler] = []
 
     def _one_pass(self: Scheduler, burst: bool = False) -> None:
-        assert isinstance(self, beat.ProgressReportingScheduler)
+        assert isinstance(self, beat.HostedScheduler)
         ran.append(self)
         self.heartbeat()
 
     monkeypatch.setattr(Scheduler, "run", _one_pass)
-    monkeypatch.setattr(beat, "setup_loghandlers", lambda level: None)
+    monkeypatch.setattr(backend_module, "setup_loghandlers", lambda level: None)
     report = _Reports(heartbeats)
 
-    beat.run_beat(["-i", "12"], report_progress=report)
+    runtime = RqBeatRuntime.from_args(args)
+    runtime.bind_progress(report)
+    await runtime.build()
+    runtime.run_blocking()
 
     assert len(ran) == 1
-    assert report.promises == [12.0]
+    assert report.promises == [promise]
 
 
 async def test_launch_beat_reports_into_the_liveness_file_and_removes_it(
@@ -101,7 +109,7 @@ async def test_launch_beat_reports_into_the_liveness_file_and_removes_it(
         seen.append(liveness_path.read_text())
 
     monkeypatch.setattr(Scheduler, "run", _one_pass)
-    monkeypatch.setattr(beat, "setup_loghandlers", lambda level: None)
+    monkeypatch.setattr(backend_module, "setup_loghandlers", lambda level: None)
 
     await _RqBackendCls().launch(["beat", "-i", "20"])
 

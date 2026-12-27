@@ -17,18 +17,23 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.db import MigrationDiscoveryError
+from tai42_kit.db import DatabaseNotConfiguredError, MigrationDiscoveryError
 from tests._fakes.plugin_environment_dists import current_layer_build
 
+from tai42_skeleton.config import ConfigManagerFactory
+from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.db import (
     SKELETON_COMPONENT,
     all_migration_entries,
+    discover_all_migration_chains,
     installed_plugin_entries,
     installed_plugin_entry,
 )
-from tai42_skeleton.db.discovery import skeleton_migrations_dir
+from tai42_skeleton.db.discovery import chain_skip_message, skeleton_migrations_dir
 from tai42_skeleton.marketplace.compat import distribution_map
 from tai42_skeleton.marketplace.installed_packages import InstalledPackages
+
+from . import _chain_plugin
 
 
 @pytest.fixture(autouse=True)
@@ -201,6 +206,84 @@ def test_installed_plugin_entries_empty_when_database_not_configured(
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
     assert installed_plugin_entries() == []
+
+
+def test_a_plugin_with_its_own_database_is_found_on_a_platform_with_none(
+    monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path
+) -> None:
+    # Whether a chain runs is its own database's matter: a second plugin on the unconfigured
+    # default database is left out and named, as the platform's own chains are.
+    from tai42_skeleton.states.db import STATES_COMPONENT
+
+    _install_widget(tmp_path / "site")
+    _chain_plugin.lay_out(tmp_path / "site", spec_text=_chain_plugin.spec_yaml(migrations_component=None))
+    environment(tmp_path / "site")
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+    monkeypatch.setenv("TAI_DB_BINDING_TAI42_WIDGET", "widgetdb")
+    monkeypatch.setenv("TAI_DATABASE_WIDGETDB_PG_PASSWORD", "secret")
+
+    discovery = discover_all_migration_chains()
+
+    assert [entry.component for entry in discovery.entries] == ["tai42-widget"]
+    assert [skip.component for skip in discovery.skipped] == [SKELETON_COMPONENT, STATES_COMPONENT, _chain_plugin.DIST]
+    assert chain_skip_message(discovery.skipped[-1]) == (
+        f"the {_chain_plugin.DIST!r} component is off — its database 'default' is not configured "
+        "(TAI_DATABASE_DEFAULT_PG_PASSWORD is not set), so its migration chain is not applied; configure the database "
+        "to turn the component on and migrate its store to it."
+    )
+
+
+@pytest.mark.parametrize("platform_database", [True, False])
+def test_an_override_bound_to_an_unconfigured_database_is_refused_naming_its_setting(
+    monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path, platform_database: bool
+) -> None:
+    _chain_plugin.lay_out(tmp_path / "site", spec_text=_chain_plugin.spec_yaml())
+    environment(tmp_path / "site")
+    if not platform_database:
+        monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+    monkeypatch.setenv(_chain_plugin.BINDING_ENV, "probedb")
+
+    with pytest.raises(DatabaseNotConfiguredError, match="TAI_DATABASE_PROBEDB_PG_PASSWORD"):
+        discover_all_migration_chains()
+
+
+# --- the persisted manifest -------------------------------------------------
+
+
+def _persist_manifest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "manifest.yml"
+    path.write_text(text)
+    monkeypatch.setenv("TAI_MANIFEST_PATH", str(path))
+    monkeypatch.setattr(ConfigManagerFactory, "create", FileConfigManager)
+    return path
+
+
+def test_an_invalid_manifest_is_refused_by_field_and_rule_never_by_value(
+    monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path
+) -> None:
+    environment()
+    monkeypatch.setenv("PROBE_VALUE", "s3cr3t-value")
+    path = _persist_manifest(monkeypatch, tmp_path, "default_routers: !ENV ${PROBE_VALUE}\n")
+
+    with pytest.raises(MigrationDiscoveryError) as refused:
+        discover_all_migration_chains()
+
+    assert str(refused.value) == (
+        f"the configured manifest at {path} is not a valid manifest: "
+        "default_routers: Input should be 'all', 'api' or 'none'"
+    )
+
+
+def test_a_manifest_that_is_no_yaml_is_refused_by_its_place(
+    monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path
+) -> None:
+    environment()
+    path = _persist_manifest(monkeypatch, tmp_path, "default_routers: none\nkey: 's3cr3t-value\n")
+
+    with pytest.raises(MigrationDiscoveryError) as refused:
+        discover_all_migration_chains()
+
+    assert str(refused.value) == f"the configured manifest at {path} is not valid YAML at line 3, column 1"
 
 
 def test_plugin_in_the_current_layer_build_is_discovered(

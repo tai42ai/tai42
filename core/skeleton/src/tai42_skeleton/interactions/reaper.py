@@ -9,14 +9,19 @@ one — and fires the stored continuation with the generic EXPIRY answer. The cl
 drops the park from the expiry index. A due member with no pending park behind it
 lapsed unresolved: it is logged at error, stated once as
 ``interactions_ask_expiry_abandoned``, and reconciled off the index.
+
+Resolving one member may run another run's whole follow-up inside it, so members and passes are begun
+in turn (:func:`_begun_in_turn`), none waiting for another's end; a member begun twice, by overlapping
+passes or by two workers, is acted on by the one whose claim commits.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from redis.asyncio import Redis
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, InteractionRequest, InteractionResponse
@@ -81,6 +86,49 @@ OUTCOME_DROPPED_UNTAKEN_EVENT_TOPIC = "interactions_outcome_dropped_untaken"
 # deployment wires a hook to decide what an operator sees.
 ASK_EXPIRY_ABANDONED_EVENT_TOPIC = "interactions_ask_expiry_abandoned"
 
+# How long one member, or one pass, holds up the start of the next. What ends within it is worked
+# through one at a time, on one store connection.
+_TURN_SECONDS: Final = 0.1
+
+
+async def _begun_in_turn[T](group: asyncio.TaskGroup, runs: Iterable[Coroutine[Any, Any, T]]) -> list[asyncio.Task[T]]:
+    """Begin each of ``runs`` in ``group``, the next once the one before ended or its turn is over; their tasks."""
+    tasks: list[asyncio.Task[T]] = []
+    for run in runs:
+        task = group.create_task(run)
+        tasks.append(task)
+        await asyncio.wait({task}, timeout=_TURN_SECONDS)
+    return tasks
+
+
+async def _pass_over_due(
+    due: Callable[[InteractionStore, Redis, datetime], Awaitable[Iterable[str]]],
+    act: Callable[[Redis, InteractionStore, str, datetime], Awaitable[bool]],
+    failure: str,
+) -> int:
+    """One pass: ``act`` on every member ``due`` now; how many it answered ``True`` for, once all have ended.
+
+    A member whose act raises is logged with ``failure`` and left for a later pass: it neither aborts the
+    pass nor starves the others. Returns 0 when the interactions store is unconfigured.
+    """
+    if not interactions_store_configured():
+        return 0
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        now = datetime.now(UTC)
+
+        async def guarded(member: str) -> bool:
+            try:
+                return await act(r, store, member, now)
+            except Exception:
+                logger.error(failure, member, exc_info=True)
+                return False
+
+        members = await due(store, r, now)
+        async with asyncio.TaskGroup() as group:
+            tasks = await _begun_in_turn(group, (guarded(member) for member in members))
+        return sum(task.result() for task in tasks)
+
 
 async def _emit_ask_expired_unanswered(request: InteractionRequest, group_id: str, expired_at: datetime) -> None:
     """Emit the ``interactions_ask_expired_unanswered`` platform event ONCE for a just-claimed expired park.
@@ -143,26 +191,11 @@ async def reap_expired_parks_once() -> int:
     with the question's deadline. A no-op (returns 0) when the interactions store is unconfigured —
     the feature is OFF and no park can exist.
     """
-    if not interactions_store_configured():
-        return 0
-    store = InteractionStore(interactions_settings().key_prefix)
-    resolved = 0
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        now = datetime.now(UTC)
-        for interaction_id in await store.due_expiries(r, now):
-            # Guard each member: one park that deterministically raises must not abort
-            # the whole pass every interval and starve the others. Log loudly, continue;
-            # a park its fault left unresolved is retried by the next pass.
-            try:
-                if await _reap_one_expired_park(r, store, interaction_id, now):
-                    resolved += 1
-            except Exception:
-                logger.error(
-                    "interactions expiry reaper failed on park %s; it is retried by the next pass",
-                    interaction_id,
-                    exc_info=True,
-                )
-    return resolved
+    return await _pass_over_due(
+        lambda store, r, now: store.due_expiries(r, now),
+        _reap_one_expired_park,
+        "interactions expiry reaper failed on park %s; it is retried by the next pass",
+    )
 
 
 async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
@@ -214,16 +247,15 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
         answered_by=EXPIRY_ANSWERED_BY,
         answered_at=now,
     )
-    # A late-answer reply key ≈ the remaining park budget; past expiry it
-    # floors to 1s. The claim also drops the expiry-index member and, ATOMICALLY,
-    # enqueues the durable continuation-due record.
-    reply_ttl = max(1, int((state.request.timeout_at - now).total_seconds()))
-    due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
+    # The claim also drops the expiry-index member and, ATOMICALLY, enqueues the durable
+    # continuation-due record.
+    settings = interactions_settings()
+    due_horizon, due_first_attempt_at_ms = continuation_due_timing(settings)
     claimed = await store.record_answer(
         r,
         response,
         state.group_id,
-        reply_ttl,
+        ttl.reply_ttl(state.request, settings.blocking_grace_seconds),
         continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
@@ -261,25 +293,11 @@ async def redeliver_due_continuations_once() -> int:
     ``interactions_resume_abandoned`` with no run id. A no-op (returns 0) when the interactions
     store is unconfigured.
     """
-    if not interactions_store_configured():
-        return 0
-    store = InteractionStore(interactions_settings().key_prefix)
-    redelivered = 0
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        now = datetime.now(UTC)
-        for interaction_id in await store.due_continuations(r, now):
-            # Guard each member: one poison record must not abort the whole pass and
-            # starve the rest. Log loudly, continue.
-            try:
-                if await _redeliver_one_continuation(r, store, interaction_id, now):
-                    redelivered += 1
-            except Exception:
-                logger.error(
-                    "interactions reaper failed redelivering continuation %s; skipping it this pass",
-                    interaction_id,
-                    exc_info=True,
-                )
-    return redelivered
+    return await _pass_over_due(
+        lambda store, r, now: store.due_continuations(r, now),
+        _redeliver_one_continuation,
+        "interactions reaper failed redelivering continuation %s; skipping it this pass",
+    )
 
 
 async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
@@ -322,22 +340,24 @@ async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: Continu
     """Close the resume at its bound: its give-up with the answer abandoned, its event, its clear.
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline moves and nothing else
-    happens this pass. The give-up's delivery (:func:`deliver_park_giveup`) leaves the record to the close; a raise of
-    it propagates, the record standing for the next pass. Then ``interactions_resume_abandoned`` is emitted, an error
-    line logged and the record cleared.
+    happens this pass. The give-up's delivery (:func:`deliver_park_giveup`) leaves the record to the close. Then
+    ``interactions_resume_abandoned`` is emitted, an error line logged and the record cleared. A raise makes the record
+    due at once, so the next pass repeats the close, and propagates.
     """
     try:
         await deliver_park_giveup(store, due, at_bound=True)
+        await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
+        logger.error(
+            "resume for interaction %s (run %s) abandoned at its bound: never driven in time; the platform closed it",
+            due.interaction_id,
+            due.run_delivery_id,
+        )
+        await store.clear_continuation_due(r, due.interaction_id)
     except DriveInProgressError:
         await _move_record_deadline(r, store, due)
-        return
-    await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
-    logger.error(
-        "resume for interaction %s (run %s) abandoned at its bound: never driven in time; the platform closed it",
-        due.interaction_id,
-        due.run_delivery_id,
-    )
-    await store.clear_continuation_due(r, due.interaction_id)
+    except Exception:
+        await store.make_owed_record_due_now(r, due)
+        raise
 
 
 async def _emit_resume_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
@@ -375,24 +395,11 @@ async def redeliver_due_kills_once() -> int:
     stated once as ``interactions_kill_abandoned`` with no run id. A no-op (returns 0) when the
     interactions store is unconfigured.
     """
-    if not interactions_store_configured():
-        return 0
-    store = InteractionStore(interactions_settings().key_prefix)
-    attempted = 0
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        now = datetime.now(UTC)
-        for interaction_id in await store.due_kills(r, now):
-            # Guard each member: one poison kill must not abort the whole pass. Log loudly, continue.
-            try:
-                if await _redeliver_one_kill(r, store, interaction_id, now):
-                    attempted += 1
-            except Exception:
-                logger.error(
-                    "interactions kill reaper failed redelivering kill %s; skipping it this pass",
-                    interaction_id,
-                    exc_info=True,
-                )
-    return attempted
+    return await _pass_over_due(
+        lambda store, r, now: store.due_kills(r, now),
+        _redeliver_one_kill,
+        "interactions kill reaper failed redelivering kill %s; skipping it this pass",
+    )
 
 
 async def _redeliver_one_kill(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
@@ -457,44 +464,34 @@ async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) 
 async def redeliver_due_settles_once() -> int:
     """Run one settle redelivery pass, completing every due settle-due record; return how many it completed.
 
-    A settle-due record stands until the channel accepted the settle: a door's channel fault, a
-    delivery still running when the end committed, or a worker lost before its delivery reported
-    its exit leaves it. Each due member is claimed with an advancing backoff and completed through
-    :func:`complete_owed_settle`, which decides a record past its deadline, leaves it to a delivery
-    still running and keeps it on a channel fault; a record that lapsed before a pass reached it
-    leaves an orphan member, reconciled off at WARNING. A no-op (returns 0) when the interactions
-    store is unconfigured.
+    A settle-due record stands until the channel accepted the settle or its deadline passed. Each due
+    member is claimed with an advancing backoff and completed through :func:`complete_owed_settle`,
+    which decides a record past its deadline, leaves it to a delivery still running and keeps it on
+    a channel fault; a record that lapsed before a pass reached it leaves an orphan member,
+    reconciled off at WARNING. A no-op (returns 0) when the interactions store is unconfigured.
     """
-    if not interactions_store_configured():
-        return 0
-    store = InteractionStore(interactions_settings().key_prefix)
-    completed = 0
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        now = datetime.now(UTC)
-        backoff_base_ms = int(interactions_settings().expiry_reaper_interval_seconds * 1000)
-        backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
-        for interaction_id in await store.due_settles(r, now):
-            # Guard each member: one poison record must not abort the whole pass. Log loudly, continue.
-            try:
-                owed = await store.claim_settle_retry(r, interaction_id, now, backoff_base_ms, backoff_cap_ms)
-                if owed is None:
-                    continue
-                if owed is SETTLE_DROPPED:
-                    logger.warning(
-                        "the channel settle owed for interaction %s lapsed with its deadline before it was "
-                        "completed; the channel's hold lapsed with it",
-                        interaction_id,
-                    )
-                    continue
-                if await complete_owed_settle(r, store, interaction_id):
-                    completed += 1
-            except Exception:
-                logger.error(
-                    "interactions reaper failed completing the settle of %s; skipping it this pass",
-                    interaction_id,
-                    exc_info=True,
-                )
-    return completed
+    return await _pass_over_due(
+        lambda store, r, now: store.due_settles(r, now),
+        _complete_one_settle,
+        "interactions reaper failed completing the settle of %s; skipping it this pass",
+    )
+
+
+async def _complete_one_settle(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
+    """Claim one due settle-due record and complete it; return whether this call completed it."""
+    settings = interactions_settings()
+    backoff_base_ms = int(settings.expiry_reaper_interval_seconds * 1000)
+    owed = await store.claim_settle_retry(r, interaction_id, now, backoff_base_ms, settings.idle_ttl_seconds * 1000)
+    if owed is None:
+        return False
+    if owed is SETTLE_DROPPED:
+        logger.warning(
+            "the channel settle owed for interaction %s lapsed with its deadline before it was "
+            "completed; the channel's hold lapsed with it",
+            interaction_id,
+        )
+        return False
+    return await complete_owed_settle(r, store, interaction_id)
 
 
 async def _emit_outcome_dropped_untaken(
@@ -536,89 +533,85 @@ async def sweep_untaken_outcomes_once() -> int:
     completion id the member carries), so the silent loss is still reported once and the orphan never
     lingers. A no-op (returns 0) when the interactions store is unconfigured.
     """
-    if not interactions_store_configured():
-        return 0
-    store = InteractionStore(interactions_settings().key_prefix)
-    dropped = 0
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        now = datetime.now(UTC)
-        for completion_id in await store.due_untaken_outcomes(r, now, interactions_settings().idle_ttl_seconds):
-            # Guard each member: one poison outcome must not abort the whole pass. Log loudly, continue.
-            try:
-                outcome = await store.claim_outcome(r, completion_id)
-                if outcome is None:
-                    # No row: either a subject-owner take or a racing sweep already claimed it (both
-                    # drop the retention member in the same step — nothing to do), OR the row left
-                    # through its Redis TTL backstop, orphaning the no-TTL retention member so this
-                    # sweep keeps re-reading it. Reconcile the index; the caller that actually removed
-                    # the member lost the outcome to the silent backstop — the exact loss this sweep
-                    # exists to catch — so it drops loudly here with only the ids the member carries.
-                    if await store.reconcile_orphan_outcome(r, completion_id):
-                        logger.error(
-                            "waiting outcome %s left through its Redis TTL backstop before the "
-                            "retention sweep took it; no subject owner ever took the resumed run's "
-                            "result and its retention-index member was orphaned",
-                            completion_id,
-                        )
-                        await _emit_outcome_dropped_untaken(
-                            completion_id, interaction_id=None, run_delivery_id=None, subjects=None
-                        )
-                        dropped += 1
-                    continue
-                logger.error(
-                    "waiting outcome %s dropped untaken past its retention horizon; no subject owner "
-                    "ever took the resumed run's result",
-                    completion_id,
-                )
-                await _emit_outcome_dropped_untaken(
-                    outcome.completion_id,
-                    interaction_id=outcome.interaction_id,
-                    run_delivery_id=outcome.run_delivery_id,
-                    subjects=outcome.subjects,
-                )
-                dropped += 1
-            except Exception:
-                logger.error(
-                    "interactions retention sweep failed dropping outcome %s; skipping it this pass",
-                    completion_id,
-                    exc_info=True,
-                )
-    return dropped
+    return await _pass_over_due(
+        lambda store, r, now: store.due_untaken_outcomes(r, now, interactions_settings().idle_ttl_seconds),
+        _drop_one_untaken_outcome,
+        "interactions retention sweep failed dropping outcome %s; skipping it this pass",
+    )
+
+
+async def _drop_one_untaken_outcome(r: Redis, store: InteractionStore, completion_id: str, _now: datetime) -> bool:
+    """Drop one waiting outcome past its retention horizon; return whether this call reported its loss."""
+    outcome = await store.claim_outcome(r, completion_id)
+    if outcome is None:
+        # No row: either a subject-owner take or a racing sweep already claimed it (both
+        # drop the retention member in the same step — nothing to do), OR the row left
+        # through its Redis TTL backstop, orphaning the no-TTL retention member so this
+        # sweep keeps re-reading it. Reconcile the index; the caller that actually removed
+        # the member lost the outcome to the silent backstop — the exact loss this sweep
+        # exists to catch — so it drops loudly here with only the ids the member carries.
+        if not await store.reconcile_orphan_outcome(r, completion_id):
+            return False
+        logger.error(
+            "waiting outcome %s left through its Redis TTL backstop before the "
+            "retention sweep took it; no subject owner ever took the resumed run's "
+            "result and its retention-index member was orphaned",
+            completion_id,
+        )
+        await _emit_outcome_dropped_untaken(completion_id, interaction_id=None, run_delivery_id=None, subjects=None)
+        return True
+    logger.error(
+        "waiting outcome %s dropped untaken past its retention horizon; no subject owner "
+        "ever took the resumed run's result",
+        completion_id,
+    )
+    await _emit_outcome_dropped_untaken(
+        outcome.completion_id,
+        interaction_id=outcome.interaction_id,
+        run_delivery_id=outcome.run_delivery_id,
+        subjects=outcome.subjects,
+    )
+    return True
+
+
+async def _run_pass(reaper_pass: Callable[[], Awaitable[int]], done: str) -> None:
+    """Run one pass, logging what it did with ``done``; one that raises is logged and made again next interval."""
+    try:
+        count = await reaper_pass()
+    except Exception:
+        logger.error("interactions expiry reaper pass failed; retrying next interval", exc_info=True)
+        return
+    if count:
+        logger.info(done, count)
+
+
+def _passes() -> tuple[tuple[Callable[[], Awaitable[int]], str], ...]:
+    """Every pass of a round in order, each with the line that logs what it did."""
+    return (
+        (reap_expired_parks_once, "interactions expiry reaper resolved %d park(s) by expiry"),
+        (redeliver_due_continuations_once, "interactions reaper redelivered %d durable continuation(s)"),
+        (redeliver_due_kills_once, "interactions reaper redelivered %d durable kill(s)"),
+        (redeliver_due_settles_once, "interactions reaper completed %d owed channel settle(s)"),
+        (sweep_untaken_outcomes_once, "interactions reaper dropped %d untaken waiting outcome(s)"),
+    )
 
 
 async def run_expiry_reaper_loop() -> None:
     """Run the expiry reaper until cancelled.
 
-    Each pass sleeps the configured interval, then (1) resolves every due async park by
+    Each round sleeps the configured interval, then begins every pass, whatever a pass of an earlier
+    round still waits for: (1) resolves every due async park by
     expiry, (2) redelivers every stale continuation-due record whose ``run_tool``
     never returned, gives it up past its deadline and closes it at its bound, (3) redelivers every
     stale kill-due record whose teardown or terminal delivery never committed and closes it at its
     bound, (4) completes every channel settle still owed, and (5) drops every
-    waiting outcome no subject owner took past the retention horizon. A per-pass error is logged
+    waiting outcome no subject owner took past the retention horizon. A pass's error is logged
     loudly and the loop survives to the next interval — a silently dead reaper would strand every
     async park past its expiry, every crash-orphaned resume, every half-finished kill, every owed
     settle AND every untaken outcome, the exact failures this loop removes — while a cancellation
-    (shutdown) propagates for a clean exit.
+    (shutdown) ends every pass still running and propagates for a clean exit.
     """
-    while True:
-        await asyncio.sleep(interactions_settings().expiry_reaper_interval_seconds)
-        try:
-            resolved = await reap_expired_parks_once()
-            if resolved:
-                logger.info("interactions expiry reaper resolved %d park(s) by expiry", resolved)
-            redelivered = await redeliver_due_continuations_once()
-            if redelivered:
-                logger.info("interactions reaper redelivered %d durable continuation(s)", redelivered)
-            kills = await redeliver_due_kills_once()
-            if kills:
-                logger.info("interactions reaper redelivered %d durable kill(s)", kills)
-            settles = await redeliver_due_settles_once()
-            if settles:
-                logger.info("interactions reaper completed %d owed channel settle(s)", settles)
-            outcomes_dropped = await sweep_untaken_outcomes_once()
-            if outcomes_dropped:
-                logger.info("interactions reaper dropped %d untaken waiting outcome(s)", outcomes_dropped)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("interactions expiry reaper pass failed; retrying next interval", exc_info=True)
+    async with asyncio.TaskGroup() as passes:
+        while True:
+            await asyncio.sleep(interactions_settings().expiry_reaper_interval_seconds)
+            await _begun_in_turn(passes, (_run_pass(reaper_pass, done) for reaper_pass, done in _passes()))

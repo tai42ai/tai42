@@ -17,13 +17,20 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from celery.concurrency import prefork as celery_prefork
+from celery.concurrency import solo
+from celery.worker.control import Panel
 
 import tai42_backend_celery.core.prefork as prefork
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.backend import CeleryWorkerRuntime
+
+from ._prefork_pool_process import run_prefork_pool
 
 _HOST = "celery@node-1"
 
@@ -47,7 +54,7 @@ class _FakeInspect:
 class _FakeControl:
     """Models ``inspect().stats()`` (a scripted sequence of pool snapshots),
     ``inspect().active()`` (a scripted sequence of the children's running jobs, none by
-    default) and ``broadcast('pool_restart')`` (an arm reply, an error to raise, or — with
+    default) and the recycle command's ``broadcast`` (an arm reply, an error to raise, or — with
     ``wedge`` set — a propagation that never returns, the billiard deadlock)."""
 
     def __init__(self, stats_sequence: list[Any], active_sequence: list[Any] | None = None) -> None:
@@ -100,8 +107,8 @@ class _FakeControl:
         return self.restart_reply
 
 
-def _pool(pids: list[int], max_conc: int = 1, impl: str = "prefork") -> dict[str, Any]:
-    return {_HOST: {"pool": {"processes": pids, "max-concurrency": max_conc, "implementation": impl}}}
+def _pool(pids: list[int], max_conc: int = 1) -> dict[str, Any]:
+    return {_HOST: {"pool": {"processes": pids, "max-concurrency": max_conc}}}
 
 
 @pytest.fixture
@@ -115,6 +122,7 @@ def turnover(runtime: CeleryWorkerRuntime, monkeypatch: pytest.MonkeyPatch) -> p
     """The runtime's turnover of a ready worker with a known node name, with polls made instant."""
     held = runtime._turnover
     held._local_nodename = _HOST
+    held._forks_children = True
     held._worker_ready.set()
     monkeypatch.setattr(prefork, "_POOL_RECYCLE_POLL_INTERVAL", 0.001)
     return held
@@ -142,7 +150,7 @@ def _record_kills(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
 
 @pytest.fixture
 def wedged_restart() -> Iterator[threading.Event]:
-    """A ``pool_restart`` propagation that never returns — the billiard deadlock.
+    """A pool restart's propagation that never returns — the billiard deadlock.
     Released at teardown so the watchdog thread it strands can finish."""
     release = threading.Event()
     yield release
@@ -153,10 +161,23 @@ def wedged_restart() -> Iterator[threading.Event]:
 
 
 def test_non_prefork_pool_is_a_no_op(monkeypatch: pytest.MonkeyPatch, turnover: prefork.PoolTurnover) -> None:
-    control = _install(monkeypatch, [_pool([111], impl="solo")])
+    # A solo worker busy with a job, or not consuming yet, answers no control call: none is made.
+    turnover._record_worker(sender=_HOST, instance=SimpleNamespace(hostname=_HOST, pool=solo.TaskPool(1)))
+    turnover._worker_ready.clear()
+    control = _install(monkeypatch, [{}])
     turnover.turnover_local_pool("reload_config", _BUDGET)
-    # No restart broadcast for a pool with no forked children to recycle.
+    assert control.connections == []
     assert control.broadcasts == []
+
+
+def test_a_prefork_worker_is_known_by_its_own_pool(
+    monkeypatch: pytest.MonkeyPatch, turnover: prefork.PoolTurnover
+) -> None:
+    turnover._forks_children = False
+    turnover._record_worker(sender=_HOST, instance=SimpleNamespace(hostname=_HOST, pool=celery_prefork.TaskPool(1)))
+    control = _install(monkeypatch, [_pool([111]), _pool([222])])
+    turnover.turnover_local_pool("reload_config", _BUDGET)
+    assert control.broadcasts == [(prefork.RECYCLE_COMMAND, [_HOST])]
 
 
 def test_turnover_skipped_before_worker_setup(monkeypatch: pytest.MonkeyPatch, turnover: prefork.PoolTurnover) -> None:
@@ -180,7 +201,7 @@ def test_turnover_waits_for_worker_ready_then_recycles(
     monkeypatch.setattr(turnover._worker_ready, "wait", _wait)
     control = _install(monkeypatch, [_pool([111]), _pool([222])])
     turnover.turnover_local_pool("reload_config", _BUDGET)
-    assert control.broadcasts == [("pool_restart", [_HOST])]
+    assert control.broadcasts == [(prefork.RECYCLE_COMMAND, [_HOST])]
 
 
 def test_turnover_raises_if_worker_never_starts_consuming(
@@ -212,7 +233,7 @@ def test_full_turnover_restarts_and_confirms(monkeypatch: pytest.MonkeyPatch, tu
     control = _install(monkeypatch, [_pool([111]), _pool([222])])
     turnover.turnover_local_pool("reload_config", _BUDGET)
     # The local pool was armed for restart.
-    assert control.broadcasts == [("pool_restart", [_HOST])]
+    assert control.broadcasts == [(prefork.RECYCLE_COMMAND, [_HOST])]
 
 
 def test_the_whole_turnover_is_spent_inside_the_caller_s_budget(
@@ -288,8 +309,39 @@ def test_normal_turnover_never_kills_pool_children(
     control = _install(monkeypatch, [_pool([111]), _pool([222])])
     kills = _record_kills(monkeypatch)
     turnover.turnover_local_pool("reload_config", _BUDGET)
-    assert control.broadcasts == [("pool_restart", [_HOST])]
+    assert control.broadcasts == [(prefork.RECYCLE_COMMAND, [_HOST])]
     assert kills == []
+
+
+# --- the recycle command and a pool of several children -----------------------
+
+
+def test_the_recycle_command_restarts_the_pool_and_wakes_every_child(turnover: prefork.PoolTurnover) -> None:
+    # The pool's own restart arms every child and wakes one; an idle child reads the restart
+    # only once woken, so the others are woken too.
+    turnover.register()
+    acts: list[Any] = []
+    pool = SimpleNamespace(num_processes=3, on_apply=lambda job: acts.append(job()))
+    controller = SimpleNamespace(pool=pool, reload=lambda: acts.append("restarted"))
+
+    reply = Panel.data[prefork.RECYCLE_COMMAND](SimpleNamespace(consumer=SimpleNamespace(controller=controller)))
+
+    assert acts == ["restarted", None, None]
+    assert "ok" in reply
+
+
+def test_every_idle_child_of_a_real_pool_is_forked_anew_and_a_busy_one_ends_after_its_job(tmp_path: Path) -> None:
+    """A real prefork worker of four children, one of them running a job, in a process of its own."""
+    out = run_prefork_pool(tmp_path, children=4, busy=1, budget=15.0)
+
+    assert out["failure"] is None
+    assert len(out["before"]) == len(out["confirmed"]) == 4
+    [busy] = out["busy"]
+    assert set(out["before"]) & set(out["confirmed"]) == {busy}
+    # The busy child ran its job to its end, then left the pool, which is back to its size.
+    assert out["job_ran_on"] == [busy]
+    assert len(out["after_the_job"]) == 4
+    assert set(out["before"]).isdisjoint(out["after_the_job"])
 
 
 # --- wedged restart: the bounded kill-and-respawn guard -----------------------
@@ -310,7 +362,7 @@ def test_wedged_restart_is_bounded_then_killed_and_confirmed(
     with caplog.at_level(logging.ERROR, logger=prefork.logger.name):
         turnover._restart_pool_and_confirm(_HOST, ({111}, 1), budget=0.4)
     assert time.monotonic() - started < 0.4  # bounded well inside the caller's budget
-    assert control.broadcasts == [("pool_restart", [_HOST])]
+    assert control.broadcasts == [(prefork.RECYCLE_COMMAND, [_HOST])]
     assert kills == [(111, signal.SIGKILL)]
     # The wedge is named, not just reported as a generic timeout.
     assert "_putlock" in caplog.text
@@ -343,7 +395,7 @@ def test_confirm_failure_after_a_healthy_restart_is_not_blamed_on_a_wedge(
     kills = _record_kills(monkeypatch)
     with pytest.raises(RuntimeError) as excinfo:
         turnover._restart_pool_and_confirm(_HOST, ({111}, 1), budget=0.1)
-    assert control.broadcasts == [("pool_restart", [_HOST])]
+    assert control.broadcasts == [(prefork.RECYCLE_COMMAND, [_HOST])]
     assert kills == []
     assert "wedged" not in str(excinfo.value)
     assert "idle pre-restart children still present: [111]" in str(excinfo.value)
@@ -407,7 +459,7 @@ def test_register_wires_only_the_celery_signals(
 
     turnover.register()
 
-    assert connected == [turnover._record_local_nodename, turnover._mark_worker_ready]
+    assert connected == [turnover._record_worker, turnover._mark_worker_ready]
     assert stub_app.lifecycle.fleet_op_applied_hooks == []
 
 
@@ -430,7 +482,7 @@ def test_a_second_register_connects_no_second_receiver(turnover: prefork.PoolTur
 def test_signal_receivers_capture_nodename_and_readiness(turnover: prefork.PoolTurnover) -> None:
     turnover._local_nodename = None
     turnover._worker_ready.clear()
-    turnover._record_local_nodename(sender="celery@x", instance=None)
+    turnover._record_worker(sender="celery@x", instance=SimpleNamespace(hostname="celery@x", pool=solo.TaskPool(1)))
     assert turnover._local_nodename == "celery@x"
     turnover._mark_worker_ready(sender=object())
     assert turnover._worker_ready.is_set()

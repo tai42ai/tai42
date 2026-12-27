@@ -1,7 +1,7 @@
 """Live verification: a real prefork worker's forked child re-inherits the
 parent's mutated tool registry only after the pool turnover confirms.
 
-Runs a genuine Celery prefork worker (real ``fork`` / ``pool_restart`` / ``stats``
+Runs a genuine Celery prefork worker (real ``fork``, pool restart and ``stats``
 turnover) against a Redis broker, applies a mutating op in the parent, drives the
 post-apply handler the shared backend base registers for this backend (op
 filtering, manifest refresh and the Celery turnover, end to end), and asserts
@@ -155,7 +155,7 @@ def test_pool_child_sees_ops_only_after_turnover_confirms(live_worker: Any, stub
     same_pid, _ = _submit(celery_app)
     assert same_pid == child_pid
 
-    # The mutating op: re-fork the pool and CONFIRM turnover (real pool_restart +
+    # The mutating op: re-fork the pool and CONFIRM turnover (the real restart and
     # stats poll).
     asyncio.run(bus_op_applied(FleetOpApplied(op="deregister_mcp", effects=_REGISTRY, budget=30.0)))
     dereg_pid, dereg_tools = _submit(celery_app)

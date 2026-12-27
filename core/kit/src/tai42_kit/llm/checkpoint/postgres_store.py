@@ -8,12 +8,15 @@ tables beside it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import AsyncIterator, Collection, Sequence
+    from contextlib import AbstractAsyncContextManager
     from datetime import datetime
 
+    from psycopg import AsyncConnection
     from psycopg_pool import AsyncConnectionPool
 
 FINISHED_TABLE: Final = "tai42_checkpoint_finished"
@@ -25,6 +28,40 @@ VALUES_TABLE: Final = "tai42_checkpoint_values"
 # concurrent ``CREATE TABLE IF NOT EXISTS`` statements race in Postgres (a unique violation on the
 # type catalog), so the first builds run one at a time.
 _BUILD_LOCK_SQL: Final = "SELECT pg_advisory_xact_lock(hashtext(%s))"
+
+# Every act on a thread holds its lock until the act's transaction ends: the writes share it, a delete takes it alone.
+_WRITE_LOCK_SQL: Final = "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))"
+_DELETE_LOCK_SQL: Final = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
+
+
+class Connections(Protocol):
+    """Where a statement takes its connection: the store's pool, or :class:`InAct`."""
+
+    def connection(self) -> AbstractAsyncContextManager[AsyncConnection[Any]]:
+        """A connection for one use."""
+        ...
+
+
+class InAct:
+    """The one connection of an act, for every statement of it."""
+
+    def __init__(self, conn: AsyncConnection[Any]) -> None:
+        """``conn`` is in the act's transaction."""
+        self.conn = conn
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[AsyncConnection[Any]]:
+        """The act's connection, which stays checked out after the use."""
+        yield self.conn
+
+
+@asynccontextmanager
+async def thread_act(pool: AsyncConnectionPool, thread_id: str, *, delete: bool) -> AsyncIterator[InAct]:
+    """One transaction on ``thread_id``: a delete waits for the thread's writes, and they for it."""
+    async with pool.connection() as conn, conn.transaction():
+        await conn.execute(_DELETE_LOCK_SQL if delete else _WRITE_LOCK_SQL, (f"{VALUES_TABLE}:{thread_id}",))
+        yield InAct(conn)
+
 
 _STALE_THREADS_SQL: Final = (
     f"SELECT c.thread_id FROM checkpoints c LEFT JOIN {RETENTION_TABLE} r USING (thread_id) "  # noqa: S608 -- constant table name
@@ -67,7 +104,7 @@ async def create_ledger_tables(pool: AsyncConnectionPool) -> None:
         )
 
 
-async def create_value_table(pool: AsyncConnectionPool) -> None:
+async def create_value_table(pool: Connections) -> None:
     """Create the table of shared checkpoint values: one row per thread and value digest."""
     async with pool.connection() as conn, conn.transaction():
         await conn.execute(_BUILD_LOCK_SQL, (VALUES_TABLE,))
@@ -77,7 +114,7 @@ async def create_value_table(pool: AsyncConnectionPool) -> None:
         )
 
 
-async def held_values(pool: AsyncConnectionPool, thread_id: str, digests: Collection[str]) -> set[str]:
+async def held_values(pool: Connections, thread_id: str, digests: Collection[str]) -> set[str]:
     """The hex digests among ``digests`` the value table holds for ``thread_id``."""
     if not digests:
         return set()
@@ -90,19 +127,20 @@ async def held_values(pool: AsyncConnectionPool, thread_id: str, digests: Collec
     return {bytes(_cell(row, 0)).hex() for row in rows}
 
 
-async def insert_values(pool: AsyncConnectionPool, thread_id: str, rows: Sequence[tuple[str, str, bytes]]) -> None:
-    """Insert ``(hex digest, type, blob)`` rows for ``thread_id``; a held digest keeps its row."""
+async def insert_values(pool: Connections, thread_id: str, rows: Sequence[tuple[str, str, bytes]]) -> None:
+    """Insert ``(hex digest, type, blob)`` rows for ``thread_id``; a held digest keeps its row.
+
+    The rows are written in digest order, so two writes that share values lock their rows in one order.
+    """
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.executemany(
             f"INSERT INTO {VALUES_TABLE} (thread_id, digest, type, blob) VALUES (%s, %s, %s, %s) "  # noqa: S608 -- constant table name
             "ON CONFLICT (thread_id, digest) DO NOTHING",
-            [(thread_id, bytes.fromhex(digest), type_, blob) for digest, type_, blob in rows],
+            [(thread_id, bytes.fromhex(digest), type_, blob) for digest, type_, blob in sorted(rows)],
         )
 
 
-async def read_values(
-    pool: AsyncConnectionPool, thread_id: str, digests: Collection[str]
-) -> list[tuple[str, str, bytes]]:
+async def read_values(pool: Connections, thread_id: str, digests: Collection[str]) -> list[tuple[str, str, bytes]]:
     """The ``(hex digest, type, blob)`` rows among ``digests`` the value table holds for ``thread_id``."""
     if not digests:
         return []
@@ -115,7 +153,7 @@ async def read_values(
     return [(bytes(_cell(row, 0)).hex(), str(_cell(row, 1)), bytes(_cell(row, 2))) for row in rows]
 
 
-async def thread_values(pool: AsyncConnectionPool, thread_id: str) -> set[str]:
+async def thread_values(pool: Connections, thread_id: str) -> set[str]:
     """Every hex digest the value table holds for ``thread_id``."""
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(f"SELECT digest FROM {VALUES_TABLE} WHERE thread_id = %s", (thread_id,))  # noqa: S608 -- constant table name
@@ -123,7 +161,7 @@ async def thread_values(pool: AsyncConnectionPool, thread_id: str) -> set[str]:
     return {bytes(_cell(row, 0)).hex() for row in rows}
 
 
-async def delete_values(pool: AsyncConnectionPool, thread_id: str) -> None:
+async def delete_values(pool: Connections, thread_id: str) -> None:
     """Delete every value row of ``thread_id``."""
     async with pool.connection() as conn:
         await conn.execute(f"DELETE FROM {VALUES_TABLE} WHERE thread_id = %s", (thread_id,))  # noqa: S608 -- constant table name

@@ -51,14 +51,14 @@ uv add --editable ../tai42/plugins/channel-slack
 ## Discovery
 
 The skeleton discovers this plugin through the manifest's `channel_modules`
-field — at app load it imports every module under each named package, and
-`tai42_channel_slack.register` registers the `"slack"` channel, the Events API
-inbound route `POST /api/channels/slack/inbound`, and the interactivity route
+field — at app load it imports `tai42_channel_slack.register`, which registers
+the `"slack"` channel, the Events API inbound route
+`POST /api/channels/slack/inbound`, and the interactivity route
 `POST /api/channels/slack/interactive` as a side-effect. A bare
 `import tai42_channel_slack` registers nothing (library use).
 
 ```yaml
-channel_modules: [tai42_channel_slack]
+channel_modules: [tai42_channel_slack.register]
 ```
 
 `ask(..., channel="slack")` then selects it by name.
@@ -315,9 +315,11 @@ unanswered question through its own timeout.
 
 ## Development
 
+From `plugins/channel-slack` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

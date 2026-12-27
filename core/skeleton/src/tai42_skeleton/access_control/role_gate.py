@@ -22,7 +22,13 @@ from typing import Literal
 
 from tai42_kit.settings import register_settings_reset
 
-from tai42_skeleton.access_control.path_canon import ENCODED_SLASH, MalformedPathError, canonicalize_path
+from tai42_skeleton.access_control.path_canon import (
+    ENCODED_SLASH,
+    MalformedPathError,
+    canonicalize_path,
+    canonicalize_request_path,
+    under_prefix,
+)
 from tai42_skeleton.app.route_registry import (
     GenerationView,
     RouteMetadata,
@@ -104,7 +110,7 @@ def role_reach(meta: RouteMetadata) -> RoleReach:
         return "admin_only"
     if meta.self_service:
         return "self_service"
-    if canonicalize_path(meta.path).startswith(AUTH_API_PREFIX):
+    if under_prefix(canonicalize_path(meta.path), AUTH_API_PREFIX):
         return "admin_only"
     return "level"
 
@@ -329,11 +335,11 @@ def refusal_route(path: str, method: str | None) -> str:
     route match: resolve the registered template from the registry rather than the
     bare path, which can carry a path-borne secret (``/trigger/{token}``). A path
     with no registered gated route has no template — ``<unmatched>``, as does an
-    encoded-slash path fenced off a non-raw route. Shared by every refusal site (the
+    encoded-slash path fenced off a non-raw route, or a path refused as malformed. Shared by every refusal site (the
     auth-error handler, the resource guard) so one derivation feeds them all.
     """
     try:
-        meta = resolve_route_meta(path, method)
+        meta = resolve_route_meta(canonicalize_request_path(path), method)
     except MalformedPathError:
         return UNMATCHED_ROUTE
     return meta.path if meta is not None else UNMATCHED_ROUTE

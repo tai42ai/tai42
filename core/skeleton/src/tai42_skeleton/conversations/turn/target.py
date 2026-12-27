@@ -31,20 +31,20 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions import LocationElement, MediaItem
 
 from tai42_skeleton.conversations import cache, working_signal
+from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.pairing import Passthrough, classify
 from tai42_skeleton.conversations.persons import PersonErasingError
-from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn import pairing, session_turn, tool_turn
 from tai42_skeleton.conversations.turn.answer_media import write_answer
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
-from tai42_skeleton.conversations.turn.outcome import _SilentOutcome, _tool_error, _ToolOutcome
+from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _SilentOutcome, _tool_error, _ToolOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
-from tai42_skeleton.conversations.turn.routing import _Multichannel
+from tai42_skeleton.conversations.turn.routing import _Multichannel, _resolve_existing_person
 from tai42_skeleton.conversations.turn.unseen import read_unseen
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
@@ -76,10 +76,12 @@ def _route_target(route: ConversationRoute) -> TurnTarget:
 
 
 @contextmanager
-def _target_running(route: ConversationRoute, intake: ConversationRecord, person: Person | None) -> Iterator[None]:
+def _target_running(
+    route: ConversationRoute, intake: ConversationRecord, person: Person | None, locales: tuple[str, ...]
+) -> Iterator[None]:
     """The target's run scope: the turn's attribution and state context deposited, the working-on-it loop started."""
     attribution = _conversation_attribution(route, intake, person)
-    context = _conversation_state_context(route, intake, person, actor=attribution.user_id)
+    context = _conversation_state_context(route, intake, person, locales=locales, actor=attribution.user_id)
     working_signal.start_turn(intake)
     with run_attribution(attribution), state_context(context):
         yield
@@ -90,6 +92,7 @@ async def _target_outcome(
     intake: ConversationRecord,
     text: str,
     batch: Batch,
+    locales: tuple[str, ...],
     person: Person | None = None,
     params: dict[str, str] | None = None,
     form: dict[str, Any] | None = None,
@@ -145,7 +148,7 @@ async def _target_outcome(
         if await effective_mode(route, intake.thread_id) == "manual":
             return _TargetTurn(_SilentOutcome(), "none", None, _route_target(route))
         if route.target_kind != "tool":
-            with _target_running(route, intake, person):
+            with _target_running(route, intake, person, locales):
                 delivered = await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
             if isinstance(delivered, session_turn.SessionTaken):
                 return _TargetTurn(delivered.outcome, "none", None, ("session", delivered.session_id))
@@ -183,7 +186,7 @@ async def _target_outcome(
             return _TargetTurn(
                 _tool_error(f"reply window read failed ({type(exc).__name__})"), "none", pending, _route_target(route)
             )
-        with _target_running(route, intake, person):
+        with _target_running(route, intake, person, locales):
             outcome, action = await tool_turn._run_tool_turn(
                 route,
                 text,
@@ -197,34 +200,13 @@ async def _target_outcome(
                 location,
                 record=intake,
                 batch=batch,
+                locales=locales,
                 reply_window=window,
                 unseen=unseen,
             )
             return _TargetTurn(outcome, action, pending, _route_target(route))
     finally:
         reset_conversation_turn(turn_token)
-
-
-async def _resolve_existing_person(
-    route: ConversationRoute, intake: ConversationRecord, multichannel: _Multichannel | None
-) -> Person | None:
-    """The EXISTING person of ``intake``'s thread, resolved READ-ONLY: an event turn's, or a session turn's.
-
-    A linked-person thread (``bridge:@person:{id}``) names it by id, otherwise a multichannel
-    route reads it by the sending address. Neither turn mints identity, so a thread with no
-    such person carries no person fields — exactly like a plain, non-multichannel thread.
-    """
-    person_id = person_id_of(intake.thread_id)
-    if person_id is not None:
-        return await cache.get_conversations_manager().persons.get_by_id(person_id)
-    if multichannel is None:
-        return None
-    return await cache.get_conversations_manager().persons.get_person(
-        multichannel.target,
-        door=multichannel.door,
-        our_identity=multichannel.our_identity,
-        address=multichannel.address,
-    )
 
 
 async def _resolve_turn_record(
@@ -265,23 +247,26 @@ async def _resolve_turn_record(
     greeting, no classify — because a structured event has no human sender to admit.
     """
     if intake.inbound_kind == "event":
-        person = await _resolve_existing_person(route, intake, multichannel)
-        turn = await _target_outcome(route, intake, text, batch, person, params, form, form_tag)
-        return _turn_record(intake, route, turn), None
+        person = await _resolve_existing_person(intake.thread_id, multichannel)
+        locales = await _turn_locales(route, intake, person)
+        turn = await _target_outcome(route, intake, text, batch, locales, person, params, form, form_tag)
+        return await _turn_record(intake, route, turn, person), None
 
     if multichannel is None:
+        locales = await _turn_locales(route, intake, None)
         turn = await _target_outcome(
             route,
             intake,
             text,
             batch,
+            locales,
             params=params,
             form=form,
             form_tag=form_tag,
             attachments=attachments,
             location=location,
         )
-        return _turn_record(intake, route, turn), None
+        return await _turn_record(intake, route, turn, None), None
 
     try:
         person, created = await cache.get_conversations_manager().persons.ensure_provisional(
@@ -291,29 +276,45 @@ async def _resolve_turn_record(
         # The sender's person is being erased: the turn takes the error outcome with the refusal
         # as its detail. Sent again after the erase, the address starts a fresh person.
         logger.warning("conversations: turn on route %r refused: %s", route.route_name, exc)
-        return _turn_record(
-            intake, route, _TargetTurn(_tool_error(error_text(exc)), "none", None, _route_target(route))
-        ), None
+        refused = _TargetTurn(_tool_error(error_text(exc)), "none", None, _route_target(route))
+        return await _turn_record(intake, route, refused, None), None
+    locales = await _turn_locales(route, intake, person)
     greeting_code = await pairing._mint_and_owe_greeting(multichannel, intake.thread_id) if created else None
     action = classify(text)
     if isinstance(action, Passthrough):
-        turn = await _target_outcome(route, intake, text, batch, person, params, form, form_tag, attachments, location)
+        turn = await _target_outcome(
+            route, intake, text, batch, locales, person, params, form, form_tag, attachments, location
+        )
     else:
         # ``greeting_code`` is the greeting's already-minted code, if any: a first-contact
         # ``/link`` reuses it rather than minting a SECOND code that rotation would delete,
         # leaving the greeting carrying a now-dead code (a Redeem/Unlink ignore it).
-        outcome = await pairing._run_pairing_turn(multichannel, person, action, greeting_code, route)
+        outcome = await pairing._run_pairing_turn(multichannel, person, action, greeting_code, route, locales)
         turn = _TargetTurn(outcome, "none", None, _route_target(route))
     outcome, owed_greeting_thread_id = await pairing._deliver_with_owed_greeting(intake.thread_id, turn.outcome)
-    return _turn_record(intake, route, turn._replace(outcome=outcome)), owed_greeting_thread_id
+    return await _turn_record(intake, route, turn._replace(outcome=outcome), person), owed_greeting_thread_id
 
 
-def _turn_record(intake: ConversationRecord, route: ConversationRoute, turn: _TargetTurn) -> ConversationRecord:
-    """``intake`` completed with ``turn``: its outcome and the facts of the turn on ``route``."""
+async def _turn_locales(route: ConversationRoute, intake: ConversationRecord, person: Person | None) -> tuple[str, ...]:
+    """The languages of ``intake``'s conversation as they stand now."""
+    return await conversation_locales(
+        route, thread_id=intake.thread_id, person=person, inbound_locale=intake.inbound_locale
+    )
+
+
+async def _turn_record(
+    intake: ConversationRecord, route: ConversationRoute, turn: _TargetTurn, person: Person | None
+) -> ConversationRecord:
+    """``intake`` completed with ``turn``: its outcome and the facts of the turn on ``route``.
+
+    A failed turn's line is drawn in the conversation's languages as the turn left them.
+    """
+    locales = await _turn_locales(route, intake, person) if isinstance(turn.outcome, _FailedOutcome) else ()
     return _outcome_record(
         intake,
         turn.outcome,
         route,
+        locales=locales,
         target_action=turn.target_action,
         target=turn.target,
         unseen_pending=turn.unseen_pending,

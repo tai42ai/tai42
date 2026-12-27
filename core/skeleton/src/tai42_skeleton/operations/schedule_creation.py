@@ -9,6 +9,7 @@ from typing import Any
 
 from tai42_contract.backend import SCHEDULE_KIND, ScheduleCadence
 from tai42_contract.errors import OperationError
+from tai42_kit.backend.schedule_fire import ScheduleExpressionError
 from tai42_kit.utils.data import text_to_md5
 
 from tai42_skeleton.operations import BadRequestError, OperationFailedError
@@ -41,8 +42,9 @@ async def dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[
     """Run ``coro_factory`` (the recurring schedule submit or the run-once fire), mapping its failures.
 
     The unknown target vanishing between lookup and dispatch is a 400, and so are arguments the target
-    refuses before it runs; a typed operation error is the inner tool's own answer and propagates; any
-    other raise is a wrapped creation failure.
+    refuses before it runs, and an expression of the schedule that fails, with its own words; a typed
+    operation error is the inner tool's own answer and propagates; any other raise, an expression that
+    fails inside the tool's run included, is a wrapped creation failure.
     """
     try:
         return await coro_factory()
@@ -53,6 +55,8 @@ async def dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[
         raise OperationFailedError(f"schedule creation failed (unknown tool {exc.tool_name})") from exc
     except OperationError:
         raise
+    except ScheduleExpressionError as exc:
+        raise BadRequestError(f"invalid schedule: {exc}") from exc
     except Exception as exc:
         if isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == dispatch_name:
             raise BadRequestError(str(exc)) from exc

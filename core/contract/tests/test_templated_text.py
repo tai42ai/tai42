@@ -41,12 +41,11 @@ def test_empty_content_is_a_source() -> None:
     assert TemplatedText(content="").content == ""
 
 
-def test_both_sources_are_refused_and_the_message_names_both() -> None:
+def test_both_sources_are_refused_and_the_message_quotes_neither() -> None:
     with pytest.raises(ValidationError) as excinfo:
-        TemplatedText(content=".a", id="stored")
-    message = str(excinfo.value)
-    assert "'.a'" in message
-    assert "'stored'" in message
+        TemplatedText(content="private words", id="stored")
+    (error,) = excinfo.value.errors()
+    assert error["msg"] == "Value error, a templated text takes 'content' or 'id', not both"
 
 
 def test_no_source_is_refused() -> None:
@@ -88,6 +87,13 @@ def test_marker_reaches_a_declaring_model_through_the_type_definition() -> None:
     schema = ConditionMixin.model_json_schema()
     assert schema["properties"]["condition"]["anyOf"][0] == {"$ref": "#/$defs/TemplatedText"}
     assert schema["$defs"]["TemplatedText"][TEMPLATED_TEXT_ANNOTATION_KEY] == TEMPLATED_TEXT_ANNOTATION
+
+
+def test_an_answers_schema_carries_the_fields_and_the_marker_as_an_inputs_does() -> None:
+    assert TemplatedText.model_json_schema(mode="serialization") == TemplatedText.model_json_schema(mode="validation")
+    answered = ConditionMixin.model_json_schema(mode="serialization")["$defs"]["TemplatedText"]
+    assert set(answered["properties"]) == {"content", "id", "kwargs"}
+    assert answered[TEMPLATED_TEXT_ANNOTATION_KEY] == TEMPLATED_TEXT_ANNOTATION
 
 
 def test_marker_survives_a_json_round_trip() -> None:

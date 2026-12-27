@@ -452,9 +452,12 @@ def test_claim_route_registered_public():
     assert meta.authed is False
 
 
-async def test_claim_route_enumerated_in_boot_public_log(caplog):
+async def test_claim_route_enumerated_in_boot_public_log(caplog, monkeypatch):
     from tai42_skeleton.access_control.startup import check_always_public_routes
+    from tai42_skeleton.app.route_registry import load_api_routes, route_registry
 
+    login_routes = [meta for meta in load_api_routes() if meta.path.startswith("/api/login/")]
+    monkeypatch.setattr(route_registry, "pending_routes", lambda: login_routes)
     with caplog.at_level("INFO"):
         await check_always_public_routes()
     assert "POST /api/login/claim" in caplog.text

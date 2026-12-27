@@ -14,7 +14,6 @@ import logging
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
@@ -22,6 +21,7 @@ from tai42_contract.interactions import (
     RunTerminalFailed,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -71,26 +71,29 @@ _INVALID_REPLIES = [
 @pytest.mark.parametrize("participant_sent", [True, False])
 def test_the_failure_line_is_the_targets_reply_whoever_sent_the_turn(participant_sent):
     failed = outcome_module._FailedOutcome(error="detail", reply=_REPLY)
-    route = _tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
-    assert outcome_module.failure_line(route, failed, participant_sent=participant_sent) == _REPLY
-    assert outcome_module.failure_line(None, failed, participant_sent=participant_sent) == _REPLY
+    route = _tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
+    assert outcome_module.failure_line(route, failed, participant_sent=participant_sent, locales=("es",)) == _REPLY
+    assert outcome_module.failure_line(None, failed, participant_sent=participant_sent, locales=("es",)) == _REPLY
 
 
 def test_a_turn_the_participant_sent_without_a_reply_gets_the_route_text_else_the_built_in_line():
     failed = outcome_module._FailedOutcome(error="detail", reply=None)
-    route = _tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
-    assert outcome_module.failure_line(route, failed, participant_sent=True) == ROUTE_TEXT
-    assert outcome_module.failure_line(_tool_channel_route(), failed, participant_sent=True) == (
+    route = _tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
+    assert outcome_module.failure_line(route, failed, participant_sent=True, locales=("es",)) == ROUTE_TEXT
+    assert outcome_module.failure_line(_tool_channel_route(), failed, participant_sent=True, locales=("es",)) == (
         outcome_module._ERROR_ANSWER_TEXT
     )
-    assert outcome_module.failure_line(None, failed, participant_sent=True) == outcome_module._ERROR_ANSWER_TEXT
+    assert (
+        outcome_module.failure_line(None, failed, participant_sent=True, locales=("es",))
+        == outcome_module._ERROR_ANSWER_TEXT
+    )
 
 
 def test_a_turn_no_participant_sent_without_a_reply_gets_no_line():
     failed = outcome_module._FailedOutcome(error="detail", reply=None)
-    route = _tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
-    assert outcome_module.failure_line(route, failed, participant_sent=False) is None
-    assert outcome_module.failure_line(None, failed, participant_sent=False) is None
+    route = _tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
+    assert outcome_module.failure_line(route, failed, participant_sent=False, locales=("es",)) is None
+    assert outcome_module.failure_line(None, failed, participant_sent=False, locales=("es",)) is None
 
 
 def test_a_terminal_failure_carries_its_reply_and_the_detail():
@@ -103,7 +106,11 @@ def test_a_terminal_failure_carries_its_reply_and_the_detail():
 
 async def test_a_tool_turn_failing_with_a_reply_answers_with_the_reply(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME, reply=_REPLY)))
 
     message_id = await accept_turn()
@@ -124,7 +131,11 @@ async def test_a_tool_turn_s_failure_is_recorded_with_the_characters_a_store_ref
     text, held, conversations_env, monkeypatch
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
 
     def _fails(_kw):
         raise RuntimeError(text)
@@ -143,7 +154,11 @@ async def test_a_tool_turn_s_failure_whose_text_cannot_be_read_is_recorded_by_it
     error, conversations_env, monkeypatch
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     _wire_tool(monkeypatch, raising(error))
 
     record = await _store().get_record(await accept_turn())
@@ -155,7 +170,11 @@ async def test_a_tool_turn_s_failure_whose_text_cannot_be_read_is_recorded_by_it
 
 async def test_a_tool_turn_failing_without_a_reply_answers_with_the_route_text(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     message_id = await accept_turn()
@@ -189,7 +208,11 @@ def _posting(posted: list):
 
 async def test_an_event_turn_failing_without_a_reply_delivers_nothing(conversations_env, monkeypatch, caplog):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
@@ -212,7 +235,11 @@ async def test_an_event_turn_failing_without_a_reply_delivers_nothing(conversati
 
 async def test_an_event_turn_failing_with_a_reply_answers_with_the_reply(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME, reply=_REPLY)))
 
@@ -231,7 +258,7 @@ async def test_an_event_turn_failing_with_a_reply_answers_with_the_reply(convers
 
 async def test_a_platform_error_on_an_event_turn_delivers_nothing(conversations_env, monkeypatch):
     channel = FakeChannel()
-    route = _tool_channel_route(reply_expr=".count", reply_texts=ReplyTexts(error=ROUTE_TEXT))
+    route = _tool_channel_route(reply_expr=".count", reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     _wire(monkeypatch, FakeManager(route), channel)
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, lambda _kw: {"count": 42})
@@ -252,7 +279,11 @@ async def test_a_platform_error_on_an_event_turn_delivers_nothing(conversations_
 
 async def test_a_form_turn_failing_before_the_target_answers_with_the_route_text(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     tools = _wire_tool(monkeypatch, lambda _kw: "unreachable")
     monkeypatch.setattr(tool_turn_module, "evaluate_door_contract", _door_contract_error)
 
@@ -281,7 +312,7 @@ async def test_a_form_turn_failing_before_the_target_answers_with_the_route_text
 async def test_an_api_event_turn_failing_without_a_reply_waits_out_an_error_with_no_answer(
     conversations_env, monkeypatch
 ):
-    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))))
+    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")))
     await _open_api_thread(conversations_env, monkeypatch)
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
@@ -299,7 +330,7 @@ async def test_an_api_event_turn_failing_without_a_reply_waits_out_an_error_with
 
 
 async def test_an_api_event_turn_failing_without_a_reply_posts_an_error_with_no_answer(conversations_env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))))
+    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")))
     await _open_api_thread(conversations_env, monkeypatch)
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
@@ -318,7 +349,7 @@ async def test_an_api_event_turn_failing_without_a_reply_posts_an_error_with_no_
 
 
 async def test_an_api_event_turn_failing_with_a_reply_posts_the_reply(conversations_env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))))
+    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")))
     await _open_api_thread(conversations_env, monkeypatch)
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
@@ -338,22 +369,24 @@ async def test_an_api_event_turn_failing_with_a_reply_posts_the_reply(conversati
 
 
 _COMPLETION_TOOLS = [
-    pytest.param(turn_module.deliver_tool_completion, _tool_channel_route, "bridge:tool-line:+15550002222", id="tool"),
+    pytest.param(turn_module.deliver_tool_completion, _tool_channel_route, "tool-line", id="tool"),
 ]
 
 
-@pytest.mark.parametrize(("tool", "make_route", "thread_id"), _COMPLETION_TOOLS)
+@pytest.mark.parametrize(("tool", "make_route", "route_name"), _COMPLETION_TOOLS)
 @pytest.mark.parametrize("inbound_kind", ["message", "event"])
 async def test_a_failed_completion_carrying_a_reply_delivers_the_reply(
-    conversations_env, monkeypatch, tool, make_route, thread_id, inbound_kind
+    conversations_env, monkeypatch, tool, make_route, route_name, inbound_kind
 ):
     channel = FakeChannel()
-    route = make_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
+    route = make_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     _wire(monkeypatch, FakeManager(route), channel)
 
     out = await fire_in_delivery(
         tool,
-        thread_id=thread_id,
+        thread_id=f"bridge:{route_name}:+15550002222",
+        route_name=route_name,
+        client_address="+15550002222",
         completion_id="c-1",
         result=OUTCOME,
         status=PARK_COMPLETION_FAILED,
@@ -372,17 +405,19 @@ async def test_a_failed_completion_carrying_a_reply_delivers_the_reply(
     assert [n.message for n in channel.sends] == [_REPLY]
 
 
-@pytest.mark.parametrize(("tool", "make_route", "thread_id"), _COMPLETION_TOOLS)
+@pytest.mark.parametrize(("tool", "make_route", "route_name"), _COMPLETION_TOOLS)
 async def test_a_failed_completion_without_a_reply_keeps_the_route_text(
-    conversations_env, monkeypatch, tool, make_route, thread_id
+    conversations_env, monkeypatch, tool, make_route, route_name
 ):
     channel = FakeChannel()
-    route = make_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
+    route = make_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     _wire(monkeypatch, FakeManager(route), channel)
 
     out = await fire_in_delivery(
         tool,
-        thread_id=thread_id,
+        thread_id=f"bridge:{route_name}:+15550002222",
+        route_name=route_name,
+        client_address="+15550002222",
         completion_id="c-1",
         result=OUTCOME,
         status=PARK_COMPLETION_FAILED,
@@ -400,18 +435,20 @@ async def test_a_failed_completion_without_a_reply_keeps_the_route_text(
     assert [n.message for n in channel.sends] == [ROUTE_TEXT]
 
 
-@pytest.mark.parametrize(("tool", "make_route", "thread_id"), _COMPLETION_TOOLS)
+@pytest.mark.parametrize(("tool", "make_route", "route_name"), _COMPLETION_TOOLS)
 async def test_a_failed_completion_of_an_event_turn_without_a_reply_records_the_error_and_sends_nothing(
-    conversations_env, monkeypatch, caplog, tool, make_route, thread_id
+    conversations_env, monkeypatch, caplog, tool, make_route, route_name
 ):
     channel = FakeChannel()
-    route = make_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
+    route = make_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     _wire(monkeypatch, FakeManager(route), channel)
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.turn"):
         out = await fire_in_delivery(
             tool,
-            thread_id=thread_id,
+            thread_id=f"bridge:{route_name}:+15550002222",
+            route_name=route_name,
+            client_address="+15550002222",
             completion_id="c-1",
             result=OUTCOME,
             status=PARK_COMPLETION_FAILED,
@@ -437,12 +474,14 @@ async def test_a_completion_of_an_event_turn_whose_result_cannot_be_mapped_recor
     conversations_env, monkeypatch
 ):
     channel = FakeChannel()
-    route = _tool_channel_route(reply_expr=".count", reply_texts=ReplyTexts(error=ROUTE_TEXT))
+    route = _tool_channel_route(reply_expr=".count", reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     _wire(monkeypatch, FakeManager(route), channel)
 
     out = await fire_in_delivery(
         turn_module.deliver_tool_completion,
         thread_id="bridge:tool-line:+15550002222",
+        route_name="tool-line",
+        client_address="+15550002222",
         completion_id="c-1",
         result={"count": 42},
         status=PARK_COMPLETION_SUCCEEDED,
@@ -463,7 +502,7 @@ async def test_a_completion_of_an_event_turn_whose_result_cannot_be_mapped_recor
 async def test_an_api_completion_of_an_event_turn_without_a_reply_posts_an_error_with_no_answer(
     conversations_env, monkeypatch
 ):
-    route = _tool_api_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))
+    route = _tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     _wire(monkeypatch, FakeManager(route))
     conversations_env.seed_route("tool-api")
     posted: list = []
@@ -472,6 +511,8 @@ async def test_an_api_completion_of_an_event_turn_without_a_reply_posts_an_error
     await fire_in_delivery(
         turn_module.deliver_tool_completion,
         thread_id="bridge:tool-api:u-7",
+        route_name="tool-api",
+        client_address="u-7",
         completion_id="c-1",
         result=OUTCOME,
         status=PARK_COMPLETION_FAILED,
@@ -487,10 +528,10 @@ async def test_an_api_completion_of_an_event_turn_without_a_reply_posts_an_error
     assert record.error == failed_outcome_detail(OUTCOME)
 
 
-@pytest.mark.parametrize(("tool", "make_route", "thread_id"), _COMPLETION_TOOLS)
+@pytest.mark.parametrize(("tool", "make_route", "route_name"), _COMPLETION_TOOLS)
 @pytest.mark.parametrize("reply", _INVALID_REPLIES)
 async def test_a_completion_refuses_an_invalid_reply_and_writes_no_record(
-    conversations_env, monkeypatch, tool, make_route, thread_id, reply
+    conversations_env, monkeypatch, tool, make_route, route_name, reply
 ):
     channel = FakeChannel()
     route = make_route()
@@ -499,7 +540,9 @@ async def test_a_completion_refuses_an_invalid_reply_and_writes_no_record(
     with pytest.raises(ValidationError):
         await fire_in_delivery(
             tool,
-            thread_id=thread_id,
+            thread_id=f"bridge:{route_name}:+15550002222",
+            route_name=route_name,
+            client_address="+15550002222",
             completion_id="c-1",
             result=OUTCOME,
             status=PARK_COMPLETION_FAILED,
@@ -513,10 +556,10 @@ async def test_a_completion_refuses_an_invalid_reply_and_writes_no_record(
     assert channel.sends == []
 
 
-@pytest.mark.parametrize(("tool", "make_route", "thread_id"), _COMPLETION_TOOLS)
+@pytest.mark.parametrize(("tool", "make_route", "route_name"), _COMPLETION_TOOLS)
 @pytest.mark.parametrize("status", [PARK_COMPLETION_SUCCEEDED, PARK_COMPLETION_WITHDRAWN, None, "stopped"])
 async def test_a_completion_refuses_a_reply_on_a_non_failed_status(
-    conversations_env, monkeypatch, tool, make_route, thread_id, status
+    conversations_env, monkeypatch, tool, make_route, route_name, status
 ):
     channel = FakeChannel()
     route = make_route()
@@ -525,7 +568,9 @@ async def test_a_completion_refuses_a_reply_on_a_non_failed_status(
     with pytest.raises(ValueError, match="only a failed terminal carries a reply"):
         await fire_in_delivery(
             tool,
-            thread_id=thread_id,
+            thread_id=f"bridge:{route_name}:+15550002222",
+            route_name=route_name,
+            client_address="+15550002222",
             completion_id="c-1",
             result="hello",
             status=status,
@@ -567,7 +612,9 @@ async def test_a_platform_owned_tool_turn_failure_keeps_the_route_text(
     channel = FakeChannel()
     _wire(
         monkeypatch,
-        FakeManager(_tool_channel_route(reply_expr=reply_expr, reply_texts=ReplyTexts(error=ROUTE_TEXT))),
+        FakeManager(
+            _tool_channel_route(reply_expr=reply_expr, reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
+        ),
         channel,
     )
     _wire_tool(monkeypatch, tool_fn)
@@ -588,7 +635,7 @@ async def test_a_platform_owned_tool_turn_failure_keeps_the_route_text(
 @pytest.mark.parametrize(
     ("reply_texts", "line"),
     [
-        pytest.param(ReplyTexts(unavailable=ROUTE_TEXT), ROUTE_TEXT, id="route-text"),
+        pytest.param(reply_texts_in("es", unavailable=ROUTE_TEXT), ROUTE_TEXT, id="route-text"),
         pytest.param(None, "This line is not available right now.", id="built-in"),
     ],
 )
@@ -596,7 +643,7 @@ async def test_a_tool_turn_whose_key_cannot_be_bound_answers_unavailable(
     conversations_env, monkeypatch, reply_texts, line
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=reply_texts)), channel)
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=reply_texts, locale="es")), channel)
     tools = _wire_tool(monkeypatch, lambda _kw: "unreachable")
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", denying_bind)
 
@@ -615,13 +662,15 @@ async def test_a_tool_turn_whose_key_cannot_be_bound_answers_unavailable(
 
 
 def test_reply_text_returns_a_set_member_else_the_default():
-    route = _tool_channel_route(reply_texts=ReplyTexts(slow_down="Más despacio."))
-    assert outcome_module.reply_text(route, "slow_down", "Slow down.") == "Más despacio."
-    assert outcome_module.reply_text(route, "error", "Built in.") == "Built in."
-    assert outcome_module.reply_text(_tool_channel_route(), "slow_down", "Slow down.") == "Slow down."
-    assert outcome_module.reply_text(None, "slow_down", "Slow down.") == "Slow down."
+    route = _tool_channel_route(reply_texts=reply_texts_in("es", slow_down="Más despacio."), locale="es")
+    assert outcome_module.reply_text(route, "slow_down", "Slow down.", ("es-AR", "es")) == "Más despacio."
+    assert outcome_module.reply_text(route, "slow_down", "Slow down.", ("it",)) == "Slow down."
+    assert outcome_module.reply_text(route, "slow_down", "Slow down.", ()) == "Slow down."
+    assert outcome_module.reply_text(route, "error", "Built in.", ("es",)) == "Built in."
+    assert outcome_module.reply_text(_tool_channel_route(), "slow_down", "Slow down.", ("es",)) == "Slow down."
+    assert outcome_module.reply_text(None, "slow_down", "Slow down.", ("es",)) == "Slow down."
 
 
 def test_reply_text_refuses_an_unknown_member_loudly():
     with pytest.raises(KeyError, match="slowdown"):
-        outcome_module.reply_text(None, "slowdown", "Slow down.")
+        outcome_module.reply_text(None, "slowdown", "Slow down.", ())

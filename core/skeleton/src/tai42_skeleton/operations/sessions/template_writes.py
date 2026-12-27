@@ -221,9 +221,9 @@ async def validate_agent(
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Check a draft against every refusal a create or a new version makes; writes nothing."""
-    await checked_template(
-        _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
-    )
+    body = _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
+    await checked_template(body)
+    await _refuse_beyond_calling_session(body)
     return {"valid": True}
 
 

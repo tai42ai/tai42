@@ -18,13 +18,18 @@ from pathlib import Path
 
 import pytest
 import tai42_accounts_postgres
-from tai42_kit.db import SchemaOutOfDateError, apply_migrations
+from tai42_kit.db import (
+    SchemaOutOfDateError,
+    apply_migrations,
+    component_migrator_settings,
+    component_store_configured,
+)
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_skeleton.db import assert_deployment_schemas_applied, installed_plugin_entries, skeleton_entry
+from tai42_skeleton.db import assert_deployment_schemas_applied, installed_plugin_entries
+from tai42_skeleton.db.discovery import platform_chains
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import distribution_map
-from tai42_skeleton.states.db import states_entry
 
 from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.settings import HarnessSettings
@@ -65,7 +70,10 @@ async def test_the_schema_check_gates_the_accounts_chain_of_a_loaded_provider(sc
     accounts_entry = next(entry for entry in installed_plugin_entries() if entry.component == _ACCOUNTS_DISTRIBUTION)
     assert Path(str(accounts_entry.migrations_dir)) == Path(tai42_accounts_postgres.__file__).parent / "migrations"
     try:
-        await apply_migrations([skeleton_entry(), states_entry()])
+        platform = platform_chains(
+            settings_for=component_migrator_settings, store_configured=component_store_configured
+        )
+        await apply_migrations(platform.entries)
 
         with pytest.raises(SchemaOutOfDateError) as refused:
             await assert_deployment_schemas_applied(manifest, distribution_map())

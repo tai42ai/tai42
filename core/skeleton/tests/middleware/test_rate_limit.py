@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, cast
@@ -20,6 +21,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.app import RateLimitBudget
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.route_registry import GenerationView, RouteMatcherTable, RouteMetadata
 from tai42_skeleton.middleware import rate_limit
@@ -27,6 +29,7 @@ from tai42_skeleton.settings.audit_log import AuditLogSettings
 from tai42_skeleton.settings.rate_limit import FamilyOverride, RateLimitSettings
 
 # Import the fake as a package-relative module (tests is a package).
+from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.interactions_redis import FakeRedis
 
 # A refusal audit line; the trailing ``reason=`` group is absent for a 429 (the
@@ -79,6 +82,7 @@ _SURFACE: list[RouteMetadata] = [
     _meta("/api/channels/web/messages", ["POST"], authed=False),
     _meta("/api/channels/newvendor/inbound", ["POST"], authed=False),
     _meta("/health", ["GET"], authed=False),
+    _meta("/ready", ["GET"], authed=False),
     _meta("/api/hooks", ["GET"], authed=True),
     _meta("/api/hooks/trigger-links", ["GET"], authed=True),
     _meta("/{spa_path:path}", ["GET"], authed=False),
@@ -92,6 +96,7 @@ _ROUTES = [
     Route("/api/channels/web/messages", _ok, methods=["POST"]),
     Route("/api/channels/newvendor/inbound", _ok, methods=["POST"]),
     Route("/health", _ok, methods=["GET"]),
+    Route("/ready", _ok, methods=["GET"]),
     Route("/api/hooks", _ok, methods=["GET"]),
     Route("/api/hooks/trigger-links", _ok, methods=["GET"]),
     # The MOUNTED transport surfaces, which no ROUTER registers: the app records them
@@ -163,6 +168,16 @@ def _rate_limit_redis_configured(monkeypatch):
     monkeypatch.setenv("TAI_RATE_LIMIT_REDIS_URL", "redis://localhost:6379/0")
 
 
+@pytest.fixture
+def trusted_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The peer address the deployment declares as its proxy."""
+    monkeypatch.setenv("TAI_RATE_LIMIT_TRUSTED_PROXIES", '["203.0.113.1"]')
+    reset_all_settings()
+    yield "203.0.113.1"
+    monkeypatch.delenv("TAI_RATE_LIMIT_TRUSTED_PROXIES")
+    reset_all_settings()
+
+
 def _build_client(
     monkeypatch, settings: RateLimitSettings, fake: FakeRedis, *, peer: str = "testclient", root_path: str = ""
 ) -> TestClient:
@@ -197,6 +212,8 @@ def _settings(**overrides) -> RateLimitSettings:
         ("/api/channels/slack/inbound", "channels_slack"),
         ("/api/login/password", "login_password"),
         ("/health", "health"),
+        ("/Hooks/{x}", "hooks"),
+        ("/api/channels/NewVendor/inbound", "channels_newvendor"),
         ("/api/plugins/{name}/studio/{path:path}", "plugins"),
         ("/{spa_path:path}", "root"),
         ("/", "root"),
@@ -278,10 +295,15 @@ def test_a_new_public_route_has_its_own_budget(monkeypatch):
     assert client.get("/universal_webhook/events").status_code == 200
 
 
-def test_public_health_route_is_throttled(monkeypatch):
+@pytest.mark.parametrize("path", ["/health", "/ready"])
+def test_a_health_check_is_not_counted_and_answers_with_the_counter_store_down(monkeypatch, path: str):
     client = _build_client(monkeypatch, _settings(), FakeRedis())
-    statuses = [client.get("/health").status_code for _ in range(3)]
-    assert statuses[-1] == 429
+    assert {client.get(path).status_code for _ in range(10)} == {200}
+
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_raising(ConnectionError, "redis down"))
+    assert client.get(path).status_code == 200
+    with pytest.raises(ConnectionError, match="redis down"):
+        client.get("/trigger/tok")
 
 
 def test_spa_catch_all_is_the_root_family(monkeypatch):
@@ -439,6 +461,17 @@ def test_two_clients_do_not_share_one_budget(monkeypatch, budget: dict[str, int]
     assert bystander.get("/trigger/tok").status_code == 200
 
 
+def test_the_client_is_read_from_every_forwarded_line(monkeypatch, trusted_proxy: str):
+    client = _build_client(monkeypatch, _settings(), FakeRedis(), peer=trusted_proxy)
+    statuses = [
+        client.get(
+            "/trigger/tok", headers=[("X-Forwarded-For", f"192.0.2.{n}"), ("X-Forwarded-For", "198.51.100.7")]
+        ).status_code
+        for n in range(3)
+    ]
+    assert statuses == [200, 200, 429]
+
+
 def test_web_chat_family_shares_one_budget_across_its_routes(monkeypatch):
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     client.get("/api/channels/web/chat/site-alpha")
@@ -470,7 +503,7 @@ def test_disabled_family_passes_through(monkeypatch):
 
 def test_default_enabled_false_turns_every_family_off(monkeypatch):
     client = _build_client(monkeypatch, _settings(default_enabled=False), FakeRedis())
-    for path in ("/universal_webhook/events", "/trigger/tok", "/health"):
+    for path in ("/universal_webhook/events", "/trigger/tok"):
         assert {client.get(path).status_code for _ in range(10)} == {200}
 
 
@@ -583,6 +616,20 @@ def test_family_override_key_case_is_folded(monkeypatch):
     # always lower-case, so an upper-case override must still find its family.
     monkeypatch.setenv("TAI_RATE_LIMIT_FAMILIES", '{"TRIGGER": {"limit": 4}}')
     assert RateLimitSettings().budget_for("trigger", declared=None).limit == 4
+
+
+@pytest.mark.parametrize("declared_family", [None, "Alpha_Family"])
+def test_an_override_reaches_a_family_named_with_a_capital(monkeypatch, declared_family: str | None):
+    route = "/Alpha/Family/{item}"
+    surface = [_meta(route, ["GET"], authed=False, rate_limit_family=declared_family)]
+    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: surface)
+    assert list(rate_limit.family_budgets(surface)) == ["alpha_family"]
+    settings = _settings(families={"Alpha_Family": FamilyOverride(burst=1)})
+    monkeypatch.setattr(rate_limit, "rate_limit_settings", lambda: settings)
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: 100.0))
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(FakeRedis()))
+    client = TestClient(rate_limit.RateLimitMiddleware(Starlette(routes=[Route(route, _ok, methods=["GET"])])))
+    assert [client.get("/Alpha/Family/x").status_code for _ in range(2)] == [200, 429]
 
 
 def test_an_override_cannot_open_a_route_the_registry_never_declared(monkeypatch):

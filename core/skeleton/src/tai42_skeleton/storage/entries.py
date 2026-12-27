@@ -1,12 +1,13 @@
 """The stored-entry reader: one stored object as a text, document or binary entry.
 
-Both entry doors (the storage door and the templates door) call
-:func:`read_stored_entry`, which asks the one check for a read of the stored file first. The
-content classifier (``classify``) decides the kind once, on the object's sample, and a text or
-document entry's content is what ``load_classified`` loads through that decision: no other
-code here decides. A binary object is classified from its stat and at most two detection
-windows, never read whole. An object within two windows is sampled whole, so its sample is its
-bytes; a larger text or document object is read whole once more, bounded by the content cap.
+Both entry doors (the storage door and the templates door) call :func:`read_stored_entry`,
+which asks the one check for a read of the stored file first. The content classifier
+(``classify``) decides the kind once, on the object's sample, and a text or document entry's
+content is what ``load_classified`` gives by that decision, a text's stored text or a
+document's extracted one: no other code here decides. A binary object is classified from its
+stat and at most two detection windows, never read whole. An object within two windows is
+sampled whole, so its sample is its bytes; a larger text or document object is read whole once
+more, bounded by the content cap. An entry's size is that of the bytes it shows.
 """
 
 from __future__ import annotations
@@ -34,16 +35,20 @@ def _not_loadable(resource_id: str, exc: ContentNotLoadableError) -> BadRequestE
 
 
 async def _stat_and_sample(provider: Storage, resource_id: str, window: int) -> tuple[ObjectStat, bytes]:
-    """The object's stat and the bytes the classifier sees: the whole object up to two windows, else both ends."""
+    """The object's stat and the bytes the classifier sees: the whole object up to two windows, else both ends.
+
+    The read of an object stated within two windows asks for one byte past them: one replaced by a longer object
+    since its stat is stated again.
+    """
     try:
-        stat = await provider.stat(resource_id)
-        size = stat.size
-        if size == 0:
-            return stat, b""
-        if size <= 2 * window:
-            return stat, await provider.load_range(resource_id, 0, size)
+        while (stat := await provider.stat(resource_id)).size <= 2 * window:
+            if stat.size == 0:
+                return stat, b""
+            data = await provider.load_range(resource_id, 0, 2 * window + 1)
+            if len(data) <= 2 * window:
+                return stat.model_copy(update={"size": len(data)}), data
         head = await provider.load_range(resource_id, 0, window)
-        return stat, head + await provider.load_range(resource_id, size - window, window)
+        return stat, head + await provider.load_range(resource_id, stat.size - window, window)
     except FileNotFoundError as exc:
         raise _not_found(resource_id) from exc
     except ValueError as exc:
@@ -100,6 +105,7 @@ async def read_stored_entry(resource_id: str) -> dict[str, Any]:
             check_within_cap(stat.size)
             data = await _load_whole(provider, resource_id, stat.size, sample)
             content = await asyncio.to_thread(load_classified, data, classified, resource_id)
+            entry["size"] = len(data)
         except ContentNotLoadableError as exc:
             raise _not_loadable(resource_id, exc) from exc
     return {"kind": classified.kind, **entry, "content": content}

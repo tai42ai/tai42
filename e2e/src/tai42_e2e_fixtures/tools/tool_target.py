@@ -18,7 +18,7 @@ from tai42_e2e_fixtures.tools.park import _on_expiry_policy
 # The tool-target async-park leg (the unified park-completion binding). Unlike the consumer-driver
 # and agent probes above, THIS pair rides the CONVERSATION door's OWN park-completion binding:
 # ``_run_tool_turn`` binds the generic ``deliver_tool_completion`` continuation (carrying the
-# turn's thread as the opaque delivery address AND the originating route name) around a tool
+# originating route name and the participant's address on it) around a tool
 # dispatch, so a tool that async-parks captures that binding and its resumer fires it to deliver
 # the deferred outcome back into the conversation. ``e2e_tool_target_park`` is the parking
 # tool-target; ``e2e_tool_target_deliver`` is its stored resume continuation, fired once out of
@@ -62,8 +62,8 @@ async def e2e_tool_target_park(
     ``"bridge"``); left unset the ask is an inbox-only text question killed on expiry.
 
     Runs as the target of a ``target_kind=tool`` conversation route. The conversation door binds a
-    delivery address naming ``deliver_tool_completion``, the turn's thread and its opaque
-    ``{route_name, message_id}`` context around this dispatch, so ``ask(mode="async")`` captures
+    delivery address naming ``deliver_tool_completion`` and its opaque
+    ``{route_name, client_address, message_id}`` context around this dispatch, so ``ask(mode="async")`` captures
     that address as the park's stored delivery address; this tool binds its OWN resume
     continuation (``e2e_tool_target_deliver``) and parks — returning the ``SuspendedInteraction``
     the tool seam keeps by type, so the turn ends SILENTLY (no synchronous reply). The turn

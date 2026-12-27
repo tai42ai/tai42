@@ -29,7 +29,6 @@ from .._fakes.content_fixtures import (
     LOCKED_PDF_MESSAGE,
     NOTES_PDF,
     RAGGED_CSV,
-    RAGGED_CSV_MESSAGE,
     SQL,
     SQL_LATIN1,
     locked_pdf,
@@ -376,7 +375,7 @@ async def test_clear_cache(manager):
 
 
 async def test_render_missing_template_404(manager, monkeypatch):
-    async def _missing(text, locale=None):
+    async def _missing(text, locales=()):
         raise TemplateNotFoundError(
             f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
         )
@@ -390,7 +389,7 @@ async def test_render_missing_template_404(manager, monkeypatch):
 
 
 async def test_render_bad_jinja_400(manager, monkeypatch):
-    async def _broken(text, locale=None):
+    async def _broken(text, locales=()):
         raise TemplateBodyError("is not a renderable template: bad syntax")
 
     monkeypatch.setattr(manager, "render_templated_text", _broken)
@@ -408,7 +407,7 @@ async def test_render_both_content_and_id_400(manager):
 async def test_render_infra_error_propagates_as_500(manager, monkeypatch):
     # A genuine storage/infra failure is NOT an author error: it must propagate
     # (surfacing as a 500), never be masked as a 400/404.
-    async def _boom(text, locale=None):
+    async def _boom(text, locales=()):
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(manager, "render_templated_text", _boom)
@@ -530,7 +529,6 @@ async def test_get_pdf_is_a_document_with_a_null_schema(real_manager):
 async def test_get_refusals_answer_400_with_their_text(real_manager):
     real_manager.stage_stored_file("queries/latin.sql", SQL_LATIN1)
     real_manager.stage_stored_file("docs/locked.pdf", locked_pdf())
-    real_manager.stage_stored_file("data/scores.csv", RAGGED_CSV)
     latin = await _entry("queries/latin.sql")
     assert latin.status_code == 400
     assert response_error(latin).startswith("resource 'queries/latin.sql' cannot be loaded: ")
@@ -539,11 +537,12 @@ async def test_get_refusals_answer_400_with_their_text(real_manager):
         400,
         {"error": f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"},
     )
-    ragged = await _entry("data/scores.csv")
-    assert (ragged.status_code, response_json(ragged)) == (
-        400,
-        {"error": f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"},
-    )
+
+
+async def test_get_a_csv_with_uneven_rows_is_its_text(real_manager):
+    real_manager.stage_stored_file("data/scores.csv", RAGGED_CSV)
+    body = response_data(await _entry("data/scores.csv"))
+    assert (body["kind"], body["content"]) == ("text", RAGGED_CSV.decode())
 
 
 @pytest.mark.usefixtures("files_extra_missing")
