@@ -28,7 +28,7 @@ dependencies = [
     # handle and the WebhookVerifier / WebhookVerificationError types. The HMAC
     # work is pure standard library (hmac / hashlib); no other tai-* dependency.
     # The release rewrites the contract floor.
-    "tai42-contract>=42.0,<43",
+    "tai42-contract>=42.1,<43",
 ]
 
 [project.urls]

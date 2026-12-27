@@ -28,12 +28,12 @@ dependencies = [
     # own ranges predate the current fleet, so the published harness stays resolvable
     # even where a member floor still admits an older patch.
     # The workspace sources in [tool.uv.sources] float them at their checkouts.
-    "tai42-contract>=42.0,<43",
+    "tai42-contract>=42.1,<43",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=39.0,<40",
-    "tai42-skeleton[toolbox,files]>=65.0,<66",
-    "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=9.0,<10",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=40.0,<41",
+    "tai42-skeleton[toolbox,files]>=66.0,<67",
+    "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=9.1,<10",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
     "tai42-tools-stripe>=7.0,<8",
@@ -49,8 +49,8 @@ dependencies = [
     # accounts auth stacks load.
     "tai42-accounts-postgres>=13.0,<14",
     # The Backend plugins the matrix legs run — one per TAI_E2E_BACKEND value.
-    "tai42-backend-arq>=15.0,<16",
-    "tai42-backend-celery>=15.0,<16",
+    "tai42-backend-arq>=15.1,<16",
+    "tai42-backend-celery>=15.1,<16",
     "tai42-backend-rq>=15.0,<16",
     # The real Storage plugins: the local filesystem backing plus the S3 and
     # GitHub object stores the storage-axis variant sweep boots.
@@ -61,10 +61,10 @@ dependencies = [
     "tai42-webhook-verifier-github>=4.0,<5",
     "tai42-webhook-verifier-stripe>=4.0,<5",
     # The channel plugins that deliver ask questions over a chat transport.
-    "tai42-channel-telegram>=17.0,<18",
-    "tai42-channel-slack>=18.0,<19",
+    "tai42-channel-telegram>=17.1,<18",
+    "tai42-channel-slack>=18.1,<19",
     "tai42-channel-twilio>=15.0,<16",
-    "tai42-channel-whatsapp>=25.0,<26",
+    "tai42-channel-whatsapp>=25.1,<26",
     "tai42-channel-web>=23.0,<24",
     # Loaded only by the monitoring stack's manifest.
     "tai42-monitoring-langfuse>=10.0,<11",
