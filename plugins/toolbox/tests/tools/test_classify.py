@@ -154,10 +154,16 @@ def test_registration(load_registrations: Callable[[str], Any], null_app: Any) -
     assert null_app.tools.tags["classify"] == {"classifier"}
 
 
-@pytest.mark.parametrize("package", ["langchain_core", "langchain_typesafe"])
-def test_missing_extra_raises_install_hint(
-    force_missing_import: Callable[[str, list[str]], None], package: str
-) -> None:
-    force_missing_import(package, ["tai42_toolbox.tools.classify", "tai42_kit.llm.classifier"])
+def test_missing_model_layer_raises_install_hint(force_missing_import: Callable[[str, list[str]], None]) -> None:
+    force_missing_import("langchain_core", ["tai42_toolbox.tools.classify", "tai42_kit.llm.classifier"])
     with pytest.raises(ImportError, match=r"tai42-toolbox\[classifier\]"):
         importlib.import_module("tai42_toolbox.tools.classify")
+
+
+def test_without_the_providers_package_the_tool_loads_and_a_call_raises_the_install_hint(
+    force_missing_import: Callable[[str, list[str]], None],
+) -> None:
+    force_missing_import("langchain_typesafe", ["tai42_toolbox.tools.classify", "tai42_kit.llm.classifier"])
+    loaded = importlib.import_module("tai42_toolbox.tools.classify")
+    with pytest.raises(ImportError, match=r"tai42-toolbox\[classifier\]"):
+        asyncio.run(loaded.classify(_STATE, _QUESTIONS))

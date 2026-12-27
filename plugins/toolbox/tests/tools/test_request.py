@@ -8,6 +8,7 @@ forwards to tai42-kit's pool."""
 from __future__ import annotations
 
 import asyncio
+import importlib
 from collections.abc import Callable
 from typing import Any
 
@@ -83,3 +84,19 @@ def test_registration(load_registrations: Callable[[str], Any]) -> None:
 def test_the_advertised_text_says_what_a_session_key_shares() -> None:
     text = " ".join((request.__doc__ or "").split())
     assert "Requests sharing a key and equal ``session_params`` share cookies and connections" in text
+
+
+def test_without_the_http_extra_the_tool_loads_and_a_call_raises_the_install_hint(
+    force_missing_import: Callable[[str, list[str]], None],
+) -> None:
+    force_missing_import(
+        "curl_cffi",
+        [
+            "tai42_toolbox.tools.request",
+            "tai42_toolbox._internal.tools.http_client",
+            "tai42_kit.clients.impl.curl",
+        ],
+    )
+    loaded = importlib.import_module("tai42_toolbox.tools.request")
+    with pytest.raises(ImportError, match=r"tai42-toolbox\[http\]"):
+        asyncio.run(loaded.request("http://localhost/"))

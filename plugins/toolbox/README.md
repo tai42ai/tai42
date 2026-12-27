@@ -36,7 +36,8 @@ uv add --editable "../tai42/plugins/toolbox[http]"
 
 The base install stays light. Each heavier module is gated behind its own extra;
 a module whose extra is missing fails loudly at import with an
-`install tai42-toolbox[extra]` hint — never a silent skip.
+`install tai42-toolbox[extra]` hint — never a silent skip. The `classify` and `request`
+tools load without their extra, and a call gives the hint.
 
 | Extra | Pulls | Backs |
 |---|---|---|
@@ -53,7 +54,7 @@ One row per registered artifact. **Kind** is the `ExtensionKind` for a tool
 extension (Wrapper / Transformer) or `Tool` for a tool. **Extra** is the gating
 optional dependency, or `—` when the module needs none. A gated module whose
 extra is not installed fails loudly at import with an `install tai42-toolbox[extra]`
-hint — never a silent skip.
+hint — never a silent skip; `classify` and `request` load, and a call gives the hint.
 
 ### Tool extensions
 

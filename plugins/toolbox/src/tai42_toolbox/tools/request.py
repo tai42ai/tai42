@@ -3,7 +3,8 @@
 Requests without a ``session_key`` use a one-shot session; a ``session_key`` reuses a pooled session
 (shared cookies and connections) across calls with equal ``session_params``.
 Execution, serialization, and SSRF pinning live in :mod:`tai42_toolbox._internal.tools.http_client`.
-Needs the ``http`` extra; fails loudly at import.
+A call needs the ``http`` extra and fails with an install hint when it is absent. The tool loads
+without it, so a server whose install brought no extras still starts.
 """
 
 from __future__ import annotations
@@ -11,8 +12,6 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
-
-from tai42_toolbox._internal.tools.http_client import perform_request
 
 
 @tai42_app.tools.tool(tags={"http"})
@@ -46,6 +45,8 @@ async def request(
         request's transfer metrics — measured across the full body read when the
         guard is on, otherwise curl's own values).
     """
+    from tai42_toolbox._internal.tools.http_client import perform_request
+
     return await perform_request(
         url,
         method=method,

@@ -1,6 +1,7 @@
 """The ``classify`` tool: judge JSON state against typed questions.
 
-Needs the ``classifier`` extra; fails loudly at import when it is absent.
+A call needs the ``classifier`` extra and fails with an install hint when it is absent. The tool loads
+without the provider's package, so a server whose install brought no extras still starts.
 """
 
 from __future__ import annotations
@@ -8,20 +9,19 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import JsonValue
+from tai42_contract.app import tai42_app
+
+_MISSING_EXTRA = (
+    "tai42-toolbox 'classifier' tools require the 'classifier' optional "
+    "dependency (tai42-kit[typesafe]). "
+    "Install it with: pip install 'tai42-toolbox[classifier]'"
+)
 
 try:
-    # The kit imports the provider's package only when it builds a classifier.
-    import langchain_typesafe  # noqa: F401
     from tai42_kit.llm.call_model import classifier_model_for_call
     from tai42_kit.llm.classifier import ClassifyQuestion, ClassifyRequest, ClassifyResponse
 except ImportError as exc:
-    raise ImportError(
-        "tai42-toolbox 'classifier' tools require the 'classifier' optional "
-        "dependency (tai42-kit[typesafe]). "
-        "Install it with: pip install 'tai42-toolbox[classifier]'"
-    ) from exc
-
-from tai42_contract.app import tai42_app
+    raise ImportError(_MISSING_EXTRA) from exc
 
 
 @tai42_app.tools.tool(tags={"classifier"})
@@ -64,6 +64,9 @@ async def classify(
         One answer per requested question, keyed by the question name, with the
         model, token usage, and provider request id.
     """
-    _, classifier = await classifier_model_for_call(classifier_provider, classifier_kwargs or {})
+    try:
+        _, classifier = await classifier_model_for_call(classifier_provider, classifier_kwargs or {})
+    except ImportError as exc:
+        raise ImportError(_MISSING_EXTRA) from exc
     request = ClassifyRequest(state=state, questions=questions)
     return await classifier.ainvoke(request)
