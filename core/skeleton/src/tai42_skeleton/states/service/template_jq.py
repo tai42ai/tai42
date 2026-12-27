@@ -39,9 +39,11 @@ from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store.writes import DeclarationMovedError, DerivedOps
 
-# ``(template document, template_version, stored body, path, parameters, declarations, program_name)``
-# of a resolved program: selected over the stored documents, which needs no render.
-ResolvedProgram = tuple[StateTemplateDocument, int, dict[str, Any], list[str], dict[str, Any], dict[str, Any], str]
+# ``(template document, template_version, stored body, rendered programs, path, parameters, declarations,
+# program_name)`` of a resolved program: selected over the stored documents, which needs no render.
+ResolvedProgram = tuple[
+    StateTemplateDocument, int, dict[str, Any], dict[str, str], list[str], dict[str, Any], dict[str, Any], str
+]
 
 
 class _TemplateJqMixin(_StatesServiceBase):
@@ -114,12 +116,13 @@ class _TemplateJqMixin(_StatesServiceBase):
         if entry is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
         candidates: list[
-            tuple[StateTemplateDocument, int, dict[str, Any], list[str], dict[str, Any], dict[str, Any]]
+            tuple[StateTemplateDocument, int, dict[str, Any], dict[str, str], list[str], dict[str, Any], dict[str, Any]]
         ] = [
             (
                 StateTemplateDocument.model_validate(a.body),
                 a.template_version,
                 a.body,
+                a.programs,
                 list(a.path),
                 copy.deepcopy(a.parameters),
                 copy.deepcopy(a.declarations),
@@ -138,6 +141,7 @@ class _TemplateJqMixin(_StatesServiceBase):
                     StateTemplateDocument.model_validate(template_entry.body),
                     template_entry.version,
                     template_entry.body,
+                    template_entry.programs,
                     [template_name],
                     {},
                     {},
@@ -146,18 +150,16 @@ class _TemplateJqMixin(_StatesServiceBase):
         index, program_name = select_template_jq(
             state, name, purpose, [(c[0].name, dict(c[0].template_jq or {})) for c in candidates]
         )
-        document, template_version, body, path, parameters, declarations = candidates[index]
-        return document, template_version, body, path, parameters, declarations, program_name
+        return *candidates[index], program_name
 
     async def _bound_program(self, resolved: ResolvedProgram) -> BoundProgram:
         """The resolved program rendered from the rendered-template cache and bound to its attachment.
 
-        The validated template is read here, where the program is bound to run. A body that cannot
-        be fetched or rendered raises loudly.
+        The validated template is read here, where the program is bound to run.
         """
-        document, version, body, path, parameters, declarations, program_name = resolved
-        template = await self._template_at(document.name, version, body)
-        rendered = await self._rendered(template, version)
+        document, version, body, programs, path, parameters, declarations, program_name = resolved
+        template = await self._template_at(document.name, version, body, programs)
+        rendered = await self._rendered(template, programs, version)
         return BoundProgram(
             template=template.name,
             name=program_name,

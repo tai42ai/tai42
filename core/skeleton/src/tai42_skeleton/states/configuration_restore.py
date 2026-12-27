@@ -1,16 +1,14 @@
 """The states section's restore of its configuration rows: templates, declarations and attachments.
 
-A restore writes the rows as the backup holds them, the declarations' composed ``effective_schema``
-among them, and renders no stored text a body names or includes: a restore is no principal's use of
-one. It proves every rule that needs no such render — each row's shape, each stored id a recorded
-stored file, a template's document checks (and its fragment's where the fragment is inline) and its
-program bodies that read no stored text, rendered and compiled against the jq library as the restore
-left it, a declaration's effective and inline base schemas, the records rules over the stored and
-restored effective schemas, an attachment's values against its template document and the registered
-attach validators — and composes nothing; the composition is the live doors'. A body that reads a
-stored text is rendered and compiled where it runs, as its user. The bodies it compiles compose with
-the jq library as every compile does; a refusal that compile meets at a text out of the restorer's
-reach is judged at use, so no row is lost to the restorer's reach.
+A restore writes the rows as the backup holds them, the declarations' composed ``effective_schema`` among them, and
+renders no stored text a body names or includes: a restore is no principal's use of one. It proves every rule that
+needs no such render — each row's shape, each stored id a recorded stored file, a template's document checks (and
+its fragment's where the fragment is inline), its ``template_jq`` programs, compiled as the rendered texts the
+backup holds, and its other bodies that read no stored text, rendered and compiled, all against the jq library as
+the restore left it, a declaration's effective and inline base schemas, the records rules over the stored and
+restored effective schemas, an attachment's values against its template document and the registered attach
+validators — and composes nothing; the composition is the live doors'. A body that reads a stored text is rendered
+and compiled where it runs, as its user.
 
 The store keeps ``effective_schema == compose(base, the state's attachments)``. The restore keeps it
 without composing by landing a state only as its backup composition: a payload state lands only
@@ -30,7 +28,7 @@ target keeps.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable, Collection, Iterable
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from functools import partial
@@ -65,7 +63,6 @@ from tai42_skeleton.states.service.declarations import removed_kinds_check
 from tai42_skeleton.states.service.schema_change import change_decision
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.storage.references import assert_templates_recorded
-from tai42_skeleton.template.out_of_reach import judged_at_use
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service import StatesService
@@ -77,11 +74,20 @@ _ROW_ERRORS = (StatesError, KeyError, TypeError, ValueError)
 type _AttachmentKey = tuple[str, str]
 
 
+@dataclass(frozen=True)
+class _TemplateRow:
+    """One template to write: its document, the body as the backup holds it, its programs' rendered texts by name."""
+
+    doc: StateTemplateDocument
+    body: dict[str, Any]
+    programs: dict[str, str]
+
+
 @dataclass
 class _Rows:
     """The payload's configuration rows that passed their own checks, by key."""
 
-    templates: dict[str, tuple[StateTemplateDocument, dict[str, Any]]] = field(default_factory=dict)
+    templates: dict[str, _TemplateRow] = field(default_factory=dict)
     declarations: dict[str, tuple[StateDeclaration, dict[str, Any]]] = field(default_factory=dict)
     attachments: dict[_AttachmentKey, dict[str, Any]] = field(default_factory=dict)
 
@@ -129,34 +135,18 @@ async def restore_configuration(
     """
     service._ensure_available()
     async with service.attachments_lock():
-        decision = await _decide(service, payload, overwrite=overwrite, stored_with_it=())
+        decision = await _decide(service, payload, overwrite=overwrite)
         existed = await _existing(service, decision.rows)
         await _write(service, decision)
     _tally(report, decision, existed)
 
 
-async def restored_templates(
-    service: StatesService, payload: dict[str, Any], *, overwrite: bool, stored_with_it: Collection[str]
-) -> dict[str, StateTemplateDocument]:
-    """The template documents :func:`restore_configuration` of ``payload`` writes, by name; nothing is written.
-
-    The restore's own decision, under the attachments lock as the restore takes it, made before the import's
-    earlier sections land: an id in ``stored_with_it``, a stored file one of them writes, counts as recorded.
-    """
-    service._ensure_available()
-    async with service.attachments_lock():
-        decision = await _decide(service, payload, overwrite=overwrite, stored_with_it=stored_with_it)
-    return {name: doc for name, (doc, _entry) in decision.rows.templates.items()}
-
-
-async def _decide(
-    service: StatesService, payload: dict[str, Any], *, overwrite: bool, stored_with_it: Collection[str]
-) -> _Decision:
+async def _decide(service: StatesService, payload: dict[str, Any], *, overwrite: bool) -> _Decision:
     """Every row's checks, the ``skip`` mode's kept rows and the composition closure; nothing is written."""
     decision = _Decision()
-    await _check_templates(service, payload, decision, overwrite=overwrite, stored_with_it=stored_with_it)
-    await _check_declarations(service, payload, decision, overwrite=overwrite, stored_with_it=stored_with_it)
-    await _check_attachments(service, payload, decision, stored_with_it=stored_with_it)
+    await _check_templates(service, payload, decision, overwrite=overwrite)
+    await _check_declarations(service, payload, decision, overwrite=overwrite)
+    await _check_attachments(service, payload, decision)
     await _close_compositions(service, decision)
     return decision
 
@@ -169,29 +159,30 @@ def _validated_row[M: BaseModel](model: type[M], row: dict[str, Any]) -> M:
         raise ValueError(refusals_text(model, exc)) from exc
 
 
-async def _compile_judged_programs(doc: StateTemplateDocument, render: ProgramRender) -> None:
-    """Compile ``doc``'s program bodies that read no stored text; a refusal judged at use is not the row's."""
-    try:
-        await compile_programs_reading_no_stored_text(doc, render)
-    except TemplateValidationError as exc:
-        if not judged_at_use(exc):
-            raise
+def _archived_programs(payload: dict[str, Any], doc: StateTemplateDocument) -> dict[str, str]:
+    """The rendered texts the backup holds of ``doc``'s ``template_jq`` programs, one for each."""
+    programs = (payload.get("template_programs") or {}).get(doc.name) or {}
+    if programs.keys() != (doc.template_jq or {}).keys():
+        raise ValueError("the backup does not hold one rendered text for each of its template_jq programs")
+    return dict(programs)
 
 
-async def _assert_recorded(
-    refs: Iterable[TemplateRef], error: Callable[[str], Exception], stored_with_it: Collection[str]
-) -> None:
-    """Raise ``error`` where a reference names no recorded stored file and none the same import writes."""
-    await assert_templates_recorded([ref for ref in refs if ref.id not in stored_with_it], error)
+async def _compile_programs(doc: StateTemplateDocument, programs: dict[str, str], render: ProgramRender) -> None:
+    """Compile ``doc``'s ``template_jq`` programs as the texts ``programs``, and its bodies that read no stored text."""
+    plain = {
+        name: program.model_copy(update={"jq": TemplatedText(content=programs[name])})
+        for name, program in (doc.template_jq or {}).items()
+    }
+    texts = {id(program.jq): programs[name] for name, program in plain.items()}
+
+    async def rendered(text: TemplatedText) -> str:
+        return texts[id(text)] if id(text) in texts else await render(text)
+
+    await compile_programs_reading_no_stored_text(doc.model_copy(update={"template_jq": plain}), rendered)
 
 
 async def _check_templates(
-    service: StatesService,
-    payload: dict[str, Any],
-    decision: _Decision,
-    *,
-    overwrite: bool,
-    stored_with_it: Collection[str],
+    service: StatesService, payload: dict[str, Any], decision: _Decision, *, overwrite: bool
 ) -> None:
     render = tai42_app.storage.resource_manager.render_templated_text
     for entry in payload.get("templates") or []:
@@ -200,11 +191,12 @@ async def _check_templates(
             if not isinstance(entry, dict):
                 raise TypeError(f"template row must be an object, got {type(entry).__name__}")
             doc = _validated_row(StateTemplateDocument, entry)
-            await _assert_recorded(state_template_template_refs(doc), TemplateValidationError, stored_with_it)
+            await assert_templates_recorded(state_template_template_refs(doc), TemplateValidationError)
             validate_template_document(entry)
             if isinstance(doc.schema_, dict):
                 validate_template_fragment(doc, doc.schema_)
-            await _compile_judged_programs(doc, render)
+            programs = _archived_programs(payload, doc)
+            await _compile_programs(doc, programs, render)
         except _ROW_ERRORS as exc:
             decision.refused.templates[str(name)] = str(exc)
             continue
@@ -215,16 +207,11 @@ async def _check_templates(
         if stored is not None and not overwrite:
             decision.kept.templates[doc.name] = stored
         else:
-            decision.rows.templates[doc.name] = (doc, entry)
+            decision.rows.templates[doc.name] = _TemplateRow(doc, entry, programs)
 
 
 async def _check_declarations(
-    service: StatesService,
-    payload: dict[str, Any],
-    decision: _Decision,
-    *,
-    overwrite: bool,
-    stored_with_it: Collection[str],
+    service: StatesService, payload: dict[str, Any], decision: _Decision, *, overwrite: bool
 ) -> None:
     for entry in payload.get("declarations") or []:
         name = entry.get("name") if isinstance(entry, dict) else None
@@ -238,7 +225,7 @@ async def _check_declarations(
             validate_schema(effective)
             if isinstance(decl.schema_, dict):
                 validate_schema(decl.schema_)
-            await _assert_recorded(declaration_template_refs(decl), ValueError, stored_with_it)
+            await assert_templates_recorded(declaration_template_refs(decl), ValueError)
             stored = await service._store.get_declaration(decl.name)
             held = None if overwrite else stored
             if held is None:
@@ -285,7 +272,7 @@ async def _stored_records(service: StatesService, state: str) -> AsyncGenerator[
 def _template_document(decision: _Decision, name: str) -> StateTemplateDocument | None:
     """The document the restore leaves for template ``name``: the one it writes, else the one it keeps."""
     if name in decision.rows.templates:
-        return decision.rows.templates[name][0]
+        return decision.rows.templates[name].doc
     return decision.kept.templates.get(name)
 
 
@@ -296,9 +283,7 @@ def _effective_schema(decision: _Decision, state: str) -> dict[str, Any] | None:
     return decision.kept.declarations.get(state)
 
 
-async def _check_attachments(
-    service: StatesService, payload: dict[str, Any], decision: _Decision, *, stored_with_it: Collection[str]
-) -> None:
+async def _check_attachments(service: StatesService, payload: dict[str, Any], decision: _Decision) -> None:
     render = tai42_app.storage.resource_manager.render_templated_text
     for entry in payload.get("attachments") or []:
         key = (str(entry.get("state")), str(entry.get("template"))) if isinstance(entry, dict) else ("?", "?")
@@ -324,7 +309,7 @@ async def _check_attachments(
             validate_attach_declarations_schema(doc, declarations)
             check = doc.declarations.check if doc.declarations is not None else None
             if check is not None and reads_stored_text(check):
-                await _assert_recorded(_check_refs(check), TemplateValidationError, stored_with_it)
+                await assert_templates_recorded(_check_refs(check), TemplateValidationError)
             else:
                 await evaluate_declarations_check(doc, declarations, parameters, render)
             await service._run_attach_validators(state, list(entry.get("path") or []), doc, declarations, effective)
@@ -430,8 +415,8 @@ async def _write(service: StatesService, decision: _Decision) -> None:
     store = service._store
     async with store.begin() as conn:
         await store.lock_declarations(sorted(rows.declarations), conn=conn)
-        for name, (_doc, entry) in sorted(rows.templates.items()):
-            await store.upsert_template(name, entry, None, conn=conn)
+        for name, row in sorted(rows.templates.items()):
+            await store.upsert_template(name, row.body, None, programs=row.programs, conn=conn)
         for _name, (decl, effective) in sorted(rows.declarations.items()):
             await service.apply_schema_change(
                 _restore_change(decl, effective),
@@ -466,7 +451,7 @@ async def _write_state_rows(
     for (state, template), entry in sorted(rows.attachments.items()):
         if state != decl.name:
             continue
-        doc = rows.templates[template][0] if template in rows.templates else decision.kept.templates[template]
+        doc = rows.templates[template].doc if template in rows.templates else decision.kept.templates[template]
         await store.upsert_attachment(
             state,
             template,
@@ -499,4 +484,4 @@ def _tally(report: dict[str, Any], decision: _Decision, existed: dict[str, set[A
         report["errors"].append(f"attachment {state!r} ← {template!r}: {reason}")
 
 
-__all__ = ["restore_configuration", "restored_templates"]
+__all__ = ["restore_configuration"]

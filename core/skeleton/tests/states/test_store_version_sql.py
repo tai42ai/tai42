@@ -44,7 +44,7 @@ async def test_each_attachment_writer_bumps_the_declaration(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     await _declare(store)
-    await store.upsert_template("m", {"name": "m"}, None)
+    await store.upsert_template("m", {"name": "m"}, None, programs={})
     seen = [_version(states_pg)]
     await guarded(store, store.upsert_attachment, "alerts", "m", [], {}, {}, effective_schema=_EFF)
     seen.append(_version(states_pg))
@@ -58,9 +58,9 @@ async def test_each_attachment_writer_bumps_the_declaration(
 
 
 async def test_template_put_rises_the_template_version(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    await store.upsert_template("m", {"name": "m"}, None)
+    await store.upsert_template("m", {"name": "m"}, None, programs={})
     first = states_pg.templates["m"]["version"]
-    await store.upsert_template("m", {"name": "m", "description": "x"}, None)
+    await store.upsert_template("m", {"name": "m", "description": "x"}, None, programs={})
     assert states_pg.templates["m"]["version"] > first
     assert await store.template_version("m") == states_pg.templates["m"]["version"]
     assert await store.template_version("absent") is None
@@ -83,10 +83,10 @@ async def test_a_recreated_declaration_never_repeats_a_version(
 async def test_a_recreated_template_never_repeats_a_version(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
-    await store.upsert_template("m", {"name": "m"}, None)
+    await store.upsert_template("m", {"name": "m"}, None, programs={})
     first = states_pg.templates["m"]["version"]
     assert await store.delete_template("m")
-    await store.upsert_template("m", {"name": "m"}, None)
+    await store.upsert_template("m", {"name": "m"}, None, programs={})
     assert states_pg.templates["m"]["version"] > first
     assert await store.template_version("m") == states_pg.templates["m"]["version"]
 

@@ -94,6 +94,7 @@ class AttachReconcileContext:
 AttachReconciler = Callable[["AttachReconcileContext"], Awaitable[None]]
 
 #: A consumer lister a plugin registers per consumer ``kind``: given a state name,
-#: returns the :class:`ConsumerRow` rows for that kind. The facet's ``consumers``
-#: unions every registered lister.
+#: returns every :class:`ConsumerRow` for that kind, whoever asks: a state's delete is refused
+#: over the rows, and the platform withholds from a caller the names of the records of a row's
+#: ``owned_kind`` it may not open. The facet's ``consumers`` unions every registered lister.
 ConsumerLister = Callable[[str], Awaitable[Sequence[ConsumerRow]]]

@@ -32,9 +32,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.app import error_envelope
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.jq_library_holds import library_holders_of
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
@@ -722,10 +720,8 @@ def test_resource_manager_caches_instance():
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_templates", "held_through_store", "write_referee", "stored_uses"}
+    assert kwargs.keys() == {"on_evicted", "held_templates", "stored_uses"}
     assert kwargs["on_evicted"] == b._fire_template_evicted
-    assert kwargs["held_through_store"] is library_holders_of
-    assert kwargs["write_referee"] is stored_text_write_referee
     # Every stored id a render or a source load reads is the stored file kind's use check.
     assert kwargs["stored_uses"] is StoredFileUses
 

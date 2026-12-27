@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Iterator
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 
-from tai42_contract.access_control import reset_request_secret_capability, set_request_secret_capability
 from tai42_contract.interactions import (
     RunDoor,
     RunIdentityUnboundError,
@@ -18,8 +17,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import StateContext
 from tai42_contract.tools import RunDelivery, run_delivery
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity, execution_identity_scope
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR, continuation_frame, continuation_state
 from tai42_skeleton.interactions.waiter_doors import waiter_door
 from tai42_skeleton.states.context import state_context
@@ -92,22 +90,10 @@ async def _naming_no_key(door: RunDoor | None) -> AsyncIterator[None]:
 @asynccontextmanager
 async def _about(door: RunDoor | None) -> AsyncIterator[None]:
     """Whom the run of ``door`` is about, under no identity."""
-    with _no_identity(), state_context(_state_of(door)):
+    with execution_identity_scope(None), state_context(_state_of(door)):
         yield
 
 
 def _state_of(door: RunDoor | None) -> StateContext:
     """The context the run of ``door`` goes on under; one about nobody where there is no door."""
     return continuation_state(None if door is None else door.state_context)
-
-
-@contextmanager
-def _no_identity() -> Iterator[None]:
-    """No execution identity in force, nor the secret-read capability of the one that was."""
-    identity = set_execution_identity(None)
-    secrets = set_request_secret_capability(False)
-    try:
-        yield
-    finally:
-        reset_request_secret_capability(secrets)
-        reset_execution_identity(identity)

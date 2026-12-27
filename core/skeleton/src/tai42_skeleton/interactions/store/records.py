@@ -22,6 +22,8 @@ from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.utils.finite_json import finite_json
 
+from .address import AskAddress
+
 
 def decode_chain_keys(fields: dict[str, str]) -> list[str]:
     """The ``chain_keys`` (JSON) a state hash or a due / kill-due record carries; empty when the field is absent.
@@ -54,6 +56,27 @@ def iter_subject_keys(descriptor: dict[str, Any]) -> list[tuple[ConversationTarg
     target_name: str = descriptor["target_name"]
     by_kind: dict[str, str] = descriptor["by_kind"]
     return [(target_kind, target_name, kind, key) for kind, key in by_kind.items()]
+
+
+@dataclass(frozen=True, slots=True)
+class AskHead:
+    """What the plain fields of an ask's state hash say of it, read without its question."""
+
+    status: str
+    group_id: str
+    address: AskAddress
+    session: str | None
+    withdrawn_cause: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class UnreadableQuestion:
+    """A pending question whose stored record cannot be read: its id, its group, whom it is for, and why."""
+
+    interaction_id: str
+    group_id: str
+    address: AskAddress
+    error: str
 
 
 @dataclass(frozen=True)

@@ -57,7 +57,7 @@ from tai42_skeleton.interactions.settings import (
     interactions_settings,
     interactions_store_configured,
 )
-from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore, ttl
+from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore, UnreadableQuestion, ttl
 from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.interactions.store.pending_order import PendingPosition
 from tai42_skeleton.interactions.withdrawal import (
@@ -80,6 +80,7 @@ from tai42_skeleton.operations.response_models.interactions import (
     InteractionActionResult,
     InteractionWindow,
     PendingInteractionListing,
+    UnreadableInteraction,
 )
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
@@ -203,7 +204,7 @@ def _refuse_ended(state: InteractionState) -> InteractionState:
     """``state``, or a 409 where it is already answered or withdrawn."""
     if state.status == "answered":
         raise ConflictError("Interaction already answered")
-    withdrawn = withdrawn_refusal(state)
+    withdrawn = withdrawn_refusal(state.request.interaction_id, state)
     if withdrawn is not None:
         raise ConflictError(withdrawn)
     return state
@@ -245,14 +246,13 @@ def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str
     return f"{label}: {message}"
 
 
-def _authorize_actor(state: InteractionState) -> str:
+def _authorize_actor(address: AskAddress) -> str:
     """The ask's gate on a door that acts on it: the acting caller's id, or a loud ``403`` naming whom it is for.
 
     Only a caller who reads the ask (:class:`~tai42_skeleton.interactions.readers.AskReader`) acts
     on it; the id returned is the one an answer records as its ``answered_by``.
     """
     identity = bound_identity()
-    address = AskAddress.of_request(state.request)
     if identity is None or identity.user_id is None or not current_reader().reads(address):
         raise ForbiddenError(refusal(address))
     return identity.user_id
@@ -307,7 +307,7 @@ async def _answer(interaction_id: str, answer: Any, load_state: _StateLoader) ->
 async def _record_answer(store: InteractionStore, r: Any, state: InteractionState, answer: Any) -> None:
     """Check ``answer`` against the ask ``state`` holds, claim it for the caller, and wake what waits on it."""
     interaction_id = state.request.interaction_id
-    answered_by = _authorize_actor(state)
+    answered_by = _authorize_actor(AskAddress.of_request(state.request))
     question = QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload)
     try:
         if isinstance(answer, PersonReply):
@@ -369,7 +369,7 @@ async def read_open_interaction(interaction_id: str) -> InteractionRequest:
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await _load_open_state(store, r, interaction_id)
-    _authorize_actor(state)
+    _authorize_actor(AskAddress.of_request(state.request))
     return state.request
 
 
@@ -412,7 +412,7 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
         # The answer door's exact correlation — existence/format/status + the gate —
         # applied before the reaction runs, inheriting it, adding nothing.
         state = await _load_answerable_state(store, r, interaction_id)
-        _authorize_actor(state)
+        _authorize_actor(AskAddress.of_request(state.request))
     try:
         update = await react(interaction_id, event, values)
     except FormReactionClosedError as exc:
@@ -479,16 +479,19 @@ async def cancel_interaction(interaction_id: str) -> dict:
     store = InteractionStore(interactions_settings().key_prefix)
 
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        state = await _held_state(store, r, interaction_id)
-        if state.status == "answered":
+        # Read without the question, so one that cannot be read is withdrawn like any other.
+        head = await store.ask_head(r, interaction_id)
+        if head is None:
+            await _refuse_unheld(store, r, interaction_id)
+        if head.status == "answered":
             raise ConflictError("Interaction already answered")
-        withdrawn = withdrawn_refusal(state)
+        withdrawn = withdrawn_refusal(interaction_id, head)
         if withdrawn is not None:
             raise ConflictError(withdrawn)
-        _authorize_actor(state)
-        if state.request.session is not None:
+        _authorize_actor(head.address)
+        if head.session is not None:
             # A session's ask is withdrawn and its session told, never torn down as a run chain.
-            if not await cancel_session_ask(r, store, state):
+            if not await cancel_session_ask(r, store, interaction_id, head.group_id):
                 await _refuse_lost_claim(store, r, interaction_id)
             return {"interaction_id": interaction_id, "status": "cancelled"}
         # Status-gated teardown routed through the kill seam on the single-park precondition
@@ -502,7 +505,7 @@ async def cancel_interaction(interaction_id: str) -> dict:
             r,
             store,
             interaction_id,
-            state.group_id,
+            head.group_id,
             reason="cancelled",
             act_on=KILL_ACT_ON_PENDING,
             terminal=PARK_COMPLETION_WITHDRAWN,
@@ -575,6 +578,13 @@ def pending_frame(request: InteractionRequest) -> dict:
     return data
 
 
+def _unreadable_view(question: UnreadableQuestion) -> dict:
+    """An unreadable question as the lists name it."""
+    return UnreadableInteraction(
+        interaction_id=question.interaction_id, group_id=question.group_id, error=question.error
+    ).model_dump(mode="json")
+
+
 #: The largest page the pending-list door serves. A larger ``page_size`` is capped to it —
 #: valid data, not an error — so one read can never ask for an unbounded slice.
 MAX_INTERACTIONS_PAGE_SIZE = 200
@@ -619,21 +629,22 @@ async def list_interactions(cursor: str | None = None, page_size: int = DEFAULT_
     place, so a question answered or added ahead of it moves no later page. The pending read
     reconciles phantom/abandoned questions as it goes (phantom-group prune, abandoned
     past-deadline prune, answered/missing skip). Returns
-    ``{"items", "total", "page_size", "next_cursor", "truncated"}`` — ``items``
+    ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}`` — ``items``
     carry the same shape as the stream's add frames, ``next_cursor`` is ``None`` on the last
-    page, and ``truncated`` is always ``false`` (the pending index is the whole set, sliced in
-    memory).
+    page, ``truncated`` is always ``false`` (the pending index is the whole set, sliced in
+    memory), and ``unreadable`` names, on every page, each pending question that cannot be read and
+    why: it is in neither the items nor the total, and cancelling its id ends it.
     """
     limit = page_limit(page_size, max_page_size=MAX_INTERACTIONS_PAGE_SIZE)
     after = read_cursor(cursor, PendingPosition.from_token)
     # OFF gate: with no store configured nothing is pending — the honest empty page
     # (the malformed-window 400 above still applies, so the door is no configured oracle).
     if not interactions_store_configured():
-        return {"items": [], "total": 0, "page_size": limit, "next_cursor": None, "truncated": False}
+        return {"items": [], "total": 0, "page_size": limit, "next_cursor": None, "truncated": False, "unreadable": []}
     store = InteractionStore(interactions_settings().key_prefix)
     reader = current_reader()
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        pending = await store.pending(r)
+        pending, unreadable = await store.pending(r)
     # Filtered BEFORE paging so the total counts what the caller may actually see.
     pending = [question for question in pending if reader.reads(AskAddress.of_request(question.request))]
     window, following = page_past(
@@ -647,6 +658,7 @@ async def list_interactions(cursor: str | None = None, page_size: int = DEFAULT_
         "page_size": limit,
         "next_cursor": following.to_token() if following is not None else None,
         "truncated": False,
+        "unreadable": [_unreadable_view(question) for question in unreadable if reader.reads(question.address)],
     }
 
 
@@ -696,18 +708,21 @@ async def list_pending_interactions(limit: int = DEFAULT_PENDING_INTERACTIONS_LI
     purely an audit. ``limit`` is clamped to ``1..``:data:`MAX_PENDING_INTERACTIONS_LIMIT`
     (default :data:`DEFAULT_PENDING_INTERACTIONS_LIMIT`); it bounds the underlying index
     scan, so a caller's filtered slice may hold fewer items. Returns
-    ``{"items", "count"}`` — each item carries ``interaction_id``, ``group_id``,
+    ``{"items", "count", "unreadable"}`` — each item carries ``interaction_id``, ``group_id``,
     ``question`` (truncated), ``channel``, ``recipient``, ``audience``, ``thread_id``
-    (when the park carries one), ``expiry_at``, ``created_at``, ``mode``.
+    (when the park carries one), ``expiry_at``, ``created_at``, ``mode``; ``unreadable`` names each
+    scanned park that cannot be read and why: it is no item, and cancelling its id ends it.
     """
     reader = current_reader()
     limit = min(max(limit, 1), MAX_PENDING_INTERACTIONS_LIMIT)
     # OFF gate: with no store configured no park can exist — the honest empty audit.
     if not interactions_store_configured():
-        return {"items": [], "count": 0}
+        return {"items": [], "count": 0, "unreadable": []}
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        items = await store.list_pending(
-            r, now=datetime.now(UTC), limit=limit, readable=lambda request: reader.reads(AskAddress.of_request(request))
-        )
-    return {"items": items, "count": len(items)}
+        items, unreadable = await store.list_pending(r, now=datetime.now(UTC), limit=limit, readable=reader.reads)
+    return {
+        "items": items,
+        "count": len(items),
+        "unreadable": [_unreadable_view(question) for question in unreadable],
+    }

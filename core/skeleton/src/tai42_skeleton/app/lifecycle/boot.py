@@ -247,7 +247,6 @@ class BootMixin(LifecycleState):
         self._delete_cascade_registry.reset()
         self._detach_referee_registry.reset()
         self._template_delete_referee_registry.open()
-        self._jq_library_referee_registry.reset()
         self._seed_registry.reset()
 
         # Reset the state store's consumer-owned registries (attach validators, attach

@@ -66,8 +66,6 @@ from .._fakes.template_holders import (
     STORE_UNAVAILABLE_FAULT,
     STORED_PRESET_FAULT,
     app_held_templates,
-    app_held_through_store,
-    app_write_referee,
     fresh_referees,
     hold_jq_gate,
     hook_referee,
@@ -101,8 +99,6 @@ def install(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership):
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
-                held_through_store=app_held_through_store,
-                write_referee=app_write_referee,
                 stored_uses=EveryStoredIdUsable,
             ),
         )
@@ -273,8 +269,6 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             provider,
             on_evicted=evicted.append,
             held_templates=app_held_templates,
-            held_through_store=app_held_through_store,
-            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
     )
@@ -381,8 +375,6 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
             provider,
             on_evicted=evicted.append,
             held_templates=app_held_templates,
-            held_through_store=app_held_through_store,
-            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
     )
@@ -465,8 +457,6 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
             provider,
             on_evicted=lambda _: None,
             held_templates=app_held_templates,
-            held_through_store=app_held_through_store,
-            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
     )

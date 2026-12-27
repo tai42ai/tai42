@@ -38,7 +38,7 @@ from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 
 
 def _install(
@@ -50,8 +50,6 @@ def _install(
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)

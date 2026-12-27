@@ -30,8 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 212 (sub-protocol, member) pairs over 205
-# distinct flat names. This is the
+# The frozen facade surface: the distinct flat names of every sub-protocol's members. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
 # (webhook_verifiers + channels + ownership + agent_kinds) and ``get``
@@ -78,14 +77,13 @@ EXPECTED_FACADE = {
     "sandbox",
     "require_sandbox",
     "sandbox_policy",
-    # storage (11)
+    # storage (6)
     "register_storage",
     "resource_manager",
     "resolve_image",
     "on_template_evicted",
     "template_reads",
     "register_template_delete_referee",
-    "register_jq_library_referee",
     # connectors (6)
     "register_connector",
     "register_connect_ask_step",
@@ -210,7 +208,7 @@ EXPECTED_FACADE = {
     "mcp_sub_app_router",
     # versioning (1)
     "store",
-    # presets (13) — `store` shared with versioning above
+    # presets (14) — `store` shared with versioning above
     "bind",
     "create",
     "save_version",
@@ -223,9 +221,10 @@ EXPECTED_FACADE = {
     "registration_tier",
     "get_active_versioned_body",
     "used_by",
+    "reached",
     # tool_meta (2) — `store` shared with versioning and presets above
     "patch",
-    # states (44)
+    # states (46)
     "list_declarations",
     "get_declaration",
     "put_declaration",
@@ -243,9 +242,11 @@ EXPECTED_FACADE = {
     "resolve_subject",
     "list_attachments",
     "check_attach",
+    "functions_of_attach",
     "attach",
     "update_attachment_declarations",
     "detach",
+    "take_back_attachment",
     "read",
     "replace",
     "merge",
@@ -415,12 +416,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 213 (sub-protocol, member) pairs over 206 distinct names — ``store`` is exposed
+    # 215 (sub-protocol, member) pairs over 208 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 206, f"union={len(union)}"
-    assert total == 213 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 208, f"union={len(union)}"
+    assert total == 215 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():
@@ -968,11 +969,10 @@ def test_tool_decorator_takes_a_template_refs_extractor_beside_tool_refs():
     ) in source
 
 
-def test_storage_referee_signatures():
+def test_the_storage_referee_s_signature():
     from tai42_contract.app import AppStorage
 
     assert list(inspect.signature(AppStorage.register_template_delete_referee).parameters) == ["self", "referee"]
-    assert list(inspect.signature(AppStorage.register_jq_library_referee).parameters) == ["self", "referee"]
 
 
 def test_a_template_delete_referee_is_asked_nothing_and_answers_holders_by_held_id():
@@ -1004,7 +1004,7 @@ def test_template_ref_is_frozen_and_refuses_an_empty_id_or_site_and_extra_fields
 def test_template_reference_types_are_exported():
     import tai42_contract.tools as tools
 
-    for name in ("TemplateRef", "TemplateRefsExtractor", "TemplateDeleteReferee", "JqLibraryReferee"):
+    for name in ("TemplateRef", "TemplateRefsExtractor", "TemplateDeleteReferee"):
         assert name in tools.__all__
         assert hasattr(tools, name)
 

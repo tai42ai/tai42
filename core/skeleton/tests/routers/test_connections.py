@@ -625,7 +625,7 @@ def _listing(monkeypatch, records):
     async def _all():
         return [ServedRecord(record=record, single=True) for record in records]
 
-    async def _permitting(keyed, act, *, feature):
+    async def _permitting(keyed, act):
         return keyed
 
     monkeypatch.setattr(conn_ops, "load_all_records", _all)

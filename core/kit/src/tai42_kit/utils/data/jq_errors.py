@@ -1,15 +1,13 @@
-"""The errors of an author's jq program, raised on both sides of the jq seam, and of the jq library's proof.
+"""The errors of an author's jq program, raised on both sides of the jq seam.
 
 Each program error is the author's input failing, never the platform's transport: they are stamped
 ``BAD_INPUT`` and carry no transport marker. A failure of the compute pool that runs the
-program is the pool's own error and never one of these. The compile that proves a chunk of the jq library ran
-past ``JQ_TIMEOUT_SECONDS`` and its worker was killed raises :class:`JqLibraryProofTimeoutError`, ``UNAVAILABLE``:
-the library is not refused, it is unproven, and the next proof may pass. A program larger than
+program is the pool's own error and never one of these. A program larger than
 ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`JqCacheBoundError`: the program is over a configured deployment
 limit, as with the budget.
 """
 
-from tai42_contract.errors import ErrorKind, UnavailableError
+from tai42_contract.errors import ErrorKind
 
 
 class JqProgramError(ValueError):
@@ -27,17 +25,16 @@ class JqCompileError(JqProgramError):
 
 
 class JqLibraryError(JqCompileError):
-    """The jq library does not build: a library file or def is refused, named in the message.
-
-    Every program that composes the library raises it until the library changes.
-    """
+    """A jq library is refused: a file or a def of it, named in the message."""
 
 
-class JqLibraryProofTimeoutError(UnavailableError):
-    """The compile that proves a chunk of the jq library ran past ``JQ_TIMEOUT_SECONDS`` and its worker was killed.
+class LibraryNeeded(Exception):  # noqa: N818 - a worker's answer, not a failure
+    """A compute worker's answer to a job named with a jq library it does not hold."""
 
-    The library is not refused: it is unproven, and the next proof may pass.
-    """
+    def __init__(self, digest: str) -> None:
+        """``digest`` is the :attr:`~tai42_kit.utils.data.jq_library.JqLibrary.digest` of the library to hand over."""
+        super().__init__(digest)
+        self.digest = digest
 
 
 class JqEvaluationError(JqProgramError):
@@ -80,7 +77,7 @@ __all__ = [
     "JqCompileError",
     "JqEvaluationError",
     "JqLibraryError",
-    "JqLibraryProofTimeoutError",
     "JqNoOutputError",
     "JqProgramError",
+    "LibraryNeeded",
 ]

@@ -3,6 +3,7 @@
 from tai42_contract.conversations import ConversationRoute
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.operations.errors import NotSupportedError
 
 # A capability the deployment does not provide (501), not a transient outage (503).
@@ -29,6 +30,10 @@ class InMemoryConversationsManager(BaseConversationsManager):
         raise NotSupportedError(_IN_MEMORY_REFUSAL)
 
     async def get_route(self, route_name: str) -> ConversationRoute | None:
+        """Refuse to look up ``route_name``; the in-memory backend has no routing table (501)."""
+        raise NotSupportedError(_IN_MEMORY_REFUSAL)
+
+    async def route_ownership(self, route_name: str) -> RouteOwnership | None:
         """Refuse to look up ``route_name``; the in-memory backend has no routing table (501)."""
         raise NotSupportedError(_IN_MEMORY_REFUSAL)
 

@@ -16,8 +16,7 @@ if TYPE_CHECKING:
 #: reached. ``read`` / ``write`` are grantable through a role's per-tag level;
 #: ``fenced`` is the admin-only mutation fence and ``secret`` the admin-only
 #: bulk-secret read fence, neither opened by any per-tag level. Passed to
-#: :meth:`AppHttp.custom_route` as ``action`` (``None`` lets the surface derive
-#: the grantable class from the HTTP methods).
+#: :meth:`AppHttp.custom_route` as ``action``, which every authed route declares.
 RouteAction = Literal["read", "write", "fenced", "secret"]
 
 
@@ -181,9 +180,13 @@ class AppHttp(Protocol):
           declaration is the single source of that decision.
         * ``destructive`` — whether the route mutates in a way flagged as
           destructive (default ``False``); emitted as ``x-destructive``.
-        * ``action`` — the route's authorization character (a :data:`RouteAction`);
-          ``None`` (the default) lets the surface derive the grantable class from
-          the HTTP methods.
+        * ``action`` — the route's authorization character (a :data:`RouteAction`).
+          Every authed route declares one; an authed route without one is a
+          registration error. ``read`` takes only ``GET`` / ``HEAD`` / ``OPTIONS``
+          and ``write`` only ``POST`` / ``PUT`` / ``PATCH`` / ``DELETE``; another
+          method under either, and ``fenced`` or ``secret`` on a public route, is a
+          registration error. A public route may leave it ``None`` (the default): no
+          gate reads its class, which the surface derives from the HTTP methods.
         * ``self_service`` — whether this route is a caller SELF-SERVICE surface
           (default ``False``). A ``True`` route is carved into the default
           editor/viewer control-plane reach, so a non-admin role may invoke it even

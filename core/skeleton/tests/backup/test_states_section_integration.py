@@ -209,7 +209,7 @@ async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) 
     good_module = f"modg-{token}"
     bad_module = f"modbad-{token}"
     payload: dict[str, Any] = {
-        "version": 2,
+        "version": 3,
         "templates": [
             {"kind": "state-template", "name": good_module, "schema": _MODULE_SCHEMA},
             # a key outside the platform module document's set: refused, reported, skipped
@@ -271,7 +271,7 @@ async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
     set_execution_gate(monkeypatch, enable=False)
     states_payload: dict[str, Any] = {
-        "version": 2,
+        "version": 3,
         "templates": [{"kind": "state-template", "name": module, "schema": _MODULE_SCHEMA}],
         "declarations": [
             {
@@ -327,7 +327,7 @@ async def test_a_skip_import_restores_new_records_beside_a_stored_one_the_schema
     await tai42_app.states.replace(state, _SUBJECT, {"b": 0}, origin=_ORIGIN)
     record = {"state": state, "target_kind": "agent", "target_name": "a", "subject_kind": "thread"}
     payload: dict[str, Any] = {
-        "version": 2,
+        "version": 3,
         "templates": [],
         "declarations": [
             {

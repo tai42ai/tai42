@@ -28,7 +28,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -64,8 +64,6 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -157,23 +155,6 @@ async def test_a_stored_reconcile_input_check_with_broken_jinja_is_refused_at_sa
         "template 't' reconcile input check references stored id 'stored-broken.jq', which could not be rendered"
         in str(excinfo.value)
     )
-
-
-async def test_a_stored_program_body_broken_after_save_is_refused_at_run_time(
-    svc: StatesService, manager: ResourceManager
-) -> None:
-    await svc.put_declaration(_STATE)
-    await _put("t", {"template_jq": {"any_due": {"purpose": "input", "jq": {"id": "stored-any-due.jq"}}}})
-    await svc.attach(_STATE.name, "t", AttachBody(path=[]))
-    await svc.replace(_STATE.name, _subject(), {"ledger": [{"id": "a"}]}, origin=_ORIGIN)
-    _STORED["stored-any-due.jq"] = _BROKEN
-    manager.clear_cache()
-    with pytest.raises(
-        TemplateValidationError,
-        match=r"template 't' template_jq 'any_due' references stored id 'stored-any-due\.jq', "
-        r"which could not be rendered",
-    ):
-        await svc.eval_template_jq(_STATE.name, _subject(), "any_due", {})
 
 
 @pytest.mark.parametrize(

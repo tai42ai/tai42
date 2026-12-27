@@ -1,7 +1,8 @@
 """The ``state_attachments`` table — its reads and its row writes.
 
 An attachment write changes its state's effective schema, so each runs as the row write of a guarded schema change
-(:mod:`tai42_skeleton.states.store.schema_change`), which holds the declaration's lock and stamps the new schema.
+(:mod:`tai42_skeleton.states.store.schema_change`), which holds the declaration's lock and stamps the new schema. Its
+transaction's commit evicts the jq library (:mod:`tai42_skeleton.states.store.configuration_write`).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from tai42_skeleton.db.locks import advisory_name_lock
 from tai42_skeleton.states.db import STATES_COMPONENT
 
 from .base import _StoreBase
+from .configuration_write import attachments_changed
 from .connection import _pool, _settings
 
 # The one name locked under ``STATE_ATTACHMENTS_LOCK_NAMESPACE``: the lock is fleet-wide, not per state.
@@ -89,6 +91,21 @@ class _AttachmentStore(_StoreBase):
             )
             return list(await cur.fetchall())
 
+    async def list_attached_programs(self) -> list[dict[str, Any]]:
+        """Every attachment with its template's stored ``template_jq`` section and rendered program texts."""
+        async with (
+            _pool(_settings()) as pool,
+            read_connection(pool) as conn,
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(
+                "SELECT m.state, m.template, m.path, m.parameters, m.declarations, "
+                "mo.body -> 'template_jq' AS template_jq, mo.programs "
+                "FROM state_attachments m JOIN state_templates mo ON mo.name = m.template "
+                "ORDER BY m.state, m.template"
+            )
+            return list(await cur.fetchall())
+
     async def upsert_attachment(
         self,
         state: str,
@@ -108,6 +125,7 @@ class _AttachmentStore(_StoreBase):
                 "parameters = EXCLUDED.parameters, declarations = EXCLUDED.declarations, updated_at = now()",
                 (state, template, Jsonb(path), Json(parameters), Json(declarations)),
             )
+            attachments_changed()
 
     async def update_attachment_declarations(
         self, state: str, template: str, declarations: dict[str, Any], *, conn: AsyncConnection[Any] | None = None
@@ -119,6 +137,7 @@ class _AttachmentStore(_StoreBase):
                 (Json(declarations), state, template),
             )
             _refuse_unattached(cur, state, template)
+            attachments_changed()
 
     async def update_attachment_parameters(
         self, state: str, template: str, parameters: dict[str, Any], *, conn: AsyncConnection[Any] | None = None
@@ -133,6 +152,7 @@ class _AttachmentStore(_StoreBase):
                 (Json(parameters), state, template),
             )
             _refuse_unattached(cur, state, template)
+            attachments_changed()
 
     async def delete_attachment(self, state: str, template: str, *, conn: AsyncConnection[Any] | None = None) -> None:
         """Delete an attachment row; :class:`StateNotFoundError` when there is no such attachment.
@@ -142,6 +162,7 @@ class _AttachmentStore(_StoreBase):
         async with self._write_cursor(conn) as cur:
             await cur.execute("DELETE FROM state_attachments WHERE state = %s AND template = %s", (state, template))
             _refuse_unattached(cur, state, template)
+            attachments_changed()
 
 
 def _refuse_unattached(cur: Any, state: str, template: str) -> None:

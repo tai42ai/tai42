@@ -2,9 +2,9 @@
 
 A state template is installed and deleted with the jq file its programs call, through the states facet
 (:mod:`~tai42_skeleton.states.template_install`): one checked jq library write holds the fleet's library lock, the
-library the file makes is verified, every stored template's programs and the document's own compile against it,
-and the file is written right before the document, under the states attachments lock. These doors shape the
-request and answer each refusal with its status.
+library the file makes is verified, the document's programs compile against it, and the file is written right before
+the document, under the states attachments lock. These doors shape the request and answer each refusal with its
+status.
 """
 
 from __future__ import annotations
@@ -90,9 +90,10 @@ async def put_state_template(
     """Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.
 
     An existing name without ``replace`` is refused so an overwrite is deliberate. ``jq`` is stored as the
-    template's jq library file; without it the template has none, and a replace removes the one it had. The
-    library with this file is verified, the document's programs and every other stored template's compile against
-    it, before anything is written.
+    template's jq library file; without it the template has none, and a replace removes the one it had. The file and
+    each program of the document's ``template_jq`` are rendered once, as the caller, and run as rendered until the
+    next save. The file's defs, and the document's programs against the library with this file, are compiled before
+    anything is written.
 
     A replace recomposes the schema of every state the template is attached to. A state whose stored records the new
     schema removes or narrows a field of, or does not fit, refuses the whole replace by name, unless ``migration``
@@ -124,8 +125,7 @@ async def put_state_template(
 async def delete_state_template(name: str) -> dict[str, Any]:
     """Delete a state-template document and its jq file.
 
-    Refused while the template is attached, while another jq library file or stored template calls a def its file
-    defines, and while a stored object names its file; nothing is deleted then.
+    Refused while the template is attached and while a stored object names its file; nothing is deleted then.
     """
     with states_door(), _library_door():
         async with template_door():

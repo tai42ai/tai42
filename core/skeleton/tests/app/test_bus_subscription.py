@@ -78,7 +78,7 @@ from .._fakes.client_ctx import client_ctx_on_server
 from .._fakes.kit_redis import KitFakeRedis
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 from .._worker_bus import enable_bus
 from ._lifecycle_without_server import LifecycleWithoutServer
 
@@ -768,8 +768,6 @@ def _install_manager(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]) -> 
         InMemoryTextStorage(items),
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

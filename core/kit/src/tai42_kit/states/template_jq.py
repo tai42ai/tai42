@@ -11,19 +11,22 @@ template and reads the record is the caller's.
 from __future__ import annotations
 
 import heapq
+import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
+from tai42_contract.jq_library import FunctionText
 from tai42_contract.states import StateTemplateJq
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 
 from tai42_kit.compute import compute_pool
+from tai42_kit.states.jq_call_rename import rename_calls
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import compose_prelude
-from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, handed_variables, narrowed, parse
+from tai42_kit.utils.data.jq_names import read_names
+from tai42_kit.utils.data.jq_reads import handed_variables, narrowed
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.free_calls import free_calls
 from tai42_kit.utils.data.jq_reads.tokens import tokenize
@@ -38,6 +41,9 @@ MEMBER_JQ_VARIABLES: tuple[str, ...] = ("parameters", "declarations")
 # The prefix of every template program's def name: an input program is the sibling ``<prefix><name>``.
 TEMPLATE_PROGRAM_PREFIX = "tjq_"
 
+# The jq variable that holds the records of the states a program may read, by state name.
+STATES_VARIABLE_NAME: Final = "states"
+
 
 def program_variables(purpose: Literal["input", "update"]) -> tuple[str, ...]:
     """The jq variable names a program of ``purpose`` is compiled and evaluated with, in the order its values bind.
@@ -48,8 +54,8 @@ def program_variables(purpose: Literal["input", "update"]) -> tuple[str, ...]:
     return (*MEMBER_JQ_VARIABLES, "params") if purpose == "input" else (*MEMBER_JQ_VARIABLES, "input")
 
 
-def _input_def(name: str, jq: str) -> str:
-    """One sibling def ``def tjq_<name>($params): <jq>;`` an input program may call as ``tjq_<name>({…})``.
+def _input_def(function: str, jq: str) -> str:
+    """The def ``def <function>($params): <jq>;`` of an input program, called as ``<function>({…})``.
 
     Always arity one, the declared params delivered as the single ``$params`` object
     (``{}`` when the program declares none). ``jq`` is the input program's RENDERED body
@@ -58,7 +64,7 @@ def _input_def(name: str, jq: str) -> str:
     second line end follows no backslash, so it closes the comment and leaves the def's ``;``
     and the defs after it intact for every body jq compiles alone.
     """
-    return f"def {TEMPLATE_PROGRAM_PREFIX}{name}($params): {jq}\n\n; "
+    return f"def {function}($params): {jq}\n\n;"
 
 
 # A sibling's name anywhere in a body, as a whole jq token.
@@ -73,7 +79,7 @@ def _sibling_calls(name: str, body: str) -> frozenset[str]:
     the tokenizer does not read, every name spelled like a sibling's counts.
     """
     try:
-        calls = free_calls(tokenize(_input_def(name, body))[:-1])
+        calls = free_calls(tokenize(_input_def(TEMPLATE_PROGRAM_PREFIX + name, body))[:-1])
     except UnboundedProgramError:
         return frozenset(_SIBLING_NAME_RE.findall(body))
     return frozenset(
@@ -124,8 +130,54 @@ def sibling_prelude(rendered_inputs: Mapping[str, str], order: Sequence[str]) ->
     no jq, and the program's own compile refuses the empty body, named for that program.
     """
     return "".join(
-        _input_def(name, rendered_inputs[name]) for name in order if not is_empty_expression(rendered_inputs[name])
+        f"{_input_def(TEMPLATE_PROGRAM_PREFIX + name, rendered_inputs[name])} "
+        for name in order
+        if not is_empty_expression(rendered_inputs[name])
     )
+
+
+def attachment_functions(
+    *,
+    state: str,
+    template: str,
+    path: Sequence[str],
+    declarations: Mapping[str, Any],
+    parameters: Mapping[str, Any],
+    programs: Mapping[str, str],
+) -> list[FunctionText]:
+    """The jq library functions of the template ``template`` attached at ``path`` on ``state``, two per program.
+
+    ``programs`` holds the RENDERED body of each input-purpose program by name. The function
+    ``tjq_<state>__<template>__<name>($params)`` gives what the program gives for ``$params`` over the attachment's
+    part of the state's record, read from ``$states`` (:data:`STATES_VARIABLE_NAME`), whatever its caller's ``.`` is.
+    It calls ``tjq__<state>__<template>__program__<name>($params)``, which runs the program over its ``.`` with the
+    attachment's ``declarations`` and ``parameters`` bound, each sibling ``tjq_<name>`` the program calls being that
+    sibling's function of this attachment. A ``-`` in the state's or the template's name is spelled
+    ``_``.
+    """
+    owner = f"{state}__{template}".replace("-", "_")
+    bodies = {name: f"{TEMPLATE_PROGRAM_PREFIX}_{owner}__program__{name}" for name in programs}
+    renames = {TEMPLATE_PROGRAM_PREFIX + name: body for name, body in bodies.items()}
+    values = f"{json.dumps(declarations)} as $declarations | {json.dumps(parameters)} as $parameters | "
+    record = f"${STATES_VARIABLE_NAME}" + "".join(f"[{json.dumps(step)}]" for step in (state, *path))
+    source = f"template {template!r} on state {state!r}"
+    functions: list[FunctionText] = []
+    for name, jq in programs.items():
+        body, handle = bodies[name], f"{TEMPLATE_PROGRAM_PREFIX}{owner}__{name}"
+        texts = {
+            body: _input_def(body, values + _renamed(jq, renames)),
+            handle: _input_def(handle, f"{record} | {body}($params)"),
+        }
+        functions += [FunctionText(function, 1, text, source) for function, text in texts.items()]
+    return functions
+
+
+def _renamed(jq: str, renames: Mapping[str, str]) -> str:
+    """``jq`` with its sibling calls renamed; as it is where it cannot be read, which a program calling it is told."""
+    try:
+        return rename_calls(jq, renames)
+    except UnboundedProgramError:
+        return jq
 
 
 class TemplateJqCompileError(JqProgramError):
@@ -141,7 +193,8 @@ async def compile_template_jq(programs: Mapping[str, StateTemplateJq], bodies: M
     """Compile every program of a ``template_jq`` section as the platform accepts it.
 
     ``bodies`` holds each program's RENDERED body text by name; each program compiles with its
-    purpose's variables predeclared (:func:`program_variables`). The INPUT-purpose programs
+    purpose's variables (:func:`program_variables`) and ``$states`` predeclared, since a jq library
+    function it calls may read ``$states``. The INPUT-purpose programs
     compile first, dependency-first (:func:`input_order`), each with the sibling defs up to and
     including its own as its prelude: the defs before it are already proven, so a body that does
     not compile — as the program or as its sibling def — fails its own program, never a sibling.
@@ -163,7 +216,7 @@ async def compile_template_jq(programs: Mapping[str, StateTemplateJq], bodies: M
 async def _compile_program(name: str, body: str, prelude: str, purpose: Literal["input", "update"]) -> None:
     """Compile one program's ``body`` over ``prelude``; a failure is a :class:`TemplateJqCompileError` naming it."""
     try:
-        await compile_check(body, prelude=prelude, variables=program_variables(purpose))
+        await compile_check(body, prelude=prelude, variables=(*program_variables(purpose), STATES_VARIABLE_NAME))
     except JqProgramError as exc:
         raise TemplateJqCompileError(name, exc) from exc
 
@@ -326,14 +379,13 @@ async def derive_update_ops(program: BoundProgram, input_: Any, record: RecordDa
 async def _evaluate(program: BoundProgram, subtree: dict[str, Any], variables: dict[str, Any]) -> Any:
     """``program``'s first value over ``subtree``; a :class:`JqProgramError` is the author's refusal naming it.
 
-    The run is handed only what the program, with the sibling and jq library defs it calls, reads: the
-    subtree's top-level keys it reads and each variable narrowed to its read keys, a variable it never names
-    bound to null. A program the analysis cannot read is handed the subtree and the variables whole. Any other
-    fault of the run (the compute pool's) propagates unwrapped.
+    The run is handed only what the program, with the sibling and jq library defs it calls, reads: the fields
+    of the subtree and of each variable it reads, a variable it never names bound to null. A program the reader
+    cannot read is handed the subtree and the variables whole. Any other fault of the run (the compute pool's)
+    propagates unwrapped.
     """
     try:
-        composition = await compose_prelude(program.body, program.prelude)
-        reads = _program_reads(program.body, composition.prelude)
+        (reads,) = await read_names([program.prelude + program.body], fields=None, variables=tuple(variables))
         return await run_jq_first(
             program.body,
             narrowed(subtree, reads.document),
@@ -344,9 +396,3 @@ async def _evaluate(program: BoundProgram, subtree: dict[str, Any], variables: d
         raise ValueValidationError(
             f"template_jq {program.name!r} on template {program.template!r} failed to evaluate: {exc}"
         ) from exc
-
-
-@lru_cache(maxsize=1024)
-def _program_reads(body: str, prelude: str) -> ReadSet:
-    """What ``body`` reads of its input and its variables, the prelude defs it calls included."""
-    return parse(body, prelude).analyse(DocumentTyping()).reads

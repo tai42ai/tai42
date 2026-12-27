@@ -99,12 +99,11 @@ async def test_template_dir_delete_evicts_prefix_fleet_wide(
 
 
 @pytest.mark.needs("kind:states")
-async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_every_worker(
+async def test_a_template_program_by_id_runs_as_saved_until_the_template_s_next_save_on_every_worker(
     replicas_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """A template program stored by id is rendered once per worker and served from its cache; an
-    upload of the resource through replica A re-renders it on A (the origin's local eviction) and
-    on B (the fleet eviction), so both evaluate the NEW program text."""
+    """A template program stored by id is rendered at the template's save: an upload of the resource
+    changes no saved template, and the next save through replica A is what both replicas evaluate."""
     path = f"{uniq('program')}.jq"
     state = uniq("status")
     template = uniq("by-id-tmpl").replace("_", "-")
@@ -113,17 +112,13 @@ async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_ever
 
     _assert_fleet_fanout(await _upload(api_a, path, '"first program"'))
     await declare_state(api_a, state, "thread", {"note": {"type": "string"}})
-    await api_a.put(
-        f"/api/state-templates/{template}",
-        json={
-            "document": {
-                "kind": "state-template",
-                "name": template,
-                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-                "template_jq": {"probe": {"purpose": "input", "jq": {"id": path}}},
-            }
-        },
-    )
+    document = {
+        "kind": "state-template",
+        "name": template,
+        "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+        "template_jq": {"probe": {"purpose": "input", "jq": {"id": path}}},
+    }
+    await api_a.put(f"/api/state-templates/{template}", json={"document": document})
     await api_a.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
     subject = {"target_kind": "agent", "target_name": "a-42", "kind": "thread", "key": "t1"}
     record = f"{record_path(state, subject)}/template-jq/probe"
@@ -132,8 +127,12 @@ async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_ever
 
     _assert_fleet_fanout(await _upload(api_a, path, '"second program"'))
     for api in (api_a, api_b):
+        assert (await api.get(record))["value"] == "first program"
+
+    await api_a.put(f"/api/state-templates/{template}?replace=true", json={"document": document})
+    for api in (api_a, api_b):
         evaluated = await api.get(record)
-        assert evaluated["value"] == "second program", f"a worker served a stale rendered program: {evaluated}"
+        assert evaluated["value"] == "second program", f"a worker served a stale program: {evaluated}"
 
 
 async def test_a_template_created_through_the_storage_door_is_rendered_next_on_a_sibling(

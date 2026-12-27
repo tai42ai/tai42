@@ -94,7 +94,7 @@ async def test_a_read_joining_a_callers_transaction_opens_none(
 async def test_a_write_opens_no_read_connection(
     states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
 ) -> None:
-    await store.upsert_template("tpl", {"type": "object"}, None)
+    await store.upsert_template("tpl", {"type": "object"}, None, programs={})
 
     assert opened == []
 

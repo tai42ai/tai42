@@ -7,7 +7,9 @@ from typing import ClassVar, Final
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 
 #: The preset kind, a team thing.
-PRESET_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="presets", noun=KindNoun(one="preset", many="presets"))
+PRESET_KIND: Final = OwnedKind(
+    level=OwnershipLevel.TEAM, key="presets", feature="presets", noun=KindNoun(one="preset", many="presets")
+)
 
 
 class PresetOwnership(OwnedRecord):

@@ -7,15 +7,18 @@ from typing import Any
 import pytest
 
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
-from tai42_kit.utils.data.jq_worker import JqSource, compile_and_evaluate_job, envelope
+from tai42_kit.utils.data.jq_worker import JqProgram, compile_and_evaluate_job, envelope
 
 _PAST_DOUBLE = [9007199254740993, -9007199254740993, 12345678901234567890123, 2**300 + 1]
 
 
 def _evaluate(expression: str, data: Any = None, count: int = 1) -> list[Any]:
     """Every value ``expression`` emits, up to ``count``, from the job a worker runs."""
-    return compile_and_evaluate_job(expression, JqSource(expression, "", ()), json.dumps(envelope(data, None, count)))
+    return compile_and_evaluate_job(
+        NO_LIBRARY, expression, JqProgram(expression, "", ()), json.dumps(envelope(data, None, count))
+    )[0]
 
 
 def _typed(value: Any) -> tuple[str, Any]:

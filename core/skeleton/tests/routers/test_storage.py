@@ -52,8 +52,6 @@ from .._fakes.template_holders import (
     HOOK_HOLDER,
     PRESET_HOLDER,
     app_held_templates,
-    app_held_through_store,
-    app_write_referee,
     fresh_referees,
     hold_jq_gate,
 )
@@ -79,8 +77,6 @@ def install(monkeypatch, files: MemoryStoredFileOwnership):
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
-                held_through_store=app_held_through_store,
-                write_referee=app_write_referee,
                 stored_uses=EveryStoredIdUsable,
             ),
         )
@@ -166,6 +162,24 @@ async def test_share_and_unshare_501_when_absent_whatever_the_records_hold(
     resp = await (router.share_resource if door == "share" else router.unshare_resource)(request)
     assert (resp.status_code, response_json(resp)) == (501, {"error": "storage needs a storage-provider plugin"})
     assert files.records == before
+
+
+@pytest.mark.parametrize("door", ["share", "unshare"])
+async def test_a_share_and_an_unshare_evict_the_file_s_render_state_here_and_fleet_wide(
+    files: MemoryStoredFileOwnership, install, monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    await _with(install, files, {"x": (b"hi", "text/plain")})
+    evicted: list[str] = []
+    monkeypatch.setattr(instance.app.storage.resource_manager, "evict_compiled", evicted.append)
+    request = http_request(
+        "POST", f"/api/storage/resources/x/{door}", body=b'{"share_with": "*"}', path_params={"resource_id": "x"}
+    )
+    resp = await (router.share_resource if door == "share" else router.unshare_resource)(request)
+    assert resp.status_code == 200, response_json(resp)
+    assert evicted == ["x"]
+    assert [call[0] for call in cast(FakeBus, instance.app.bus).publish_calls] == [
+        {"op": "evict_template", "path": "x"}
+    ]
 
 
 # -- list / stat -------------------------------------------------------------
@@ -576,14 +590,13 @@ _STATES_TEMPLATE = {
 }
 
 
-def _states_on(monkeypatch: pytest.MonkeyPatch) -> FakeStatesStore:
+def _states_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Turn the states feature on over a store holding one template whose program body reads ``jq/body``."""
     for module in (states_db, states_service):
         monkeypatch.setattr(module, "states_store_configured", lambda: True)
     store = FakeStatesStore()
     store.templates["tee"] = {"name": "tee", "body": _STATES_TEMPLATE, "shipped_hash": None, "updated_at": 1}
     monkeypatch.setattr(instance.app._serving_core, "_states_service", StatesService(store=store))  # type: ignore[arg-type]
-    return store
 
 
 @pytest.mark.parametrize(
@@ -608,26 +621,6 @@ async def test_with_states_on_a_provider_whose_reads_are_unconfigured_is_501_nam
     with tai42_app.bound(instance.app):
         resp = await getattr(router, door)(request_())
     assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
-
-
-async def test_with_states_on_a_states_record_fault_refuses_a_write_as_a_holder_that_could_not_be_read(
-    install, files, monkeypatch
-):
-    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
-    files.own("a.txt")
-    store = _states_on(monkeypatch)
-
-    async def unreadable():
-        raise RuntimeError("the states database is gone")
-
-    monkeypatch.setattr(store, "list_templates", unreadable)
-    with tai42_app.bound(instance.app):
-        resp = await router.upload_resource(_body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode()))
-    assert resp.status_code == 500
-    assert response_json(resp) == {
-        "error": "stored text 'a.txt' cannot be written: a holder could not be read (RuntimeError)"
-    }
-    assert fake.items == {}
 
 
 # -- Content-Disposition filename is a well-formed quoted-string ---------------

@@ -70,6 +70,7 @@ from tai42_skeleton.operations.response_models.states import (
     StateSubjectsPage,
 )
 from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
+from tai42_skeleton.states.consumer_view import consumers_view
 from tai42_skeleton.states.service.records import FoldMode
 
 #: The largest page a paged states door serves. A larger ``page_size`` is capped to it, never refused.
@@ -656,10 +657,12 @@ async def list_state_writes(
 async def state_consumers(name: str) -> list[dict[str, Any]]:
     """Everything that binds the state — every registered consumer family — as the Consumers tab reads it.
 
-    A consumer family the deployment cannot list is a labelled, muted row.
+    A consumer that is a record the caller may not open is counted with the others of its kind,
+    never named. A consumer family the deployment cannot list is a labelled, muted row.
     """
     with states_door():
-        return [row.model_dump() for row in await states_facet().consumers(name)]
+        view = await consumers_view(await states_facet().consumers(name))
+        return [row.model_dump() for row in view.rows]
 
 
 # --------------------------------------------------------------------------- #

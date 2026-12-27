@@ -36,16 +36,14 @@ it would silently strand it).
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
 from typing import Any, Literal
 
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
-from tai42_contract.states.models import StateTemplateDocument, WriteOrigin
+from tai42_contract.states.models import WriteOrigin
 from tai42_kit.backup.import_mode import current_import_mode
-from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
+from tai42_kit.backup.payload import read_payload_version
 from tai42_kit.backup.report import section_report
-from tai42_kit.utils.data.jq_library import pinned
 
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.states.db import states_store_configured
@@ -53,7 +51,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.restore import RestoreOutcome
 
 _SECTION = "states"
-_VERSION = 2
+_VERSION = 3
 
 # What a malformed or service-refused entity raises: the state store's own error family, the
 # refusal of a person being erased, and the shape errors a hand-edited payload produces. Never a
@@ -71,11 +69,19 @@ def _concrete_states() -> Any:
 
 
 async def export_states() -> dict[str, Any]:
-    """The section exporter: every template, declaration, attachment, record and alias.
+    """The section exporter: every template (its programs' rendered texts too), declaration, attachment, record, alias.
 
     An empty payload when the feature is off.
     """
-    empty = {"version": _VERSION, "templates": [], "declarations": [], "attachments": [], "aliases": [], "records": []}
+    empty = {
+        "version": _VERSION,
+        "templates": [],
+        "template_programs": {},
+        "declarations": [],
+        "attachments": [],
+        "aliases": [],
+        "records": [],
+    }
     if not states_store_configured():
         return empty
     store = PostgresStatesStore()
@@ -83,7 +89,7 @@ async def export_states() -> dict[str, Any]:
     # An attach and a state's delete write under this lock: read under it, the configuration is of
     # one moment.
     async with states.attachments_lock():
-        templates = [row["body"] for row in await store.list_templates()]
+        templates = await store.list_templates()
         attached = await store.list_all_attachments()
         declared = await store.list_declarations()
     declarations = [
@@ -118,7 +124,8 @@ async def export_states() -> dict[str, Any]:
         records.extend({"state": state, **record} for record in await store.export_records(state))
     return {
         "version": _VERSION,
-        "templates": templates,
+        "templates": [row["body"] for row in templates],
+        "template_programs": {row["name"]: row["programs"] for row in templates},
         "declarations": declarations,
         "attachments": attachments,
         "aliases": aliases,
@@ -209,37 +216,6 @@ def _rolled_up(tally: dict[str, Any]) -> BackupSectionReport:
     return BackupSectionReport(created=created, updated=updated, skipped=skipped, errors=errors, details=tally)
 
 
-async def restored_templates() -> dict[str, StateTemplateDocument]:
-    """The template documents the ``states`` restore in progress writes, by name; nothing is written.
-
-    The importer's own decision over its payload, against the store as the import found it and the texts the
-    ``storage`` restore writes before it, its programs compiled under the jq library the ``jq_library`` restore
-    leaves, as the importer compiles them; ``{}`` outside an import, when it restores no ``states`` section, or when
-    the importer refuses its payload whole.
-    """
-    from tai42_skeleton.backup.registry import restored_view
-
-    return await restored_view(_SECTION, _templates_written) or {}
-
-
-async def _templates_written(payload: Any) -> dict[str, StateTemplateDocument]:
-    if not isinstance(payload, dict) or not states_store_configured():
-        return {}
-    try:
-        read_payload_version(payload, supported=_VERSION, section=_SECTION)
-    except BackupPayloadVersionError:
-        return {}
-    from tai42_skeleton.backup.jq_library_section import restored_library
-    from tai42_skeleton.backup.storage_section import restored_texts
-
-    restored = await restored_library()
-    library = None if restored is None else restored.library
-    with nullcontext() if library is None else pinned(library):
-        return await _concrete_states().restored_templates(
-            payload, overwrite=current_import_mode() == "overwrite", stored_with_it=frozenset(await restored_texts())
-        )
-
-
 def register_states_backup_section(registry: Any) -> None:
     """Register the ``states`` section on ``registry`` — called once per app construction.
 
@@ -249,4 +225,4 @@ def register_states_backup_section(registry: Any) -> None:
     registry.register_section(_SECTION, export_states, import_states, secret=False)
 
 
-__all__ = ["export_states", "import_states", "register_states_backup_section", "restored_templates"]
+__all__ = ["export_states", "import_states", "register_states_backup_section"]

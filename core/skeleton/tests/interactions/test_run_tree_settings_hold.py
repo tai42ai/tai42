@@ -353,9 +353,9 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
         ),
         (lambda: interaction_ops.answer_interaction("i-1", "yes"), InteractionStore, "get_state", None),
         (lambda: interaction_ops.react_interaction("i-1", {"kind": "change"}, {}), InteractionStore, "get_state", None),
-        (lambda: interaction_ops.cancel_interaction("i-1"), InteractionStore, "get_state", None),
-        (lambda: interaction_ops.list_interactions(), InteractionStore, "pending", []),
-        (lambda: interaction_ops.list_pending_interactions(), InteractionStore, "list_pending", []),
+        (lambda: interaction_ops.cancel_interaction("i-1"), InteractionStore, "ask_head", None),
+        (lambda: interaction_ops.list_interactions(), InteractionStore, "pending", ([], [])),
+        (lambda: interaction_ops.list_pending_interactions(), InteractionStore, "list_pending", ([], [])),
         (
             lambda: send_receipts_module.index_send("chat-line", ["m-1"], trace_id="t", span_id="s"),
             FakeRedis,

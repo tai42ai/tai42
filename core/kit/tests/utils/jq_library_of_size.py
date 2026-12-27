@@ -41,11 +41,6 @@ class SizedLibrary:
     """The program calling the def that reaches the most defs."""
 
 
-def library_files(broken: int | None = None) -> dict[str, str]:
-    """The library's files; the def numbered ``broken`` calls a name nothing defines."""
-    return _files(_callees(), broken)
-
-
 def sized_library() -> SizedLibrary:
     """The library with the programs that call it."""
     callees = _callees()
@@ -54,7 +49,7 @@ def sized_library() -> SizedLibrary:
     leaves = [i for i in range(_DEFS) if i % _BACKBONE]
     programs = tuple(_program(rng, rng.sample(leaves, rng.randint(1, 5)), reach) for _ in range(_PROGRAMS))
     last = max(range(_DEFS), key=lambda i: len(reach[i]))
-    return SizedLibrary(_files(callees, None), programs, SizedProgram(_call(last), reach[last]))
+    return SizedLibrary(_files(callees), programs, SizedProgram(_call(last), reach[last]))
 
 
 def def_name(number: int) -> str:
@@ -94,11 +89,11 @@ def _call(number: int) -> str:
     return f"{def_name(number)}(.)" if _takes_argument(number) else def_name(number)
 
 
-def _files(callees: list[list[int]], broken: int | None) -> dict[str, str]:
+def _files(callees: list[list[int]]) -> dict[str, str]:
     rng = random.Random(13)
     files: list[list[str]] = [[] for _ in range(_FILES)]
     for i, called in enumerate(callees):
-        steps = [*map(_call, called), *rng.sample(_BUILTINS, 2), *(["missing_function"] if i == broken else [])]
+        steps = [*map(_call, called), *rng.sample(_BUILTINS, 2)]
         body = " | ".join(steps)
         head, use = (f"{def_name(i)}(p)", " | p") if _takes_argument(i) else (def_name(i), "")
         files[i % _FILES].append(

@@ -18,7 +18,7 @@ from tai42_skeleton.template.errors import SourceRefusedError
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 
 # A 1x1 transparent PNG — real bytes so Magika classifies it as an image.
 _PNG = base64.b64decode(
@@ -37,8 +37,6 @@ def _manager_over(store: InMemoryBytesStorage) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
 

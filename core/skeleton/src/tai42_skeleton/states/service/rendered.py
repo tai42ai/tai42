@@ -1,11 +1,11 @@
-"""The rendered-template cache: a template's bodies rendered to jq text, keyed on what the render read.
+"""The rendered-template cache: a template as its uses read it, keyed on what the render read.
 
-A rendered body depends on the template row and on the resource manager that rendered it (a by-id
-body or fragment is fetched and rendered through it). The key is ``(template name, template
-version, manager epoch, manager eviction generation)``: a row write takes a new version, a stored
-resource eviction bumps the generation, and a rebuilt manager carries a new epoch, so each causes a
-re-render. An entry also expires after the manager's own cache TTL, and nothing is cached while
-the manager's cache is disabled. Only a successful render is stored.
+A template's program texts are the ones stored with it. Its fragment and its declarations check depend on the
+resource manager as well (one that names a stored text is fetched and rendered through it). The key is ``(template
+name, template version, manager epoch, manager eviction generation)``: a row write takes a new version, a stored
+resource eviction bumps the generation, and a rebuilt manager carries a new epoch, so each causes a re-render. An
+entry also expires after the manager's own cache TTL, and nothing is cached while the manager's cache is disabled.
+Only a successful render is stored.
 
 A re-render can read a stored resource that changed with no eviction reaching this process (an
 expired entry, or every read while the manager's cache is off), so the served version token also

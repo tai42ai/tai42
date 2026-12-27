@@ -7,8 +7,10 @@ from typing import Any
 
 import pytest
 from tai42_contract.states.models import StateTemplateDocument
+from tai42_kit.states.templates import validate_template
 
 from tai42_skeleton.states.seeds import StateTemplateSeedRegistry, apply_template_seeds
+from tai42_skeleton.states.service.templates import TemplateWrite
 
 
 class _FakeSeedStore:
@@ -21,14 +23,17 @@ class _FakeSeedStore:
     async def get_template(self, name: str):
         return {"name": name} if name in self.present else None
 
-    async def upsert_template(self, name: str, body: dict[str, Any], shipped_hash: str | None) -> None:
+    async def upsert_template(
+        self, name: str, body: dict[str, Any], shipped_hash: str | None, *, programs: dict[str, str]
+    ) -> None:
         self.upserts.append((name, body, shipped_hash))
         self.present.add(name)
 
 
-async def _dump(doc: StateTemplateDocument) -> dict[str, Any]:
+async def _dump(doc: StateTemplateDocument) -> TemplateWrite:
     """A pass-through ``prepare``: the seed's own dump (the service's validated write is tested on the service)."""
-    return doc.model_dump(by_alias=True, exclude_none=True)
+    body = doc.model_dump(by_alias=True, exclude_none=True)
+    return TemplateWrite(validate_template({**body, "schema": {"type": "object"}}), body, {})
 
 
 def test_registry_registers_and_lists() -> None:

@@ -4,7 +4,7 @@ The acting principal is the bound execution identity's. It acts as the owner of 
 owns; with access control off the deployment's own principal, the one there is, acts as the
 owner of every record, and the platform-internal principal does under either gate. A sharee —
 a principal the record is shared with by name or through ``*`` — reads and uses an enabled
-record while its role reads the record's feature. A use of a disabled record is refused to
+record while its role reads the feature of the record's kind. A use of a disabled record is refused to
 everyone, a read of one to everyone but its owner, and a disabled record leaves a sharee's lists.
 The same check is made of a named principal, whose own role a sharee's act reads.
 """
@@ -64,104 +64,87 @@ def _principal_actor(principal: str | None) -> _Actor:
     return _Actor(owns_every_record=not access_control_settings().enable, principal=principal)
 
 
-async def _refusal(
-    actor: _Actor, record: OwnedRecord, act: OwnershipAct, role_reads: Callable[[], Awaitable[bool]]
-) -> type[RecordDisabledError] | type[RecordOutOfReachError] | None:
-    """The refusal of ``actor`` doing ``act`` on ``record``, ``None`` where it may.
+class _Check:
+    """The one check made of one actor; its role is read once per feature, where a record shared with it is met."""
 
-    ``role_reads`` is asked only of a sharee.
-    """
-    if actor.owns(record):
-        return RecordDisabledError if act is OwnershipAct.USE and not record.enabled else None
-    if act not in SHAREE_ACTS or not actor.is_sharee_of(record) or not await role_reads():
-        return RecordOutOfReachError
-    return None if record.enabled else RecordDisabledError
+    def __init__(self, actor: _Actor, readable: Callable[[Collection[str]], Awaitable[frozenset[str]]]) -> None:
+        """``readable`` reads which of the tags given ``actor``'s role reads."""
+        self._actor = actor
+        self._readable = readable
+        self._role_reads: dict[str, bool] = {}
 
+    async def _role_read(self, feature: str) -> bool:
+        if feature not in self._role_reads:
+            self._role_reads[feature] = feature in await self._readable({feature})
+        return self._role_reads[feature]
 
-def _role_read_once(
-    feature: str, readable: Callable[[Collection[str]], Awaitable[frozenset[str]]]
-) -> Callable[[], Awaitable[bool]]:
-    """Whether ``feature`` is among the tags ``readable`` reads, asked at the first call and answered so after."""
-    role: list[bool] = []
+    async def refusal(
+        self, record: OwnedRecord, act: OwnershipAct
+    ) -> type[RecordDisabledError] | type[RecordOutOfReachError] | None:
+        """The refusal of the actor doing ``act`` on ``record``, ``None`` where it may."""
+        if self._actor.owns(record):
+            return RecordDisabledError if act is OwnershipAct.USE and not record.enabled else None
+        if (
+            act not in SHAREE_ACTS
+            or not self._actor.is_sharee_of(record)
+            or not await self._role_read(record.ownership_kind.feature)
+        ):
+            return RecordOutOfReachError
+        return None if record.enabled else RecordDisabledError
 
-    async def role_reads() -> bool:
-        if not role:
-            role.append(feature in await readable({feature}))
-        return role[0]
-
-    return role_reads
-
-
-async def _raise_first_refusal(
-    actor: _Actor,
-    readable: Callable[[Collection[str]], Awaitable[frozenset[str]]],
-    keyed: Iterable[tuple[str, OwnedRecord]],
-    act: OwnershipAct,
-    *,
-    feature: str,
-) -> None:
-    """Raise the refusal of the first ``(name, record)`` of ``keyed`` ``actor`` may not do ``act`` on.
-
-    ``readable`` reads the tags of ``actor``'s role, once, and only where a record shared with it is met.
-    """
-    role_reads = _role_read_once(feature, readable)
-    for name, record in keyed:
-        refusal = await _refusal(actor, record, act, role_reads)
-        if refusal is not None:
-            raise refusal(record.ownership_kind, name)
+    async def raise_first(self, keyed: Iterable[tuple[str, OwnedRecord]], act: OwnershipAct) -> None:
+        """Raise the refusal of the first ``(name, record)`` of ``keyed`` the actor may not do ``act`` on."""
+        for name, record in keyed:
+            refusal = await self.refusal(record, act)
+            if refusal is not None:
+                raise refusal(record.ownership_kind, name)
 
 
-async def check_act(record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
-    """Assert the acting principal may do ``act`` on ``record``, the record named ``name`` under ``feature``.
+def _acting_check() -> _Check:
+    return _Check(_acting(), readable_feature_tags)
+
+
+async def check_act(record: OwnedRecord, act: OwnershipAct, *, name: str) -> None:
+    """Assert the acting principal may do ``act`` on ``record``, the record named ``name``.
 
     Raises :class:`~tai42_contract.ownership.RecordDisabledError` for a use of a disabled record
     and for a sharee's read of one, :class:`~tai42_contract.ownership.RecordOutOfReachError` for
     every other act the principal does not reach.
     """
-    await check_acts([(name, record)], act, feature=feature)
+    await check_acts([(name, record)], act)
 
 
-async def check_principal_act(
-    principal: str, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str
-) -> None:
+async def check_principal_act(principal: str, record: OwnedRecord, act: OwnershipAct, *, name: str) -> None:
     """Assert ``principal`` may do ``act`` on ``record``, as :func:`check_act` decides it for the acting principal.
 
     ``principal``'s own role is the one a sharee's act reads; with access control off it owns every record.
     """
-    await _raise_first_refusal(
-        _principal_actor(principal),
-        partial(principal_readable_feature_tags, principal),
-        [(name, record)],
-        act,
-        feature=feature,
-    )
+    check = _Check(_principal_actor(principal), partial(principal_readable_feature_tags, principal))
+    await check.raise_first([(name, record)], act)
 
 
-async def check_acts(keyed: Iterable[tuple[str, OwnedRecord]], act: OwnershipAct, *, feature: str) -> None:
+async def check_acts(keyed: Iterable[tuple[str, OwnedRecord]], act: OwnershipAct) -> None:
     """Assert the acting principal may do ``act`` on each ``(name, record)`` of ``keyed``, as :func:`check_act` does.
 
-    The first record refused raises its refusal; the role is read once, and only where a record
+    The first record refused raises its refusal; the role is read once per feature, and only where a record
     shared with the principal is met.
     """
-    await _raise_first_refusal(_acting(), readable_feature_tags, keyed, act, feature=feature)
+    await _acting_check().raise_first(keyed, act)
 
 
-async def records_permitting[K, R: OwnedRecord](
-    keyed: Iterable[tuple[K, R]], act: OwnershipAct, *, feature: str
-) -> list[tuple[K, R]]:
+async def records_permitting[K, R: OwnedRecord](keyed: Iterable[tuple[K, R]], act: OwnershipAct) -> list[tuple[K, R]]:
     """The ``(key, record)`` pairs among ``keyed`` whose record the principal may do ``act`` on, in their order.
 
-    Decided as :func:`check_act` decides each; the role is read once, and only where a record
+    Decided as :func:`check_act` decides each; the role is read once per feature, and only where a record
     shared with the principal is met.
     """
-    actor = _acting()
-    role_reads = _role_read_once(feature, readable_feature_tags)
-    return [(key, record) for key, record in keyed if await _refusal(actor, record, act, role_reads) is None]
+    check = _acting_check()
+    return [(key, record) for key, record in keyed if await check.refusal(record, act) is None]
 
 
-async def records_in_reach[K, R: OwnedRecord](keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
+async def records_in_reach[K, R: OwnedRecord](keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
     """The ``(key, record)`` pairs among ``keyed`` whose record the principal reads in a list, in their order.
 
-    Its own, and the enabled ones shared with it while its role reads ``feature``.
+    Its own, and the enabled ones shared with it while its role reads the feature of their kind.
     """
-    return await records_permitting(keyed, OwnershipAct.READ, feature=feature)
+    return await records_permitting(keyed, OwnershipAct.READ)

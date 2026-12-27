@@ -27,15 +27,13 @@ from tai42_skeleton.operations.ownership_acts import (
     share_record,
 )
 from tai42_skeleton.ownership import owners_write
-from tai42_skeleton.sessions.template_reach import AGENT_TEMPLATE_FEATURE, stored_template_ownership
+from tai42_skeleton.sessions.template_reach import stored_template_ownership
 from tai42_skeleton.sessions.template_store import agent_template_store
 
 
 def template_owner_write(name: str, act: OwnershipAct) -> AbstractAsyncContextManager[AgentTemplateOwnership]:
     """The owner's ``act`` on template ``name``: its record read, decided and written under the record's lock."""
-    return owners_write(
-        AGENT_TEMPLATE_KIND, name, act, feature=AGENT_TEMPLATE_FEATURE, read=lambda: stored_template_ownership(name)
-    )
+    return owners_write(AGENT_TEMPLATE_KIND, name, act, read=lambda: stored_template_ownership(name))
 
 
 async def count_owned_templates(principal_ids: Sequence[str]) -> int:
@@ -79,7 +77,6 @@ async def _share(name: str, share_with: ShareWith | None) -> SharedRecordView:
         AGENT_TEMPLATE_KIND,
         name,
         share_with,
-        feature=AGENT_TEMPLATE_FEATURE,
         read=lambda: stored_template_ownership(name),
         write=write,
     )

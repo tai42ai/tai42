@@ -776,6 +776,12 @@ class ConsumerRow(BaseModel):
     human ``detail`` and optional ``link``. ``unavailable`` (mutually exclusive with the rest) marks a
     consumer family that cannot be listed on this deployment (e.g. no scheduling backend), surfaced
     as a muted line — never swallowed.
+
+    ``owned_kind`` is the key of the owned kind whose record ``name`` is (``None``: no owned record). The
+    consumers of a kind whose records the caller may not open are a single count row: ``kind``,
+    ``withheld``, how many consumers it stands for (a record that binds the state twice is two), and
+    ``detail``, the count and why, with no name, link or ``owned_kind``. A lister names every consumer
+    and never sets ``withheld``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -785,3 +791,5 @@ class ConsumerRow(BaseModel):
     detail: str | None = None
     link: ConsumerLink | None = None
     unavailable: str | None = None
+    owned_kind: str | None = Field(default=None, min_length=1)
+    withheld: int | None = Field(default=None, ge=1)

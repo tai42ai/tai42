@@ -24,7 +24,7 @@ from tai42_kit.states.template_jq import (
     sibling_prelude,
 )
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqProgramError
-from tai42_kit.utils.data.jq_library import JqLibrary, bind_library_provider, build_library, compose_prelude, pinned
+from tai42_kit.utils.data.jq_library import JqLibrary, bind_library_provider, build_library, pinned
 
 _STATE = "status"
 
@@ -449,14 +449,6 @@ async def test_a_sibling_evaluates_beside_an_input_program_with_an_empty_body() 
     program = _bound("tjq_a({}) + 1", prelude=_prelude({"a": ".n", "b": ""}))
 
     assert await evaluate_input_program(program, {}, _Record({"probe": {"n": 1}})) == 2
-
-
-async def test_a_template_program_composes_only_the_siblings_it_calls() -> None:
-    prelude = _prelude({"a": ".n", "b": "tjq_a($params) + 1", "c": "tjq_b($params)", "d": ".tjq_c"})
-
-    composition = await compose_prelude("tjq_b({}), .tjq_c", prelude)
-
-    assert [definition.key for definition in composition.own] == ["tjq_a/1", "tjq_b/1"]
 
 
 async def test_an_input_program_ending_in_a_comment_leaves_its_siblings_defs_intact() -> None:

@@ -16,7 +16,6 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import Bas
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.turn.keys import _api_address_principal
-from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
 from tai42_skeleton.ownership import acting_owns, check_act, records_in_reach
 
 
@@ -28,7 +27,7 @@ async def assert_record_reader(route: ConversationRoute, address: str | None) ->
     check's refusal as it raised it. ``address`` ``None`` admits the route's readers alone.
     """
     try:
-        await check_act(route, OwnershipAct.READ, name=route.route_name, feature=ROUTE_FEATURE)
+        await check_act(route, OwnershipAct.READ, name=route.route_name)
     except (RecordOutOfReachError, RecordDisabledError):
         if address is None or not _address_names_the_acting_principal(route, address):
             raise
@@ -54,9 +53,7 @@ def record_view(record: ConversationRecord, route: ConversationRoute) -> dict[st
 async def person_routes_in_reach(manager: BaseConversationsManager, person: Person) -> dict[str, ConversationRoute]:
     """The routes of ``person`` the acting principal reads, by name, in name order."""
     stored = [(name, await manager.get_route(name)) for name in sorted(person_routes(person))]
-    return dict(
-        await records_in_reach(((name, route) for name, route in stored if route is not None), feature=ROUTE_FEATURE)
-    )
+    return dict(await records_in_reach(((name, route) for name, route in stored if route is not None)))
 
 
 async def person_in_reach(manager: BaseConversationsManager, person: Person) -> Person | None:

@@ -147,7 +147,7 @@ from .access_control.conftest import FakeRedis as AccessControlRedis
 from .connectors.credential_path import owner_loop
 from .conversations.conftest import FakeRecordRedis, serve_conversations_from_fake_redis
 from .runs.conftest import FakeRunIndexPg
-from .states.conftest import FakeStatesPg, serve_fake_states_pg
+from .states.conftest import FakeStatesPg, serve_empty_states_store, serve_fake_states_pg
 from .tool_meta.conftest import FakeToolMetaPg, make_pg_ctx
 from .versioning.conftest import FakeVersioningPg, serve_fake_versioning_pg
 
@@ -255,6 +255,16 @@ def bound_app() -> Iterator[Any]:
 def versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
     """The versioning store over a fresh in-memory Postgres."""
     return serve_fake_versioning_pg(monkeypatch)
+
+
+@pytest.fixture
+def library_evictions_land(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The jq library's fleet eviction after a committed attachment write answers, no worker bus run."""
+
+    async def landed() -> None:
+        return None
+
+    monkeypatch.setattr("tai42_skeleton.jq_library.evictions.evict_library", landed)
 
 
 @pytest.fixture
@@ -986,6 +996,20 @@ def _offline_tool_meta_store(monkeypatch: pytest.MonkeyPatch) -> None:
     overlay-store code runs against it and returns instantly. The tool-meta store's own
     suite re-patches this seam with its own fresh fake to assert the overlay behavior."""
     monkeypatch.setattr(tool_meta_store, "client_ctx", make_pg_ctx(FakeToolMetaPg()))
+
+
+@pytest.fixture(autouse=True)
+def _offline_states_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The jq library holds the attached templates' programs, so the first jq program an app runs reads the
+    attachments through the states store's own pooled ``client_ctx`` whenever its database is configured. An
+    offline test that evaluates one would otherwise open a real Postgres it never provided. Fake the store's
+    seam with an empty in-memory Postgres; a suite of the states store re-patches it with its own fake.
+
+    Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands down, so the
+    ``integration`` suite drives the genuine store."""
+    if real_pg_given():
+        return
+    serve_empty_states_store(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

@@ -16,12 +16,14 @@ from psycopg.types.json import Json, Jsonb
 from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
+from .configuration_write import attachments_changed, configuration_write
 from .connection import _pool, _settings
 from .held_saves import held_under_lock, uncounted_saves_refusal
 
-# Every attachment on one state with the attached template's version and stored body.
+# Every attachment on one state with the attached template's version, stored body and stored program texts.
 _ATTACHMENT_ROWS = (
-    "SELECT m.template, m.path, m.parameters, m.declarations, mo.version AS template_version, mo.body "
+    "SELECT m.template, m.path, m.parameters, m.declarations, mo.version AS template_version, mo.body, "
+    "mo.programs "
     "FROM state_attachments m JOIN state_templates mo ON mo.name = m.template "
     "WHERE m.state = %s ORDER BY m.template"
 )
@@ -215,6 +217,7 @@ class _DeclarationStore(_StoreBase):
         is the service's (it consults the registered consumer listers before calling this).
         """
         async with (
+            configuration_write(),
             _pool(_settings()) as pool,
             pool.connection() as conn,
             conn.transaction(),
@@ -231,6 +234,8 @@ class _DeclarationStore(_StoreBase):
             await cur.execute("DELETE FROM state_subject_aliases WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_records WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_attachments WHERE state = %s", (name,))
+            if cur.rowcount:
+                attachments_changed()
             await cur.execute("DELETE FROM state_declarations WHERE name = %s", (name,))
             return True
 

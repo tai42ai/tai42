@@ -1,0 +1,287 @@
+"""The jq library as an index of texts, and the jobs that run over it in a compute worker."""
+
+import pytest
+from tai42_contract.jq_library import FunctionText
+
+from tai42_kit.compute.testing import one_compute_worker
+from tai42_kit.states.template_jq import attachment_functions
+from tai42_kit.utils.data import jq_util, jq_worker
+from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqCompileError, JqLibraryError, LibraryNeeded
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, build_library, pinned
+from tai42_kit.utils.data.jq_util import (
+    compile_check,
+    library_refusals,
+    run_jq_bounded,
+    run_jq_first,
+    run_with_library,
+    undefined_calls,
+)
+from tai42_kit.utils.data.jq_worker import (
+    JqProgram,
+    composed_source,
+    library_job,
+    refused_defs_job,
+    undefined_calls_job,
+)
+
+
+def _function(name: str, body: str, source: str = "a text") -> FunctionText:
+    return FunctionText(name, 1, f"def {name}($x): {body};", source)
+
+
+class TestTheLibraryOfFilesAndTexts:
+    def test_it_lists_a_text_it_does_not_read(self) -> None:
+        library = build_library({"lib/a.jq": "def a: 1;"}, [_function("open", '"')])
+        assert [(one.key, one.source) for one in library.defs] == [("a/0", "lib/a.jq"), ("open/1", "a text")]
+        assert library.defines("open", 1)
+        assert not library.defines("open", 0)
+
+    def test_equal_sources_have_one_digest(self) -> None:
+        files, functions = {"a": "def a: 1;"}, [_function("f", "1"), _function("g", "2")]
+        library = build_library(files, functions)
+        assert library.digest == build_library(files, functions[::-1]).digest
+        assert library.digest != build_library(files, functions[:1]).digest
+        assert build_library({}).digest == NO_LIBRARY.digest
+
+    def test_a_name_in_a_file_and_in_a_text_is_refused_naming_both(self) -> None:
+        with pytest.raises(JqLibraryError, match=r"f/1 is defined twice: in 'lib/a\.jq' and in a text"):
+            build_library({"lib/a.jq": "def f(x): 1;"}, [_function("f", "1")])
+
+    async def test_texts_in_any_order_compose_each_after_what_it_calls(self) -> None:
+        texts = [_function("top", "mid($x) + 1"), _function("mid", "base * $x")]
+        with pinned(build_library({"lib/a.jq": "def base: 10;"}, texts)):
+            assert await run_jq_first("top(4)", None) == 41
+
+    async def test_texts_that_call_each_other_are_refused_where_one_is_called(self) -> None:
+        texts = [_function("f", "g($x)", "one"), _function("g", "f($x)", "two"), _function("fine", "$x")]
+        with pinned(build_library({}, texts)):
+            assert await run_jq_first("fine(3)", None) == 3
+            with pytest.raises(JqLibraryError, match=r"f/1 \(one\) -> g/1 \(two\) -> f/1"):
+                await run_jq_first("f(1)", None)
+
+    async def test_a_text_that_cannot_be_read_is_refused_where_it_is_called(self) -> None:
+        with (
+            pinned(build_library({}, [_function("f", '"')])),
+            pytest.raises(JqLibraryError, match=r"^calls f/1 of a text, which cannot be read: "),
+        ):
+            await compile_check("f(1)")
+
+    async def test_a_text_that_does_not_compile_names_its_source(self) -> None:
+        with (
+            pinned(build_library({}, [_function("f", "$nowhere")])),
+            pytest.raises(JqCompileError, match="at a text, def f/1, line 1"),
+        ):
+            await compile_check("f(1)")
+
+
+class TestTheWorkersLibrary:
+    @pytest.fixture(autouse=True)
+    def _no_held_library(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(jq_worker, "_library", None)
+
+    def test_a_worker_asks_for_a_library_it_does_not_hold_and_keeps_the_one_it_is_handed(self) -> None:
+        first, second = build_library({"a": "def a: 1;"}), build_library({"b": "def b: 1;"})
+        with pytest.raises(LibraryNeeded) as asked:
+            library_job(first.digest, undefined_calls_job, ["a"])
+        assert asked.value.digest == first.digest
+        assert library_job(first, undefined_calls_job, ["a"]) == [frozenset()]
+        assert library_job(first.digest, undefined_calls_job, ["a", "b"]) == [frozenset(), {"b/0"}]
+        library_job(second, undefined_calls_job, [])
+        with pytest.raises(LibraryNeeded):
+            library_job(first.digest, undefined_calls_job, ["a"])
+
+    async def test_the_library_travels_once_to_a_worker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent: list[object] = []
+
+        class _Here:
+            async def run(self, job, library, *args, timeout):
+                sent.append(library)
+                return job(library, *args)
+
+        monkeypatch.setattr(jq_util, "compute_pool", _Here)
+        library = build_library({"a": "def a: 1;"})
+        with pinned(library):
+            for _ in range(2):
+                source, files = await run_with_library(composed_source, JqProgram("a", "", ()))
+                assert (source.prelude, files) == ("def a : 1 ;\n", {"a"})
+        assert sent == [library.digest, library, library.digest]
+
+    async def test_the_defs_of_the_files_are_compiled_many_in_one_job(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        asked: list[int] = []
+
+        class _Here:
+            async def run(self, run, library, job, *args, timeout):
+                if job is refused_defs_job:
+                    asked.append(len(args[0]))
+                return run(library, job, *args)
+
+        monkeypatch.setattr(jq_util, "compute_pool", _Here)
+        monkeypatch.setattr(jq_util, "_JOB_DEFS", 100)
+        chain = "\n".join(f"def c{n}: {f'c{n - 1}' if n else '1'};" for n in range(120))
+        library = build_library(
+            {
+                "apart": "\n".join(f"def a{n}($x; $y): $x + {n};" for n in range(150)),
+                "chained": chain,
+                "other": "def other: a1(1; 2);",
+                "unasked": "def unasked: nowhere;",
+            }
+        )
+        library_job(library, undefined_calls_job, [])
+        assert await library_refusals(library, {"apart", "chained", "other"}) == []
+        # 100 of ``a``; the other 50 with ``c0`` to ``c49``; ``c50`` to ``c99``, the last reaching 100; each after it
+        # alone, since it reaches more; ``other``.
+        assert asked == [100, 100, 50, *[1] * 21]
+
+    async def test_a_job_past_its_timeout_raises_the_budgets_error(self) -> None:
+        with one_compute_worker(), pytest.raises(JqBudgetExceededError, match=r"undefined_calls_job exceeded 0\.001s"):
+            await run_with_library(undefined_calls_job, ["."] * 200_000, timeout=0.001)
+
+    async def test_the_undefined_calls_of_many_texts_come_from_a_worker(self) -> None:
+        with one_compute_worker(), pinned(build_library({"a": "def a: 1;"}, [_function("f", "1")])):
+            assert await undefined_calls(
+                ["a + f(1) | map(.x)", "f + gone(1; 2)", "def own: 1; own | splits(own)", '"open', "input_line_number"]
+            ) == [frozenset(), {"f/0", "gone/2"}, frozenset(), None, frozenset()]
+        assert await undefined_calls([]) == []
+
+    async def test_functions_given_count_as_defined_for_that_call_alone(self) -> None:
+        given = [_function("f", "nowhere"), FunctionText("g", 0, "def g: 1;", "a text")]
+        with one_compute_worker(), pinned(build_library({"a": "def a: 1;"})):
+            assert await undefined_calls(["a + f(1) + g", "f(1; 2) + gone", '"open'], given) == [
+                frozenset(),
+                {"f/2", "gone/0"},
+                None,
+            ]
+            assert await undefined_calls(["a + f(1) + g"]) == [{"f/1", "g/0"}]
+
+
+class TestTheFilesOfALibraryThatDoNotCompile:
+    async def test_each_is_named_with_its_first_def_that_does_not(self) -> None:
+        library = build_library(
+            {
+                "calls": "def calls: fine + broken;",
+                "broken": "def also: $gone;\ndef broken: nowhere;\ndef fine: 1;",
+                "sound": "def sound: fine;",
+                "unread": ".a",
+                "env": "def env_read: 1;\ndef sealed: $ENV;",
+            }
+        )
+        refusals = [str(one) for one in await library_refusals(library, set(library.files))]
+        assert [one.partition(": ")[0] for one in refusals] == [
+            "jq library file 'unread' is not a run of top-level defs",
+            "jq library file 'broken', def also/0 does not compile",
+            "jq library file 'calls', def calls/0 does not compile",
+            "jq library file 'env', def sealed/0 does not compile",
+        ]
+        assert "nowhere/0 is not defined at jq library file 'broken', def broken/0" in refusals[2]
+
+    async def test_a_def_that_cannot_be_read_is_named_apart_from_one_that_calls_it(self) -> None:
+        library = build_library({"odd": "def odd: other::f;", "calls": "def calls: odd;"})
+        assert [str(one) for one in await library_refusals(library, set(library.files))] == [
+            "jq library file 'odd', def odd/0 cannot be read: a module reference '::'",
+            "jq library file 'calls', def calls/0 does not compile: "
+            "calls odd/0 of jq library file 'odd', which cannot be read: a module reference '::'",
+        ]
+
+    async def test_only_the_files_asked_for_are_compiled(self) -> None:
+        library = build_library({"broken": "def broken: nowhere;", "unread": ".a", "sound": "def sound: 1;"})
+        assert await library_refusals(library, {"sound"}) == []
+
+    async def test_a_compile_past_the_budget_refuses_the_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def never(job: object, *_args: object) -> list[list[tuple[str, str, int]]]:
+            if job is refused_defs_job:
+                raise JqBudgetExceededError("jq refused_defs_job exceeded 10s; its worker was killed")
+            return [[("a", "a", 0)]]
+
+        monkeypatch.setattr(jq_util, "run_with_library", never)
+        (refusal,) = await library_refusals(build_library({"a": "def a: 1;"}), {"a"})
+        assert str(refusal) == (
+            "jq library file 'a' does not compile: jq refused_defs_job exceeded 10s; its worker was killed"
+        )
+
+    def test_defs_too_many_for_one_program_are_compiled_in_parts(self) -> None:
+        library = build_library({"a": "\n".join(f"def f{n}: {n};" for n in range(5000))})
+        assert refused_defs_job(library, [(one.source, one.name, one.arity) for one in library.defs]) == []
+
+
+def _attached(programs: dict[str, str], template: str = "one") -> list[FunctionText]:
+    return attachment_functions(
+        state="t", template=template, path=[template], declarations={}, parameters={}, programs=programs
+    )
+
+
+class TestTheFunctionsOfOneCall:
+    """Functions handed with a call count as functions of the library for that call alone."""
+
+    @pytest.mark.parametrize(
+        ("files", "functions", "expression", "expected"),
+        [
+            pytest.param({}, _attached({"a": ".n"}), "tjq_t__one__a({})", 4, id="called"),
+            pytest.param(
+                {}, _attached({"a": "tjq_b({}) + 1", "b": ".n"}), "tjq_t__one__a({})", 5, id="calls-a-later-one"
+            ),
+            pytest.param(
+                {"f": "def twice: . * 2;"},
+                _attached({"a": ".n | twice"}),
+                "tjq_t__one__a({})",
+                8,
+                id="calls-a-file-s-def",
+            ),
+            pytest.param(
+                {"f": "def l: tjq_t__one__a({});"}, _attached({"a": ".n"}), "l", 4, id="called-by-a-file-s-def"
+            ),
+            pytest.param(
+                {}, [*_attached({"a": ".n"}), _function("open", '"')], "tjq_t__one__a({})", 4, id="beside-an-unread-one"
+            ),
+        ],
+    )
+    async def test_the_call_runs_as_over_the_library_that_has_them_and_leaves_nothing_behind(
+        self, files: dict[str, str], functions: list[FunctionText], expression: str, expected: int
+    ) -> None:
+        variables = {"states": {"t": {"one": {"n": 4}}}}
+        with one_compute_worker(), pinned(build_library(files)):
+            await compile_check(expression, variables=variables, functions=functions)
+            assert await run_jq_bounded(expression, {}, 1, variables=variables, functions=functions) == [expected]
+            with pytest.raises(JqCompileError, match="is not defined"):
+                await compile_check(expression, variables=variables)
+            with pytest.raises(JqCompileError, match="is not defined"):
+                await run_jq_bounded(expression, {}, 1, variables=variables)
+        with one_compute_worker(), pinned(build_library(files, functions)):
+            assert await run_jq_bounded(expression, {}, 1, variables=variables) == [expected]
+
+    async def test_a_program_is_compiled_anew_with_other_functions(self) -> None:
+        with one_compute_worker(), pinned(build_library({"a": "def a: 1;"})):
+            for body in ("$x + a", "$x + 2", "$x + a"):
+                expected = 5 if body == "$x + 2" else 4
+                assert await run_jq_bounded("f(3)", None, 1, functions=[_function("f", body)]) == [expected]
+
+    async def test_a_function_the_library_or_the_call_has_already_is_refused_as_an_attach_is(self) -> None:
+        given = _function("f", "$x", "template 'two' on state 't'")
+        held = _function("f", "1", "template 'one' on state 't'")
+        for library, functions in ((build_library({}, [held]), [given]), (NO_LIBRARY, [held, given])):
+            with pytest.raises(JqLibraryError) as built:
+                build_library({}, [held, given])
+            for call in (
+                compile_check("f(1)", functions=functions),
+                run_jq_bounded("f(1)", None, 1, functions=functions),
+                undefined_calls(["f(1)"], functions),
+            ):
+                with pinned(library), pytest.raises(JqLibraryError) as refused:
+                    await call
+                assert str(refused.value) == str(built.value)
+
+    async def test_the_worker_keeps_the_library_it_holds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent: list[object] = []
+
+        class _Here:
+            async def run(self, job, library, *args, timeout):
+                sent.append(library)
+                return job(library, *args)
+
+        monkeypatch.setattr(jq_util, "compute_pool", _Here)
+        library = build_library({"a": "def a: 1;"})
+        library_job(library, undefined_calls_job, [])
+        with pinned(library):
+            await compile_check("a + f(1)", functions=[_function("f", "$x")])
+            assert await undefined_calls(["a + f(1)"], [_function("f", "$x")]) == [frozenset()]
+            await compile_check("a + 1")
+        assert sent == [library.digest] * 3

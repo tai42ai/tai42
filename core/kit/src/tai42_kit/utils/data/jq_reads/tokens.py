@@ -254,14 +254,13 @@ def _string_token(text: str, i: int) -> tuple[Token, int]:
     raise UnboundedProgramError("an unterminated string")
 
 
-def scan_string_literal(text: str, i: int, *, lenient: bool = False) -> tuple[int, tuple[tuple[int, int], ...]]:
+def scan_string_literal(text: str, i: int) -> tuple[int, tuple[tuple[int, int], ...]]:
     r"""The end of the string literal opening at ``text[i]`` and the spans of its interpolated programs.
 
     The end is the index just past the closing quote; each span is the ``(start, end)`` of one ``\(...)`` program,
     between its parentheses. Inside an interpolation the parentheses balance across nested literals, whose own
-    parentheses and quotes are content. Strict, an unterminated literal or interpolation and a ``#`` inside an
-    interpolation raise :class:`UnboundedProgramError`; ``lenient`` reads that ``#`` as content and an unterminated
-    literal or interpolation as running to the end of ``text``.
+    parentheses and quotes are content. An unterminated literal or interpolation and a ``#`` inside an interpolation
+    raise :class:`UnboundedProgramError`.
     """
     j = i + 1
     interpolations: list[tuple[int, int]] = []
@@ -270,42 +269,32 @@ def scan_string_literal(text: str, i: int, *, lenient: bool = False) -> tuple[in
         if text[j] == '"':
             return j + 1, tuple(interpolations)
         if text.startswith("(", j + 1):
-            k = _interpolation_end(text, j + 2, lenient=lenient)
-            if k is None:
-                break
+            k = _interpolation_end(text, j + 2)
             interpolations.append((j + 2, k - 1))
             j = k
         else:
             j += 2
-    if lenient:
-        return len(text), tuple(interpolations)
     raise UnboundedProgramError("an unterminated string")
 
 
-def _interpolation_end(text: str, k: int, *, lenient: bool) -> int | None:
-    r"""``k`` is just past the ``(`` of ``\(``; the index just past its matching ``)``.
-
-    ``None`` when ``lenient`` and the interpolation is unterminated (see :func:`scan_string_literal`).
-    """
+def _interpolation_end(text: str, k: int) -> int:
+    r"""``k`` is just past the ``(`` of ``\(``; the index just past its matching ``)``."""
     depth = 1
     while (stop := _INTERPOLATION_STOP_RE.search(text, k)) is not None:
         k = stop.start()
         c = text[k]
         if c == '"':
-            k, _ = scan_string_literal(text, k, lenient=lenient)
+            k, _ = scan_string_literal(text, k)
             continue
         if c == "#":
-            if not lenient:
-                raise UnboundedProgramError("a comment inside a string interpolation")
-        elif c == "(":
+            raise UnboundedProgramError("a comment inside a string interpolation")
+        if c == "(":
             depth += 1
         else:
             depth -= 1
             if depth == 0:
                 return k + 1
         k += 1
-    if lenient:
-        return None
     raise UnboundedProgramError("an unterminated string interpolation")
 
 

@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS state_declarations (
 CREATE TABLE IF NOT EXISTS state_templates (
     name         TEXT PRIMARY KEY,
     body         JSON        NOT NULL DEFAULT '{}' CHECK ((body::jsonb) IS NOT NULL),
+    programs     JSON        NOT NULL DEFAULT '{}' CHECK ((programs::jsonb) IS NOT NULL),
     shipped_hash TEXT,
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     version      BIGINT      NOT NULL DEFAULT nextval('state_catalog_versions')

@@ -12,8 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
+from tai42_contract.backend.scheduling import SCHEDULE_KIND
 from tai42_contract.hooks import HookParams, HookSubject
-from tai42_contract.presets import PresetBody
+from tai42_contract.hooks.models import HOOK_KIND
+from tai42_contract.presets import PRESET_KIND, PresetBody
 from tai42_contract.states.errors import DeclarationInUseError
 from tai42_contract.states.models import StateSubject
 from tai42_contract.template import TemplatedText
@@ -28,6 +30,8 @@ from tai42_skeleton.states.consumers import (
 )
 from tai42_skeleton.states.service import StatesService
 
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.owned_records import FixtureRecord, record_registry
 from .fake_service_store import _STATE
 
 
@@ -57,6 +61,7 @@ def test_hook_rows_match_only_a_declared_subject_kind() -> None:
     ]
     rows = hook_consumer_rows(hooks, {"person"})
     assert [(r.kind, r.name, r.detail) for r in rows] == [("hook", "on-person", "supplies kind person")]
+    assert rows[0].owned_kind == HOOK_KIND.key
     link = rows[0].link
     assert link is not None
     assert link.token == "hooks"
@@ -91,6 +96,7 @@ def test_schedule_rows_match_a_declared_subject_kind() -> None:
     ]
     rows = schedule_consumer_rows(records, {"person"})
     assert [(r.kind, r.name, r.detail) for r in rows] == [("schedule", "nightly", "carries subject kind person")]
+    assert rows[0].owned_kind == SCHEDULE_KIND.key
     link = rows[0].link
     assert link is not None
     assert link.token == "scheduling"
@@ -128,6 +134,7 @@ def test_preset_rows_match_a_saved_model_call_that_names_a_state_builtin() -> No
         "reader": _saved_call(tools=["echo", "search"]),
     }
     rows = preset_consumer_rows(bodies)
+    assert {r.owned_kind for r in rows} == {PRESET_KIND.key}
     # Only the state builtins land in the detail, sorted; the non-state preset drops out.
     assert [(r.kind, r.name, r.detail) for r in rows] == [
         ("preset", "assistant", "binds state_append, state_merge, state_read")
@@ -270,6 +277,9 @@ def test_a_state_delete_is_refused_while_a_saved_model_call_names_a_state_builti
     bodies = {"assistant": _saved_call(tools=["state_merge"]), "matcher": _saved_call(tools=["state_*"])}
     app = _stored_presets_app(monkeypatch, bodies)
     app.states = unbound_svc
+    records = record_registry({"presets": {"assistant": FixtureRecord(owner="alice")}})
+    app.ownership = SimpleNamespace(registration=records.get)
+    set_access_control(monkeypatch, enable=False)
     _run(unbound_svc.put_declaration(_STATE))
     unbound_svc.register_consumer_lister("preset", consumers_mod.presets_lister)
     with pytest.raises(DeclarationInUseError, match="preset:assistant") as caught:

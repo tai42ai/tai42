@@ -32,6 +32,7 @@ from tai42_skeleton.states.store.trace import _refuse_composing_shape
 from tai42_skeleton.states.store.writes import DerivedOps
 
 from .._fakes.template_renderer import FakeTemplateRenderer
+from .stored_programs import stored_programs
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -91,6 +92,7 @@ class FakeStatesStore:
                     "declarations": m["declarations"],
                     "template_version": self.templates[m["template"]].get("version", 1),
                     "body": self.templates[m["template"]]["body"],
+                    "programs": stored_programs(self.templates[m["template"]]),
                 }
                 for (s, _t), m in sorted(self.attachments.items())
                 if s == state and m["template"] in self.templates
@@ -257,10 +259,11 @@ class FakeStatesStore:
 
     # templates
     async def get_template(self, name):
-        return copy.deepcopy(self.templates.get(name))
+        row = self.templates.get(name)
+        return None if row is None else {**copy.deepcopy(row), "programs": stored_programs(row)}
 
     async def list_templates(self):
-        return copy.deepcopy(list(self.templates.values()))
+        return [{**copy.deepcopy(row), "programs": stored_programs(row)} for row in self.templates.values()]
 
     async def attached_template_counts(self):
         counts: dict[str, int] = {}
@@ -275,12 +278,13 @@ class FakeStatesStore:
         start = 0 if before is None else next((i for i, r in enumerate(rows) if r["id"] < before), len(rows))
         return copy.deepcopy(rows[start : start + limit])
 
-    async def upsert_template(self, name, body, shipped_hash, *, conn=None):
+    async def upsert_template(self, name, body, shipped_hash, *, programs, conn=None):
         self.upsert_template_calls += 1
         version = self._next_version()
         self.templates[name] = {
             "name": name,
             "body": body,
+            "programs": dict(programs),
             "shipped_hash": shipped_hash,
             "updated_at": 1,
             "version": version,
@@ -291,6 +295,19 @@ class FakeStatesStore:
         return self.templates.pop(name, None) is not None
 
     # attachments
+    async def list_attached_programs(self):
+        return copy.deepcopy(
+            [
+                {
+                    **{key: m[key] for key in ("state", "template", "path", "parameters", "declarations")},
+                    "template_jq": self.templates[m["template"]]["body"].get("template_jq"),
+                    "programs": stored_programs(self.templates[m["template"]]),
+                }
+                for _key, m in sorted(self.attachments.items())
+                if m["template"] in self.templates
+            ]
+        )
+
     async def get_attachment(self, state, template):
         return copy.deepcopy(self.attachments.get((state, template)))
 

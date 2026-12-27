@@ -4,9 +4,8 @@
 # modules), so no PYTHONPATH is needed — but tai42-toolbox must be installed:
 # `pip install tai42-skeleton[toolbox]` (see README.md next to this file).
 #
-# Importing each module runs its `@tai42_app.*` registration decorators. A module
-# whose required toolbox extra is missing fails LOUDLY at import with a
-# `pip install 'tai42-toolbox[extra]'` hint — never a silent skip.
+# Importing each module runs its `@tai42_app.*` registration decorators. What needs a
+# missing toolbox extra fails with a `pip install 'tai42-toolbox[extra]'` hint.
 
 # --- Composition tool extensions --------------------------------------------
 # Each entry imports the extension module, registering the extension so a tool

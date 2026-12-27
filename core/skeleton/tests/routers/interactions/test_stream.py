@@ -126,6 +126,18 @@ async def test_stream_tail_forwards_add(wired):
     assert any(_is_event(f, "interaction.add") for f in frames)
 
 
+async def test_stream_tail_goes_on_past_an_add_whose_question_cannot_be_read(wired, caplog):
+    async def _inject():
+        await _seed(wired, iid="bad", gid="g5")
+        await wired.fake.hset(wired.store.state_key("bad"), "request", json.dumps({"no_such_field": 1}))
+        await _seed(wired, iid="good", gid="g5")
+
+    frames = await _tail_collect(wired, _inject)
+    [add] = [f for f in frames if _is_event(f, "interaction.add")]
+    assert json.loads(_frame_fields(add)["data"])["interaction_id"] == "good"
+    assert "bad" in caplog.text
+
+
 async def test_stream_tail_add_carries_media(wired):
     # The live tail re-fetches the pending state and forwards the media on the add frame.
     payloads = await _tail_add_frames(wired, _media_request(wired.store, iid="m7", gid="mg7", media=_MEDIA_ITEMS))

@@ -48,7 +48,7 @@ from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
-from tai42_skeleton.storage.ownership import FILE_FEATURE, StoredFileOwnership
+from tai42_skeleton.storage.ownership import FILE_KIND, StoredFileOwnership
 
 from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
@@ -1213,7 +1213,7 @@ def test_an_installed_skill_s_folder_is_refused_to_a_saver_whose_role_does_not_r
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _reads_all_but_storage(tags: Any) -> frozenset[str]:
-        return frozenset(tags) - {FILE_FEATURE}
+        return frozenset(tags) - {FILE_KIND.feature}
 
     monkeypatch.setattr(check_module, "readable_feature_tags", _reads_all_but_storage)
 

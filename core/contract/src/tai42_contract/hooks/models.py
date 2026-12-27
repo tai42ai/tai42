@@ -22,7 +22,9 @@ HOOK_DELIVERY_BLURB = (
 """The input document every hook jq expression runs over, as its expression annotations gloss it."""
 
 #: The hook's owned kind: a team thing.
-HOOK_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="hooks", noun=KindNoun(one="hook", many="hooks"))
+HOOK_KIND: Final = OwnedKind(
+    level=OwnershipLevel.TEAM, key="hooks", feature="hooks", noun=KindNoun(one="hook", many="hooks")
+)
 
 # A hook's ``topic`` is dispatched as ONE path segment of the public webhook URL
 # (``/universal_webhook/{topic}``), and its ``name`` addresses the hook on every

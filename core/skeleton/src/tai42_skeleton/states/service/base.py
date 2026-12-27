@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from psycopg import AsyncConnection
     from tai42_contract.states.consumer_seams import AttachReconciler
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.states.store.writes import DerivedOps
 
     from .catalog import CatalogSnapshot, StateEntry, TemplateEntry
+    from .functions import AttachedPrograms
     from .migration import ProgramBinding
     from .registries import (
         StatesAttachReconcilerRegistry,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from .schema_change import DoorCheck
     from .staging import StagedItemRecord, StagedReplace
     from .template_jq import ResolvedProgram
+    from .templates import TemplateWrite
     from .unit import _StateUnit
 
 
@@ -121,11 +123,19 @@ class _StatesServiceBase:
 
     async def _template_entry(self, name: str) -> TemplateEntry | None: ...
 
-    async def _template_at(self, name: str, version: int, body: dict[str, Any]) -> StateTemplate: ...
+    async def _template_at(
+        self, name: str, version: int, body: dict[str, Any], programs: dict[str, str]
+    ) -> StateTemplate: ...
 
-    async def _rendered(self, template: StateTemplate, version: int) -> RenderedEntry: ...
+    async def _rendered(self, template: StateTemplate, programs: Mapping[str, str], version: int) -> RenderedEntry: ...
 
-    async def _validated_template_write(self, doc: StateTemplateDocument) -> tuple[StateTemplate, dict[str, Any]]: ...
+    async def _validated_template_write(self, doc: StateTemplateDocument) -> TemplateWrite: ...
+
+    async def attached_programs(self) -> list[AttachedPrograms]: ...
+
+    async def _refuse_shared_functions(
+        self, written: Sequence[AttachedPrograms], *, replaced: Collection[str] = ()
+    ) -> None: ...
 
     async def _load_state_attachments(
         self, state: str, *, override: dict[str, StateTemplate] | None = None

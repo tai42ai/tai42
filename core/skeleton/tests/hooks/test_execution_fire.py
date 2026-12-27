@@ -12,7 +12,7 @@ import asyncio
 import logging
 
 import pytest
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, acting_identity
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
@@ -159,6 +159,39 @@ async def test_each_fired_hook_runs_under_its_own_key(hook_runs, make_app, monke
     # Each hook ran under exactly the key its own record names: a contextvar set inside
     # a task is invisible to its siblings, so no key bleeds across.
     assert dict(seen) == {"tool_a": "k-a", "tool_b": "k-b", "tool_c": "k-c"}
+
+
+async def test_each_fired_hook_has_the_acting_value_of_its_own_key(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate_on_with_built_keys(monkeypatch)
+    app = make_app()
+    manager = hook_runs.use_in_memory_manager()
+    for name, key in (("first", "k-a"), ("second", "k-b"), ("third", "k-a")):
+        await manager.register(
+            HookParams(
+                owner=key,
+                name=name,
+                topic="t",
+                target_kind="tool",
+                target_name=name,
+                runs_as=key,
+                runs_as_fingerprint=f"fp-{key}",
+            )
+        )
+    seen: dict[str, str | None] = {}
+
+    async def run_tool(name, tool_input, *, offload_sync=False, extras=None):
+        seen[name] = acting_identity()
+
+    app.tools.run_tool = run_tool
+
+    await manager.on_event("t", {})
+    await hook_runs.drain()
+
+    assert None not in seen.values()
+    assert seen["first"] == seen["third"] != seen["second"]
+    assert acting_identity() is None
 
 
 async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(

@@ -13,6 +13,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs.models import StartSpec
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
 from ..._fakes.hanging_call import hang_signalling
@@ -83,7 +84,8 @@ async def test_a_flagged_tool_blocked_past_the_grace_is_released_and_replayed(
         None,
     )
     assert run.start is not None
-    assert run.start.tool == "probe"
+    start = StartSpec.from_json(run.start)
+    assert start.tool == "probe"
     assert evaluations == ["a"]
 
     gate.set()

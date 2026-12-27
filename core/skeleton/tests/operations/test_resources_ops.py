@@ -39,7 +39,7 @@ from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.resource_loader import ScriptedResourceLoader
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 
 
 def _bind(monkeypatch: pytest.MonkeyPatch, manager: ScriptedResourceLoader) -> None:
@@ -109,8 +109,6 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(
@@ -162,8 +160,6 @@ def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
@@ -216,8 +212,6 @@ def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) 
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

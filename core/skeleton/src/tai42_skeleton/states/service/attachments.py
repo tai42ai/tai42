@@ -14,6 +14,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from tai42_contract.app import tai42_app
+from tai42_contract.jq_library import FunctionText
 from tai42_contract.states.errors import (
     AttachConflictError,
     StateNotFoundError,
@@ -38,11 +39,13 @@ from tai42_kit.states.templates import (
     validate_attach_path,
     validate_attach_values,
 )
+from tai42_kit.utils.data.jq_errors import JqLibraryError
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
+from tai42_skeleton.states.service.functions import AttachedPrograms, functions_in_worker, input_programs
 from tai42_skeleton.states.service.migration import check_migration_program
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
 
@@ -272,22 +275,23 @@ class _AttachmentMixin(_StatesServiceBase):
         if body.migration is None and await self._store.count_records(state):
             admitted.change.refuse_lost_fields(decl["effective_schema"])
 
+    async def functions_of_attach(self, state: str, template_name: str, body: AttachBody) -> list[FunctionText]:
+        """The jq library functions :meth:`attach` would make, without writing.
+
+        Refused as the attach is, up to the functions: its schema, its migration program and the attach validators are
+        not judged. Takes no lock.
+        """
+        self._ensure_available()
+        await self._require_declaration(state)
+        _template, attached = await self._admit_attached_programs(state, template_name, body)
+        return await functions_in_worker([attached])
+
     async def _admit_attach(
         self, state: str, template_name: str, body: AttachBody, decl: dict[str, Any]
     ) -> _AttachAdmission:
         """Every refusal of attaching ``template_name`` on ``state``, and what its write stores."""
-        path = list(body.path)
-        parameters = dict(body.parameters or {})
-        declarations = dict(body.declarations or {})
-        template = await self._get_template_or_raise(template_name)
-        validate_attach_path(path)
-        if await self._store.get_attachment(state, template_name) is not None:
-            raise AttachConflictError(
-                f"template {template_name!r} is already attached on state {state!r} — detach it to change "
-                f"path/parameters"
-            )
-        await self._validate_attach_values(template, parameters, declarations)
-        resolved = effective_parameters(template, parameters)
+        template, attached = await self._admit_attached_programs(state, template_name, body)
+        path, resolved, declarations = list(attached.path), attached.parameters, attached.declarations
         existing = await self._load_state_attachments(state)
         effective = compose_effective_schema(
             await _resolve_state_schema(f"state {state!r} schema", decl["schema"]),
@@ -303,6 +307,41 @@ class _AttachmentMixin(_StatesServiceBase):
             path=path,
         )
         return _AttachAdmission(path, resolved, declarations, change, template_doc)
+
+    async def _admit_attached_programs(
+        self, state: str, template_name: str, body: AttachBody
+    ) -> tuple[StateTemplate, AttachedPrograms]:
+        """The template of an attach and the attachment it stores, with every refusal of the attach they decide.
+
+        One is a program of it that makes a jq function another attachment makes, naming both.
+        """
+        path = list(body.path)
+        parameters = dict(body.parameters or {})
+        declarations = dict(body.declarations or {})
+        entry = await self._template_entry(template_name)
+        if entry is None:
+            raise StateNotFoundError(f"no template {template_name!r}")
+        template = await self._template_at(template_name, entry.version, entry.body, entry.programs)
+        validate_attach_path(path)
+        if await self._store.get_attachment(state, template_name) is not None:
+            raise AttachConflictError(
+                f"template {template_name!r} is already attached on state {state!r} — detach it to change "
+                f"path/parameters"
+            )
+        await self._validate_attach_values(template, parameters, declarations)
+        attached = AttachedPrograms(
+            state=state,
+            template=template_name,
+            path=tuple(path),
+            parameters=effective_parameters(template, parameters),
+            declarations=declarations,
+            programs=input_programs(entry.body.get("template_jq"), entry.programs),
+        )
+        try:
+            await self._refuse_shared_functions([attached])
+        except JqLibraryError as exc:
+            raise AttachConflictError(str(exc)) from exc
+        return template, attached
 
     async def update_attachment_declarations(
         self,
@@ -522,7 +561,9 @@ class _AttachmentMixin(_StatesServiceBase):
         override = override or {}
         out: list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]] = []
         for a in entry.attachments:
-            template = override.get(a.template) or await self._template_at(a.template, a.template_version, a.body)
+            template = override.get(a.template) or await self._template_at(
+                a.template, a.template_version, a.body, a.programs
+            )
             out.append((template, list(a.path), copy.deepcopy(a.parameters), copy.deepcopy(a.declarations)))
         return out
 

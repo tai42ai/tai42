@@ -359,9 +359,10 @@ def test_interactions_read_tools_are_agent_callable():
                 "page_size": 50,
                 "next_cursor": None,
                 "truncated": False,
+                "unreadable": [],
             }
             parked = await app.tools.run_tool("list_pending_interactions", {})
-            assert parked == {"items": [], "count": 0}
+            assert parked == {"items": [], "count": 0, "unreadable": []}
 
     asyncio.run(run())
 

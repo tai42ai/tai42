@@ -20,7 +20,9 @@ from ..access_control.conftest import (
     install_access_control_pg,
 )
 
-KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
+KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
 
 
 @pytest.fixture

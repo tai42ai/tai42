@@ -31,6 +31,7 @@ from .records import (
     CONTINUATION_DROPPED,
     KILL_DROPPED,
     SETTLE_DROPPED,
+    AskHead,
     ContinuationDue,
     ContinuationRetryDrop,
     KillDue,
@@ -38,6 +39,7 @@ from .records import (
     KillTarget,
     SettleDue,
     SettleRetryDrop,
+    UnreadableQuestion,
     WaitingOutcome,
 )
 from .serde import as_str, response_json
@@ -80,6 +82,7 @@ __all__ = [
     "KILL_DROPPED",
     "REMOVED_EVENT",
     "SETTLE_DROPPED",
+    "AskHead",
     "AskWithdrawnError",
     "ContinuationDue",
     "ContinuationRetryDrop",
@@ -91,6 +94,7 @@ __all__ = [
     "PruneResult",
     "SettleDue",
     "SettleRetryDrop",
+    "UnreadableQuestion",
     "WaitingOutcome",
     "as_str",
     "response_json",

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class AttachmentRow:
-    """One attachment on a state as the snapshot holds it, with the attached template's version and stored body."""
+    """One attachment on a state as the snapshot holds it, with the attached template's version, body and programs."""
 
     template: str
     path: tuple[str, ...]
@@ -40,6 +40,7 @@ class AttachmentRow:
     declarations: dict[str, Any]
     template_version: int
     body: dict[str, Any]
+    programs: dict[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,14 +66,16 @@ class StateEntry:
 
 @dataclass(frozen=True, slots=True)
 class TemplateEntry:
-    """A template row at one ``version``: its stored ``body`` and, for an inline fragment, the validated template.
+    """A template row at one ``version``: its stored ``body``, its rendered ``programs`` by name, the template.
 
+    ``template`` is the validated template of an inline fragment.
     A template whose fragment is stored by id carries ``template=None``: it is resolved through the
     resource manager on use, so it follows the stored resource.
     """
 
     version: int
     body: dict[str, Any]
+    programs: dict[str, str]
     template: StateTemplate | None
 
 
@@ -85,6 +88,7 @@ def _attachment_rows(rows: list[dict[str, Any]]) -> tuple[AttachmentRow, ...]:
             declarations=dict(row["declarations"] or {}),
             template_version=int(row["template_version"]),
             body=row["body"] or {},
+            programs=row["programs"],
         )
         for row in rows
     )

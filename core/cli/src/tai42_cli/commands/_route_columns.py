@@ -370,41 +370,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         ),
     ),
     ("GET", "/api/hooks/verifiers"): RouteShape(items_key=None, columns=("value",)),
-    ("GET", "/api/interactions"): RouteShape(
-        items_key="items",
-        columns=(
-            "interaction_id",
-            "group_id",
-            "question",
-            "answer_format",
-            "format_payload",
-            "created_at",
-            "timeout_at",
-            "sensitive",
-            "server_verified",
-            "channel",
-            "recipient",
-            "origin",
-            "audience",
-            "media",
-            "payload",
-        ),
-    ),
-    ("GET", "/api/interactions/pending"): RouteShape(
-        items_key="items",
-        columns=(
-            "interaction_id",
-            "group_id",
-            "question",
-            "channel",
-            "recipient",
-            "audience",
-            "thread_id",
-            "expiry_at",
-            "created_at",
-            "mode",
-        ),
-    ),
     ("GET", "/api/manifest/mcp-env-refs"): RouteShape(items_key=None, columns=("var", "pointer", "has_default", "set")),
     ("GET", "/api/marketplace/categories"): RouteShape(items_key=None, columns=("value",)),
     ("GET", "/api/marketplace/installed"): RouteShape(
@@ -712,7 +677,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         items_key="holders", columns=("kind", "tag", "name", "locator", "summary", "owned_kind")
     ),
     ("GET", "/api/states/{name}/consumers"): RouteShape(
-        items_key=None, columns=("kind", "name", "detail", "link", "unavailable")
+        items_key=None, columns=("kind", "name", "detail", "link", "unavailable", "owned_kind", "withheld")
     ),
     ("GET", "/api/states/{name}/migrations"): RouteShape(
         items_key=None,

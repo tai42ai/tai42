@@ -92,7 +92,7 @@ class Stored:
 def readable_holders(monkeypatch: pytest.MonkeyPatch, readable: Callable[[str], bool]) -> None:
     """Have the acting caller read the holders whose name ``readable`` answers for, and no other."""
 
-    async def names_in_reach(_owned_kind: str, _feature: str, names: Collection[str]) -> set[str]:
+    async def names_in_reach(_owned_kind: str, names: Collection[str]) -> set[str]:
         return {name for name in names if readable(name)}
 
     monkeypatch.setattr(record_reach, "names_in_reach", names_in_reach)

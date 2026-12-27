@@ -20,7 +20,6 @@ from tai42_skeleton.conversations.thread_ids import (
     ThreadIdError,
     parse_thread_id,
 )
-from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.errors import NotSupportedError
@@ -382,7 +381,7 @@ async def list_failed_conversations() -> dict[str, Any]:
     from tai42_skeleton.conversations.models import DeliveryStatus
 
     routes, _ = await manager.list_routes()
-    reached = dict(await records_in_reach(routes.items(), feature=ROUTE_FEATURE))
+    reached = dict(await records_in_reach(routes.items()))
     listing = await manager.records.list_by_status(frozenset({DeliveryStatus.FAILED}))
     items = [
         record_view(record, reached[record.route_name]) for record in listing.items if record.route_name in reached

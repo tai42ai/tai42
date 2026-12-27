@@ -20,7 +20,7 @@ from .live_principals import every_owner_live
 from .memory_storage import InMemoryBytesStorage
 from .ownership_check import set_ownership_gate
 from .stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
-from .template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .template_holders import app_held_templates
 
 
 def stage_gated_stored_files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
@@ -34,8 +34,6 @@ def stage_gated_stored_files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFil
             provider,
             on_evicted=instance.app._fire_template_evicted,
             held_templates=app_held_templates,
-            held_through_store=app_held_through_store,
-            write_referee=app_write_referee,
             stored_uses=StoredFileUses,
         ),
     )

@@ -17,7 +17,7 @@ from tai42_skeleton.marketplace.skill_files import installed_skill_version_folde
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.ownership import records_in_reach
 from tai42_skeleton.sessions.template_folders import STORED_FOLDER_FIELDS, TemplateFolder, template_folders
-from tai42_skeleton.storage.ownership import FILE_FEATURE, stored_file_ownership
+from tai42_skeleton.storage.ownership import stored_file_ownership
 
 
 def _no_file_refusal(placed: TemplateFolder, source: object) -> BadRequestError:
@@ -45,7 +45,7 @@ async def _pinned(placed: TemplateFolder) -> StoredFolder:
     """``placed``'s folder resolved, its ``files`` the ids under its source the saver reads."""
     folder = _resolved(placed)
     listed = await stored_file_ownership().read_under(f"{folder.source}/")
-    files = [resource_id for resource_id, _ in await records_in_reach(listed, feature=FILE_FEATURE)]
+    files = [resource_id for resource_id, _ in await records_in_reach(listed)]
     if not files:
         raise _no_file_refusal(placed, folder.source)
     return folder.model_copy(update={"files": files})

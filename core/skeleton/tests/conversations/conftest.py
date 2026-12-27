@@ -67,6 +67,7 @@ from tai42_skeleton.conversations.managers.redis_conversations_manager import Re
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
@@ -226,6 +227,10 @@ class RoutingRowsManager(BaseConversationsManager):
 
     async def get_route(self, route_name: str) -> ConversationRoute | None:
         return self.rows.get(route_name)
+
+    async def route_ownership(self, route_name: str) -> RouteOwnership | None:
+        row = await self.get_route(route_name)
+        return None if row is None else RouteOwnership.model_validate(row.model_dump())
 
     async def delete_route(self, route_name: str) -> bool:
         return self.rows.pop(route_name, None) is not None
@@ -755,6 +760,10 @@ class FakeManager(BaseConversationsManager):
 
     async def get_route(self, name: str):
         return self._routes.get(name)
+
+    async def route_ownership(self, route_name: str) -> RouteOwnership | None:
+        row = await self.get_route(route_name)
+        return None if row is None else RouteOwnership.model_validate(row.model_dump())
 
 
 class FakeChannel(AddressingChannel):

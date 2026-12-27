@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.jq_library import LIBRARY_DIR_ID
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager, file_loading
 from tai42_skeleton.template.errors import ContentNotLoadableError
@@ -69,11 +68,9 @@ async def test_a_storage_id_file_load_over_the_cap_is_refused_without_a_whole_re
     assert store.calls == [("load_range", "notes/big.txt", 0, 65)]
 
 
-async def test_a_directory_delete_deletes_exactly_the_ids_it_is_given_listing_only_the_library_place(
-    manager, store
-) -> None:
+async def test_a_directory_delete_deletes_exactly_the_ids_it_is_given_listing_nothing(manager, store) -> None:
     await manager.delete_template_dir("dir", ["dir/a.j2", "dir/sub/b.j2"], standing=nullcontext())
-    assert [call for call in store.calls if call[0] == "list"] == [("list", LIBRARY_DIR_ID)]
+    assert [call for call in store.calls if call[0] == "list"] == []
     assert sorted(store.items) == ["dirx/c.j2", "top.j2"]
 
 

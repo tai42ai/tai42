@@ -74,7 +74,7 @@ async def test_a_declarations_schemas_read_back_as_written(declared: tuple[Postg
 async def test_a_templates_body_reads_back_as_written(declared: tuple[PostgresStatesStore, str]) -> None:
     store, state = declared
     body = {"name": f"{state}_t", "kind": "state-template", "schema": FORM}
-    await store.upsert_template(f"{state}_t", body, None)
+    await store.upsert_template(f"{state}_t", body, None, programs={})
     row = await store.get_template(f"{state}_t")
     assert row is not None
     assert written(row["body"]) == written(body)
@@ -122,13 +122,13 @@ async def test_a_template_whose_text_is_refused_is_not_stored(
     store, state = declared
     body = {"name": f"{state}_t", "kind": "state-template", "schema": FORM}
     with pytest.raises(refusal):
-        await store.upsert_template(f"{state}_t", {**body, "description": text}, None)
+        await store.upsert_template(f"{state}_t", {**body, "description": text}, None, programs={})
     assert await store.get_template(f"{state}_t") is None
 
-    await store.upsert_template(f"{state}_t", body, None)
+    await store.upsert_template(f"{state}_t", body, None, programs={})
     before = await store.get_template(f"{state}_t")
     with pytest.raises(refusal):
-        await store.upsert_template(f"{state}_t", {**body, "description": text}, None)
+        await store.upsert_template(f"{state}_t", {**body, "description": text}, None, programs={})
     assert await store.get_template(f"{state}_t") == before
 
 

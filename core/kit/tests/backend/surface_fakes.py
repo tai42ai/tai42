@@ -84,7 +84,7 @@ class SurfaceOwnership:
     def _reaches_as_sharee(self, record: OwnedRecord, act: OwnershipAct) -> bool:
         return act in SHAREE_ACTS and record.is_shared_with(self.acting)
 
-    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
+    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str) -> None:
         if record.owner == self.acting:
             if act is OwnershipAct.USE and not record.enabled:
                 raise RecordDisabledError(record.ownership_kind, name)
@@ -94,7 +94,7 @@ class SurfaceOwnership:
         if not record.enabled:
             raise RecordDisabledError(record.ownership_kind, name)
 
-    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
+    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
         return [
             (key, record)
             for key, record in keyed
@@ -103,20 +103,20 @@ class SurfaceOwnership:
 
     @asynccontextmanager
     async def owners_write[R: OwnedRecord](
-        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, read: Callable[[], Awaitable[R]]
     ) -> AsyncIterator[R]:
         record = await read()
-        await self.check(record, act, name=name, feature=feature)
+        await self.check(record, act, name=name)
         self.writes.append(record.owner)
         yield record
 
     @asynccontextmanager
     async def owners_upsert[R: OwnedRecord](
-        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+        self, kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[R | None]]
     ) -> AsyncIterator[UpsertDecision[R]]:
         record = await read()
         if record is not None:
-            await self.check(record, OwnershipAct.EDIT, name=name, feature=feature)
+            await self.check(record, OwnershipAct.EDIT, name=name)
         owner = self.acting if record is None else record.owner
         self.writes.append(owner)
         yield UpsertDecision(owner=owner, record=record)

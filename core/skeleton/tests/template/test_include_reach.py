@@ -1,11 +1,11 @@
-"""``roots_reaching_each`` and ``reached_from``: what held texts reach, walking forward from the held texts only."""
+"""``roots_reaching_each``: what held texts reach, walking forward from the held texts only."""
 
 from __future__ import annotations
 
 import pytest
 from tai42_kit.settings import NotConfiguredError, require
 
-from tai42_skeleton.template.include_reach import ReferencesOf, reached_from, reaches, roots_reaching_each
+from tai42_skeleton.template.include_reach import roots_reaching_each
 from tai42_skeleton.template.render_cache import TemplateReferences
 
 
@@ -104,13 +104,6 @@ async def test_a_target_is_read_through_so_a_root_reaches_what_it_includes() -> 
     assert sorted(texts.read) == ["t", "top", "u"]
 
 
-async def test_the_reached_set_holds_every_literal_name_at_any_depth_each_text_read_once() -> None:
-    texts = _Texts({"top": _names("a"), "a": _names("b", "top"), "b": _names("c", computed=True), "other": _names()})
-
-    assert await reached_from(frozenset({"top", "other"}), texts) == frozenset({"a", "b", "c", "top"})
-    assert sorted(texts.read) == ["a", "b", "c", "other", "top"]
-
-
 async def _unset(template_id: str) -> TemplateReferences | None:
     require(None, "sample storage", "SAMPLE_STORAGE_ROOT")
     raise AssertionError
@@ -126,38 +119,17 @@ async def _each_unreachable(template_id: str) -> TemplateReferences | None:
     raise OSError(f"{template_id} unreachable")
 
 
-async def _roots_reaching_each(references_of: ReferencesOf) -> object:
-    return await roots_reaching_each(frozenset({"a", "b"}), frozenset({"t"}), _READ_ALL, references_of)
-
-
-async def _reaches(references_of: ReferencesOf) -> object:
-    return await reaches(frozenset({"a", "b"}), "t", references_of)
-
-
-async def _reached_from(references_of: ReferencesOf) -> object:
-    return await reached_from(frozenset({"a", "b"}), references_of)
-
-
-@pytest.mark.parametrize(
-    "walk", [_roots_reaching_each, _reaches, _reached_from], ids=["roots_reaching_each", "reaches", "reached_from"]
-)
-async def test_an_unset_provider_setting_propagates_as_itself_for_several_reads(walk) -> None:
+async def test_an_unset_provider_setting_propagates_as_itself_for_several_reads() -> None:
     with pytest.raises(NotConfiguredError, match=r"^sample storage is not configured: set SAMPLE_STORAGE_ROOT\.$"):
-        await walk(_unset)
+        await roots_reaching_each(frozenset({"a", "b"}), frozenset({"t"}), _READ_ALL, _unset)
 
 
-@pytest.mark.parametrize(
-    "walk", [_roots_reaching_each, _reaches, _reached_from], ids=["roots_reaching_each", "reaches", "reached_from"]
-)
-async def test_a_lone_read_failure_among_several_propagates_as_itself(walk) -> None:
+async def test_a_lone_read_failure_among_several_propagates_as_itself() -> None:
     with pytest.raises(OSError, match=r"^b unreachable$"):
-        await walk(_one_unreachable)
+        await roots_reaching_each(frozenset({"a", "b"}), frozenset({"t"}), _READ_ALL, _one_unreachable)
 
 
-@pytest.mark.parametrize(
-    "walk", [_roots_reaching_each, _reaches, _reached_from], ids=["roots_reaching_each", "reaches", "reached_from"]
-)
-async def test_read_failures_that_land_together_propagate_as_their_group(walk) -> None:
+async def test_read_failures_that_land_together_propagate_as_their_group() -> None:
     with pytest.raises(ExceptionGroup) as caught:
-        await walk(_each_unreachable)
+        await roots_reaching_each(frozenset({"a", "b"}), frozenset({"t"}), _READ_ALL, _each_unreachable)
     assert sorted(str(error) for error in caught.value.exceptions) == ["a unreachable", "b unreachable"]

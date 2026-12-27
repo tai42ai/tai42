@@ -34,11 +34,8 @@ from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 import tai42_skeleton.operations.tool_runs as _pkg
 from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.app.root_task import spawn_root_task
-from tai42_skeleton.authz.execution_identity import (
-    get_execution_identity,
-    reset_execution_identity,
-    set_execution_identity,
-)
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.interactions.origin import reset_interaction_origin, set_interaction_origin
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
@@ -216,15 +213,14 @@ class _SupervisedRunContext:
         capability opens or fences the ``action=secret`` primitives, and the attribution tags the
         run's trace — restored in a ``finally`` so nothing outlives the run.
         """
-        identity_token = set_execution_identity(self.execution_identity)
-        secret_token = set_request_secret_capability(self.secret_capable)
-        attribution_token = set_run_attribution(self.run_attribution)
-        try:
-            yield
-        finally:
-            reset_run_attribution(attribution_token)
-            reset_request_secret_capability(secret_token)
-            reset_execution_identity(identity_token)
+        with execution_identity_scope(self.execution_identity):
+            secret_token = set_request_secret_capability(self.secret_capable)
+            attribution_token = set_run_attribution(self.run_attribution)
+            try:
+                yield
+            finally:
+                reset_run_attribution(attribution_token)
+                reset_request_secret_capability(secret_token)
 
 
 async def _run_submitted(tool_name: str, arguments: dict[str, Any], extras: Mapping[str, Any]) -> Any:

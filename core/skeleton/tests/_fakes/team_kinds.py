@@ -35,9 +35,15 @@ MAKER = "p-maker"
 OTHER = "p-other"
 SERVICE = "p-service"
 
-GADGETS = OwnedKind(level=OwnershipLevel.TEAM, key="gadgets", noun=KindNoun(one="gadget", many="gadgets"))
-WIDGETS = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-KEEPSAKES = OwnedKind(level=OwnershipLevel.PERSONAL, key="keepsakes", noun=KindNoun(one="keepsake", many="keepsakes"))
+GADGETS = OwnedKind(
+    level=OwnershipLevel.TEAM, key="gadgets", feature="gadgets", noun=KindNoun(one="gadget", many="gadgets")
+)
+WIDGETS = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
+KEEPSAKES = OwnedKind(
+    level=OwnershipLevel.PERSONAL, key="keepsakes", feature="keepsakes", noun=KindNoun(one="keepsake", many="keepsakes")
+)
 
 
 class Gadget(OwnedRecord):

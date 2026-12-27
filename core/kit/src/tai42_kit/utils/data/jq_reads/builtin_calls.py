@@ -9,11 +9,9 @@ the ``.`` or a whole source read it whole. ``select(f)`` is no call here: it is 
 which it consumes; a bare ``error`` raises its input, so it consumes it. The message of ``error(msg)`` runs on the
 ``.`` itself, as jq runs it. Every other call's arguments see the ``.`` as a value of unknown category (its reads
 are still recorded) and every other input as unknown: what a builtin passes its filter argument is not followed, so
-nothing is asserted inside it from the input's type. A dynamic index (``.a[$k]``) asserts nothing. A call the typing
-models (:class:`~tai42_kit.utils.data.jq_reads.typing.FunctionModel`) consumes the same, then reads the variable
-entries its model names and yields the value its model gives.
+nothing is asserted inside it from the input's type. A dynamic index (``.a[$k]``) asserts nothing.
 
-As a condition, ``IN(s)`` and ``IN(source; s)`` the typing does not model test whether an output of the input (of
+As a condition, ``IN(s)`` and ``IN(source; s)`` test whether an output of the input (of
 ``source``) equals an output of ``s``, consumed as any other call is: the values they compare decide it
 (:meth:`~tai42_kit.utils.data.jq_reads.narrowing.Narrowing.membership`), and they refine no value.
 """
@@ -22,13 +20,10 @@ from collections.abc import Callable
 from typing import Final
 
 from tai42_kit.utils.data.jq_reads.functions import Scope
-from tai42_kit.utils.data.jq_reads.memo import TracedReads
 from tai42_kit.utils.data.jq_reads.narrowing import Condition, Narrowing
 from tai42_kit.utils.data.jq_reads.outputs import yields
-from tai42_kit.utils.data.jq_reads.paths import ElementStep, PathSegment
-from tai42_kit.utils.data.jq_reads.syntax import literal_value
+from tai42_kit.utils.data.jq_reads.recorder import ReadRecorder
 from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
-from tai42_kit.utils.data.jq_reads.typing import Typing
 from tai42_kit.utils.data.jq_reads.values import BUILTIN_OUTPUTS, Alt, Value, computed
 
 __all__ = ["BuiltinCalls", "argument_input"]
@@ -45,32 +40,26 @@ _MEMBERSHIP: Final = "IN"
 class BuiltinCalls:
     """The builtin calls of one analysis."""
 
-    def __init__(self, evaluate: Evaluate, reads: TracedReads, typing: Typing, charge: Callable[[int], None]) -> None:
-        """Calls evaluated by ``evaluate``, read through ``reads``, typed by ``typing``, their steps ``charge``-d."""
+    def __init__(self, evaluate: Evaluate, reads: ReadRecorder, charge: Callable[[int], None]) -> None:
+        """Calls evaluated by ``evaluate``, read through ``reads``, their steps ``charge``-d."""
         self._eval = evaluate
         self._reads = reads
-        self._typing = typing
         self._charge = charge
 
     def value(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        """The value of the builtin call ``node`` on the input ``v``, or of the call the typing models."""
+        """The value of the builtin call ``node`` on the input ``v``."""
         if f"{node.name}/{len(node.children)}" in _INPUT_FREE_BUILTINS:
             self._consume_arguments(node, v, env)  # the message reads the call's input as any program does
         else:
             self.consume(node, v, env)
-        model = self._typing.function(node.name, len(node.children))
-        if model is not None:
-            arguments = tuple(_literal_step(argument) for argument in node.children)
-            self._reads.record_variable_reads(model.variable_reads(arguments))
-            return model.result(arguments)
         if node.children:
             return computed("any")
         return computed(BUILTIN_OUTPUTS.get(node.name, "any"))
 
     def membership(self, node: SyntaxNode, v: Value, env: Scope) -> Condition | None:
-        """The call ``node`` as a condition when it is a membership test the typing does not model, else ``None``."""
+        """The call ``node`` as a condition when it is a membership test, else ``None``."""
         arity = len(node.children)
-        if node.name != _MEMBERSHIP or arity not in (1, 2) or self._typing.function(node.name, arity) is not None:
+        if node.name != _MEMBERSHIP or arity not in (1, 2):
             return None
         self._reads.consume(v)
         given = argument_input(v)
@@ -106,11 +95,3 @@ def argument_input(v: Value) -> Value:
     The program's own input stays a read of it.
     """
     return frozenset(Alt("any", (), alt.copy) if alt.origin == () else Alt("any", None) for alt in v)
-
-
-def _literal_step(node: SyntaxNode) -> PathSegment:
-    """The key a string literal argument names, or an element step (any key) for any other argument."""
-    literal = literal_value(node)
-    if literal is not None and literal.category == "string" and literal.known and isinstance(literal.value, str):
-        return literal.value
-    return ElementStep()

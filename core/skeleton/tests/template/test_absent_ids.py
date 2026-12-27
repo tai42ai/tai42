@@ -10,12 +10,12 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 from ._manager_fixtures import _InMemoryStorage, _manager
 
 
 def _app_manager(items: dict[str, str]) -> tuple[ResourceManager, _InMemoryStorage]:
-    return _manager(items, app_held_templates, app_write_referee, held_through_store=app_held_through_store)
+    return _manager(items, app_held_templates)
 
 
 async def test_a_locale_render_reads_the_absent_variants_once_then_never() -> None:

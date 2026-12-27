@@ -37,7 +37,7 @@ def _job(acted, *, start=None, attempts=1) -> HookRun:
         door=HOOK_DOOR.name,
         claimed_by="me",
         acted=acted,
-        start=start,
+        start=None if start is None else start.to_json(),
         acted_ids=("i1",) if acted in ("cancel", "resume", "take") else (),
         claim_intent=None,
     )
@@ -69,7 +69,7 @@ async def test_used_up_attempts_fail_even_a_rerun_or_a_replay(acted, start, memo
     world.tools.flagged = {"probe"}
     job = _job(acted, start=start)
     assert await interrupted_disposition(job, attempts_used=4) == "fail"
-    verdict = await attempt_module._disposition(job.acted, job.start, attempts_used=4)
+    verdict = await attempt_module._disposition(job.acted, start, attempts_used=4)
     assert verdict.error == f"interrupted on attempt 3 of 3 and no attempts remain (acted={acted})"
 
 

@@ -30,7 +30,6 @@ from tai42_contract.backend.scheduling import (
     posix_to_utc_iso,
 )
 
-from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -136,7 +135,7 @@ async def written_ownership(store: ScheduleStore, name: str) -> AsyncIterator[Sc
     owned by the owner the write decided, with a create's ownership fields.
     """
     async with tai42_app.ownership.owners_upsert(
-        SCHEDULE_KIND, name, feature=SCHEDULE_FEATURE, read=lambda: owned_stored_schedule(store, name)
+        SCHEDULE_KIND, name, read=lambda: owned_stored_schedule(store, name)
     ) as decided:
         record = decided.record if decided.record is not None else OwnedSchedule(owner=decided.owner)
         yield record.stored_ownership()

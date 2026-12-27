@@ -20,7 +20,6 @@ __all__ = [
     "LIBRARY_FILES_DIR_ID",
     "TEMPLATE_FILES_DIR_ID",
     "check_library_file_ids",
-    "in_library_place",
     "place_file_id",
     "template_file_id",
     "template_name",
@@ -43,11 +42,6 @@ def check_library_file_ids(file_ids: Iterable[str]) -> None:
     stray = [file_id for file_id in file_ids if not file_id.endswith(JQ_FILE_SUFFIX)]
     if stray:
         raise JqLibraryError(f"jq library directory {LIBRARY_DIR_ID!r} holds files that are not .jq files: {stray}")
-
-
-def in_library_place(resource_id: str) -> bool:
-    """Whether ``resource_id`` is :data:`LIBRARY_DIR_ID` or a key under it."""
-    return JQ_LIBRARY_PLACE.holds(resource_id)
 
 
 def uploaded_file_id(key: str) -> str:

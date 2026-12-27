@@ -1,13 +1,13 @@
 """The platform's own three state-consumer listers — hooks, schedules and presets.
 
-A state's Consumers view is the union of every registered consumer lister
+A state's consumers are the union of every registered consumer lister
 (:meth:`~tai42_skeleton.states.service.StatesService.consumers`). A plugin registers
 its own (a plugin registers the kinds it binds with); the platform registers the three below for the
 features it OWNS, so a state referenced only by a hook, a schedule or a preset is
 both shown as bound and refused deletion by the ``DeclarationInUseError`` guard.
 
 Each lister takes a state NAME and returns its :class:`~tai42_contract.states.ConsumerRow`
-rows:
+rows, each naming the owned kind of its record:
 
 * **hooks** — every registered hook whose ``subject.kind`` is one of the state's declared
   ``subject_kinds`` (a hook targeting that subject family writes the state on fire).
@@ -33,8 +33,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 
 from tai42_contract.backend import ScheduleRecord
+from tai42_contract.backend.scheduling import SCHEDULE_KIND
 from tai42_contract.hooks import HookParams
-from tai42_contract.presets import PresetBody
+from tai42_contract.hooks.models import HOOK_KIND
+from tai42_contract.presets import PRESET_KIND, PresetBody
 from tai42_contract.states.models import ConsumerLink, ConsumerRow
 
 from tai42_skeleton.app import instance
@@ -85,6 +87,7 @@ def hook_consumer_rows(hooks: Iterable[HookParams], subject_kinds: set[str]) -> 
                     name=hook.name,
                     detail=f"supplies kind {subject.kind}",
                     link=ConsumerLink(token=_HOOKS_TOKEN),
+                    owned_kind=HOOK_KIND.key,
                 )
             )
     return rows
@@ -108,6 +111,7 @@ def schedule_consumer_rows(records: Iterable[ScheduleRecord], subject_kinds: set
                     name=record.name,
                     detail=f"carries subject kind {subject.kind}",
                     link=ConsumerLink(token=_SCHEDULING_TOKEN),
+                    owned_kind=SCHEDULE_KIND.key,
                 )
             )
     return rows
@@ -137,6 +141,7 @@ def preset_consumer_rows(bodies: Mapping[str, PresetBody]) -> list[ConsumerRow]:
                     name=name,
                     detail=f"binds {', '.join(tools)}",
                     link=ConsumerLink(token=_PRESETS_TOKEN),
+                    owned_kind=PRESET_KIND.key,
                 )
             )
     return rows

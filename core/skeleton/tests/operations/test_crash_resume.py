@@ -211,6 +211,46 @@ async def test_crash_resume_re_drive_uses_the_original_runs_secret_capability_no
     assert seen["secret_capable"] is True
 
 
+@pytest.mark.parametrize("carries_authority", [True, False])
+async def test_a_re_drive_has_the_acting_value_of_the_original_run_not_the_reader_s(
+    wired, monkeypatch, carries_authority: bool
+) -> None:
+    from tai42_contract.access_control import acting_identity
+
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
+    from tai42_skeleton.operations.tool_runs import reconcile, supervisor
+
+    original = CallerIdentity(user_id="svc-key", principal="alice") if carries_authority else None
+    seen: list[str | None] = []
+
+    async def _fake_run_recorded(tool_name, arguments, *, extras=None, crash_resume_eligible) -> None:
+        seen.append(acting_identity())
+
+    async def _rebuilt(user_id):
+        return original
+
+    monkeypatch.setattr(supervisor, "run_recorded", _fake_run_recorded)
+    monkeypatch.setattr(reconcile, "_rebuild_crash_resume_identity", _rebuilt)
+    record = {
+        "tool_name": "alpha",
+        "arguments": "{}",
+        "extras": "{}",
+        "key": "svc-key",
+        "state_context": _STATE_CONTEXT.model_dump_json(),
+    }
+    with execution_identity_scope(original):
+        expected = acting_identity()
+    with execution_identity_scope(CallerIdentity(user_id="reader", principal="reader")):
+        readers = acting_identity()
+        await reconcile._crash_resume("r-acting", record)
+        assert acting_identity() == readers
+
+    assert readers is not None
+    assert (expected is None) is not carries_authority
+    assert seen == [expected]
+
+
 async def test_crash_resume_fails_closed_on_the_secret_fence_when_the_key_lost_authority(wired, monkeypatch) -> None:
     # The original key no longer carries authority (rebuild yields ``None``): the re-drive binds
     # an identity-less execution and the secret fence must be CLOSED, never inheriting the

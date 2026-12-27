@@ -9,7 +9,7 @@ import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.requests import HTTPConnection
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import caller_may_read_secrets
+from tai42_contract.access_control.context import acting_identity, caller_may_read_secrets
 
 from tai42_skeleton.access_control.request_binding import (
     carried_call_scope,
@@ -56,6 +56,33 @@ def test_a_call_runs_under_the_whole_bind_of_the_request_that_carries_it(opener:
         )
     assert get_execution_identity() == opener
     assert caller_may_read_secrets() is True
+
+
+def test_requests_of_two_callers_have_two_acting_values_and_a_later_one_of_the_first_has_its_own() -> None:
+    def value(user_id: str, principal: str) -> str | None:
+        identity = CallerIdentity(user_id=user_id, principal=principal, key_fingerprint="", is_request=True)
+        with request_identity_scope({"type": "http", "headers": []}, identity):
+            return acting_identity()
+
+    alice, bob, alice_key = value("alice", "alice"), value("bob", "bob"), value("alice-key", "alice")
+
+    assert None not in (alice, bob, alice_key)
+    assert len({alice, bob, alice_key}) == 3
+    assert value("alice", "alice") == alice
+    assert acting_identity() is None
+
+
+def test_a_call_has_the_acting_value_of_the_request_that_carries_it(opener: CallerIdentity) -> None:
+    opened_as = acting_identity()
+    request, identity = _request("new@site.example", is_admin=False)
+    with execution_identity_scope(identity):
+        carried = acting_identity()
+
+    with carried_call_scope(request):
+        assert acting_identity() == carried
+    assert acting_identity() == opened_as
+    assert None not in (carried, opened_as)
+    assert carried != opened_as
 
 
 @pytest.mark.parametrize("request_", [None, HTTPConnection({"type": "http", "headers": []})], ids=["none", "unsigned"])

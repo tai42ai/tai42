@@ -502,6 +502,13 @@ def test_consumer_row_allows_an_unavailable_marker():
     assert ConsumerRow(kind="schedule", unavailable="no scheduling backend").unavailable
 
 
+def test_consumer_row_names_its_record_s_owned_kind_or_counts_the_withheld():
+    assert ConsumerRow(kind="plugin_consumer", name="planner", owned_kind="presets").owned_kind == "presets"
+    assert ConsumerRow(kind="preset", detail="2 you may not read", withheld=2).withheld == 2
+    with pytest.raises(ValidationError):
+        ConsumerRow(kind="preset", withheld=0)
+
+
 # --------------------------------------------------------------------------- #
 # Error taxonomy
 # --------------------------------------------------------------------------- #
@@ -639,9 +646,11 @@ def test_appstates_enumerates_its_members():
         "resolve_subject",
         "list_attachments",
         "check_attach",
+        "functions_of_attach",
         "attach",
         "update_attachment_declarations",
         "detach",
+        "take_back_attachment",
         "read",
         "replace",
         "merge",

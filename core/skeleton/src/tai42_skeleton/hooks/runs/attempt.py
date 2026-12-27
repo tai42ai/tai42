@@ -82,6 +82,16 @@ async def _disposition(acted: HookRunActed, start: StartSpec | None, *, attempts
     return _Verdict(disposition)
 
 
+def _stored_start(job: HookRun) -> StartSpec | None:
+    """The start ``job`` replays, ``None`` where its hook made none; one that cannot be read raises naming the run."""
+    if job.acted != "start" or job.start is None:
+        return None
+    try:
+        return StartSpec.from_json(job.start)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"the stored start of hook run {job.id} cannot be read: {named_error_text(exc)}") from exc
+
+
 async def interrupted_disposition(job: HookRun, *, attempts_used: int) -> Disposition:
     """What a job freed with no verdict does next: run the hook again, replay its start alone, or fail.
 
@@ -90,7 +100,7 @@ async def interrupted_disposition(job: HookRun, *, attempts_used: int) -> Dispos
     A run whose hook has not acted runs again; a start of a tool that declares crash-resume is
     replayed alone; either fails once the attempts are used up. Every other acted run fails.
     """
-    return (await _disposition(job.acted, job.start, attempts_used=attempts_used)).disposition
+    return (await _disposition(job.acted, _stored_start(job), attempts_used=attempts_used)).disposition
 
 
 def _last_error_text(exc: BaseException) -> str:
@@ -182,7 +192,8 @@ class _Attempt:
         self.acted: HookRunActed = job.acted
         self.acted_ids: list[str] = list(job.acted_ids)
         self.intent: ClaimIntent | None = job.claim_intent
-        self.start: StartSpec | None = job.start
+        # The start this attempt replays or made; a stored one is read as the attempt goes on.
+        self.start: StartSpec | None = None
         self.verdict_recorded = False
 
     # -- the attempt ------------------------------------------------------------
@@ -253,6 +264,7 @@ class _Attempt:
 
     async def _drive(self) -> None:
         job = self.job
+        self.start = _stored_start(job)
         if (
             self.intent is not None
             and await self._settle(self.intent, claim_error=None, recorded_error=job.last_error) != "open"
@@ -462,7 +474,8 @@ class _Attempt:
                 return
         except HookRunLeaseLostError:
             return
-        verdict = await _disposition(self.acted, self.start, attempts_used=job.attempts + 1)
+        start = self.start if self.start is not None else _stored_start(job)
+        verdict = await _disposition(self.acted, start, attempts_used=job.attempts + 1)
         if verdict.disposition == "fail":
             error = verdict.error if reason is None else f"{verdict.error}: {reason}"
             logger.warning("hook run %s: interrupted (%s) and failed: %s", job.id, cause, error)

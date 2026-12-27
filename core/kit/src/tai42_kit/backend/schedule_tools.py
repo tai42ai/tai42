@@ -44,7 +44,6 @@ from tai42_contract.ownership import (
 )
 
 from tai42_kit.backend.job_arguments import job_arguments
-from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
     check_name_supported,
@@ -153,7 +152,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         if stored is None:
             return None
         try:
-            await tai42_app.ownership.check(owned_schedule(stored), act, name=name, feature=SCHEDULE_FEATURE)
+            await tai42_app.ownership.check(owned_schedule(stored), act, name=name)
         except RecordOutOfReachError:
             return None
         return stored
@@ -172,9 +171,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             return stored
 
         try:
-            async with tai42_app.ownership.owners_write(
-                SCHEDULE_KIND, name, act, feature=SCHEDULE_FEATURE, read=read
-            ) as record:
+            async with tai42_app.ownership.owners_write(SCHEDULE_KIND, name, act, read=read) as record:
                 return await write(record)
         except RecordOutOfReachError:
             return None
@@ -190,7 +187,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         run is the one it makes if resumed before then.
         """
         keyed = [(stored, owned_schedule(stored)) for stored in await stored_by_name()]
-        reached = await tai42_app.ownership.in_reach(keyed, feature=SCHEDULE_FEATURE)
+        reached = await tai42_app.ownership.in_reach(keyed)
         return [listing_row(stored).model_dump(mode="json") for stored, _ in reached]
 
     @tool

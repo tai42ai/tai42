@@ -19,8 +19,7 @@ class SyntaxNode:
     kind: str
     children: tuple["SyntaxNode", ...] = ()
     # a field / key name, an object entry's key when it is a word, a literal string or a variable shorthand, a
-    # variable or function name, an operator, a scalar literal's text, or the bound a one-bound slice gives ("lower"
-    # for `[i:]`, "upper" for `[:j]`)
+    # variable or function name, an operator, or a scalar literal's text
     name: str = ""
     # a string's token (its parsed interpolations are its children), a def's params, or the operators between the
     # operands of an arithmetic chain

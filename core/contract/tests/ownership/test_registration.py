@@ -27,8 +27,12 @@ from tai42_contract.ownership import (
     existence_listed,
 )
 
-TEAM_KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-PERSONAL_KIND = OwnedKind(level=OwnershipLevel.PERSONAL, key="lockers", noun=KindNoun(one="locker", many="lockers"))
+TEAM_KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
+PERSONAL_KIND = OwnedKind(
+    level=OwnershipLevel.PERSONAL, key="lockers", feature="lockers", noun=KindNoun(one="locker", many="lockers")
+)
 
 
 class _Widget(OwnedRecord):
@@ -121,7 +125,7 @@ def test_an_existence_page_asks_at_least_one_record():
 @pytest.mark.parametrize("key", ["", "Widgets", "trigger links", "-x"])
 def test_a_kind_key_is_one_slug(key: str):
     with pytest.raises(ValidationError):
-        OwnedKind(level=OwnershipLevel.TEAM, key=key, noun=KindNoun(one="widget", many="widgets"))
+        OwnedKind(level=OwnershipLevel.TEAM, key=key, feature=key, noun=KindNoun(one="widget", many="widgets"))
 
 
 def test_the_refusals_carry_their_texts_and_statuses():

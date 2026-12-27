@@ -15,6 +15,7 @@ from tai42_kit.db import component_store_settings
 from tai42_skeleton.states.db import STATES_COMPONENT
 
 from .base import _StoreBase
+from .configuration_write import configuration_write
 
 
 def _settings() -> Any:
@@ -50,6 +51,7 @@ class _StoreConnection(_StoreBase):
         roll back as one.
         """
         async with (
+            configuration_write(),
             _pool(_settings()) as pool,
             pool.connection() as conn,
             conn.transaction(),
@@ -68,6 +70,7 @@ class _StoreConnection(_StoreBase):
                 yield cur
             return
         async with (
+            configuration_write(),
             _pool(_settings()) as pool,
             pool.connection() as own,
             own.transaction(),

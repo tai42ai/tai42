@@ -18,7 +18,6 @@ from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, Record
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.hooks import trigger_links
-from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_FEATURE
 from tai42_skeleton.hooks.trigger_links import TRIGGER_LINK_KIND, TriggerLinkError, TriggerLinkRecord
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
@@ -172,7 +171,7 @@ async def list_trigger_links() -> dict[str, Any]:
         listed = await trigger_links.list_trigger_links()
     except TriggerLinkError as exc:
         raise _map_trigger_error(exc) from exc
-    reached = await records_in_reach(((row, row.record) for row in listed), feature=HOOK_FEATURE)
+    reached = await records_in_reach((row, row.record) for row in listed)
     items = [
         TriggerLinkView(
             **row.record.model_dump(), token_hash_prefix=row.token_hash_prefix, trigger_auth=row.trigger_auth
@@ -196,9 +195,7 @@ async def delete_trigger_link(name: str) -> dict[str, Any]:
     A permanent tombstone keeps a restored backup from re-arming it. A link not in the
     caller's reach is a loud 404. Returns ``{"removed", "name"}``.
     """
-    async with owners_write(
-        TRIGGER_LINK_KIND, name, OwnershipAct.DELETE, feature=HOOK_FEATURE, read=lambda: _reached_trigger_link(name)
-    ):
+    async with owners_write(TRIGGER_LINK_KIND, name, OwnershipAct.DELETE, read=lambda: _reached_trigger_link(name)):
         try:
             await trigger_links.revoke_trigger_link(name)
         except TriggerLinkError as exc:
@@ -219,7 +216,6 @@ async def share_trigger_link(name: str, share_with: ShareWith) -> SharedRecordVi
         TRIGGER_LINK_KIND,
         name,
         share_with,
-        feature=HOOK_FEATURE,
         read=lambda: _reached_trigger_link(name),
         write=_rewrite_trigger_link,
     )
@@ -237,7 +233,6 @@ async def unshare_trigger_link(name: str) -> SharedRecordView:
         TRIGGER_LINK_KIND,
         name,
         None,
-        feature=HOOK_FEATURE,
         read=lambda: _reached_trigger_link(name),
         write=_rewrite_trigger_link,
     )

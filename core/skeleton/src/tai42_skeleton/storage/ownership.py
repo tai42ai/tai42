@@ -46,10 +46,10 @@ from tai42_skeleton.ownership import check_act, check_acts
 logger = logging.getLogger(__name__)
 
 #: The stored file kind, a team thing named by its ``resource_id``.
-FILE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="files", noun=KindNoun(one="file", many="files"))
+FILE_KIND: Final = OwnedKind(
+    level=OwnershipLevel.TEAM, key="files", feature="storage", noun=KindNoun(one="file", many="files")
+)
 
-#: The feature a sharee's role must read to reach a stored file shared with it.
-FILE_FEATURE: Final = "storage"
 
 #: The role of the skeleton database's dedicated pool the held and claimed records run on.
 RECORDS_ROLE: Final = "stored-file-records"
@@ -411,7 +411,7 @@ async def reached_files(resource_ids: Sequence[str], act: OwnershipAct) -> None:
         return
     records = await stored_file_ownership().get_many(resource_ids)
     keyed = [(resource_id, _recorded(resource_id, records.get(resource_id))) for resource_id in resource_ids]
-    await check_acts(keyed, act, feature=FILE_FEATURE)
+    await check_acts(keyed, act)
 
 
 async def file_in_reach(
@@ -422,7 +422,7 @@ async def file_in_reach(
     A ``resource_id`` read with no record (``None``) is no stored file: out of reach.
     """
     recorded = _recorded(resource_id, ownership)
-    await check_act(recorded, act, name=resource_id, feature=FILE_FEATURE)
+    await check_act(recorded, act, name=resource_id)
     return recorded
 
 
@@ -455,7 +455,6 @@ def stored_file_registration() -> OwnedKindRegistration:
 
 
 __all__ = [
-    "FILE_FEATURE",
     "FILE_KIND",
     "RECORDS_ROLE",
     "HeldStoredFileRecords",

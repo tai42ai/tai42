@@ -15,6 +15,7 @@ from tai42_skeleton.states.service.attachments import _AttachmentMixin
 from tai42_skeleton.states.service.attachments_lock import _AttachmentsLockMixin
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.service.declarations import _DeclarationMixin
+from tai42_skeleton.states.service.functions import _FunctionsMixin
 from tai42_skeleton.states.service.migration import _MigrationMixin
 from tai42_skeleton.states.service.pending_saves import _PendingSavesMixin
 from tai42_skeleton.states.service.provenance import _ProvenanceMixin
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 class StatesService(
     _ProvenanceMixin,
     _TemplateMixin,
+    _FunctionsMixin,
     _TemplateJqMixin,
     _SubjectMixin,
     _SchemaChangeMixin,

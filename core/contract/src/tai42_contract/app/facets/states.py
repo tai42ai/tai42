@@ -6,6 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from tai42_contract.jq_library import FunctionText
 from tai42_contract.states.consumer_seams import AttachReconciler, AttachValidator, ConsumerLister
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 from tai42_contract.states.migration import StateMigration
@@ -142,10 +143,11 @@ class AppStates(Protocol):
         """Store a template document with its jq file and return it (``replace`` to overwrite an existing name).
 
         ``jq`` is the text of the template's jq library file, whose defs the document's programs
-        call; ``None`` stores no file, and a replace removes the one the template had. The jq
-        library that file makes is verified, and the document's programs and every other stored
-        template's compile against it, before anything is written; a refusal names the file and
-        def or the programs it breaks, and writes nothing. Runs every registered attach
+        call; ``None`` stores no file, and a replace removes the one the template had. The file's
+        defs, and the document's programs against the library with this file, are compiled before
+        anything is written; a refusal names the file and def or the program, and writes nothing.
+        No other stored program is compiled: one that calls a def the replace changes or removes
+        fails when it runs. Runs every registered attach
         validator over each live attachment before the write, so a consumer's data-dependent
         check still fires here; a raise leaves the stored document untouched. Overwriting an
         existing name without ``replace`` raises :class:`~tai42_contract.states.TemplateExistsError`.
@@ -164,8 +166,8 @@ class AppStates(Protocol):
         """Delete a template document and its jq file.
 
         Raises :class:`~tai42_contract.states.TemplateInUseError` while it is still attached; a
-        removal of the jq file that breaks a stored program, or that a stored object names, is
-        refused with nothing deleted.
+        removal of a jq file that a stored object names is refused with nothing deleted. A stored
+        program that calls a def of the file is not looked for, and fails when it runs.
         """
         ...
 
@@ -279,6 +281,18 @@ class AppStates(Protocol):
         """
         ...
 
+    async def functions_of_attach(self, state: str, template: str, body: AttachBody) -> list[FunctionText]:
+        """The jq library functions ``attach`` would make, without writing; empty for a template with no input program.
+
+        Refused as the attach is, by what decides the functions:
+        :class:`~tai42_contract.states.StateNotFoundError` for an undeclared state or a template that is not stored;
+        :class:`~tai42_contract.states.AttachConflictError` for a path the attach refuses, a template already attached
+        on the state or a function another attachment makes; :class:`~tai42_contract.states.TemplateValidationError`
+        for a parameter or a declaration the attach refuses. The recomposed schema, ``body.migration`` and the attach
+        validators are not judged here (:meth:`check_attach`).
+        """
+        ...
+
     async def update_attachment_declarations(
         self, state: str, template: str, declarations: dict[str, Any], *, options: dict[str, Any] | None = None
     ) -> list[HeldPendingSave]:
@@ -306,6 +320,15 @@ class AppStates(Protocol):
         Over stored records the fragment's fields are lost, so the detach raises
         :class:`~tai42_contract.states.SchemaNarrowsError` unless ``migration`` says what becomes of their
         data. ``migration`` and ``origin`` are as on :meth:`put_declaration`.
+        """
+        ...
+
+    async def take_back_attachment(self, state: str, template: str) -> None:
+        """Remove an attachment the calling save made and did not complete, leaving the state's records as they are.
+
+        Once a stored record holds a value at the attachment's path, raises
+        :class:`~tai42_contract.states.SchemaNarrowsError` and the attachment stays. A template not
+        attached on the state raises :class:`~tai42_contract.states.StateNotFoundError`.
         """
         ...
 
@@ -552,7 +575,7 @@ class AppStates(Protocol):
         ...
 
     async def consumers(self, state: str) -> list[ConsumerRow]:
-        """Everything that binds ``state`` — the union of every registered consumer lister — for the Consumers tab."""
+        """Everything that binds ``state`` — the union of every registered consumer lister — whoever asks."""
         ...
 
     # --- Seeds ---

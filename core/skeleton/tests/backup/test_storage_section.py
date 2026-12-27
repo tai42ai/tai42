@@ -43,7 +43,7 @@ from .._fakes.stored_file_ownership import (
 )
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -66,8 +66,6 @@ def _manager(store: Storage, evictions: list[TemplateEviction] | None = None) ->
         store,
         on_evicted=sink.append,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
 

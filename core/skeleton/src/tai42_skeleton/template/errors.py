@@ -58,28 +58,17 @@ class StoredObjectHeldError(HoldersRefusalError):
     """A delete refused because stored objects still name what it would remove."""
 
 
-class StoredTextRefusedError(HoldersRefusalError):
-    """A write refused because stored objects that use the stored text do not accept its new content.
-
-    Each holder's summary says why it refuses the content.
-    """
-
-
-# The reason a holder of a stored text gives for refusing a new content that is not UTF-8 text.
-NOT_UTF8_CONTENT = "the new content is not UTF-8 text"
-
-
 class HolderUnreadableError(Exception):
-    """A write or delete refused because a holder of what it would change could not be read.
+    """A delete refused because a holder of what it would remove could not be read.
 
     The text carries only the fault's type name, never its message (a settings validation
-    error quotes the value); the fault is the cause. Nothing was written or deleted.
+    error quotes the value); the fault is the cause. Nothing was deleted.
     """
 
     __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR
 
     def __init__(self, head: str, fault_type: str) -> None:
-        """Refuse the write or delete ``head`` names because a holder raised a ``fault_type``."""
+        """Refuse the delete ``head`` names because a holder raised a ``fault_type``."""
         self.head = head
         super().__init__(f"{head}: a holder could not be read ({fault_type})")
 

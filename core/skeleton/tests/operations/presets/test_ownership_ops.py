@@ -15,7 +15,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationFailedError
-from tai42_skeleton.operations import holders as holders_module
+from tai42_skeleton.operations import caller_view as caller_view_module
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import tool_runs as tool_runs_ops
 from tai42_skeleton.operations import tools as tool_ops
@@ -42,7 +42,7 @@ def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
     set_ownership_gate(monkeypatch, enable=True)
     monkeypatch.setattr(check_module, "readable_feature_tags", _readable)
-    monkeypatch.setattr(holders_module, "readable_feature_tags", _readable)
+    monkeypatch.setattr(caller_view_module, "readable_feature_tags", _readable)
     every_owner_live(monkeypatch)
 
 

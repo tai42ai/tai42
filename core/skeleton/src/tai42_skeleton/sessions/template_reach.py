@@ -13,9 +13,6 @@ from tai42_skeleton.sessions.template_folders import template_folders
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.ownership import reached_files
 
-#: The feature a sharee's role must read to reach a template shared with it.
-AGENT_TEMPLATE_FEATURE = "agents"
-
 
 async def stored_template_ownership(name: str) -> AgentTemplateOwnership:
     """Template ``name``'s ownership record; a name no template holds is out of reach."""
@@ -28,14 +25,14 @@ async def stored_template_ownership(name: str) -> AgentTemplateOwnership:
 async def reached_template(name: str, act: OwnershipAct) -> AgentTemplateOwnership:
     """Template ``name``'s ownership record once the one check lets the acting principal do ``act`` on it."""
     ownership = await stored_template_ownership(name)
-    await check_act(ownership, act, name=name, feature=AGENT_TEMPLATE_FEATURE)
+    await check_act(ownership, act, name=name)
     return ownership
 
 
 async def template_reached_by(principal: str, name: str, act: OwnershipAct) -> AgentTemplateOwnership:
     """Template ``name``'s ownership record once the one check lets ``principal`` do ``act`` on it."""
     ownership = await stored_template_ownership(name)
-    await check_principal_act(principal, ownership, act, name=name, feature=AGENT_TEMPLATE_FEATURE)
+    await check_principal_act(principal, ownership, act, name=name)
     return ownership
 
 
@@ -55,11 +52,10 @@ async def reached_build_sources(template: AgentTemplate) -> None:
 
 async def templates_in_reach(ownership: Sequence[tuple[str, AgentTemplateOwnership]]) -> set[str]:
     """The names among ``ownership``'s templates the acting principal reads in a list."""
-    return {name for name, _ in await records_in_reach(ownership, feature=AGENT_TEMPLATE_FEATURE)}
+    return {name for name, _ in await records_in_reach(ownership)}
 
 
 __all__ = [
-    "AGENT_TEMPLATE_FEATURE",
     "reached_build_sources",
     "reached_template",
     "stored_template_ownership",

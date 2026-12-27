@@ -27,8 +27,8 @@ from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, Record
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import DoorFlipRefusedError
+from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, write_route
-from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
@@ -108,7 +108,7 @@ async def list_conversation_routes() -> dict[str, Any]:
     """
     manager = _require_backend()
     routes, unreadable = await manager.list_routes()
-    reached = await records_in_reach(routes.items(), feature=ROUTE_FEATURE)
+    reached = await records_in_reach(routes.items())
     items = [_public_route_view(route) for _, route in reached]
     return {"items": items, "total": len(items), "unreadable": unreadable}
 
@@ -143,7 +143,6 @@ async def share_conversation_route(route_name: str, share_with: ShareWith) -> Sh
         ROUTE_KIND,
         route_name,
         share_with,
-        feature=ROUTE_FEATURE,
         read=lambda: _route_named(route_name),
         write=_rewrite_route,
     )
@@ -158,9 +157,7 @@ async def share_conversation_route(route_name: str, share_with: ShareWith) -> Sh
 async def unshare_conversation_route(route_name: str) -> SharedRecordView:
     """Return the route ``route_name`` to private, its owner's act."""
     _validate_route_name(route_name)
-    return await share_record(
-        ROUTE_KIND, route_name, None, feature=ROUTE_FEATURE, read=lambda: _route_named(route_name), write=_rewrite_route
-    )
+    return await share_record(ROUTE_KIND, route_name, None, read=lambda: _route_named(route_name), write=_rewrite_route)
 
 
 async def _route_in_reach(route_name: str) -> ConversationRoute:
@@ -169,7 +166,7 @@ async def _route_in_reach(route_name: str) -> ConversationRoute:
     A route not in the caller's reach, unknown or not, is the one 404; a disabled one a sharee reads a 409.
     """
     route = await _route_named(route_name)
-    await check_act(route, OwnershipAct.READ, name=route_name, feature=ROUTE_FEATURE)
+    await check_act(route, OwnershipAct.READ, name=route_name)
     return route
 
 
@@ -178,6 +175,13 @@ async def _route_named(route_name: str) -> ConversationRoute:
     if route is None:
         raise RecordOutOfReachError(ROUTE_KIND, route_name)
     return route
+
+
+async def _ownership_named(route_name: str) -> RouteOwnership:
+    ownership = await _require_backend().route_ownership(route_name)
+    if ownership is None:
+        raise RecordOutOfReachError(ROUTE_KIND, route_name)
+    return ownership
 
 
 async def _rewrite_route(route: ConversationRoute) -> None:
@@ -317,7 +321,7 @@ async def create_conversation_route(
     await assert_references_resolve(refs)
     caller = await _pkg.resolve_caller()
     async with upserted_ownership(
-        ROUTE_KIND, create.route_name, feature=ROUTE_FEATURE, read=lambda: manager.get_route(create.route_name)
+        ROUTE_KIND, create.route_name, read=lambda: manager.route_ownership(create.route_name)
     ) as ownership:
         runs_as_fingerprint = await _pkg.assert_runs_as_bindable(
             caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
@@ -396,9 +400,12 @@ async def delete_conversation_route(route_name: str) -> dict[str, Any]:
     """
     _validate_route_name(route_name)
     manager = _require_backend()
-    if await manager.get_route(route_name) is not None:
+    if await manager.route_ownership(route_name) is not None:
         async with owners_write(
-            ROUTE_KIND, route_name, OwnershipAct.DELETE, feature=ROUTE_FEATURE, read=lambda: _route_named(route_name)
+            ROUTE_KIND,
+            route_name,
+            OwnershipAct.DELETE,
+            read=lambda: _ownership_named(route_name),
         ):
             return await _delete_route(route_name, manager)
     return await _delete_route(route_name, manager)

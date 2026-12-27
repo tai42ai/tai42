@@ -62,7 +62,6 @@ from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, ex
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
-from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_FEATURE
 from tai42_skeleton.hooks.runs import runtime as hook_runs_runtime
 from tai42_skeleton.hooks.runs.listing import listed_sections
 from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
@@ -137,7 +136,7 @@ async def list_hooks(topic: str | None = None) -> dict[str, Any]:
     """
     manager = get_hooks_manager()
     hooks = await manager.list_hooks_by_topic(topic=topic) if topic else await manager.list_hooks()
-    reached = [params for _, params in await records_in_reach(hooks.items(), feature=HOOK_FEATURE)]
+    reached = [params for _, params in await records_in_reach(hooks.items())]
     items = [params.model_dump(mode="json") for params in reached]
     topic_verifiers = await manager.all_topic_verifiers()
     # Every topic the reader can see here: the listed hooks' topics plus every topic
@@ -316,7 +315,7 @@ async def register_hook(
         "hook params",
     )
     caller = await resolve_caller()
-    async with upserted_ownership(HOOK_KIND, name, feature=HOOK_FEATURE, read=lambda: _hook_named(name)) as ownership:
+    async with upserted_ownership(HOOK_KIND, name, read=lambda: _hook_named(name)) as ownership:
         runs_as_fingerprint = await assert_runs_as_bindable(
             caller, HOOK_KIND.noun.one, runs_as, owner=ownership["owner"]
         )
@@ -352,9 +351,7 @@ async def unregister_hook(name: str) -> dict[str, Any]:
     Returns ``{"removed", "name"}``.
     """
     manager = get_hooks_manager()
-    async with owners_write(
-        HOOK_KIND, name, OwnershipAct.DELETE, feature=HOOK_FEATURE, read=lambda: _reached_hook(name)
-    ) as hook:
+    async with owners_write(HOOK_KIND, name, OwnershipAct.DELETE, read=lambda: _reached_hook(name)) as hook:
         if not await manager.unregister(name=name):
             raise RecordOutOfReachError(HOOK_KIND, name)
         if hook.input is not None:
@@ -371,9 +368,7 @@ async def unregister_hook(name: str) -> dict[str, Any]:
 )
 async def share_hook(name: str, share_with: ShareWith) -> SharedRecordView:
     """Share the hook ``name`` with the principals named, or with ``*`` (the whole deployment), its owner's act."""
-    return await share_record(
-        HOOK_KIND, name, share_with, feature=HOOK_FEATURE, read=lambda: _reached_hook(name), write=_rewrite_hook
-    )
+    return await share_record(HOOK_KIND, name, share_with, read=lambda: _reached_hook(name), write=_rewrite_hook)
 
 
 @operation(
@@ -384,9 +379,7 @@ async def share_hook(name: str, share_with: ShareWith) -> SharedRecordView:
 )
 async def unshare_hook(name: str) -> SharedRecordView:
     """Return the hook ``name`` to private, its owner's act."""
-    return await share_record(
-        HOOK_KIND, name, None, feature=HOOK_FEATURE, read=lambda: _reached_hook(name), write=_rewrite_hook
-    )
+    return await share_record(HOOK_KIND, name, None, read=lambda: _reached_hook(name), write=_rewrite_hook)
 
 
 async def _hook_named(name: str) -> HookParams | None:

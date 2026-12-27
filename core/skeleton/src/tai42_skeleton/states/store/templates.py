@@ -6,6 +6,7 @@ statement that changes it, so a version never repeats for a name, even across a 
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -27,7 +28,7 @@ class _TemplateStore(_StoreBase):
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT name, body, shipped_hash, updated_at, version FROM state_templates WHERE name = %s",
+                "SELECT name, body, programs, shipped_hash, updated_at, version FROM state_templates WHERE name = %s",
                 (name,),
             )
             return await cur.fetchone()
@@ -38,7 +39,9 @@ class _TemplateStore(_StoreBase):
             read_connection(pool) as conn,
             conn.cursor(row_factory=dict_row) as cur,
         ):
-            await cur.execute("SELECT name, body, shipped_hash, updated_at, version FROM state_templates ORDER BY name")
+            await cur.execute(
+                "SELECT name, body, programs, shipped_hash, updated_at, version FROM state_templates ORDER BY name"
+            )
             return list(await cur.fetchall())
 
     async def template_version(self, name: str) -> int | None:
@@ -63,10 +66,17 @@ class _TemplateStore(_StoreBase):
             return {row["template"]: int(row["n"]) for row in await cur.fetchall()}
 
     async def upsert_template(
-        self, name: str, body: dict[str, Any], shipped_hash: str | None, *, conn: AsyncConnection[Any] | None = None
+        self,
+        name: str,
+        body: dict[str, Any],
+        shipped_hash: str | None,
+        *,
+        programs: Mapping[str, str],
+        conn: AsyncConnection[Any] | None = None,
     ) -> int:
-        """Write a template document; its new ``version``.
+        """Write a template document with its rendered program texts; its new ``version``.
 
+        ``programs`` is the rendered jq of each of the document's ``template_jq`` programs, by name.
         ``shipped_hash`` is the seed applier's canonical-body hash on a shipped default (NULL
         for an operator upload); it is the only field the applier uses to tell an unedited
         shipped template from an operator-owned one. With ``conn`` the write joins the caller's
@@ -74,11 +84,12 @@ class _TemplateStore(_StoreBase):
         """
         async with self._write_cursor(conn) as cur:
             await cur.execute(
-                "INSERT INTO state_templates (name, body, shipped_hash, updated_at) VALUES (%s, %s, %s, now()) "
-                "ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, "
+                "INSERT INTO state_templates (name, body, programs, shipped_hash, updated_at) "
+                "VALUES (%s, %s, %s, %s, now()) "
+                "ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, programs = EXCLUDED.programs, "
                 "shipped_hash = EXCLUDED.shipped_hash, updated_at = now(), "
                 "version = nextval('state_catalog_versions') RETURNING version",
-                (name, Json(body), shipped_hash),
+                (name, Json(body), Json(dict(programs)), shipped_hash),
             )
             return int((await cur.fetchone())["version"])
 

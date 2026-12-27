@@ -451,8 +451,8 @@ def register_operation_route(
     A DELETE route whose operation does not declare ``destructive`` is a registration-time
     error, and so is a GET route whose operation declares it (a read is never
     destructive). ``action`` is the ORTHOGONAL authorization action-class
-    (``read``/``write`` derived from the method, or the admin-only ``fenced``/``secret``
-    fence declared explicitly) — it never touches the ``destructive`` bool, so a
+    (``read``/``write``, which must match the method, or the admin-only ``fenced``/``secret``
+    fence), declared by every authed route — it never touches the ``destructive`` bool, so a
     ``secret`` GET never trips the GET-destructive guard. The operation's route template
     + method are attached to its metadata so the tool-edge authorization can synthesize the concrete resource path.
 

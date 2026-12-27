@@ -19,8 +19,10 @@ from .._fakes.live_principals import every_owner_live
 
 pytestmark = pytest.mark.usefixtures("ownership_gate_off")
 
-_TEAM = OwnedKind(level=OwnershipLevel.TEAM, key="boards", noun=KindNoun(one="board", many="boards"))
-_PERSONAL = OwnedKind(level=OwnershipLevel.PERSONAL, key="notebooks", noun=KindNoun(one="notebook", many="notebooks"))
+_TEAM = OwnedKind(level=OwnershipLevel.TEAM, key="boards", feature="boards", noun=KindNoun(one="board", many="boards"))
+_PERSONAL = OwnedKind(
+    level=OwnershipLevel.PERSONAL, key="notebooks", feature="notebooks", noun=KindNoun(one="notebook", many="notebooks")
+)
 
 
 class _Board(OwnedRecord):
@@ -47,7 +49,7 @@ def _reading[R: OwnedRecord](record: R | None) -> Callable[[], Awaitable[R | Non
 
 
 async def _upserted(record: OwnedRecord | None) -> dict[str, Any]:
-    async with upserted_ownership(_TEAM, "b1", feature="boards", read=_reading(record)) as fields:
+    async with upserted_ownership(_TEAM, "b1", read=_reading(record)) as fields:
         return fields
 
 
@@ -85,9 +87,9 @@ async def test_share_and_unshare_write_the_sharing_through_the_store() -> None:
     async def _write(record: _Board) -> None:
         written.append(record)
 
-    shared = await share_record(_TEAM, "b1", ["alice", "bob"], feature="boards", read=_read, write=_write)
+    shared = await share_record(_TEAM, "b1", ["alice", "bob"], read=_read, write=_write)
     assert (shared.name, shared.visibility, shared.shared_with) == ("b1", "shared", ["alice", "bob"])
-    unshared = await share_record(_TEAM, "b1", None, feature="boards", read=_read, write=_write)
+    unshared = await share_record(_TEAM, "b1", None, read=_read, write=_write)
     assert (unshared.visibility, unshared.shared_with) == ("private", None)
     assert [record.visibility for record in written[1:]] == ["shared", "private"]
 
@@ -100,4 +102,4 @@ async def test_a_personal_kind_s_share_is_the_contract_s_400() -> None:
         raise AssertionError("a refused share writes nothing")
 
     with pytest.raises(BadRequestError, match="notebook is personal and cannot be shared"):
-        await share_record(_PERSONAL, "n1", "*", feature="notebooks", read=_read, write=_write)
+        await share_record(_PERSONAL, "n1", "*", read=_read, write=_write)

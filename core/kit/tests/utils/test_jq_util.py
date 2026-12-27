@@ -18,6 +18,7 @@ from tai42_kit.utils.data.jq_errors import (
     JqNoOutputError,
     JqProgramError,
 )
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_util import (
     _digest,
     compile_check,
@@ -44,6 +45,7 @@ class _InProcessPool:
 def in_process_pool(monkeypatch):
     pool = _InProcessPool()
     monkeypatch.setattr(jq_util, "compute_pool", lambda: pool)
+    monkeypatch.setattr(jq_worker, "_library", NO_LIBRARY)
     return pool
 
 
@@ -223,8 +225,8 @@ class TestDigestFirstProtocol:
 
     async def test_a_cold_evaluation_sends_the_source_after_the_miss(self, in_process_pool):
         assert await run_jq_first(".a", {"a": 1}) == 1
-        assert [name for name, _ in in_process_pool.calls] == ["evaluate_cached_job", "compile_and_evaluate_job"]
-        assert isinstance(in_process_pool.calls[1][1][1], jq_worker.JqSource)
+        assert [name for name, _ in in_process_pool.calls] == ["evaluate_cached_job", "library_job"]
+        assert any(isinstance(arg, jq_worker.JqProgram) for arg in in_process_pool.calls[1][1])
 
     async def test_a_warm_evaluation_sends_the_digest_and_the_input_only(self, in_process_pool):
         await run_jq_first(".a + $bump", {"a": 1}, prelude="def f: 1;", variables={"bump": 10})
@@ -232,8 +234,8 @@ class TestDigestFirstProtocol:
         assert await run_jq_first(".a + $bump", {"a": 5}, prelude="def f: 1;", variables={"bump": 100}) == 105
         [(name, args)] = in_process_pool.calls
         assert name == "evaluate_cached_job"
-        assert not any(isinstance(arg, jq_worker.JqSource) for arg in args)
-        assert args[0] == _digest(".a + $bump", "", ("bump",))
+        assert not any(isinstance(arg, jq_worker.JqProgram) for arg in args)
+        assert args[0] == _digest(NO_LIBRARY.digest, jq_worker.JqProgram(".a + $bump", "def f: 1;", ("bump",)))
 
     async def test_a_compile_check_leaves_the_program_warm_for_its_evaluation(self, in_process_pool):
         await compile_check(".a + $n", variables=("n",))
@@ -254,10 +256,14 @@ class TestDigestFirstProtocol:
 
     def test_the_digest_separates_every_part(self):
         # Length-prefixed parts: moving characters across a part boundary changes the digest.
-        assert _digest("ab", "c", ()) != _digest("a", "bc", ())
-        assert _digest(".a", "", ("x", "y")) != _digest(".a", "", ("xy",))
-        assert _digest(".a", "", ()) != _digest(".a", "", ("",))
-        assert _digest(".a", "def f: 1;", ("n",)) == _digest(".a", "def f: 1;", ("n",))
+        def digest(expression: str, prelude: str, variables: tuple[str, ...], library: str = "one") -> str:
+            return _digest(library, jq_worker.JqProgram(expression, prelude, variables))
+
+        assert digest("ab", "c", ()) != digest("a", "bc", ())
+        assert digest(".a", "", ("x", "y")) != digest(".a", "", ("xy",))
+        assert digest(".a", "", ()) != digest(".a", "", ("",))
+        assert digest(".a", "", (), "one") != digest(".a", "", (), "two")
+        assert digest(".a", "def f: 1;", ("n",)) == digest(".a", "def f: 1;", ("n",))
 
     async def test_a_non_positive_compiled_cache_bound_refuses_the_call_before_any_job(
         self, in_process_pool, monkeypatch

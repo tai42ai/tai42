@@ -32,18 +32,17 @@ async def _record_locked(kind: OwnedKind, name: str) -> AsyncIterator[SharedPrin
 
 @asynccontextmanager
 async def owners_write[R: OwnedRecord](
-    kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+    kind: OwnedKind, name: str, act: OwnershipAct, *, read: Callable[[], Awaitable[R]]
 ) -> AsyncIterator[R]:
     """Run the ``async with`` body — the owner's ``act`` on ``kind``'s record ``name`` — on the record ``read`` answers.
 
-    ``read`` raises for a name no record holds. ``feature`` is the role-gated feature the kind's
-    routes sit under. Raises the one check's refusals and
+    ``read`` raises for a name no record holds. Raises the one check's refusals and
     :class:`~tai42_contract.ownership.OwnerEndedError` for an owner that has ended, the body never
     entered; yields the record as read under the lock.
     """
     async with _record_locked(kind, name) as share:
         record = await read()
-        await check_act(record, act, name=name, feature=feature)
+        await check_act(record, act, name=name)
         if share is not None:
             await read_owners_standing(share, kind, (record.owner,))
         yield record
@@ -51,7 +50,7 @@ async def owners_write[R: OwnedRecord](
 
 @asynccontextmanager
 async def owners_upsert[R: OwnedRecord](
-    kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+    kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[R | None]]
 ) -> AsyncIterator[UpsertDecision[R]]:
     """Run the ``async with`` body — a write naming ``kind``'s record ``name`` — on the record ``read`` answers.
 
@@ -66,7 +65,7 @@ async def owners_upsert[R: OwnedRecord](
         if record is None:
             owner = creating_owner(kind)
         else:
-            await check_act(record, OwnershipAct.EDIT, name=name, feature=feature)
+            await check_act(record, OwnershipAct.EDIT, name=name)
             owner = record.owner
         if share is not None:
             await read_owners_standing(share, kind, (owner,))

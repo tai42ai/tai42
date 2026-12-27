@@ -70,7 +70,7 @@ def kept_ownership(record: OwnedRecord) -> dict[str, Any]:
 
 @asynccontextmanager
 async def upserted_ownership(
-    kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[OwnedRecord | None]]
+    kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[OwnedRecord | None]]
 ) -> AsyncIterator[dict[str, Any]]:
     """Run the ``async with`` body — a write naming ``kind``'s record ``name`` — and yield the ownership it stores.
 
@@ -79,7 +79,7 @@ async def upserted_ownership(
     :func:`~tai42_skeleton.ownership.owner_write.owners_upsert` does; the body makes the store
     write.
     """
-    async with owners_upsert(kind, name, feature=feature, read=read) as decided:
+    async with owners_upsert(kind, name, read=read) as decided:
         if decided.record is None:
             yield created_ownership(decided.owner)
         else:
@@ -91,7 +91,6 @@ async def share_record[R: OwnedRecord](
     name: str,
     share_with: list[str] | Literal["*"] | None,
     *,
-    feature: str,
     read: Callable[[], Awaitable[R]],
     write: Callable[[R], Awaitable[None]],
 ) -> SharedRecordView:
@@ -100,7 +99,7 @@ async def share_record[R: OwnedRecord](
     The record ``read`` answers is shared and stored through ``write`` under the record's lock. A
     sharing the record's kind refuses (a personal kind's) is a ``400`` with the contract's text.
     """
-    async with owners_write(kind, name, sharing_act(share_with), feature=feature, read=read) as record:
+    async with owners_write(kind, name, sharing_act(share_with), read=read) as record:
         try:
             updated = record.reshared(share_with)
         except ValueError as exc:

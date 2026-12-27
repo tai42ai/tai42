@@ -4,12 +4,11 @@ patterns."""
 
 import random
 
-from tai42_kit.utils.data.jq_reads import DocumentTyping, parse
-from tai42_kit.utils.data.jq_util import compile_check
+from tai42_kit.utils.data.jq_reads import handed_variables, narrowed, parse
+from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 
 from ._generated_programs import random_prelude, random_program
 from ._on_the_cut import VARIABLE_NAMES, keeps_a_source_bounded, same_on_the_cut, same_on_the_field_cut
-from ._panel import Panel
 
 
 async def test_soundness_over_generated_programs() -> None:
@@ -23,7 +22,7 @@ async def test_soundness_over_generated_programs() -> None:
         except ValueError:
             continue
         checked += 1
-        reads = parse(program).analyse(DocumentTyping()).reads
+        reads = parse(program).analyse()
         if not keeps_a_source_bounded(reads):
             continue
         bounded += 1
@@ -44,7 +43,7 @@ async def test_soundness_over_generated_programs_calling_generated_prelude_defs(
         except ValueError:
             continue
         checked += 1
-        reads = parse(program, prelude).analyse(DocumentTyping()).reads
+        reads = parse(program, prelude).analyse()
         if not keeps_a_source_bounded(reads):
             continue
         bounded += 1
@@ -78,7 +77,7 @@ async def test_soundness_over_destructuring_programs() -> None:
     bounded = 0
     for program in _DESTRUCTURING_PROGRAMS:
         await compile_check(program, variables=VARIABLE_NAMES)
-        reads = parse(program).analyse(DocumentTyping()).reads
+        reads = parse(program).analyse()
         assert reads.fallback_reason is None, program
         if keeps_a_source_bounded(reads):
             bounded += 1
@@ -143,12 +142,56 @@ _FIELD_CUT_PROGRAMS = (
     ".left | (.a as $v | .b) = 1 | .c",
     ".left | def s(p): p = 1; s(.a) | .c",
     ".left | def g(p): (if p then .a else .b end) = 1; g(g(.c) | .d) | .e",
+    # A value below a source used as more than the entry a longer path steps to.
+    ".info.a | type",
+    ".info.a == {}",
+    ".info.a == .right.a",
+    ".info.a | if . then 1 else 2 end",
+    ".info.a // 1",
+    "[.info.a.p, .info.a]",
+    ".info | {k: .a} | .k",
+    ".info | {k: .a} | .k.p",
+    '.info.a | has("p")',
+    ".info.a | length",
+    ".info.a[]?",
+    ".info.a | to_entries",
+    ".info | (.a.p, .b)",
+    ".info | try error(.a) catch .p",
+    ".info.a as $o | $o.p, ($o | keys)",
+    ".info as $o | $o | .a = 1 | .b",
+    ".info.a.p = 1 | .info.a",
+    "del(.info.a.p) | .info",
+    "[.info | paths]",
+    ".info.a | tojson",
+    '.info["a", "b"]',
+    '("a", "b") as $k | .info[$k]',
+    ".info.a + {z: 1}",
+    ".info.a | . as {p: $v} | $v",
+    "$y.s.f, ($y.r | keys)",
 )
 
 
 async def test_soundness_on_each_field_cut() -> None:
     for program in _FIELD_CUT_PROGRAMS:
         await compile_check(program, variables=VARIABLE_NAMES)
-        reads = parse(program).analyse(Panel()).reads
+        reads = parse(program).analyse(("left", "right", "info"))
         assert reads.fallback_reason is None, program
         assert await same_on_the_field_cut(program, reads), program
+
+
+async def test_a_call_inside_a_recursion_answers_the_same_on_what_the_program_reads() -> None:
+    # ``dflt(leaf)`` is read inside ``leaf``, before all that ``leaf`` may yield is known. That it may yield ``null``,
+    # and the default be the answer, shows only once ``leaf`` is read again.
+    program = (
+        "def dflt(g): if g then g else $t end;"
+        " def leaf: if .kid then (.kid | dflt(leaf)) else .v end;"
+        " (.left + .right) | leaf"
+    )
+    data = {"left": {"kid": {"v": None}}, "right": {"z": 1}}
+    variables = {"t": {"name": "the default"}}
+    reads = parse(program).analyse(("left", "right"))
+    assert reads.fallback_reason is None
+    cut = {name: narrowed(value, reads.fields[name]) for name, value in data.items()}
+    whole = await run_jq_first(program, data, variables=variables)
+    assert whole == {"name": "the default"}
+    assert await run_jq_first(program, cut, variables=handed_variables(variables, reads)) == whole

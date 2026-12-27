@@ -34,7 +34,9 @@ if TYPE_CHECKING:
 
 #: The registry name of the door a message posted to an ``api`` route enters through.
 #: The conversation route's owned kind: a team thing.
-ROUTE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="routes", noun=KindNoun(one="route", many="routes"))
+ROUTE_KIND: Final = OwnedKind(
+    level=OwnershipLevel.TEAM, key="routes", feature="conversations", noun=KindNoun(one="route", many="routes")
+)
 
 API_CONVERSATIONS_MESSAGES_DOOR_NAME: Final = "api:conversations-messages"
 

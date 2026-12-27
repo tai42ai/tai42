@@ -195,7 +195,14 @@ async def test_list_off_store_answers_empty_page(wired, monkeypatch):
     monkeypatch.setattr(ops, "interactions_store_configured", lambda: False)
     with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions(page_size=5000)
-        assert page == {"items": [], "total": 0, "page_size": 200, "next_cursor": None, "truncated": False}
+        assert page == {
+            "items": [],
+            "total": 0,
+            "page_size": 200,
+            "next_cursor": None,
+            "truncated": False,
+            "unreadable": [],
+        }
         # A malformed window is a 400 even with the store OFF — no configured-vs-off oracle.
         with pytest.raises(BadRequestError):
             await ops.list_interactions(page_size=0)
@@ -397,7 +404,7 @@ async def test_pending_route_default_limit_500(wired, monkeypatch):
 
     async def spy(self, r, *, now, readable, limit):
         captured["limit"] = limit
-        return []
+        return [], []
 
     monkeypatch.setattr(InteractionStore, "list_pending", spy)
     resp = await router.list_pending_interactions(make_request("GET"))

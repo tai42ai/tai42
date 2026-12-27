@@ -47,7 +47,7 @@ from tai42_skeleton.template.settings import TemplateCacheSettings
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 from .._fakes.template_renderer import FakeTemplateRenderer
 from ..app._fixtures.reload import reload_with
 from .conftest import FakeStatesPg
@@ -200,19 +200,13 @@ async def _evaluate(svc: StatesService, n: int) -> None:
         assert result.value == 3
 
 
-async def test_n_evaluations_render_each_body_once(svc: StatesService, manager: FakeTemplateRenderer) -> None:
+async def test_n_evaluations_render_the_check_once_and_no_program(
+    svc: StatesService, manager: FakeTemplateRenderer
+) -> None:
     await _setup(svc)
     manager.rendered.clear()
     await _evaluate(svc, 5)
-    # One render of the three program bodies and the check, then every evaluation is a hit.
-    assert sorted(text.id or text.content or "" for text in manager.rendered) == sorted(
-        [
-            "tjq_count({}) + $parameters.cap",
-            "stored-count",
-            _PROBE["template_jq"]["add"]["jq"]["content"],
-            "stored-check",
-        ]
-    )
+    assert [text.id for text in manager.rendered] == ["stored-check"]
 
 
 async def test_the_input_order_is_computed_once_per_version(
@@ -241,9 +235,9 @@ async def test_a_row_write_rerenders_once(svc: StatesService, manager: FakeTempl
     await _evaluate(svc, 2)
     manager.rendered.clear()
     await svc.put_template(StateTemplateDocument.model_validate({**_PROBE, "description": "v2"}), replace=True)
-    manager.rendered.clear()  # the save renders its by-id bodies to compile them
+    manager.rendered.clear()  # the save renders its bodies to compile them
     await _evaluate(svc, 3)
-    assert len(manager.rendered) == 4  # one fresh render of every body and the check
+    assert len(manager.rendered) == 1  # one fresh render of the check
 
 
 async def test_a_generation_bump_rerenders_once_and_changes_the_token(
@@ -255,7 +249,7 @@ async def test_a_generation_bump_rerenders_once_and_changes_the_token(
     manager.rendered.clear()
     manager.generation += 1
     await _evaluate(svc, 3)
-    assert len(manager.rendered) == 4
+    assert len(manager.rendered) == 1
     assert (await svc.rendered_attachments("alerts"))[0].version != before
 
 
@@ -269,7 +263,7 @@ async def test_a_disabled_manager_cache_disables_this_one(
         await _setup(svc)
         manager.rendered.clear()
         await _evaluate(svc, 2)
-        assert len(manager.rendered) == 8
+        assert len(manager.rendered) == 2
         assert len(svc._rendered_cache) == 0
 
 
@@ -291,7 +285,7 @@ async def test_an_expired_ttl_rerenders(
     assert manager.rendered == []
     clock[0] += 2
     await _evaluate(svc, 1)
-    assert len(manager.rendered) == 4
+    assert len(manager.rendered) == 1
 
 
 @pytest.mark.parametrize("cache_enabled", [True, False])
@@ -306,7 +300,7 @@ async def test_a_rerender_with_new_text_changes_the_token(
     clock = [1000.0]
     monkeypatch.setattr(rendered_mod.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(templates_mod.time, "monotonic", lambda: clock[0])
-    monkeypatch.setitem(_STORED, "stored-count", "1")
+    monkeypatch.setitem(_STORED, "stored-check", "true")
     manager = FakeTemplateRenderer(_STORED, cache_enabled=cache_enabled)
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
@@ -317,12 +311,14 @@ async def test_a_rerender_with_new_text_changes_the_token(
         # A re-render that produces the same text keeps the token.
         assert unchanged.version == first.version
         # The stored resource changes with no eviction reaching this process; the TTL passes.
-        _STORED["stored-count"] = "2"
+        _STORED["stored-check"] = "true or true"
         clock[0] += 61
         second = (await svc.rendered_attachments("alerts"))[0]
         rendered = await svc.get_rendered_template("probe")
-    assert first.template.template_jq["count"].jq == "1"
-    assert second.template.template_jq["count"].jq == "2"
+    assert first.template.declarations is not None
+    assert first.template.declarations.check == "true"
+    assert second.template.declarations is not None
+    assert second.template.declarations.check == "true or true"
     assert second.version != first.version
     assert second.template.version != first.template.version
     assert rendered is not None
@@ -351,16 +347,16 @@ async def test_a_failed_render_is_not_cached_and_the_next_call_renders_again(
     svc: StatesService, manager: FakeTemplateRenderer
 ) -> None:
     await _setup(svc)
-    _STORED.pop("stored-count")
+    _STORED.pop("stored-check")
     try:
-        with pytest.raises(TemplateValidationError, match="stored-count"):
+        with pytest.raises(TemplateValidationError, match="stored-check"):
             await svc.eval_template_jq("alerts", _SUBJECT, "total", {})
         assert len(svc._rendered_cache) == 0
     finally:
-        _STORED["stored-count"] = "(.items // []) | length"
+        _STORED["stored-check"] = "true"
     manager.rendered.clear()
     await _evaluate(svc, 1)
-    assert len(manager.rendered) == 4
+    assert len(manager.rendered) == 1
 
 
 async def test_a_real_manager_eviction_seam_each_rerender_once(
@@ -371,8 +367,6 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     renders: list[str] = []
@@ -383,7 +377,7 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
         return await real_render(self, text, locales)
 
     monkeypatch.setattr(ResourceManager, "render_templated_text", counting)
-    inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}}}
+    inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}, "check": {"content": "true"}}}
     inline_probe["template_jq"] = {**_PROBE["template_jq"], "count": {"purpose": "input", "jq": {"content": "0"}}}
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
@@ -395,7 +389,7 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
             renders.clear()
             evict()
             await _evaluate(svc, 2)
-            assert len(renders) == 3  # every program body once
+            assert renders == ["true"]  # the check once
 
 
 def test_a_reload_rerenders_through_the_rebuilt_manager(
@@ -410,7 +404,7 @@ def test_a_reload_rerenders_through_the_rebuilt_manager(
         return await real_render(self, text, locales)
 
     monkeypatch.setattr(ResourceManager, "render_templated_text", counting)
-    inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}}}
+    inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}, "check": {"content": "true"}}}
     inline_probe["template_jq"] = {**_PROBE["template_jq"], "count": {"purpose": "input", "jq": {"content": "0"}}}
     manifest = Manifest.model_validate({})
 
@@ -429,7 +423,7 @@ def test_a_reload_rerenders_through_the_rebuilt_manager(
             manager_b = app.storage.resource_manager
             assert manager_b is not manager_a
             assert manager_b.epoch != manager_a.epoch
-            assert renders == [manager_b.epoch] * 3  # one more render of each body, through B
+            assert renders == [manager_b.epoch]  # one more render of the check, through B
             assert (await svc.rendered_attachments("alerts"))[0].version != before
 
     asyncio.run(run())
@@ -441,16 +435,12 @@ def test_two_managers_built_in_sequence_carry_different_epochs() -> None:
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
-            held_through_store=app_held_through_store,
-            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
         ResourceManager(
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
-            held_through_store=app_held_through_store,
-            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
     )

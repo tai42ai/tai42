@@ -63,6 +63,7 @@ def check_slug(value: str) -> str:
 CONNECTION_KIND = OwnedKind(
     level=OwnershipLevel.PERSONAL,
     key=SHARED_CONNECTION_KIND_KEY,
+    feature="connections",
     noun=KindNoun(one="connection", many="connections"),
 )
 
