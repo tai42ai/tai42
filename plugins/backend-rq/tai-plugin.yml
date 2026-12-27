@@ -9,7 +9,7 @@ description: >-
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/backend-rq
-contract: '>=41.0,<42'
+contract: '>=42.0,<43'
 categories:
   - execution
 tags:
