@@ -15,7 +15,8 @@ primitive is by construction identical to the reach of the secret fence.
 
 With that same identity the host binds an opaque value standing for its rights, read back
 through :func:`acting_identity`: what a plugin keeps a thing under when the thing was made with
-the rights of the run that made it.
+the rights of the run that made it. Beside that value it binds the id of the account the run acts as,
+read back through :func:`acting_principal`.
 
 While the host validates a request's credential it binds the protected resource the
 request addresses, read back through :func:`get_request_resource`, so an identity
@@ -28,14 +29,17 @@ from contextvars import ContextVar, Token
 
 __all__ = [
     "acting_identity",
+    "acting_principal",
     "caller_may_read_secrets",
     "get_current_user_id",
     "get_request_resource",
     "reset_acting_identity",
+    "reset_acting_principal",
     "reset_request_resource",
     "reset_request_secret_capability",
     "reset_request_user_id",
     "set_acting_identity",
+    "set_acting_principal",
     "set_request_resource",
     "set_request_secret_capability",
     "set_request_user_id",
@@ -44,6 +48,7 @@ __all__ = [
 _current_user_id: ContextVar[str | None] = ContextVar("tai42_current_user_id", default=None)
 _current_secret_capability: ContextVar[bool] = ContextVar("tai42_current_secret_capability", default=False)
 _current_acting_identity: ContextVar[str | None] = ContextVar("tai42_current_acting_identity", default=None)
+_current_acting_principal: ContextVar[str | None] = ContextVar("tai42_current_acting_principal", default=None)
 _current_request_resource: ContextVar[str | None] = ContextVar("tai42_current_request_resource", default=None)
 
 
@@ -121,6 +126,31 @@ def set_acting_identity(value: str | None) -> Token[str | None]:
 def reset_acting_identity(token: Token[str | None]) -> None:
     """Restore the acting identity to the value captured in ``token`` by the matching :func:`set_acting_identity`."""
     _current_acting_identity.reset(token)
+
+
+def acting_principal() -> str | None:
+    """Return the id of the account the current run acts as, or ``None``.
+
+    A key acts as its owner, an account as itself; with access control off every run acts as the
+    deployment's own account. ``None`` where no identity is bound or the platform acts for itself. The
+    host binds it with every identity a run acts as, a request's or a background run's: it is what a
+    plugin reads as the member a run acts for.
+    """
+    return _current_acting_principal.get()
+
+
+def set_acting_principal(value: str | None) -> Token[str | None]:
+    """Bind ``value`` as the id of the account the run acts as and return the reset token.
+
+    The host calls this with each identity a run binds; pass the returned token to
+    :func:`reset_acting_principal` to restore the previous value.
+    """
+    return _current_acting_principal.set(value)
+
+
+def reset_acting_principal(token: Token[str | None]) -> None:
+    """Restore the acting principal to the value captured in ``token`` by the matching :func:`set_acting_principal`."""
+    _current_acting_principal.reset(token)
 
 
 def get_request_resource() -> str | None:
