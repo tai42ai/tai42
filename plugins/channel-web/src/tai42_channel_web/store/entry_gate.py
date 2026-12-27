@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from tai42_kit.clients.impl.redis import glob_escape, scan_iter
+from tai42_kit.clients.impl.redis import glob_escape, queue_window_count, scan_iter
 from tai42_kit.conversations.pending_reply import seconds_until
 
 from tai42_channel_web.settings import web_settings
@@ -148,12 +148,12 @@ async def check_entry_code(identity: str, raw_code: str) -> bool:
 async def entry_attempt_allowed(client_bucket: str) -> bool:
     """Count one entry attempt against ``client_bucket``; ``False`` once the window's cap is spent.
 
-    INCR, then EX the window on the first hit — a Redis failure raises, never fails open.
+    The count and the counter's end are written in one transaction, so no counter is left without
+    an end. A Redis failure raises, never fails open.
     """
     settings = web_settings()
     key = _entry_throttle_key(client_bucket)
-    async with _redis() as redis:
-        count = await redis.incr(key)
-        if count == 1:
-            await redis.expire(key, settings.entry_throttle_window_seconds)
+    async with _redis() as redis, redis.pipeline(transaction=True) as pipe:
+        queue_window_count(pipe, key, settings.entry_throttle_window_seconds)
+        count, _ = await pipe.execute()
     return count <= settings.entry_attempts_per_window

@@ -1,7 +1,7 @@
 """Supervisor lifecycle and the per-worker concurrency-slot accounting for tool runs.
 
-A supervisor wraps each run: it refreshes a per-run liveness key while the tool
-runs, writes the terminal record when the tool returns or raises, and in
+A supervisor wraps each run: it keeps the run's liveness key, record and index entries
+alive while the tool runs, writes the terminal record when the tool returns or raises, and in
 ``finally`` cancels the liveness refresher. Spawned tasks are held so the event
 loop keeps a strong reference and each is tagged with the epoch that admitted its
 run, so an epoch retire drains only that generation's in-flight runs.
@@ -29,6 +29,7 @@ from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import mask_secrets
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 import tai42_skeleton.operations.tool_runs as _pkg
 from tai42_skeleton.access_control.user import acting_key, acting_principal
@@ -140,7 +141,8 @@ def _enroll_supervisor(task: asyncio.Task[None]) -> None:
     """
     from tai42_skeleton.app.epoch import current_epoch_or_none
 
-    task.get_context().run(_running_supervisor.set, weakref.ref(task))
+    context = task.get_context()
+    context.run(_running_supervisor.set, weakref.ref(task))
     _SUPERVISORS.add(task)
     epoch = current_epoch_or_none()
     if epoch is not None:
@@ -182,7 +184,8 @@ class _SupervisedRunContext:
     from an ambient scope at dispatch time. They are snapshotted in the spawning caller's context
     by :meth:`capture` and rebound at the top of :func:`_supervise`:
 
-    * ``execution_identity`` — the bound identity the tool dispatch authorizes as (``None`` when
+    * ``execution_identity`` — the bound identity the tool dispatch authorizes as, without what is the
+      submitting request's alone, its mark and its sign-in details (``None`` when
       the caller bound none: an unauthenticated submit, or a rebuild that carried no authority);
     * ``secret_capable`` — whether the run may read host secrets (the ``action=secret`` fence),
       the capability the spawning caller carried;
@@ -198,8 +201,9 @@ class _SupervisedRunContext:
     @classmethod
     def capture(cls) -> _SupervisedRunContext:
         """Snapshot the run-acting facts from the CURRENT (spawning caller's) context."""
+        identity = get_execution_identity()
         return cls(
-            execution_identity=get_execution_identity(),
+            execution_identity=None if identity is None else identity.past_request(),
             secret_capable=caller_may_read_secrets(),
             run_attribution=get_run_attribution(),
         )
@@ -280,23 +284,39 @@ def _on_supervisor_done(task: asyncio.Task[None], run_id: str, tool_name: str) -
         logger.error("tool-run %s (%s) supervisor task failed", run_id, tool_name, exc_info=exc)
 
 
-async def _refresh_liveness_loop(r: Any, store: ToolRunStore, run_id: str, liveness_ttl_seconds: int) -> None:
-    """Re-set the run's liveness key every ``liveness_ttl_seconds / 3`` — a constant cadence.
+async def _refresh_liveness_loop(
+    r: Any,
+    store: ToolRunStore,
+    run_id: str,
+    *,
+    tool_name: str,
+    key: str | None,
+    result_ttl_seconds: int,
+    liveness_ttl_seconds: int,
+) -> None:
+    """Renew the run's liveness key, record and index entries every ``liveness_ttl_seconds / 3`` — a constant cadence.
 
     So a live run (including a slow sync tool offloaded to a thread, which leaves the loop free to run this task)
-    never looks ``lost``.
+    never looks ``lost`` and never loses its record, however long it goes.
 
     A transient failure of a single refresh is logged and the loop CONTINUES: one
-    failed ``SET`` must never stop the refresher, or a still-``running`` run would
+    failed pass must never stop the refresher, or a still-``running`` run would
     lose liveness while alive and be wrongly reconciled to ``lost``.
     """
     cadence = liveness_ttl_seconds / 3
     while True:
         try:
-            await store.refresh_liveness(r, run_id, liveness_ttl_seconds)
+            await store.refresh_liveness(
+                r,
+                run_id,
+                tool_name=tool_name,
+                key=key,
+                result_ttl_seconds=result_ttl_seconds,
+                liveness_ttl_seconds=liveness_ttl_seconds,
+            )
         except Exception:
             # Loud, not silent: log and keep refreshing on the next cadence rather
-            # than letting one failed SET permanently kill the refresher.
+            # than letting one failed pass permanently kill the refresher.
             logger.warning("tool-run %s liveness refresh failed; retrying next cadence", run_id, exc_info=True)
         await asyncio.sleep(cadence)
 
@@ -352,6 +372,36 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     return fields
 
 
+async def _write_terminal(r: Any, store: ToolRunStore, run_id: str, tool_name: str, fields: dict[str, str]) -> None:
+    """Write the run's terminal record whole, whatever cancels the run meanwhile; the cancellation then goes on.
+
+    The write is gated on the record still being ``running``, so it never overwrites a ``lost`` a reader
+    already wrote (one-way lost). A write that fails is logged and raised: a cancelled supervisor's own
+    end is silent.
+    """
+
+    async def write() -> None:
+        try:
+            persisted = await store.mark_terminal_if_running(
+                r, run_id, fields, _pkg.tool_runs_settings().result_ttl_seconds
+            )
+        except Exception:
+            logger.exception(
+                "tool-run %s (%s) ended as %s but its terminal write failed", run_id, tool_name, fields["status"]
+            )
+            raise
+        if not persisted:
+            logger.warning(
+                "tool-run %s (%s) ended as %s but the record was already reconciled to lost; "
+                "terminal write skipped (one-way lost)",
+                run_id,
+                tool_name,
+                fields["status"],
+            )
+
+    await finish_through_cancellation(write(), what=f"the terminal write of tool-run {run_id}")
+
+
 def _required_submit_context(submit_context: StateContext | None) -> StateContext:
     """The submit door's context a background run deposits; a submit run with none is refused."""
     if submit_context is None:
@@ -398,7 +448,15 @@ async def _supervise(
     with acting_context.bind():
         async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
             refresher = asyncio.create_task(
-                _refresh_liveness_loop(r, store, run_id, _pkg.tool_runs_settings().liveness_ttl_seconds)
+                _refresh_liveness_loop(
+                    r,
+                    store,
+                    run_id,
+                    tool_name=tool_name,
+                    key=acting_key(),
+                    result_ttl_seconds=_pkg.tool_runs_settings().result_ttl_seconds,
+                    liveness_ttl_seconds=_pkg.tool_runs_settings().liveness_ttl_seconds,
+                )
             )
             # Bind this run's id as the interaction origin for the tool body, so a
             # question the tool raises through ``ask`` is attributed to the run.
@@ -459,8 +517,7 @@ async def _supervise(
                         # normal path uses (so a record already reconciled to ``lost`` is never
                         # overwritten), naming the ACTUAL cause the drain passed as the cancel
                         # message, then re-raise so the cancellation propagates to the drain
-                        # handler. Safe to await here: the drain cancels each task exactly once,
-                        # then waits.
+                        # handler.
                         reason = cancel.args[0] if cancel.args else _DEFAULT_CANCEL_REASON
                         fields = {
                             "status": _FAILED,
@@ -468,16 +525,7 @@ async def _supervise(
                             "error": reason,
                             "resumed_interactions": json.dumps(resumed),
                         }
-                        persisted = await store.mark_terminal_if_running(
-                            r, run_id, fields, _pkg.tool_runs_settings().result_ttl_seconds
-                        )
-                        if not persisted:
-                            logger.warning(
-                                "tool-run %s (%s) was cancelled at shutdown but the record was already "
-                                "reconciled to lost; terminal write skipped (one-way lost)",
-                                run_id,
-                                tool_name,
-                            )
+                        await _write_terminal(r, store, run_id, tool_name, fields)
                         raise
                     except RunTerminalFailed as exc:
                         # A driver's FAILED terminal: the record is the requester's copy of the
@@ -503,19 +551,7 @@ async def _supervise(
                             "error": error_text(exc),
                             "resumed_interactions": json.dumps(resumed),
                         }
-                    # Gate the terminal write on the record still being ``running`` so it
-                    # can never overwrite a ``lost`` a reader already wrote (one-way lost).
-                    persisted = await store.mark_terminal_if_running(
-                        r, run_id, fields, _pkg.tool_runs_settings().result_ttl_seconds
-                    )
-                    if not persisted:
-                        logger.warning(
-                            "tool-run %s (%s) finished as %s but the record was already reconciled to lost; "
-                            "terminal write skipped (one-way lost)",
-                            run_id,
-                            tool_name,
-                            fields["status"],
-                        )
+                    await _write_terminal(r, store, run_id, tool_name, fields)
                     # Terminal record written; only now let the failure propagate to an inline
                     # caller so its own surfacing runs on top of the recorded failure.
                     if tool_error is not None and propagate_failure:

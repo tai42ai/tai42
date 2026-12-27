@@ -1,14 +1,15 @@
 """The model loop: one run of a model over tools, on a thread where its caller gives one.
 
 The stack, in order: the caller's middlewares; the step bound, which raises
-``ModelCallLimitExceededError`` before a model request past ``max_steps``; tools on demand, where
-the caller gives it; the history shaping for the provider; the context overflow; the tool error
-handler; the structured rail, innermost. The system prompt is the instructions, then tools on
-demand's block, each run's and never entering the thread; the context overflow counts the
-instructions alone, neither the block nor the loaded definitions. On a thread, each tool call of
-the thread's last model answer that has no tool message is answered as interrupted before messages
-are written, and a run given no messages goes on from the thread as it stands. A run with no thread
-stores nothing, neither of its own nor in the thread of a run whose tool made it.
+``ModelCallLimitExceededError`` before a model request past ``max_steps``; the history shaping for
+the provider; the context overflow, whose summary the loop's own model writes; tools on demand, where
+the caller gives it, whose wire names no shaping of the history then reads; the tool error handler;
+the structured rail; the watch on the loop's requests, innermost. The system prompt is the
+instructions, then tools on demand's block, each run's and never entering the thread; the context
+overflow counts the instructions alone, not the block. On a thread, each tool call of the thread's
+last model answer that has no tool message is answered as interrupted before messages are written,
+and a run given no messages goes on from the thread as it stands. A run with no thread stores
+nothing, neither of its own nor in the thread of a run whose tool made it.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolErrorMiddleware
+from langchain.agents.middleware import AgentMiddleware, ToolErrorMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.messages.ai import UsageMetadata
@@ -34,6 +35,7 @@ from tai42_kit.llm.cache_mark import system_prompt_content_kwargs
 from tai42_kit.llm.middleware import history_middlewares
 from tai42_kit.llm.middleware.context_overflow import context_overflow_middlewares
 from tai42_kit.llm.model_request_errors import ModelRequestErrorsHandler
+from tai42_kit.llm.model_requests import ModelRequestsMiddleware, StepBound
 from tai42_kit.llm.platform_tools import on_error
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.llm.runtime import build_system_message
@@ -71,13 +73,17 @@ class ModelLoop:
         usage: RunUsageCallbackHandler,
         structured_tool_names: Sequence[str],
         request_errors: ModelRequestErrorsHandler,
+        bound: StepBound,
+        requests: ModelRequestsMiddleware,
     ) -> None:
-        """Bind the compiled ``graph``, its run ``config``, ``thread`` and ``usage`` sum, and its requests' errors."""
+        """Bind the compiled ``graph``, its run ``config``, ``thread``, ``usage`` sum and what its requests came to."""
         self.graph = graph
         self._config = config
         self._thread = thread
         self._usage = usage
         self._request_errors = request_errors
+        self._bound = bound
+        self._requests = requests
         self._structured_tool_names = tuple(structured_tool_names)
 
     @property
@@ -137,6 +143,16 @@ class ModelLoop:
         """Whether ``exc`` is, or was raised from, an error one of the run's model requests raised."""
         return self._request_errors.raised_by_model_request(exc)
 
+    @property
+    def requests_made(self) -> int:
+        """The model requests that count against the step bound, those made before this run among them."""
+        return self._bound.steps_made
+
+    @property
+    def first_request_refused(self) -> bool:
+        """Whether the provider refused what the run's first request holds (HTTP 400, 413 or 422)."""
+        return self._requests.first_refused
+
     async def _start(self, messages: Sequence[BaseMessage], resume: Any) -> tuple[Any, RunnableConfig]:
         """The graph's input and config for a run; on a thread, ``messages`` written first."""
         if self._thread is None:
@@ -189,6 +205,7 @@ async def build_model_loop(
     middlewares: Sequence[AgentMiddleware[Any, Any, Any]] = (),
     tools_on_demand: ToolsOnDemandMiddleware | None = None,
     trace: TraceContext | None = None,
+    requests_made: int = 0,
 ) -> ModelLoop:
     """The loop of ``llm`` of ``provider`` over ``tools``, bounded at ``max_steps`` model requests.
 
@@ -196,6 +213,7 @@ async def build_model_loop(
     ``tools_on_demand`` defers the tools of its reach, which ``tools`` binds as handles; with none,
     every request carries ``tools`` as bound. A tool of its reach that ``tools`` does not bind raises
     :class:`ValueError`. ``trace`` is the lineage the run is recorded under; with none, nothing records it.
+    ``requests_made`` are the model requests that count against ``max_steps`` from before this run.
     """
     if tools_on_demand is not None:
         tools_on_demand.check_handles(tools)
@@ -204,16 +222,19 @@ async def build_model_loop(
     system_prompt = build_system_message(
         system_text, system_prompt_content_kwargs(provider, system_text, system_content_kwargs)
     )
+    bound = StepBound(max_steps, requests_made)
+    # The rail feeds a cut-off answer back to the model itself.
+    requests = ModelRequestsMiddleware(judge_cut_off=rail is None)
     stack: list[AgentMiddleware[Any, Any, Any]] = [
         *middlewares,
-        ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"),
-        *([tools_on_demand] if tools_on_demand is not None else []),
+        bound,
         *history_middlewares(provider),
-        *await context_overflow_middlewares(system_prompt=instructions),
+        *await context_overflow_middlewares(llm, system_prompt=instructions),
+        *([tools_on_demand] if tools_on_demand is not None else []),
         ToolErrorMiddleware(on_error),
+        *([rail] if rail is not None else []),
+        requests,
     ]
-    if rail is not None:
-        stack.append(rail)
     graph = create_agent(
         llm,
         tools=list(tools),
@@ -234,4 +255,6 @@ async def build_model_loop(
         {"configurable": configurable, "callbacks": [usage, request_errors]}, trace, grouping_nodes=_GROUPING_NODES
     )
     structured_tool_names = rail.tool_names if rail is not None else ()
-    return ModelLoop(graph, RunnableConfig(**config), thread, usage, structured_tool_names, request_errors)
+    return ModelLoop(
+        graph, RunnableConfig(**config), thread, usage, structured_tool_names, request_errors, bound, requests
+    )

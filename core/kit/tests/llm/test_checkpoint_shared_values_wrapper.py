@@ -1,16 +1,20 @@
 """The shared-values saver every store's saver is wrapped in, offline: writes, the read collector, list reads,
 the synchronous doors and a waiting view's value store.
 
-The inner savers here are fakes or the in-process store; the value stores are spies. Nothing names a store.
+The inner savers are fakes or the in-process store and the value stores spies, except where a store's own act is
+proven: sqlite in a file, Redis over an in-process server.
 """
 
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping
+from pathlib import Path
 from typing import Any, ClassVar, cast
 
+import fakeredis
 import pytest
 from langgraph.checkpoint.base import CheckpointTuple, empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
@@ -27,6 +31,7 @@ from tai42_kit.llm.checkpoint import (
     MsgpackValueEncoding,
     StoredBlob,
     checkpoint_provider,
+    create_checkpoint_resource,
     create_saver_with_waiting,
     get_saver_from_resource,
     register_checkpoint_provider,
@@ -34,14 +39,18 @@ from tai42_kit.llm.checkpoint import (
 from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
 from tai42_kit.llm.checkpoint.chunking import ValueChunker
 from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
+from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 from tai42_kit.llm.checkpoint.shared_values import SharedValuesSaver
 from tai42_kit.llm.checkpoint.stores.memory import MemoryFinishedThreadLedger
+from tai42_kit.llm.checkpoint.stores.redis import RedisCheckpointValueStore
 from tai42_kit.llm.checkpoint.timing import TimedSaver
 from tai42_kit.settings import reset_all_settings
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
 
 THRESHOLD = 1024
+# An in-process store that copies every channel value into every checkpoint.
+COPYING = "probe"
 DOC = {"title": "document", "a": "a" * 600, "b": "b" * 600}
 
 
@@ -122,7 +131,7 @@ def _wrapper(inner: Any, values: SpyValues, threshold: int | None = THRESHOLD, p
     return SharedValuesSaver(inner, checkpoint_provider(provider), cast("Any", values), threshold, _encoding())
 
 
-def _stored_reference(values: SpyValues, thread_id: str = "t1") -> dict[str, Any]:
+def _stored_reference(values: SpyValues, thread_id: str = "t1") -> Any:
     """``DOC`` stored once in ``values`` for ``thread_id``; returns the reference that stands for it."""
     encoding = _encoding()
     chunker = ValueChunker(encoding, THRESHOLD)
@@ -209,14 +218,14 @@ async def test_a_stores_own_preparation_is_what_the_inner_saver_is_handed(restor
 async def test_the_copying_preparation_stores_a_value_once_and_then_only_rearms_it():
     inner = FakeInner()
     values = SpyValues()
-    saver = _wrapper(inner, values, provider="sqlite")
+    saver = _wrapper(inner, values, provider=COPYING)
     checkpoint = empty_checkpoint()
     checkpoint["channel_values"] = {"doc": DOC, "n": 1}
     await saver.aput(_config(), checkpoint, {}, {"doc": 1, "n": 1})
-    assert values.calls == ["touch", "put"]
+    assert values.calls == ["touch", "put", "touch"]
     assert len(values.held["t1"]) == 1
     await saver.aput(_config(), {**checkpoint, "id": "next"}, {}, {"n": 2})
-    assert values.calls == ["touch", "put", "touch"]
+    assert values.calls == ["touch", "put", "touch", "touch"]
     # The whole checkpoint is handed over encoded once, under the tag that announces a reference.
     handed = inner.puts[0][0]
     assert inner.serde.dumps_typed(handed)[0] == "msgpack+ref"
@@ -233,8 +242,9 @@ async def test_a_write_referencing_a_value_neither_held_nor_encoded_is_refused()
         threshold=THRESHOLD,
     )
     digest = "a" * 64
+    await write.store([digest], {})
     with pytest.raises(CheckpointReferenceError, match=f"thread 't1' references a value {digest} it does not hold"):
-        await write.store([digest], {})
+        await write.put_missing()
     assert values.calls == ["touch"]
 
 
@@ -345,6 +355,9 @@ class _Hooks(CheckpointProvider):
     def value_encoding(self, saver: Any, compress_threshold: int | None) -> Any:
         return MsgpackValueEncoding(saver.serde, compress_threshold)
 
+    async def delete_thread(self, saver: Any, values: Any, thread_id: str) -> None:
+        raise NotImplementedError
+
     async def recorded_generation(self, resource: Any) -> int | None:
         return None
 
@@ -389,7 +402,7 @@ async def test_a_waiting_view_writes_its_values_through_its_own_value_store(rest
     finally:
         reset_all_settings()
     assert waited == [2]
-    assert view_values.calls == ["touch", "put"]
+    assert view_values.calls == ["touch", "put", "touch"]
     assert list(view_values.held) == ["t1"]
     assert list(own_values.held) == ["t2"]
 
@@ -451,3 +464,200 @@ async def test_the_versioned_preparation_keeps_a_delta_snapshot_a_snapshot():
     assert handed["small"] is checkpoint["channel_values"]["small"]
     assert inner.serde.dumps_typed(handed["docs"])[0] == "msgpack+ref"
     assert len(values.held["t1"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# A thread's delete is one act, and a write lands with its values or not at all
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+async def file_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[tuple[Any, CheckpointResource]]:
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUES", "true")
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES", str(THRESHOLD))
+    reset_all_settings()
+    resource, close = await create_checkpoint_resource("sqlite", str(tmp_path / "store.db"))
+    yield get_saver_from_resource("sqlite", resource), resource
+    await close()
+    reset_all_settings()
+
+
+async def _refuse(resource: CheckpointResource, event: str) -> None:
+    await resource.handle.conn.execute(
+        f"CREATE TRIGGER refused BEFORE {event} BEGIN SELECT RAISE(ABORT, 'stopped midway'); END"
+    )
+    await resource.handle.conn.commit()
+
+
+@pytest.mark.parametrize("table", ["checkpoints", "tai42_checkpoint_values"])
+async def test_a_delete_stopped_midway_leaves_the_checkpoint_and_its_value(file_store: Any, table: str) -> None:
+    saver, resource = file_store
+    checkpoint = {**empty_checkpoint(), "channel_values": {"doc": DOC}}
+    await saver.aput(_config(), checkpoint, {}, {"doc": 1})
+    await _refuse(resource, f"DELETE ON {table}")
+
+    with pytest.raises(sqlite3.IntegrityError, match="stopped midway"):
+        await saver.adelete_thread("t1")
+
+    assert len(await resource.values.held_digests("t1")) == 1
+    assert (await saver.aget_tuple(_config())).checkpoint["channel_values"] == {"doc": DOC}
+
+    await resource.handle.conn.execute("DROP TRIGGER refused")
+    await saver.adelete_thread("t1")
+    assert await resource.values.held_digests("t1") == set()
+    assert await saver.aget_tuple(_config()) is None
+
+
+async def test_a_save_stopped_midway_leaves_neither_the_checkpoint_nor_its_value(file_store: Any) -> None:
+    saver, resource = file_store
+    await _refuse(resource, "INSERT ON checkpoints")
+    checkpoint = {**empty_checkpoint(), "channel_values": {"doc": DOC}}
+
+    with pytest.raises(sqlite3.IntegrityError, match="stopped midway"):
+        await saver.aput(_config(), checkpoint, {}, {"doc": 1})
+
+    assert await resource.values.held_digests("t1") == set()
+    assert await saver.aget_tuple(_config()) is None
+
+
+async def test_a_value_deleted_as_another_is_stored_lands_with_the_checkpoint():
+    """The in-process save looks at its values again after every wait."""
+
+    class Taken(SpyValues):
+        async def put(self, thread_id: str, blobs: Mapping[str, StoredBlob]) -> None:
+            await super().put(thread_id, blobs)
+            if self.calls.count("put") == 1:
+                self.held.clear()
+
+    values = Taken()
+    inner = FakeInner()
+    checkpoint = {**empty_checkpoint(), "channel_values": {"doc": DOC}}
+    await _wrapper(inner, values, provider="memory").aput(_config(), checkpoint, {}, {"doc": 1})
+    assert values.calls == ["touch", "put", "touch", "put", "touch"]
+    assert len(values.held["t1"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# The delete and the save on Redis, its searches answered by a scan
+# --------------------------------------------------------------------------- #
+class _ScannedSaver(GuardedAsyncRedisSaver):
+    """The Redis saver over a server without search: a thread's documents are found by their keys."""
+
+    after_read: Any = None
+
+    async def thread_key_pages(self, thread_id: str) -> AsyncIterator[list[str]]:
+        yield [key.decode() async for key in self._redis.scan_iter(match=f"checkpoint:{thread_id}:*")]
+        meanwhile, self.after_read = self.after_read, None
+        if meanwhile is not None:
+            await meanwhile()
+
+    async def _thread_documents(self, stored: str) -> tuple[int, int]:
+        return len([key async for key in self._redis.scan_iter(match=f"checkpoint:{stored}:*")]), 0
+
+
+class RedisActs:
+    """A thread ``t`` of the Redis store: one shared value, and documents a test writes itself."""
+
+    def __init__(self) -> None:
+        self.server = fakeredis.FakeServer()
+        self.client = fakeredis.FakeAsyncRedis(server=self.server)
+        self.saver = _ScannedSaver(redis_client=self.client, search_client=self.client)
+        self.values = RedisCheckpointValueStore(self.client, 600)
+        self.registration = checkpoint_provider("redis")
+
+    async def written(self) -> CheckpointWrite:
+        """A write whose value its preparation stored."""
+        write = CheckpointWrite(
+            saver=self.saver,
+            config=_config("t"),
+            thread_id="t",
+            values=self.values,
+            encoding=cast("Any", _encoding()),
+            threshold=THRESHOLD,
+        )
+        await write.store(["a" * 64], {"a" * 64: ("msgpack", b"value")})
+        await write.put_missing()
+        return write
+
+    async def land(self, name: str = "c1") -> None:
+        await self.client.set(f"checkpoint:t:{name}", b"document")
+
+    async def delete(self) -> None:
+        await self.registration.delete_thread(self.saver, self.values, "t")
+
+    async def keys(self) -> set[str]:
+        return {key.decode() async for key in self.client.scan_iter()}
+
+
+@pytest.fixture
+async def redis_acts() -> AsyncIterator[RedisActs]:
+    acts = RedisActs()
+    yield acts
+    await acts.client.aclose()
+
+
+_WHOLE = {"checkpoint:t:c1", "tai42:checkpoint:value:{t}:" + "a" * 64, "tai42:checkpoint:values:{t}"}
+
+
+async def test_a_redis_delete_takes_the_documents_and_the_values_together(redis_acts: RedisActs) -> None:
+    await redis_acts.registration.save(await redis_acts.written(), lambda _saver: redis_acts.land())
+    assert await redis_acts.keys() == _WHOLE
+    await redis_acts.delete()
+    assert await redis_acts.keys() == set()
+
+
+@pytest.mark.parametrize("lands", [True, False], ids=["whole", "values alone"])
+async def test_a_redis_delete_a_write_comes_into_begins_again(redis_acts: RedisActs, lands: bool) -> None:
+    rounds: list[bool] = []
+
+    async def _write_meanwhile() -> None:
+        write = await redis_acts.written()
+        if lands:
+            await redis_acts.registration.save(write, lambda _saver: redis_acts.land("c2"))
+
+    whole = redis_acts.saver._delete_whole
+
+    async def _counted(*arguments: Any) -> bool:
+        rounds.append(await whole(*arguments))
+        return rounds[-1]
+
+    redis_acts.saver._delete_whole = _counted  # pyright: ignore[reportAttributeAccessIssue]
+    await redis_acts.registration.save(await redis_acts.written(), lambda _saver: redis_acts.land())
+    redis_acts.saver.after_read = _write_meanwhile
+    await redis_acts.delete()
+    assert rounds == [False, True]
+    assert await redis_acts.keys() == set()
+
+
+async def test_a_redis_save_whose_value_a_delete_took_stores_it_again(redis_acts: RedisActs) -> None:
+    async def _deleted_then_landed(_saver: Any) -> str:
+        await redis_acts.delete()
+        await redis_acts.land()
+        return "landed"
+
+    assert await redis_acts.registration.save(await redis_acts.written(), _deleted_then_landed) == "landed"
+    assert await redis_acts.keys() == _WHOLE
+
+
+async def test_a_cancelled_redis_save_keeps_the_value_of_what_it_left(redis_acts: RedisActs) -> None:
+    async def _cancelled(_saver: Any) -> None:
+        await redis_acts.delete()
+        await redis_acts.land()
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await redis_acts.registration.save(await redis_acts.written(), _cancelled)
+    assert await redis_acts.keys() == _WHOLE
+
+
+async def test_a_redis_save_cancelled_while_redis_is_gone_ends_cancelled_and_logs_what_failed(
+    redis_acts: RedisActs, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def _cancelled(_saver: Any) -> None:
+        redis_acts.server.connected = False
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await redis_acts.registration.save(await redis_acts.written(), _cancelled)
+    [record] = [r for r in caplog.records if r.name == "tai42_kit.llm.checkpoint.stores.redis"]
+    assert record.levelname == "WARNING"
+    assert "'t'" in record.getMessage()
+    assert "ConnectionError" in record.getMessage()

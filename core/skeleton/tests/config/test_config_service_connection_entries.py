@@ -76,8 +76,20 @@ async def test_a_save_of_a_value_the_kind_s_entries_refuse_is_refused_and_writes
     assert admin.calls == 0
 
 
-async def test_a_save_of_a_list_of_the_kind_s_entries_is_written() -> None:
+async def test_a_save_of_such_a_value_under_another_spelling_of_the_setting_is_refused() -> None:
     store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ValueError, match=_SETTING) as refused:
+        await service.apply_env_change({_SETTING.lower(): _BARE})
+
+    assert str(refused.value) == _BARE_REFUSAL
+    assert store.env_writes == []
+
+
+@pytest.mark.parametrize("stored", [{}, {_SETTING: _BARE}], ids=["none stored", "over a refused one"])
+async def test_a_save_of_a_list_of_the_kind_s_entries_is_written(stored: dict[str, str]) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env=dict(stored))
     service, _admin, _bus = _service(store)
 
     await service.apply_env_change({_SETTING: _VALID})

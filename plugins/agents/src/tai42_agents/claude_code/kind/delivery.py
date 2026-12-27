@@ -1,9 +1,10 @@
 """The holder's side of the delivery rule: over any number of relays, no frame is lost and none is acted on twice.
 
-Each new relay begins with both sides saying what they have. This side's ``attach`` names the engine's frames it was
-handed, which the engine presents no more; the engine's ``hello`` names those whose answer it has not read, which is
-sent again. A write that returned is no proof: a relay that ends loses what it did not carry. A down frame with an
-``id`` is kept until the engine's reply names it, and sent again on each new relay, after the answers.
+Each new relay begins with both sides saying what they have. This side's ``attach`` names what the log holds of the
+engine's frames and what this side was handed since, which the engine presents no more; the engine's ``hello`` names
+those whose answer it has not read, which is sent again. A write that returned is no proof: a relay that ends loses
+what it did not carry. A down frame with an ``id`` is kept until the engine's reply names it, and sent again on each new
+relay, after the answers.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import shlex
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
@@ -18,7 +20,9 @@ from typing import Any, Final
 from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SessionSandbox
 
-from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_id, write_down_frame
+from tai42_agents.claude_code.declaration import engine_home
+from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_id, split_frame_id, write_down_frame
+from tai42_agents.claude_code.engine.engine_socket import SOCKET_NAME
 from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import (
@@ -127,17 +131,18 @@ class DeliveryActs:
     ends the relays as the hold's end: its frame is answered nothing and acknowledged by nothing, and no end is
     reported.
 
-    ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
-    read, and ``act_failed`` are called once the relays ended and the waiting members are released; a
-    ``RuntimeRefused`` of such a report is logged, a ``HoldEnded`` ends it with the hold, and any other error it raises
-    is raised from the relays' end. ``relay_killed`` returns whether the next relay is started. None of these four is
-    called inside ``Delivery.end_unreported``.
+    ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``relays_failed``, with the code and
+    message of a failure of the relays' own, and ``act_failed`` are called once the relays ended and the waiting
+    members are released; a ``RuntimeRefused`` of such a report is logged, a ``HoldEnded`` ends it with the hold, and
+    any other error it raises is raised from the relays' end. ``relay_killed`` returns whether the next relay is
+    started; where it is not, the relays end and ``relays_failed`` is told. None of these four is called inside
+    ``Delivery.end_unreported``.
     """
 
     act: Callable[[SessionRuntime, LoggedFrame | AskingFrame | FiguresFrame, str], Awaitable[None]]
     fail: Callable[[SessionRuntime, FailFrame], Awaitable[None]]
     engine_gone: Callable[[SessionRuntime, str], Awaitable[None]]
-    protocol_fault: Callable[[SessionRuntime, str], Awaitable[None]]
+    relays_failed: Callable[[SessionRuntime, ErrorCode, str], Awaitable[None]]
     relay_killed: Callable[[SessionRuntime, str], Awaitable[bool]]
     act_failed: Callable[[SessionRuntime, BaseException], Awaitable[None]]
 
@@ -195,18 +200,36 @@ class Delivery:
         """Whether relays are kept up, each started again where the one before it ended."""
         return self._reading is not None
 
+    @property
+    def left_engine_up(self) -> bool:
+        """Whether the last relays ended by a failure that says no end of the engine, and the engine may still be up.
+
+        No join since found it gone, and no relays are kept up since.
+        """
+        if self.is_open or self._ended is None:
+            return False
+        cause, _ = self._ended.result()
+        return not isinstance(cause, EngineGoneError | HoldDroppedError)
+
     async def open(self, attach: AttachFrame, settings: RelaySettings, *, home: str) -> HelloFrame:
         """Join the engine and keep a relay to it until the relays end for good; the engine's ``hello``.
 
-        ``home`` is the session's home, the engine's under it.
+        ``attach`` is what the log holds of the engine's frames. ``home`` is the session's home, the engine's under it.
+        The engine's socket is looked for there first. The relay is a command of the engine's code, which only a start
+        or a settle writes: on a home that has none the relay fails, and would tell nothing of the engine.
 
-        Raises ``EngineGoneError`` where no engine accepts the join, ``ProtocolFault`` where no ``hello`` can be
-        read, the relay's own failure among it, and ``HoldDroppedError`` where the hold ends first; none is reported
-        through the acts.
+        Raises ``EngineGoneError`` where there is no socket or no engine accepts the join, ``ProtocolFault`` where the
+        look fails or no ``hello`` can be read, the relay's own failure among it, and ``HoldDroppedError`` where the
+        hold ends first; none is reported through the acts. An engine found gone is the relays' end from then.
         """
         if self.is_open:
             raise RuntimeError("the session's relay is open")
-        relay, hello = await self._join_within_hold(attach, settings, home)
+        try:
+            relay, hello = await self._join_within_hold(attach, settings, home)
+        except EngineGoneError as gone:
+            self._ended = self._loop.create_future()
+            self._end(gone)
+            raise
         self._ended = self._loop.create_future()
         reading = self._reading = asyncio.create_task(self._keep_reading(relay, attach, settings, home))
         self._watching = asyncio.create_task(self._end_at_hold_end(reading))
@@ -215,7 +238,7 @@ class Delivery:
     async def _join_within_hold(
         self, attach: AttachFrame, settings: RelaySettings, home: str
     ) -> tuple[Relay, HelloFrame]:
-        joining = asyncio.ensure_future(self._join(attach, settings, home))
+        joining = asyncio.ensure_future(self._look_and_join(attach, settings, home))
         ending = asyncio.ensure_future(self._runtime.wait_hold_end())
         try:
             await asyncio.wait([joining, ending], return_when=asyncio.FIRST_COMPLETED)
@@ -319,6 +342,16 @@ class Delivery:
     async def _fetch(self, path: str) -> bytes:
         return await self._sandbox().get_file(path)
 
+    async def _look_and_join(self, attach: AttachFrame, settings: RelaySettings, home: str) -> tuple[Relay, HelloFrame]:
+        look = f"test -S {shlex.quote(f'{engine_home(home)}/{SOCKET_NAME}')}"
+        try:
+            looked = await self._sandbox().exec(["sh", "-c", look], timeout_seconds=settings.exec_timeout_seconds)
+        except SandboxError as error:
+            raise ProtocolFault("the engine's socket could not be looked for", str(error).encode()) from error
+        if looked.exit_code == 1:
+            raise self._engine_gone()
+        return await self._join(attach, settings, home)
+
     async def _join(self, attach: AttachFrame, settings: RelaySettings, home: str) -> tuple[Relay, HelloFrame]:
         """Start relays until one gives the engine's ``hello``, and send the kept frames on it."""
         while True:
@@ -341,7 +374,7 @@ class Delivery:
     async def _greet(self, relay: Relay, attach: AttachFrame) -> HelloFrame | None:
         """The engine's ``hello``, or ``None`` where the relay ended before it and the next may give it."""
         with contextlib.suppress(SandboxError):  # A relay that takes no input has ended, which the read gives.
-            await relay.write(write_down_frame(self._as_it_stands(attach)))
+            await relay.write(write_down_frame(self._with_what_was_handed(attach)))
         while (frame := await relay.read(self._fetch)) is not None:
             if isinstance(frame, HelloFrame):
                 return frame
@@ -358,15 +391,27 @@ class Delivery:
             raise self._engine_gone()
         return None
 
-    def _as_it_stands(self, attach: AttachFrame) -> AttachFrame:
-        """``attach`` with what was done with the engine's frames since: the relay carries none of them again."""
+    def _with_what_was_handed(self, attach: AttachFrame) -> AttachFrame:
+        """``attach`` with what this side remembers of the engine life.
+
+        The log's word on a frame this side was handed stands. This side's memory of a later one, whether or not
+        it wrote a row, or an answer it holds, takes the place of the log's older word.
+        """
         engine = self._engine
         if engine is None:
             return attach
+        if attach.acknowledged is not None:
+            engine_id, logged_through = split_frame_id(attach.acknowledged)
+            if engine_id == engine.engine_id:
+                # A frame whose act failed after its write.
+                engine.acted_through = max(engine.acted_through, logged_through)
         acted_through = engine.acted_through
+        turn = attach.turn
         return replace(
             attach,
             acknowledged=frame_id(engine.engine_id, acted_through) if acted_through else attach.acknowledged,
+            turn=None if turn is not None and turn.frame_id in engine.answers else turn,
+            asks=[ask for ask in attach.asks if ask.frame_id not in engine.answers],
             held=list(engine.answers),
         )
 
@@ -441,6 +486,18 @@ class Delivery:
             return await reply
         finally:
             self._waiting.pop(frame.id, None)
+
+    def drop_turn(self, turn: int) -> None:
+        """Send the ``turn`` frame of ``turn``, which ended, no more where the engine has not taken it."""
+        self._kept = {
+            kept_id: kept
+            for kept_id, kept in self._kept.items()
+            if not (isinstance(kept.frame, TurnFrame) and kept.frame.turn == turn)
+        }
+
+    def is_waited_for(self, asked: str) -> bool:
+        """Whether the engine the relays are kept up to still waits for the answer to the frame of the id ``asked``."""
+        return self.is_open and self._engine is not None and asked in self._engine.answers
 
     async def answer(self, asked: str, answer: Answer) -> None:
         """Give the engine the answer to the frame of the id ``asked``, as ``act`` was given it.
@@ -523,11 +580,10 @@ class Delivery:
         try:
             if isinstance(error, EngineGoneError):
                 await self._acts.engine_gone(self._runtime, str(error))
-            elif not isinstance(error, RelayFailedError):
+            elif isinstance(error, RelayFailedError):
+                await self._acts.relays_failed(self._runtime, error.code, str(error))
+            else:
                 await self._acts.act_failed(self._runtime, error)
-            elif error.code is ErrorCode.ENGINE_PROTOCOL:
-                await self._acts.protocol_fault(self._runtime, str(error))
-            # The kind was told of a killed relay where it chose the end.
         except HoldEnded as cut:
             # The next holder finds the engine's state itself.
             logger.info(

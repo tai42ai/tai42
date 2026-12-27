@@ -198,17 +198,18 @@ async def test_get_form_ticket_renders_input_mode_controls(wired):
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     assert resp.status_code == 200
     body = bytes(resp.body).decode()
-    # Each kind picks its control; ``numeric``/``decimal`` stay ``type="text"`` with an
-    # ``inputmode`` hint so the value stays the typed string. ``data-kind="string"`` is kept
-    # for every kind so the submit script posts the string.
+    # Each kind picks its keyboard and checks nothing: a native type that checks or rewrites the
+    # value (number, email, url) is never drawn, so each stays ``type="text"`` with an
+    # ``inputmode`` hint. ``data-kind="string"`` is kept for every kind so the submit script posts
+    # the string.
     assert 'data-field="plain" data-kind="string" type="text"' in body
     assert 'data-field="num" data-kind="string" type="text" inputmode="numeric"' in body
     assert 'data-field="dec" data-kind="string" type="text" inputmode="decimal"' in body
     assert 'data-field="phone" data-kind="string" type="tel"' in body
-    assert 'data-field="mail" data-kind="string" type="email"' in body
-    assert 'data-field="link" data-kind="string" type="url"' in body
+    assert 'data-field="mail" data-kind="string" type="text" inputmode="email"' in body
+    assert 'data-field="link" data-kind="string" type="text" inputmode="url"' in body
     # Prefill rides the value attribute whatever the keyboard.
-    assert 'data-field="mail" data-kind="string" type="email" value="a@b.com"' in body
+    assert 'data-field="mail" data-kind="string" type="text" inputmode="email" value="a@b.com"' in body
 
 
 async def test_get_form_ticket_renders_pages_as_steps(wired):
@@ -479,8 +480,10 @@ async def test_get_form_ticket_draws_the_wording_text_attributes(wired):
     payload = {
         "schema": schema,
         "wording": {
-            "answer": {"rejected": "No vale ({reason})."},
+            "answer": {"rejected": "No vale ({reason}).", "rejected_final": "Cerrada <{reason}>"},
+            "form": {"step_progress": "Paso {step} de {steps}", "review_empty": "Nada <todavía>"},
             "answer_page": {
+                "done": {"heading": "Listo", "text": "Ya respondida"},
                 "form": {"failed": "Fallo al enviar.", "choose_one": "Elige una."},
                 "submitted": {"heading": "Enviado", "text": "Gracias"},
             },
@@ -494,9 +497,29 @@ async def test_get_form_ticket_draws_the_wording_text_attributes(wired):
     assert 'data-text-choose_one="Elige una."' in body
     assert 'data-submitted-heading="Enviado"' in body
     assert 'data-submitted-text="Gracias"' in body
+    assert 'data-text-closed="Cerrada &lt;{reason}&gt;"' in body
+    assert 'data-text-step_progress="Paso {step} de {steps}"' in body
+    assert 'data-text-review_empty="Nada &lt;todavía&gt;"' in body
+    assert 'data-done-heading="Listo"' in body
+    assert 'data-done-text="Ya respondida"' in body
     # Unset members draw no attribute.
     assert "data-text-network_error" not in body
     assert "data-text-date_unavailable" not in body
+
+
+def test_the_form_page_says_already_answered_in_the_done_page_s_sentence():
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.pages import _render_done_page
+
+    sentence = re.findall("<p>(.*)</p>", _render_done_page(None))[0]
+    assert f"showEnd('done', {json.dumps(sentence)});" in FORM_SUBMIT_SCRIPT
+
+
+def test_unset_sentences_draw_no_attribute():
+    markup = _markup(_page({"name": {"type": "string"}}))
+    assert "data-text-" not in markup
+    assert "data-submitted-" not in markup
+    assert "data-done-" not in markup
 
 
 async def test_get_form_ticket_renders_display_blocks_among_the_fields_and_review(wired):
@@ -621,13 +644,13 @@ async def test_get_form_ticket_renders_a_reacting_form_with_the_reaction_round_t
     # membership on the server, not when the client fires a reaction).
     assert "&quot;choices&quot;" not in body
     assert "var reactUrl = window.location.pathname + '/react';" in body
-    assert "{ event: event, values: collect(true) }" in body
+    assert "toJson({ event: event, values: collect() })" in body
     assert "data.data.update" in body
     # The update is applied: values/options/errors/display all have an apply path.
-    assert "function applyUpdate(update)" in body
-    assert "rebuildChoices(n, update.options[n])" in body
+    assert "function applyUpdate(update, at)" in body
+    assert "rebuildChoices(n, options[n])" in body
     assert "function applyErrors(errors)" in body
-    assert "function applyDisplay(display)" in body
+    assert "function applyDisplay(display, at)" in body
     # The field_changed and submitted events are wired.
     assert "kind: 'field_changed', field: name" in body
     assert "reactions.submitted" in body
@@ -716,7 +739,7 @@ def test_a_pattern_field_carries_its_regex_and_the_platform_sentence():
 def test_an_email_field_draws_the_email_control_and_the_platform_regex():
     body = _page({"email": {"type": "string", "format": "email"}})
     assert 'data-field="email" data-kind="string" type="email"' in body
-    assert 'data-format-pattern="^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"' in body
+    assert 'data-format-pattern="^[^@\\s]+@[^@\\s][^@\\s.]*\\.[^@\\s]+$"' in body
     assert 'data-msg-format="Enter a valid email address"' in body
 
 
@@ -781,6 +804,46 @@ def test_a_pattern_and_a_format_each_keep_their_own_regex():
     assert 'data-format-pattern="^[^@' in body
 
 
+def test_the_callers_invalid_sentence_rides_every_choice_and_checkbox():
+    # The answer door may refuse a value no control of these checks, and the sentence shown is the
+    # caller's: a group carries it once, a select, a free list's text area and a checkbox themselves.
+    fields = {
+        "pick": {"type": "string", "enum": ["a", "b"]},
+        "chip": {"type": "string", "enum": ["a", "b"], "control": "chips"},
+        "big": {"type": "string", "enum": [str(n) for n in range(12)]},
+        "tags": {"type": "array", "items": {"type": "string", "enum": ["x", "y"]}, "maxItems": 1},
+        "pills": {"type": "array", "items": {"type": "string", "enum": ["x", "y"]}, "control": "chips"},
+        "lines": {"type": "array", "items": {"type": "string"}},
+        "agree": {"type": "boolean"},
+    }
+    words = {name: {"invalid": f"No <{name}>"} for name in fields}
+    markup = _markup(_page(fields, required=["tags"], wording={"form": {"fields": words}}))
+    assert '<fieldset data-invalid="No &lt;pick&gt;">' in markup
+    assert '<fieldset class="chips" data-invalid="No &lt;chip&gt;">' in markup
+    assert '<select data-field="big" data-kind="string" data-invalid="No &lt;big&gt;">' in markup
+    assert '<fieldset data-array-required="1" data-invalid="No &lt;tags&gt;">' in markup
+    assert '<fieldset class="chips" data-invalid="No &lt;pills&gt;">' in markup
+    assert '<textarea data-field="lines" data-kind="arraytext" data-invalid="No &lt;lines&gt;">' in markup
+    assert 'data-field="agree" data-kind="boolean" type="checkbox" data-invalid="No &lt;agree&gt;"' in markup
+
+
+def test_a_select_option_whose_second_line_is_folded_carries_its_label_alone():
+    from tai42_skeleton.routers.interactions.form_render import _render_form_page
+
+    options: list[dict] = [{"value": f"v{n}", "label": f"Label {n}"} for n in range(6)]
+    options[0]["description"] = "<more>"
+    markup = _markup(
+        _render_form_page(
+            {
+                "schema": {"type": "object", "properties": {"pick": {"type": "string", "enum": ["v0"]}}},
+                "data": {"options": {"pick": options}},
+            }
+        )
+    )
+    assert '<option value="v0" data-label="Label 0">Label 0 — &lt;more&gt;</option>' in markup
+    assert '<option value="v1">Label 1</option>' in markup
+
+
 def test_a_field_with_no_shape_carries_no_shape_attribute():
     markup = _page({"name": {"type": "string"}, "agree": {"type": "boolean"}}).split("<script>")[0]
     assert "data-pattern" not in markup
@@ -822,7 +885,7 @@ def test_the_door_refusal_is_pinned_once_even_when_its_field_is_on_another_step(
     # the field keeps the pinned box (``show`` clears no field error), so the field reads it once.
     from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
-    assert FORM_SUBMIT_SCRIPT.count("pinFieldError(data.field, reason)") == 1
+    assert FORM_SUBMIT_SCRIPT.count("pinFieldError(data.field, ") == 1
     show_body = FORM_SUBMIT_SCRIPT.split("function show(i) {", 1)[1].split("\n  function ", 1)[0]
     assert "clearFieldErrors" not in show_body
 
@@ -977,7 +1040,8 @@ def test_the_page_script_bounds_each_range_end_picker_by_its_shown_start():
     assert "var start = shownStart(el);" in bound
     assert "start.type === 'date'" in bound
     assert "day > own" in bound
-    assert "form.addEventListener('input', refreshFromValues);" in FORM_SUBMIT_SCRIPT
+    typed = FORM_SUBMIT_SCRIPT.split("form.addEventListener('input', function (ev) {", 1)[1].split("\n  });", 1)[0]
+    assert "refreshFromValues();" in typed
     assert "refreshFromValues(); maybeReactField(ev.target);" in FORM_SUBMIT_SCRIPT
     assert "refreshFromValues();\n    fillReadback(steps[i]);" in FORM_SUBMIT_SCRIPT
     # Under a START-drawn min but not its own, the END reads the order sentence, not the bound one.
@@ -1085,7 +1149,7 @@ def test_rebuilt_radios_keep_the_callers_required_sentence():
     from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     rebuild = FORM_SUBMIT_SCRIPT.split("function rebuildChoices(name, options) {", 1)[1].split("\n  function ", 1)[0]
-    radios = rebuild.split("var fieldset = first.closest('fieldset');", 1)[1]
+    radios = rebuild.split("var fieldset = first.closest('fieldset')", 1)[1]
     assert "var requiredWords = first.getAttribute('data-required');" in radios
     assert "input.setAttribute('data-required', requiredWords);" in radios
 
@@ -1101,13 +1165,11 @@ def test_a_reaction_update_draws_its_new_lists_before_laying_its_values():
     # {plan: gold}) must show gold picked: the values are laid on the controls the new list drew,
     # never on the old controls the rebuild then replaces.
     apply = _script_function("applyUpdate")
-    assert "rebuildChoices(n, update.options[n])" in apply
-    assert "applyValues(update.values)" in apply
-    assert apply.index("rebuildChoices(n, update.options[n])") < apply.index("applyValues(update.values)")
+    assert apply.index("rebuildChoices(n, options[n])") < apply.index("setFieldValue(n, values[n])")
 
 
 def test_a_rebuilt_select_drops_a_pick_its_new_list_does_not_offer():
-    select = _script_function("rebuildChoices").split("var fieldset = first.closest('fieldset');", 1)[0]
+    select = _script_function("rebuildChoices").split("var fieldset = first.closest('fieldset')", 1)[0]
     assert "var offered = options.some(function (o) { return String(o.value) === prev; });" in select
     assert "first.value = offered ? prev : '';" in select
 
@@ -1115,7 +1177,7 @@ def test_a_rebuilt_select_drops_a_pick_its_new_list_does_not_offer():
 def test_a_rebuilt_radio_or_checkbox_group_keeps_only_the_picks_its_new_list_offers():
     # The group is drawn from the new list alone, and a box is checked only when its offered value
     # was picked, so a pick the new list does not offer leaves nothing checked for it.
-    group = _script_function("rebuildChoices").split("var fieldset = first.closest('fieldset');", 1)[1]
+    group = _script_function("rebuildChoices").split("var fieldset = first.closest('fieldset')", 1)[1]
     assert "old[j].parentNode.removeChild(old[j]);" in group
     assert "options.forEach(function (o) {" in group
     assert "if (selected[o.value]) { input.checked = true; }" in group
@@ -1125,14 +1187,11 @@ def test_a_page_advance_reaction_moves_on_only_when_the_page_it_leaves_still_pas
     # The advance runs once the reaction answers: a failed reaction (null) or one returning
     # per-field errors holds the page, and the page the folded update leaves is checked again
     # with the same check the Next button ran before the reaction.
-    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
-
     advanced = _script_function("advanceAfterReaction")
-    assert "if (update === null) { return; }" in advanced
-    assert "if (update.errors && Object.keys(update.errors).length) { return; }" in advanced
+    assert "if (!isClean(update)) { return; }" in advanced
     assert "if (!stepValid(current)) { return; }" in advanced
     assert advanced.index("if (!stepValid(current)) { return; }") < advanced.index("current++; show(current);")
-    assert "postReaction({ kind: 'page_advanced', page: title }, advanceAfterReaction);" in FORM_SUBMIT_SCRIPT
+    assert "postReaction({ kind: 'page_advanced', page: title }, function (update) {" in _script_function("goNext")
 
 
 def test_a_submitted_reaction_sends_the_answer_only_when_the_form_it_leaves_still_passes():
@@ -1141,11 +1200,9 @@ def test_a_submitted_reaction_sends_the_answer_only_when_the_form_it_leaves_stil
     from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     sent = _script_function("sendAfterReaction")
-    assert "if (update === null) { return; }" in sent
-    assert "if (update.errors && Object.keys(update.errors).length) { return; }" in sent
-    assert "if (!formValid()) { return; }" in sent
-    assert sent.index("if (!formValid()) { return; }") < sent.index("sendAnswer();")
-    assert "postReaction({ kind: 'submitted' }, sendAfterReaction);" in FORM_SUBMIT_SCRIPT
+    assert "if (!isClean(update)) { holdSubmit(update); return; }" in sent
+    assert sent.index("if (!formValid()) { press = null; return; }") < sent.index("afterReactions(sendAnswer);")
+    assert "postReaction({ kind: 'submitted' }, function (update, status) {" in FORM_SUBMIT_SCRIPT
 
 
 def test_the_whole_form_check_holds_the_first_page_that_fails_with_its_sentence_shown():

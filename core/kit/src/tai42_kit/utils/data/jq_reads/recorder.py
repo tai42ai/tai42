@@ -1,9 +1,9 @@
 """The read set of one jq program under one typing: what it reads of its ``.``, of each declared field and variable.
 
 The evaluator (:mod:`~tai42_kit.utils.data.jq_reads.evaluator`) tells this recorder each variable it evaluates
-(:meth:`ReadRecorder.record_variable`), each literal key step (:meth:`ReadRecorder.record_key`), each read beyond
-literal key steps (:meth:`ReadRecorder.record_reach`) and each value read whole (:meth:`ReadRecorder.consume`); the
-recorder passes every one of them on to its listener.
+(:meth:`ReadRecorder.record_variable`), each literal key step that reads (:meth:`ReadRecorder.record_key`), each
+read beyond literal key steps (:meth:`ReadRecorder.record_reach`) and each value read whole
+(:meth:`ReadRecorder.consume`); the recorder passes every one of them on to its listener.
 
 Every source is one accumulator of keys and a whole flag, by a source id: ``()`` for the ``.`` of a typing that
 declares it a source, the field name for a declared field, ``$name`` for a variable.
@@ -114,14 +114,20 @@ class ReadRecorder:
     def record_path_target(self, value: Value, path_input: Value) -> None:
         """Record ``value`` as a path expression's target over the input ``path_input``.
 
-        jq rejects a path that does not start at the expression's input with an error that prints the value reached:
-        a variable an alternative of ``value`` is read from, beyond what ``path_input`` is read from, is read whole.
+        jq rejects a path that does not start at the expression's input, assigning nothing, with an error that prints
+        the value reached: a variable an alternative of ``value`` is read from, beyond what ``path_input`` is read
+        from, is read whole, and the path's steps on it are reads as any read's are: the key step that ends it is a
+        key read off its holder and the target is reached whole.
         """
         for alt in value:
             if not alt.origin or not _is_variable(alt.origin[0]):
                 continue
             if not any(_extends(alt.origin, start.origin) for start in path_input if start.origin):
                 self._read_whole(str(alt.origin[0]))
+                *holder, last = alt.origin
+                if holder and isinstance(last, str):
+                    self.record_key(tuple(holder), last)
+                self.record_reach(alt.origin)
 
     def record_reach(self, origin: Origin | None, *steps: PathSegment) -> None:
         """Record a read beyond literal key steps of the value at ``origin``, then ``steps``.

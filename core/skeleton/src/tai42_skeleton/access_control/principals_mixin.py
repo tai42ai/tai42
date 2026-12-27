@@ -140,8 +140,8 @@ async def _apply_disabled_on_cursor(cur: Any, user_id: str, disabled: bool) -> d
     ``access_control_principals.disabled`` column AND the enforcement projection
     ``access_control_policies.policy_data->'disabled'`` on the principal's own policy row, so
     the two can never drift: every other policy write carries the stored marker forward
-    (``store._carry_server_owned_claims``) and the key mint refuses a supplied one
-    (``store.refuse_disabled_claim_at_mint``). Raises ``KeyError`` when the principal row or
+    (``policy_rows._carry_server_owned_claims``) and the key mint refuses a supplied one
+    (``policy_rows.refuse_disabled_claim_at_mint``). Raises ``KeyError`` when the principal row or
     its policy row is absent (an invariant breach, never a silent no-op).
     """
     await cur.execute(

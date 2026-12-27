@@ -26,6 +26,7 @@ from tai42_kit.llm.structured import (
     StructuredOutputUnsupportedError,
     plan_structured_output,
 )
+from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware
 
 
 class _Fake:
@@ -166,11 +167,11 @@ _ANTHROPIC_UNSUPPORTED_CONSTRUCTS: dict[str, tuple[dict[str, Any], str]] = {
         {
             "title": "Str",
             "type": "object",
-            "properties": {"s": {"type": "string", "pattern": "^a"}},
+            "properties": {"s": {"type": "string", "pattern": "^a(?=b)"}},
             "required": ["s"],
             "additionalProperties": False,
         },
-        "a string constraint at $.properties.s",
+        "a string pattern with a backreference, a lookaround or a word boundary at $.properties.s",
     ),
     "array constraint": (
         {
@@ -653,17 +654,8 @@ _NATIVE_TIER_IDS = _PLANNED_TIER_IDS[1:]
 
 
 @pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
-@pytest.mark.parametrize(
-    "schema",
-    [
-        {"title": "Scalar", "anyOf": [{"type": "string"}, {"type": "integer"}]},
-        {"title": "Scalar", "oneOf": [{"title": "S", "type": "string"}, {"title": "I", "type": "integer"}]},
-    ],
-    ids=["anyOf", "oneOf"],
-)
-def test_a_union_with_a_non_object_variant_stays_on_the_provider_tier(
-    provider: str, profile: dict[str, Any], schema: dict[str, Any]
-) -> None:
+def test_an_anyof_with_a_non_object_variant_stays_on_the_provider_tier(provider: str, profile: dict[str, Any]) -> None:
+    schema = {"title": "Scalar", "anyOf": [{"type": "string"}, {"type": "integer"}]}
     assert plan_structured_output(_llm(profile), provider, schema).mode == "native"
 
 
@@ -690,14 +682,19 @@ def test_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier(schema: 
     )
 
 
-@pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
 @pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
-def test_an_object_schema_carrying_a_one_of_is_planned_native_on_a_native_tier(
-    provider: str, profile: dict[str, Any], schema: dict[str, Any]
-) -> None:
-    plan = plan_structured_output(_llm(profile), provider, schema)
+def test_an_object_schema_carrying_a_one_of_that_no_tier_takes_is_refused_naming_it(schema: dict[str, Any]) -> None:
+    with pytest.raises(StructuredOutputUnsupportedError, match=r"not natively representable: a oneOf at \$;"):
+        plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", schema)
 
-    assert (plan.mode, plan.name) == ("native", "Pick")
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "xai"])
+def test_a_one_of_of_objects_takes_the_tool_tier_on_a_native_model(provider: str) -> None:
+    schema = {"title": "Either", "oneOf": [_closed(**_OBJECT_A), _closed(**_OBJECT_B)]}
+
+    plan = plan_structured_output(_llm({"structured_output": True}), provider, schema)
+
+    assert (plan.mode, plan.tool_schema) == ("tool", schema)
 
 
 def test_a_one_of_leaf_that_is_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier() -> None:
@@ -742,6 +739,99 @@ def test_an_object_schema_carrying_an_anyof_binds_as_authored() -> None:
     plan = plan_structured_output(_llm({}), "openai", schema)
 
     assert (plan.mode, plan.tool_schema) == ("tool", schema)
+
+
+# --- the name a provider is sent ------------------------------------------------------------------
+
+_REPORT = _closed(title="Weather Report", properties={"a": {"type": "string"}})
+
+
+def _sent_tools(plan: StructuredOutputPlan) -> list[str]:
+    return StructuredOutputRailMiddleware(plan, retries=0).tool_names
+
+
+@pytest.mark.parametrize(
+    ("title", "sent"),
+    [
+        ("Weather Report", "Weather_Report"),
+        ("Météo/été", "M_t_o__t_"),
+        ("a-b_C9", "a-b_C9"),
+        ("x" * 70, "x" * 64),
+    ],
+    ids=["a space", "other letters", "none changed", "too long"],
+)
+@pytest.mark.parametrize("provider", ["openai", "xai"])
+def test_the_name_sent_is_the_title_as_a_provider_takes_one_in_both_forms(provider: str, title: str, sent: str) -> None:
+    schema = {**_REPORT, "title": title}
+    native = plan_structured_output(_llm({"structured_output": True}), provider, schema)
+    tool = plan_structured_output(_llm({}), provider, schema)
+
+    assert (native.mode, tool.mode) == ("native", "tool")
+    assert native.provider_schema is not None
+    bound = native_structured_output_kwargs(provider, native.name, native.provider_schema)
+    named = bound["response_format"]["json_schema"]
+    assert (named["name"], named["schema"]["title"]) == (sent, sent)
+    assert convert_to_openai_tool(named["schema"])["function"]["name"] == sent
+    assert _sent_tools(tool) == [sent]
+    assert (native.validation_schema, tool.validation_schema) == (schema, schema)
+
+
+@pytest.mark.parametrize("union", ["oneOf", "anyOf"])
+def test_two_titles_that_give_one_name_give_two_tools(union: str) -> None:
+    variants = [{**_REPORT, "title": title} for title in ("Weather Report", "Weather_Report", "Weather.Report")]
+
+    plan = plan_structured_output(_llm({}), "openai", {"title": "Either", union: variants})
+
+    assert _sent_tools(plan) == ["Weather_Report_0", "Weather_Report", "Weather_Report_2"]
+
+
+def test_two_long_titles_that_give_one_name_stay_within_the_bound() -> None:
+    variants = [{**_REPORT, "title": "x" * 64 + tail} for tail in ("a", "b")]
+
+    plan = plan_structured_output(_llm({}), "openai", {"title": "Either", "oneOf": variants})
+
+    assert _sent_tools(plan) == ["x" * 64, "x" * 62 + "_1"]
+
+
+@pytest.mark.parametrize(
+    ("titles", "sent"),
+    [
+        (["a_b", "a b", "a_b_1"], ["a_b", "a_b_2", "a_b_1"]),
+        (["x" * 62 + "_1", "x" * 62 + "_1y"], ["x" * 62 + "_1", "x" * 62 + "_2"]),
+    ],
+    ids=["another variant's title", "a cut name that ends as its place"],
+)
+def test_a_name_made_for_a_variant_is_no_other_variants(titles: list[str], sent: list[str]) -> None:
+    variants = [{**_REPORT, "title": title} for title in titles]
+
+    plan = plan_structured_output(_llm({}), "openai", {"title": "U", "oneOf": variants})
+
+    assert _sent_tools(plan) == sent
+
+
+def test_an_untitled_variant_of_a_title_with_a_space_is_named_by_its_place() -> None:
+    untitled = {"type": "object", "properties": {"a": {"type": "string"}}}
+
+    plan = plan_structured_output(_llm({}), "openai", {"title": "Weather Report", "anyOf": [untitled, untitled]})
+
+    assert _sent_tools(plan) == ["Weather_Report_any0", "Weather_Report_any1"]
+
+
+class _Page[T](BaseModel):
+    """A page of items."""
+
+    items: list[T]
+
+
+def test_a_class_whose_name_no_provider_takes_is_sent_under_one_it_does() -> None:
+    plan = plan_structured_output(_llm({}), "openai", _Page[int])
+
+    assert _sent_tools(plan) == ["_Page_int_"]
+    assert plan.validation_schema is _Page[int]
+    bound = plan.tool_schema
+    assert isinstance(bound, type)
+    assert _Page[int] in bound.__mro__
+    assert bound.__doc__ == _Page[int].__doc__
 
 
 _OBJECT_HOLDING_A_NON_OBJECT = {

@@ -283,7 +283,7 @@ async def test_template_reads_records_every_include_and_probe_under_concurrent_r
     )
     with template_reads() as reads:
         rendered = await asyncio.gather(
-            manager.render_by_id("page.j2", locale="he"),
+            manager.render_by_id("page.j2", locales=("he",)),
             manager.render_by_id("other.j2"),
         )
     assert rendered == ["ac", "b"]

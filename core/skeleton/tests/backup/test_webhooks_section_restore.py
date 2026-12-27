@@ -100,7 +100,7 @@ async def test_import_pre_revocation_export_stays_dead_via_local_tombstone(store
     pre = await webhooks_section._export_webhooks()  # exported while live (no tombstone yet)
     await trigger_links.revoke_trigger_link("r")  # local tombstone now guards it
     report = await webhooks_section._import_webhooks(pre)
-    assert report.skipped >= 1  # the tombstoned record is refused
+    assert report.details["not_restored_links"] == [{"name": "r", "reason": "revoked"}]
     with pytest.raises(TriggerLinkError):
         await resolve_trigger_token(link["token"])
 
@@ -127,7 +127,7 @@ async def test_exported_tombstone_restores_and_gates(store) -> None:
         await resolve_trigger_token(link["token"])
     # A follow-up import of the PRE-revocation export stays dead too (tombstone gates).
     report = await webhooks_section._import_webhooks(pre)
-    assert report.skipped >= 1
+    assert report.details["not_restored_links"] == [{"name": "r", "reason": "revoked"}]
     with pytest.raises(TriggerLinkError):
         await resolve_trigger_token(link["token"])
 
@@ -135,7 +135,7 @@ async def test_exported_tombstone_restores_and_gates(store) -> None:
 # -- expiry / collisions ------------------------------------------------------
 
 
-async def test_expired_at_import_skipped_and_logged(store, caplog) -> None:
+async def test_a_link_expired_since_the_backup_is_named_and_counted_as_no_rejection(store) -> None:
     doc = {
         "hooks": [],
         "trigger_links": [
@@ -162,8 +162,38 @@ async def test_expired_at_import_skipped_and_logged(store, caplog) -> None:
         "tombstones": [],
     }
     report = await webhooks_section._import_webhooks(doc)
-    assert report.skipped == 1
-    assert report.created == 0
+    assert report.details["not_restored_links"] == [{"name": "exp", "reason": "expired"}]
+    assert (report.skipped, report.created, report.errors) == (0, 0, [])
+
+
+async def test_a_link_remade_under_a_revoked_one_s_name_is_restored_where_the_revoked_one_still_stands(store) -> None:
+    async def make() -> str:
+        link = await create_trigger_link(
+            topic="t",
+            name="r",
+            ttl_seconds=None,
+            tool_kwargs=None,
+            runs_as=None,
+            runs_as_fingerprint=None,
+            require_api_key=False,
+            ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
+        )
+        return link["token"]
+
+    revoked = await make()
+    before = await webhooks_section._export_webhooks()
+    await trigger_links.revoke_trigger_link("r")
+    remade = await make()
+    after = await webhooks_section._export_webhooks()
+    _wipe(store)
+    await webhooks_section._import_webhooks(before)
+
+    report = await webhooks_section._import_webhooks(after)
+
+    assert (report.created, report.details["skipped_existing"], report.errors) == (1, 0, [])
+    assert (await resolve_trigger_token(remade)).topic == "t"
+    with pytest.raises(TriggerLinkError):
+        await resolve_trigger_token(revoked)
 
 
 async def test_live_name_collision_counts_updated(store) -> None:

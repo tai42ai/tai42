@@ -39,18 +39,19 @@ def _kind(hosts: list[str]) -> Callable[[], list[str]]:
 
 
 async def _build(allow: list[str], kinds: dict[str, Callable[[], object]]) -> ReachPolicy:
-    return await build_reach_policy(allow, read_engine_hosts(kinds))
+    return await build_reach_policy(allow, read_engine_hosts(kinds), in_force=None)
 
 
 # --- the tiers' rule bodies -------------------------------------------------
 
 
-def test_the_private_ranges_are_the_six() -> None:
+def test_the_private_ranges_are_the_seven() -> None:
     assert [str(network) for network in PRIVATE_RANGES] == [
         "10.0.0.0/8",
         "172.16.0.0/12",
         "192.168.0.0/16",
         "169.254.0.0/16",
+        "100.64.0.0/10",
         "fc00::/7",
         "fe80::/10",
     ]
@@ -125,6 +126,7 @@ def test_an_egress_tier_with_no_list_drops_the_private_ranges_and_accepts_the_re
         "-d 172.16.0.0/12 -j DROP",
         "-d 192.168.0.0/16 -j DROP",
         "-d 169.254.0.0/16 -j DROP",
+        "-d 100.64.0.0/10 -j DROP",
         "-j ACCEPT",
     ]
     assert _lines(rules, 6) == ["-d fc00::/7 -j DROP", "-d fe80::/10 -j DROP", "-j ACCEPT"]
@@ -168,6 +170,7 @@ def test_a_reached_and_a_refused_destination_jump_to_the_targets_given() -> None
         "-d 172.16.0.0/12 -j REFUSED",
         "-d 192.168.0.0/16 -j REFUSED",
         "-d 169.254.0.0/16 -j REFUSED",
+        "-d 100.64.0.0/10 -j REFUSED",
         "-d 1.1.1.0/24 -j RETURN",
         "-j REFUSED",
     ]
@@ -197,7 +200,7 @@ async def test_an_empty_allow_list_is_everything_public() -> None:
     policy = await _build([], {})
     assert policy.public_reach == _EVERYTHING
     assert policy.engine_host_addresses == ()
-    assert policy.entries == ()
+    assert policy == ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
 
 
 async def test_the_allow_lists_cidrs_and_every_address_of_its_names_are_the_public_reach(
@@ -208,7 +211,7 @@ async def test_the_allow_lists_cidrs_and_every_address_of_its_names_are_the_publ
     assert policy.public_reach == PublicReach(
         is_list=True, addresses=_networks("1.1.1.0/24", "93.184.216.34/32", "2606:2800::1/128", "9.9.9.9/32")
     )
-    assert [(entry.name, entry.error) for entry in policy.entries] == [
+    assert [(entry.name, entry.error) for entry in policy.allow_list] == [
         ("1.1.1.0/24", None),
         ("api.example.com", None),
         ("9.9.9.9", None),
@@ -251,7 +254,16 @@ async def test_a_list_none_of_whose_entries_built_is_never_everything_public(nam
 
 @pytest.mark.parametrize(
     "entry",
-    ["10.1.0.0/16", "10.0.0.0/8", "0.0.0.0/0", "::/0", "fd00::/8", "169.254.169.254", "::ffff:10.0.0.1"],
+    [
+        "10.1.0.0/16",
+        "10.0.0.0/8",
+        "0.0.0.0/0",
+        "::/0",
+        "fd00::/8",
+        "169.254.169.254",
+        "100.100.7.0/24",
+        "::ffff:10.0.0.1",
+    ],
 )
 async def test_an_allow_list_cidr_that_overlaps_a_private_range_is_left_out(entry: str) -> None:
     policy = await _build([entry], {})
@@ -264,7 +276,7 @@ async def test_an_allow_list_cidr_that_overlaps_a_private_range_is_left_out(entr
 async def test_a_name_with_one_private_address_is_left_out_whole(names: dict[str, list[str]]) -> None:
     names["mixed.example.com"] = ["93.184.216.34", "10.0.0.7"]
     policy = await _build(["mixed.example.com"], {"one": _kind(["mixed.example.com"])})
-    assert [entry.error for entry in policy.entries] == [
+    assert [entry.error for entry in (*policy.allow_list, *policy.engine_hosts)] == [
         "TAI_SANDBOX_EGRESS_ALLOW: mixed.example.com resolves to 10.0.0.7, a private address",
         "engine hosts: mixed.example.com resolves to 10.0.0.7, a private address",
     ]
@@ -302,7 +314,7 @@ async def test_an_engine_host_that_does_not_resolve_leaves_the_others_built(name
 @pytest.mark.usefixtures("names")
 async def test_a_string_that_is_no_host_name_is_a_name_that_does_not_resolve(host: str) -> None:
     policy = await _build([host], {"one": _kind([host])})
-    assert [entry.error for entry in policy.entries] == [
+    assert [entry.error for entry in (*policy.allow_list, *policy.engine_hosts)] == [
         f"TAI_SANDBOX_EGRESS_ALLOW: {host} does not resolve",
         f"engine hosts: {host} does not resolve",
     ]
@@ -335,7 +347,6 @@ async def test_a_kind_that_answers_no_list_of_strings_is_one_entry_of_its_own(
     assert unread.error == f"agent kind broken declares no valid engine hosts: {shown}"
     assert unread.addresses == ()
     assert [entry.name for entry in policy.engine_hosts] == ["other.example.com"]
-    assert policy.entries == (*policy.engine_hosts, unread)
 
 
 async def test_a_kind_whose_declaration_raises_is_one_entry_with_the_raises_text() -> None:
@@ -419,6 +430,20 @@ async def test_way_hosts_are_resolved_to_every_address(names: dict[str, list[str
     (entry,) = await resolve_way_hosts(["signin.example.com", "signin.example.com"])
     assert entry.error is None
     assert entry.addresses == _networks("93.184.216.34/32", "2606:2800::1/128")
+
+
+async def test_a_way_host_whose_lookup_fails_for_the_moment_names_the_failed_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    [entry] = await resolve_way_hosts(["signin.example.com"])
+    assert entry.addresses == ()
+    assert entry.error == (
+        "way hosts: the lookup of signin.example.com failed: [Errno -3] Temporary failure in name resolution"
+    )
 
 
 async def test_a_way_host_that_does_not_build_names_itself(names: dict[str, list[str]]) -> None:

@@ -10,19 +10,24 @@ from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import (
+    Acknowledged,
     AskAnswered,
     AskExpired,
     AskWithdrawn,
     BackgroundFinishedEvent,
     BridgeCallResult,
+    EngineState,
+    FinalMessage,
+    MessageFinalEvent,
     RuntimeRefused,
+    SessionRuntime,
     WorkFinished,
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
 from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
@@ -37,6 +42,7 @@ from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
 from .conftest import (
+    ENGINE_ORIGIN,
     SessionWorld,
     asks_stored,
     call_held_between,
@@ -263,6 +269,48 @@ async def test_an_ask_of_open_work_its_acknowledgement_and_its_end_carry_the_wor
     )
 
 
+@pytest.mark.parametrize("frame", ["ask", "ask logged first", "engine turn"])
+async def test_a_take_over_acknowledges_a_works_event_written_beside_an_earlier_frame_s_act(
+    asks_world: SessionWorld, frame: str
+) -> None:
+    world = asks_world
+    world.kind.start_work = "w1"
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "work")
+    await world.until_event(session_id, "turn.ended")
+    rt = world.runtime
+    act = (
+        rt.open_turn(ENGINE_ORIGIN, "life/3")
+        if frame == "engine turn"
+        else rt.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="life/3")
+    )
+    # Begun as a kind begins an act beside its reading, before it reads the next frame.
+    beside = asyncio.Task(act, loop=asyncio.get_running_loop(), eager_start=True)
+    if frame == "ask logged first":
+        await beside
+    await rt.work("w1").emit(MessageFinalEvent(frame_id="life/4", data=FinalMessage(text="done")))
+    await beside
+    rows = [event.frame_id for event in await world.events(session_id) if (event.frame_id or "").startswith("life/")]
+    assert rows == (["life/3", "life/4"] if frame == "ask logged first" else ["life/4", "life/3"])
+    await holder_lost(session_id)
+    attached: asyncio.Future[Acknowledged] = asyncio.get_running_loop().create_future()
+
+    async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        attached.set_result(acknowledged)
+        return "idle"
+
+    world.kind.attach = attach  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+
+    acknowledged = await asyncio.wait_for(attached, WAIT_TIMEOUT_S)
+    assert acknowledged.frame_id == "life/4"
+    if frame == "engine turn":
+        assert acknowledged.turn is not None
+        assert (acknowledged.turn.frame_id, acknowledged.asks) == ("life/3", [])
+    else:
+        assert (acknowledged.turn, [ask.frame_id for ask in acknowledged.asks]) == (None, ["life/3"])
+
+
 async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged(asks_world: SessionWorld) -> None:
     world = asks_world
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
@@ -421,4 +469,42 @@ async def test_a_bridge_call_s_ask_naming_a_channel_is_refused(
             "channel is not read here"
         ) in result_event.data["error"]
     finally:
+        tai42_app.tools.remove_tool(_ASKS)
+
+
+async def test_a_question_a_tool_asks_after_its_call_s_turn_ended_is_refused_while_the_next_turn_runs(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    asks_now = asyncio.Event()
+
+    @tai42_app.tools.tool(force=True)
+    async def ask_probe_asks(question: str) -> Any:
+        """Ask the session's owner ``question`` once the test lets it."""
+        await park_until(asks_now)
+        return await tai42_app.interactions.ask(question, mode="async", to="caller")
+
+    monkeypatch.setenv("TAI_AGENTS_DEFAULT_TOOLS", '["ask_probe_*"]')
+    reset_all_settings()
+    try:
+        world.kind.bridge_wait = 0.2
+        world.kind.bridge_calls = [("c1", _ASKS, {"question": "which one?"})]
+        session_id = await world.opened()
+        await world.send(session_id, "pick")
+        await world.until_event(session_id, "turn.ended")
+        assert world.kind.bridge_waits_ended == ["c1"]
+        world.kind.bridge_calls = []
+        await world.turn_held(session_id, "next", turn=2)
+
+        asks_now.set()
+
+        (result,) = await world.until_event(session_id, "bridge.result")
+        assert (result.turn, result.data["call_id"], result.data["ok"]) == (1, "c1", False)
+        assert "turn 1 ended" in result.data["error"]
+        assert await world.events_named(session_id, "ask") == []
+        assert await world.state(session_id) == "running"
+        world.kind.hold_turn.set()
+        await world.until_event(session_id, "turn.ended", count=2)
+    finally:
+        asks_now.set()
         tai42_app.tools.remove_tool(_ASKS)

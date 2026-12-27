@@ -30,26 +30,24 @@ class TurnFigures:
 
     def __init__(self) -> None:
         """Hold nothing."""
-        self._held: dict[int, dict[int, tuple[FiguresFrame, str]]] = {}
+        self._held: dict[int, dict[int, FiguresFrame]] = {}
 
-    def hold(self, frame: FiguresFrame, frame_id: str) -> None:
-        """Hold ``frame``, of id ``frame_id``, until its turn's end."""
-        self._held.setdefault(frame.turn, {})[frame.seq] = (frame, frame_id)
+    def hold(self, frame: FiguresFrame) -> None:
+        """Hold ``frame`` until its turn's end."""
+        self._held.setdefault(frame.turn, {})[frame.seq] = frame
 
     def usage_at_done(self, turn: int, frame_id: str) -> UsageEvent:
         """The ``usage`` of ``turn``, ended by its ``turn_done`` of id ``frame_id``; its figures are let go."""
-        return UsageEvent(data=_summed(frame for frame, _ in self._ended(turn)), frame_id=frame_id)
+        return UsageEvent(data=_summed(self._ended(turn)), frame_id=frame_id)
 
     def usage_at_end(self, turn: int) -> UsageEvent:
         """The ``usage`` of ``turn``, ended with no ``turn_done``; its figures are let go.
 
-        Its id is the newest figures frame's, the frames it reports; none where the turn has none.
+        No frame of the engine reports this end, so it carries none.
         """
-        held = self._ended(turn)
-        newest = held[-1][1] if held else None
-        return UsageEvent(data=_summed(frame for frame, _ in held), frame_id=newest)
+        return UsageEvent(data=_summed(self._ended(turn)), frame_id=None)
 
-    def _ended(self, turn: int) -> list[tuple[FiguresFrame, str]]:
+    def _ended(self, turn: int) -> list[FiguresFrame]:
         held = self._held.pop(turn, {})
         return [held[seq] for seq in sorted(held)]
 

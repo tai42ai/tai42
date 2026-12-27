@@ -23,6 +23,8 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.interactions import ParkableDoorMixin
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.backup.import_mode import current_import_mode
+from tai42_kit.backup.report import section_report
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
@@ -35,7 +37,6 @@ from tai42_kit.utils.schedule_subject import (
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
-from tai42_skeleton.backup.registry import current_import_mode
 from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 
@@ -97,11 +98,12 @@ async def _schedule_definition_refusal(
 
 
 async def _check_schedule_rows(
-    payload: Any, scan: RunsAsScan, save: BindingSave | None, inputs: ScheduleInputRestore
-) -> tuple[Any, list[int], list[dict[str, Any]]]:
+    rows: list[tuple[int, Any]], scan: RunsAsScan, save: BindingSave | None, inputs: ScheduleInputRestore
+) -> tuple[list[Any], list[int], list[dict[str, Any]]]:
     """Run the ``runs_as`` write rule and key scan, the schedule definition check, then ``inputs``' check, per row.
 
-    Returns the rows to forward to the backend, each forwarded row's index in ``payload``, and
+    ``rows`` are the document's rows, each with its index there. Returns the rows to forward to the
+    backend, each forwarded row's index in the document, and
     one ``{"index", "name", "error"}`` record per refused row. A ``ScheduleRecord`` row carries
     its ``runs_as`` pair, its contract and its binding under the reserved keys of its ``kwargs``;
     a row of any other shape carries none in a form the platform can read and is forwarded
@@ -110,12 +112,10 @@ async def _check_schedule_rows(
     contract or binding, a stored id the records lack, a binding the states store refuses, a target or
     stored input the create refuses) keeps the row from the backend; any other error fails the section.
     """
-    if not isinstance(payload, list):
-        return payload, [], []
     forwarded: list[Any] = []
     positions: list[int] = []
     refused: list[dict[str, Any]] = []
-    for index, row in enumerate(payload):
+    for index, row in rows:
         kwargs = row.get("kwargs") if isinstance(row, dict) else None
         if isinstance(kwargs, dict):
             try:
@@ -144,36 +144,51 @@ def _row_binding(row: Any) -> Any:
     return kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
 
 
+def _names_standing(row: Any, standing: set[str]) -> bool:
+    """Whether schedule ``row`` names one of the ``standing`` schedules."""
+    name = row.get("name") if isinstance(row, dict) else None
+    return isinstance(name, str) and name in standing
+
+
 async def _import_schedules(payload: Any) -> BackupSectionReport:
     """Restore the schedules: every row checked, then the accepted rows handed to the backend in one call.
 
-    Where a row carries a binding, one binding save region is held over the checks and the
-    backend's write, so what the bindings were judged against stands until they are stored. The
-    mode is forwarded explicitly across the tool boundary (a backend cannot read this process's
-    import-mode context); the backend validates each row as a ``ScheduleRecord``. Outside skip mode
-    the stored schedules are read first, a row written over one releasing the media it held; a check
-    or a backend write that raises returns every media the rows bound to pending.
+    Under skip mode a row naming a stored schedule is left out before any check: the stored one stands
+    whatever the row holds. Where a row carries a binding, one binding save region is held over the
+    checks and the backend's write, so what the bindings were judged against stands until they are
+    stored. The mode is forwarded explicitly across the tool boundary (a backend cannot read this
+    process's import-mode context); the backend validates each row as a ``ScheduleRecord``. A row
+    written over a stored schedule releases the media that one held; a check or a backend write that
+    raises returns every media the rows bound to pending. Once the backend has written, the report is
+    kept: a release that fails leaves it standing with the rows. A document that is not a row list carries
+    no binding the platform can read and is forwarded unchanged for the backend to judge.
     """
     from tai42_skeleton.app import instance
     from tai42_skeleton.backup.schedule_input_restore import ScheduleInputRestore
 
     mode = current_import_mode()
-    inputs = ScheduleInputRestore([] if mode == "skip" else await _stored_schedules())
-    bound = isinstance(payload, list) and any(_row_binding(row) is not None for row in payload)
+    stored = await _stored_schedules()
+    standing = {record.name for record in stored} if mode == "skip" else set()
+    document = list(enumerate(payload)) if isinstance(payload, list) else []
+    rows = [(index, row) for index, row in document if not _names_standing(row, standing)]
+    inputs = ScheduleInputRestore(stored)
+    bound = any(_row_binding(row) is not None for _index, row in rows)
     try:
         async with binding_save(instance.app) if bound else nullcontext(None) as save:
             # One scan for the whole restore: each distinct key is read once.
-            forwarded, positions, refused = await _check_schedule_rows(payload, RunsAsScan(), save, inputs)
+            accepted, positions, refused = await _check_schedule_rows(rows, RunsAsScan(), save, inputs)
+            forwarded = accepted if isinstance(payload, list) else payload
             with platform_schedule_write():
                 raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": mode})
     except BaseException:
         await inputs.abandon()
         raise
     imported = _import_report(raw)
-    await inputs.settle(imported)
-    report = _schedules_report(imported, positions)
+    report = section_report(_schedules_report(imported, positions))
     report.errors = [_schedule_error_text(entry) for entry in refused] + report.errors
     report.skipped += len(refused)
+    report.details["skipped_existing"] += len(document) - len(rows)
+    await inputs.settle(imported)
     return report
 
 

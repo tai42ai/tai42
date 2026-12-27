@@ -314,16 +314,17 @@ class AccessControlSettings(TaiBaseSettings):
                     )
 
     def _check_operational_entries(self) -> None:
-        # The SPA-shell reserved supplement and the acknowledged-public allowlist are
-        # compared against the SAME canonical path form the resolver classifies in, so a
+        # The SPA-shell reserved supplement, the acknowledged-public allowlist and the
+        # reserved prefixes are compared against the SAME canonical path form the resolver classifies in, so a
         # non-canonical entry could never match and would silently mis-gate. Reject any
-        # entry that is not absolute, does not canonicalize to itself (a ``.``/``..`` or a
-        # double slash), carries a percent-encoded byte, or overlaps an operator's always-public
+        # entry that is not absolute, does not canonicalize to itself (a ``..``, a double or
+        # a trailing slash), carries a percent-encoded byte, or overlaps an operator's always-public
         # prefix. (An ``acknowledged_public_routes`` entry under the control plane is refused
         # by the boot audit, which reads the served control-plane prefixes.)
         for field_name, entries in (
             ("reserved_operational_supplement", self.reserved_operational_supplement),
             ("acknowledged_public_routes", self.acknowledged_public_routes),
+            ("reserved_public_pin_prefixes", self.reserved_public_pin_prefixes),
         ):
             for entry in entries:
                 self._check_operational_entry(field_name, entry)
@@ -338,7 +339,7 @@ class AccessControlSettings(TaiBaseSettings):
         if canonical != entry:
             raise ValueError(
                 f"{field_name} entry {entry!r} is not canonical (it canonicalizes to {canonical!r}) — "
-                "supply the canonical form (no '.'/'..', no double slash, no percent-encoding)"
+                "supply the canonical form (no '.'/'..', no double or trailing slash, no percent-encoding)"
             )
         if "%" in canonical:
             # The canonical form keeps a data ``/`` or ``%`` as ``%2F``/``%25``; such an

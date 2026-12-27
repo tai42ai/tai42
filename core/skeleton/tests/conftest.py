@@ -127,6 +127,7 @@ from ._integration_loop_release import integration_test_releases_its_loop, loop_
 from ._interactions_store import configure_interactions_store
 from ._module_identity import restore_states_module_identity
 from ._probe_state import declare_probe_state
+from ._process_app import sole_active_auth_providers
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge
@@ -470,16 +471,8 @@ def recording_monitoring(monitoring_registry_cleared: None) -> RecordingMonitori
 @pytest.fixture
 def active_auth_providers() -> Iterator[dict[str, Any]]:
     """The serving core's recorded auth providers, emptied for the test and restored after it."""
-    from tai42_skeleton.app import instance
-
-    recorded = instance.app._serving_core.active_auth_providers
-    saved = dict(recorded)
-    recorded.clear()
-    try:
+    with sole_active_auth_providers({}) as recorded:
         yield recorded
-    finally:
-        recorded.clear()
-        recorded.update(saved)
 
 
 @pytest.fixture

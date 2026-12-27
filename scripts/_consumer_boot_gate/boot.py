@@ -83,6 +83,7 @@ def auth_providers(provides: Provides, identity: IdentityFixture) -> list[str]:
 # Every builtin tool module the skeleton ships, so a consumer composing a core tool finds it served.
 _CORE_TOOLS = (
     "tai42_skeleton.tools.builtin.connections",
+    "tai42_skeleton.tools.builtin.conversation_language",
     "tai42_skeleton.tools.builtin.doors",
     "tai42_skeleton.tools.builtin.file_loader",
     "tai42_skeleton.tools.builtin.get_pairing_code",

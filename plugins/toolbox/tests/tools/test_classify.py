@@ -45,7 +45,7 @@ def _serve_classifier(monkeypatch: pytest.MonkeyPatch, classifier: _FakeClassifi
         captured["kwargs"] = kwargs
         return classifier if classifier is not None else _FakeClassifier()
 
-    monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
+    monkeypatch.setattr("tai42_kit.llm.call_model.get_classifier_async", fake_get_classifier_async)
     return captured
 
 
@@ -60,7 +60,7 @@ def test_classify_uses_the_configured_provider_by_default(monkeypatch: pytest.Mo
 def test_classify_honours_an_explicit_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     captured = _serve_classifier(monkeypatch)
     monkeypatch.setattr(
-        "tai42_toolbox.tools.classify.llm_provider_settings", lambda: LLMProviderSettings(classifier="configured")
+        "tai42_kit.llm.call_settings.llm_provider_settings", lambda: LLMProviderSettings(classifier="configured")
     )
 
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_provider="typesafe"))
@@ -74,7 +74,7 @@ def test_classifier_settings_flow_into_the_factory_kwargs(monkeypatch: pytest.Mo
     # the provider factory as a kwarg. Read settings fresh so the env is honoured
     # rather than a process-cached instance.
     monkeypatch.setenv("CLASSIFIER_BASE_URL", "http://classifier.example")
-    monkeypatch.setattr("tai42_toolbox.tools.classify.classifier_settings", lambda: ClassifierSettings())
+    monkeypatch.setattr("tai42_kit.llm.call_model.classifier_settings", lambda: ClassifierSettings())
     asyncio.run(classify(_STATE, _QUESTIONS))
     assert captured["kwargs"]["base_url"] == "http://classifier.example"
     # The configured model default also flows through.
@@ -85,7 +85,7 @@ def test_classifier_kwargs_win_over_the_configured_settings(monkeypatch: pytest.
     captured = _serve_classifier(monkeypatch)
 
     monkeypatch.setenv("CLASSIFIER_MODEL", "from-settings")
-    monkeypatch.setattr("tai42_toolbox.tools.classify.classifier_settings", lambda: ClassifierSettings())
+    monkeypatch.setattr("tai42_kit.llm.call_model.classifier_settings", lambda: ClassifierSettings())
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"model": "from-caller"}))
     assert captured["kwargs"]["model"] == "from-caller"
 
@@ -94,7 +94,7 @@ def test_an_address_and_no_key_carry_no_key_of_the_deployment(monkeypatch: pytes
     captured = _serve_classifier(monkeypatch)
 
     monkeypatch.setattr(
-        "tai42_toolbox.tools.classify.classifier_settings",
+        "tai42_kit.llm.call_model.classifier_settings",
         lambda: ClassifierSettings(api_key=SecretStr("deployment-key")),
     )
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"base_url": "http://127.0.0.1:1"}))
@@ -107,7 +107,7 @@ def test_an_http_client_and_no_key_carry_no_address_or_key_of_the_deployment(mon
     client = object()
 
     monkeypatch.setattr(
-        "tai42_toolbox.tools.classify.classifier_settings",
+        "tai42_kit.llm.call_model.classifier_settings",
         lambda: ClassifierSettings(api_key=SecretStr("deployment-key"), base_url="http://deployment.invalid"),
     )
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"client": client}))
@@ -154,9 +154,10 @@ def test_registration(load_registrations: Callable[[str], Any], null_app: Any) -
     assert null_app.tools.tags["classify"] == {"classifier"}
 
 
+@pytest.mark.parametrize("package", ["langchain_core", "langchain_typesafe"])
 def test_missing_extra_raises_install_hint(
-    force_missing_import: Callable[[str, list[str]], None],
+    force_missing_import: Callable[[str, list[str]], None], package: str
 ) -> None:
-    force_missing_import("langchain_core", ["tai42_toolbox.tools.classify", "tai42_kit.llm.classifier"])
+    force_missing_import(package, ["tai42_toolbox.tools.classify", "tai42_kit.llm.classifier"])
     with pytest.raises(ImportError, match=r"tai42-toolbox\[classifier\]"):
         importlib.import_module("tai42_toolbox.tools.classify")

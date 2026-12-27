@@ -122,6 +122,37 @@ async def test_crash_resume_re_drive_passes_the_recorded_extras(wired, monkeypat
     }
 
 
+@pytest.mark.parametrize(
+    ("acted", "owner"),
+    [({"principal": "alice"}, "alice"), ({"principal": "alice", "key": "svc-key"}, "svc-key"), ({}, None)],
+    ids=["an-account", "a-key", "nobody"],
+)
+async def test_crash_resume_re_drive_is_attributed_to_the_runs_owner_not_the_reader(
+    wired, monkeypatch, acted, owner
+) -> None:
+    from tai42_contract.monitoring import RunAttribution
+
+    from tai42_skeleton.operations.tool_runs import reconcile, supervisor
+    from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution
+
+    seen: list[RunAttribution | None] = []
+
+    async def _fake_run_recorded(tool_name, arguments, *, extras=None, crash_resume_eligible) -> None:
+        seen.append(get_run_attribution())
+
+    async def _revoked(user_id):
+        return None
+
+    monkeypatch.setattr(supervisor, "run_recorded", _fake_run_recorded)
+    monkeypatch.setattr(reconcile, "_rebuild_crash_resume_identity", _revoked)
+    record = {"tool_name": "alpha", "state_context": _STATE_CONTEXT.model_dump_json(), **acted}
+    reader = RunAttribution(user_id="reader")
+    with run_attribution(reader):
+        await reconcile._crash_resume("r-owner", record)
+        assert get_run_attribution() is reader
+    assert seen == [None if owner is None else RunAttribution(user_id=owner)]
+
+
 async def test_crash_resume_re_drive_uses_the_original_runs_secret_capability_not_the_readers(
     wired, monkeypatch
 ) -> None:

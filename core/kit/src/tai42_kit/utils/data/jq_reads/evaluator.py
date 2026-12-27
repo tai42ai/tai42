@@ -45,12 +45,20 @@ bind itself; each such variable is a source of its own (read path ``$name``). Th
 own defs (the prelude defs it reaches are parsed with it, :mod:`~tai42_kit.utils.data.jq_reads.program`) or builtins.
 Every production of the subset either applies a recognised path step to a source or *consumes* it (marks the sources
 it may hold as read whole), and a value derived from a consumed value carries no data the analysis has not already
-accounted for. A path expression into a variable (an assignment's path, the argument of ``path``, ``del`` or ``pick``)
-reads that variable whole: jq rejects it with an error that prints the variable's value. So a program's access to an
-entry of a source happens only through a recorded literal key step or inside a value already marked whole: deleting
-every unrecorded entry of a source not marked whole leaves the program's results (and its errors) unchanged. Every
-branch is evaluated and its reads count, but what follows a stage that narrowing proves yields on no run (a test no
-value it may hold passes, a comparison of known values every jq build decides alike) is given no value and so reads
+accounted for. A path expression into a variable the program does not bind (an assignment's path, the argument of
+``path``, ``del`` or ``pick``), beyond what the expression's input is read from, reads that variable whole, its steps
+reads as any read's (the key step at its end included): jq may reject it with an error that prints the variable's
+value.
+A plain ``=`` reads nothing of the entries it replaces: the key step that ends each path of its target
+(:func:`~tai42_kit.utils.data.jq_reads.syntax_node.path_ends`) writes its key, reading the holder it steps off, whose
+category decides the failure as for any key step, and the target's old value is not consumed; an update (``|=``,
+``+=``, …, ``//=``) reads its path. A path that ends inside an expression the analysis does not follow (a call, a def's
+parameter, an element step, ``..``) is read as any other. So a program's access to an entry of a source happens only
+through a recorded literal key step or inside a value already marked whole: deleting every unrecorded entry of a source
+not marked whole leaves the program's results unchanged and raises the same errors; the text of a jq error that prints a
+value shows the value as the program was handed it, so a program that catches such a text and uses it sees the cut.
+Every branch is evaluated and its reads count, but what follows a stage that narrowing proves yields on no run (a test
+no value it may hold passes, a comparison of known values every jq build decides alike) is given no value and so reads
 nothing, as no run reads through it. A def's body is read only where it is called, on the call's input, as jq runs it.
 
 The functions a program defines and its calls of them are read as
@@ -101,13 +109,13 @@ from tai42_kit.utils.data.jq_reads.narrowing import (
     computes_type,
     is_not,
 )
-from tai42_kit.utils.data.jq_reads.outputs import never_yields
+from tai42_kit.utils.data.jq_reads.outputs import never_yields, yields
 from tai42_kit.utils.data.jq_reads.path_steps import PathSteps
 from tai42_kit.utils.data.jq_reads.paths import ElementStep
 from tai42_kit.utils.data.jq_reads.recorder import ReadRecorder
 from tai42_kit.utils.data.jq_reads.recursion import UNKNOWN_FILTER, Recursions
 from tai42_kit.utils.data.jq_reads.syntax import JqLiteral, literal_value
-from tai42_kit.utils.data.jq_reads.syntax_node import BINDING_STAGES, SyntaxNode
+from tai42_kit.utils.data.jq_reads.syntax_node import BINDING_STAGES, SyntaxNode, path_ends
 from tai42_kit.utils.data.jq_reads.typing import Typing
 from tai42_kit.utils.data.jq_reads.values import ANY, Alt, Value, alternatives, computed
 
@@ -159,6 +167,9 @@ class _Analysis:
         self._builtins = BuiltinCalls(self.eval, self.reads, typing, self._charge)
         self._literals: dict[int, tuple[SyntaxNode, Value]] = {}
         """The value of each literal node evaluated, by the node's identity; the entry holds the node."""
+        self._written: dict[int, SyntaxNode] = {}
+        """The key steps that end the paths of each plain assignment's target evaluated, by the node's identity: each
+        writes its key and records no read of it."""
 
     # --- the numbering and the findings a call's trace replays --------------------------------------------------
 
@@ -435,12 +446,21 @@ class _Analysis:
             self._add_comparison(comparison)
 
     def _eval_assign(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        """``path op value``: the path's steps are reads of ``v``; the result is ``v`` with the path rewritten."""
+        """``path op value``: the result is ``v`` with the path rewritten.
+
+        The path's steps are reads of ``v``; a plain ``=`` reads nothing of the entries it replaces: the key step that
+        ends each path of its target writes and the old value is not consumed, while an update (``|=``, ``+=``, …,
+        ``//=``) reads its path.
+        """
         path_node, value_node = node.children
+        plain = node.name == "="
+        if plain:
+            self._written.update((id(step), step) for step in path_ends(path_node))
         target = self.eval(path_node, v, env)
         self._charge(len(target) * len(v))
         self.reads.record_path_target(target, v)
         value = self.eval(value_node, target if node.name == "|=" else v, env)
+        replaced = frozenset() if plain else target
         # The result is ``v`` rewritten: a copy that carries ``v``'s whole sources (the target is one of their
         # subtrees), in categories no longer known; a read off it is a read of the copy, not of the data it was made
         # from. Every other source is read whole here: one the copy cannot carry (a followed source or a value read
@@ -448,7 +468,7 @@ class _Analysis:
         # where reads off the copy do not follow it.
         self._copies += 1
         whole = self.reads.is_whole_source
-        self.reads.consume(frozenset(alt for alt in v | target if not whole(alt)) | value)
+        self.reads.consume(frozenset(alt for alt in v | replaced if not whole(alt)) | value)
         carried = frozenset(Alt("any", alt.origin, self._copies) for alt in v if whole(alt))
         return carried | computed("any")
 
@@ -476,7 +496,8 @@ class _Analysis:
         return value
 
     def _take_key(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
-        return lambda target: self._path_steps.key(target, node.name)
+        step = self._path_steps.written_key if id(node) in self._written else self._path_steps.key
+        return lambda target: step(target, node.name)
 
     def _take_number_index(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
         step = ElementStep(node.name)
@@ -652,8 +673,11 @@ class _Analysis:
         updated = self.eval(update, start | computed("any"), inner_env)
         self.reads.consume(updated)
         if node.kind == "reduce":
-            # An empty source leaves the initial value as the result; any other leaves the last update's state.
-            return start | updated
+            # An empty source leaves the initial value as the result; any other leaves the last update's state, null
+            # where that update gives no output. Whether it may is not always known, so that null is an unknown value,
+            # on which no step is said to fail.
+            left = start | updated
+            return left if yields(update) else left | computed("any")
         if extract:
             # The extract runs on the state each update made.
             return self.eval(extract[0], updated, inner_env)

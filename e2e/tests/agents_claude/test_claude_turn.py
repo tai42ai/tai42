@@ -399,7 +399,6 @@ async def test_a_model_service_refusal_is_logged_with_its_text_and_the_turn_ends
     assert len(llm_stub.message_turns) == 1
     told = "Failed to authenticate. API Error: 403 the key may not do this"
     assert await kind_events(api, session_id, number) == [
-        ("message.final", {"text": told, "structured": None}),
         ("error", {"code": "engine_result_error", "message": told, "fails_turn": True}),
         ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}),
     ]

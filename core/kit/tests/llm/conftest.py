@@ -13,6 +13,7 @@ what it recorded.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -273,3 +274,12 @@ def stub() -> Iterator[ProviderStub]:
     """A running stand-in for every provider's API, the kit's model caches empty around it."""
     with running_provider_stub() as server:
         yield server
+
+
+@pytest.fixture
+def mistral_token_count_by_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mistral's embedding model counts tokens with the library's own offline stand-in, not a downloaded tokenizer."""
+    from langchain_mistralai import embeddings
+
+    offline = SimpleNamespace(from_pretrained=lambda _name: embeddings.DummyTokenizer())
+    monkeypatch.setattr(embeddings, "Tokenizer", offline)

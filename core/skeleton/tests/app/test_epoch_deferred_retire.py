@@ -5,21 +5,29 @@ waited on a recorded lock is left alone while it waits; once the wait ends it is
 and the tail drains it like the synchronous retire does, the tool-run supervisors included. A
 retire that has seen the generation engaged hands it to the tail even when that work stops
 waiting before the retire returns, so the work a synchronous drain left out is still drained. A
-failure of the tail itself is logged at ERROR with its traceback.
+failure of the tail itself is logged at ERROR with its traceback. A replaced monitoring backend
+is shut down once the last run that writes to it has ended, off the serving loop, on both paths.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tai42_contract.monitoring import SpanKind
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until
 
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
+from tai42_skeleton.app import instance
+from tai42_skeleton.app.admission import mark_current_request_drain_exempt
 from tai42_skeleton.app.epoch import Epoch, current_epoch
+from tai42_skeleton.app.root_task import spawn_root_task
+from tai42_skeleton.monitoring import NoOpMonitoring, get_monitoring, init_monitoring
 
+from .._fakes.otel_monitoring import OtelSpanCapture
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot
 from ._supervised_retire import RETIRE_REASON, bus_delivered_reload, supervised
@@ -284,3 +292,202 @@ async def test_a_run_kept_out_of_the_run_drain_while_waiting_is_drained_before_t
         f"waiting run cancelled: {RETIRE_REASON}",
         "closed",
     ]
+
+
+@pytest.mark.usefixtures("process_app_bound")
+async def test_a_call_whose_wait_ends_while_a_driver_still_runs_is_answered_before_the_close() -> None:
+    """A call waits on fleet work while a run drives the gate, so the retire leaves both to the tail.
+    The call's wait ends while the tail waits for the driver. The call is then ordinary work again:
+    the tail drains it before it closes the transports."""
+    install_boot("boot-app")
+    boot = current_epoch()
+    log: list[str] = []
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    job_done = asyncio.Event()
+    driver_done = asyncio.Event()
+    reply_written = asyncio.Event()
+
+    async def _call() -> None:
+        async with tai42_app.lifecycle.waiting_on_fleet_work():
+            await park_until(job_done)
+        await park_until(reply_written)
+        log.append("call answered")
+
+    call = served_request(boot, _call)
+    driver = asyncio.create_task(park_until(driver_done))
+    boot.driving_tasks.add(driver)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting:
+            await asyncio.sleep(0)
+    await bus_delivered_reload(drain_deadline=WAIT_TIMEOUT_S)
+    [tail] = epoch_retire_mod.deferred_retires()
+    for _ in range(20):  # the tail reaches its wait for the driver
+        await asyncio.sleep(0)
+    job_done.set()
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while boot.waiting:
+            await asyncio.sleep(0)
+    driver_done.set()
+    await driver
+    for _ in range(20):  # the tail goes on once the driver ended
+        await asyncio.sleep(0)
+    assert log == [], "the tail closed the generation under a call that had not answered"
+    reply_written.set()
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await tail
+    await call
+    assert log == ["call answered", "closed"]
+
+
+@pytest.mark.usefixtures("process_app_bound")
+@pytest.mark.parametrize(
+    ("door", "waits"),
+    # The retire cancels a background run that does not wait, so only one that waits outlives the swap.
+    [("request", False), ("request", True), ("job", False), ("job", True), ("background-run", True)],
+)
+async def test_a_run_in_progress_over_a_reload_writes_its_trace_to_the_replaced_backend(
+    otel_monitoring: OtelSpanCapture, monkeypatch: pytest.MonkeyPatch, door: str, waits: bool
+) -> None:
+    install_boot("boot-app")
+    boot = current_epoch()
+    boot.supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    released = asyncio.Event()
+    started = asyncio.Event()
+    shut_down = threading.Event()
+    shutdown = otel_monitoring.writer.shutdown
+
+    def _shutdown() -> None:
+        shutdown()
+        shut_down.set()
+
+    monkeypatch.setattr(otel_monitoring.writer, "shutdown", _shutdown)
+    monkeypatch.setattr(instance, "bound_serving_loop", asyncio.get_running_loop)
+
+    async def _run() -> None:
+        with get_monitoring().writer.start_span(name="run", kind=SpanKind.CHAIN):
+            started.set()
+            if waits:
+                async with tai42_app.lifecycle.waiting_on_fleet_work():
+                    await park_until(released)
+            else:
+                await park_until(released)
+            with get_monitoring().writer.start_span(name="call after the reload", kind=SpanKind.TOOL):
+                pass
+
+    async def _job() -> None:
+        with tai42_app.lifecycle.admitted_job():
+            await _run()
+
+    if door == "request":
+        run = served_request(boot, _run)
+    else:
+        run = asyncio.create_task(_job()) if door == "job" else supervised(_run)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await started.wait()
+        while waits and not (boot.waiting or boot.waiting_tasks):
+            await asyncio.sleep(0)
+    reload = asyncio.create_task(bus_delivered_reload(drain_deadline=WAIT_TIMEOUT_S))
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while current_epoch() is boot:
+            await asyncio.sleep(0)
+    assert isinstance(get_monitoring(), NoOpMonitoring)
+    assert not shut_down.is_set()
+    released.set()
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await reload
+        await run
+        await asyncio.gather(*epoch_retire_mod.deferred_retires())
+    assert await asyncio.to_thread(shut_down.wait, WAIT_TIMEOUT_S)
+    assert [span.name for span in otel_monitoring.exporter.get_finished_spans()] == ["call after the reload", "run"]
+
+
+@pytest.mark.usefixtures("process_app_bound")
+async def test_a_root_of_a_retired_generation_writes_its_whole_trace_to_the_replaced_backend(
+    otel_monitoring: OtelSpanCapture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn or a hook run is no work the generation counts, so the retire ends while it goes on."""
+    install_boot("boot-app")
+    current_epoch().supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    released = asyncio.Event()
+    started = asyncio.Event()
+    shut_down = threading.Event()
+    shutdown = otel_monitoring.writer.shutdown
+
+    def _shutdown() -> None:
+        shutdown()
+        shut_down.set()
+
+    monkeypatch.setattr(otel_monitoring.writer, "shutdown", _shutdown)
+
+    async def _run() -> None:
+        with get_monitoring().writer.start_span(name="run", kind=SpanKind.CHAIN):
+            started.set()
+            await park_until(released)
+            with get_monitoring().writer.start_span(name="call after the reload", kind=SpanKind.TOOL):
+                pass
+
+    run = spawn_root_task(_run())
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await started.wait()
+        await bus_delivered_reload(drain_deadline=WAIT_TIMEOUT_S)
+    assert isinstance(get_monitoring(), NoOpMonitoring)
+    assert not shut_down.is_set()
+    released.set()
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await run
+    assert await asyncio.to_thread(shut_down.wait, WAIT_TIMEOUT_S)
+    assert [span.name for span in otel_monitoring.exporter.get_finished_spans()] == ["call after the reload", "run"]
+
+
+@pytest.mark.usefixtures("process_app_bound", "monitoring_registry_cleared")
+async def test_a_long_lived_stream_keeps_no_replaced_backend_running() -> None:
+    install_boot("boot-app")
+    current_epoch().supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    closed = asyncio.Event()
+    opened = asyncio.Event()
+    shut_down = threading.Event()
+    backend = NoOpMonitoring()
+    backend.writer.shutdown = shut_down.set  # type: ignore[method-assign]
+    init_monitoring(backend)
+
+    async def _stream() -> None:
+        mark_current_request_drain_exempt()
+        opened.set()
+        await park_until(closed)
+
+    stream = served_request(current_epoch(), _stream)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await opened.wait()
+        await bus_delivered_reload(drain_deadline=WAIT_TIMEOUT_S)
+    assert await asyncio.to_thread(shut_down.wait, WAIT_TIMEOUT_S)
+    assert not stream.done()
+    closed.set()
+    await stream
+
+
+@pytest.mark.usefixtures("process_app_bound", "monitoring_registry_cleared")
+async def test_a_replaced_backend_whose_collector_hangs_holds_up_no_reload() -> None:
+    install_boot("boot-app")
+    current_epoch().supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    hanging = threading.Event()
+    collector_back = threading.Event()
+    backend = NoOpMonitoring()
+    serving_thread = threading.current_thread()
+    shut_down_on: list[threading.Thread] = []
+
+    def _hang() -> None:
+        shut_down_on.append(threading.current_thread())
+        hanging.set()
+        # A shutdown on the serving loop fails the test below instead of stopping the loop.
+        if shut_down_on[0] is not serving_thread:
+            park_until_blocking(collector_back)
+
+    backend.writer.shutdown = _hang  # type: ignore[method-assign]
+    init_monitoring(backend)
+    try:
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            await bus_delivered_reload(drain_deadline=0.05)
+        await poll_until(hanging.is_set)
+        assert shut_down_on[0] is not serving_thread, "the serving loop ran the replaced backend's shutdown"
+    finally:
+        collector_back.set()

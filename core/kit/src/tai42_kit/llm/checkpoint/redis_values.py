@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import zlib
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from tai42_contract.byte_text import byte_count_text
@@ -248,22 +248,6 @@ def _encode_checkpoint(
     return encoder.encode_checkpoint(checkpoint, reused, chunker), chunker, reused_refs
 
 
-async def _store_values(write: CheckpointWrite, digests: Collection[str], chunker: ValueChunker) -> set[str]:
-    """Re-arm every referenced value and store those the thread lacks; return the lacking ones not chunked here."""
-    if not digests:
-        return set()
-    missing = await write.values.touch(write.thread_id, digests)
-    if not missing:
-        return set()
-    unknown = {digest for digest in missing if digest not in chunker.blobs}
-    encoding = write.encoding
-    blobs = {digest: chunker.blobs[digest] for digest in missing if digest not in unknown}
-    if blobs:
-        stored = await asyncio.to_thread(lambda: {d: encoding.store_form(b) for d, b in blobs.items()})
-        await write.values.put(write.thread_id, stored)
-    return unknown
-
-
 async def prepare_checkpoint(
     write: CheckpointWrite, checkpoint: Checkpoint, new_versions: ChannelVersions
 ) -> PreEncodedCheckpoint:
@@ -277,8 +261,9 @@ async def prepare_checkpoint(
     while True:
         data, chunker, reused_refs = await asyncio.to_thread(_encode_checkpoint, write, checkpoint, parent)
         digests = set(chunker.blobs).union(*reused_refs.values())
-        unknown = await _store_values(write, digests, chunker)
+        _missing, unknown = await write.put_lacking({d: chunker.blobs.get(d) for d in digests}, write.values)
         if not unknown:
+            await write.store(digests, chunker.blobs)
             return PreEncodedCheckpoint(checkpoint, ("json", data))
         stale = {name for name, refs in reused_refs.items() if refs & unknown}
         if not stale:
@@ -300,4 +285,5 @@ async def prepare_writes(write: CheckpointWrite, writes: Sequence[tuple[str, Any
 
     encoded, chunker = await asyncio.to_thread(encode)
     await write.store(set(chunker.blobs), chunker.blobs)
+    await write.put_missing()
     return encoded

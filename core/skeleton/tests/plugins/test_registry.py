@@ -113,6 +113,17 @@ def test_manifest_rejects_traversal_entry():
         )
 
 
+@pytest.mark.parametrize("path", ["./e.js", "chunks/./e.js", "chunks/."])
+def test_manifest_rejects_a_dot_segment(path):
+    # A browser drops a ``.`` segment before it asks, so the served address never matches the listed one.
+    fields = {"name": "ok", "version": "1", "api_version": 1, "contributions": {}}
+    digest = "sha384-" + "A" * 64
+    with pytest.raises(ValueError, match=r"integrity filename .* is not a valid asset path"):
+        StudioPluginManifest.model_validate({**fields, "entry": "e.js", "integrity": {path: digest}})
+    with pytest.raises(ValueError, match=r"entry .* is not a valid asset path"):
+        StudioPluginManifest.model_validate({**fields, "entry": path, "integrity": {"e.js": digest}})
+
+
 def test_manifest_rejects_empty_integrity():
     with pytest.raises(ValueError, match="integrity map must not be empty"):
         StudioPluginManifest.model_validate(

@@ -2,8 +2,9 @@
 
 Every key an async park writes (state hash, group stream, pending count, run index,
 callback ticket) lives ``remaining-to-expiry + idle_ttl_seconds``, so the expiry reaper
-resolves the park however late it runs within that horizon. A sync question's keys, and a
-park already past its deadline when written, keep the flat ``idle_ttl``.
+resolves the park however late it runs within that horizon. A sync question's keys live the
+``idle_ttl``, or to its deadline where that is later; a park already past its deadline when
+written keeps the flat ``idle_ttl``.
 """
 
 from __future__ import annotations
@@ -48,10 +49,18 @@ def test_an_async_park_keeps_its_keys_one_horizon_past_its_deadline():
     assert _key_ttl(request, _IDLE, now_ms) == 300 + _IDLE
 
 
-def test_a_sync_question_keeps_the_flat_idle_ttl():
-    request = _request(mode="sync", expiry_in=300)
+def test_a_sync_question_due_within_the_idle_ttl_keeps_the_idle_ttl():
+    request = _request(mode="sync", expiry_in=30)
 
     assert _key_ttl(request, _IDLE, int(datetime.now(UTC).timestamp() * 1000)) == _IDLE
+
+
+async def test_a_sync_question_waiting_longer_than_the_idle_ttl_is_kept_to_its_deadline(fake_redis):
+    store = InteractionStore("hz:")
+    await store.add(fake_redis, _request(mode="sync", expiry_in=300), idle_ttl=_IDLE)
+
+    for key in (store.state_key("h1"), store.group_key("hg"), store.count_key("hg")):
+        assert 299 <= await fake_redis.ttl(key) <= 300, key
 
 
 def test_a_park_written_past_its_deadline_keeps_one_horizon():

@@ -225,7 +225,7 @@ async def get_run_trace_outline(trace_id: str) -> dict:
     reader = get_monitoring().reader
     try:
         with _translate_reader_errors():
-            trace = await reader.get_trace(trace_id)
+            trace = await reader.get_trace(trace_id, with_payloads=False)
     except TraceNotFoundError as exc:
         raise NotFoundError("Run trace not found") from exc
     return map_trace_outline(trace)

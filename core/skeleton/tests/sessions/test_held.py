@@ -1,6 +1,6 @@
 """A running turn's end as its waiter reads it, a held session's write and act doors once its hold has ended, a
-fenced write that fails ending the hold on its failure, and a kind's call marked in flight for its block's span
-alone."""
+fenced write that fails ending the hold on its failure, a kind's call marked in flight for its block's span alone, and
+a read of the template of a session held without one."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
+from tai42_contract.sessions import AgentTemplate
 from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.sessions.actor import held as held_module
@@ -316,3 +317,13 @@ async def test_an_engine_call_whose_block_is_cancelled_is_in_flight_no_more_once
     with pytest.raises(asyncio.CancelledError):
         await task
     assert held.engine_call is None
+
+
+def test_a_session_held_without_a_template_raises_at_its_read_until_one_is_set() -> None:
+    held = held_session(Hold("t-1"))
+    held.template = None
+    with pytest.raises(LookupError, match=r"^session s-1 is held without its agent's template$"):
+        _ = held.template
+    template = AgentTemplate(name="assistant", version=2, kind="scripted", instructions="be brief")
+    held.template = template
+    assert held.template is template

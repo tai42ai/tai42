@@ -18,7 +18,7 @@ from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import FatalFrame, HelloFrame
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED
 from tai42_agents.claude_code.kind.home import SessionCommandError
-from tai42_agents.claude_code.kind.life import attach_engine, relay_settings, start_engine
+from tai42_agents.claude_code.kind.life import attach_engine, rejoin_engine, relay_settings, start_engine
 from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
@@ -152,9 +152,9 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
         await hold.refuse()
         assert await read(await hold.relay(HELLO)) == EMPTY_ATTACH
         await starting
-        read_home, look, write, start = hold.sandbox.execs
+        read_home, look, write, start, look_again = hold.sandbox.execs
         assert read_home.argv == HOME_READ
-        assert look.argv == LOOK
+        assert look.argv == look_again.argv == LOOK
         assert write.argv[2] == ("mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine")
         assert write.timeout_seconds == 7
         assert (start.argv, start.cwd, start.env) == (
@@ -193,7 +193,7 @@ def test_an_engine_whose_hello_cannot_be_read_is_started_anew(caplog: pytest.Log
         (await hold.relay()).send(b"not a frame\n")
         await hold.relay(HELLO)
         await starting
-        assert [call.argv for call in hold.sandbox.execs][3:] == [START]
+        assert [call.argv for call in hold.sandbox.execs][3:] == [START, LOOK]
         assert hold.runtime.failures == []
 
     with caplog.at_level(logging.WARNING):
@@ -205,11 +205,14 @@ def test_an_engine_whose_hello_cannot_be_read_is_started_anew(caplog: pytest.Log
 
 def test_a_home_with_no_socket_is_started_on_without_a_relay_to_it() -> None:
     async def scenario(hold: Hold) -> None:
-        hold.sandbox.on_exec = failing(is_look, exited(1, ""))
+        # The engine's start makes its socket.
+        hold.sandbox.on_exec = lambda call: exited(
+            1 if is_look(call) and not any(is_start(made) for made in hold.sandbox.execs) else 0
+        )
         starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.session_home))
         await hold.relay(HELLO)
         await starting
-        assert [call.argv for call in hold.sandbox.execs][3:] == [START]
+        assert [call.argv for call in hold.sandbox.execs][3:] == [START, LOOK]
         assert hold.sandbox.started.empty()
         assert hold.runtime.failures == []
 
@@ -367,26 +370,33 @@ ON_TURN_4 = Acknowledged(
     turn=AcknowledgedTurn(turn=4, frame_id="life/2"),
     asks=[AcknowledgedAsk(ask_id="ask-1", frame_id="life/7", turn=4)],
 )
+ATTACH_ON_TURN_4 = {
+    "type": "attach",
+    "acknowledged": "life/9",
+    "turn": {"turn": 4, "frame_id": "life/2"},
+    "asks": [{"frame_id": "life/7", "ask_id": "ask-1"}],
+    "held": [],
+}
 BETWEEN_TURNS = Acknowledged(frame_id=None, turn=None)
 
 
 @pytest.mark.parametrize(
-    ("acknowledged", "hello", "state"),
+    ("acknowledged", "hello", "found"),
     [
-        (ON_TURN_4, mid_turn(4), "mid_turn"),
-        (ON_TURN_4, mid_turn(3), "idle"),
-        (ON_TURN_4, HELLO, "idle"),
-        (BETWEEN_TURNS, HELLO, "idle"),
-        (BETWEEN_TURNS, mid_turn(3), "idle"),
+        (ON_TURN_4, mid_turn(4), ("mid_turn", None)),
+        (ON_TURN_4, mid_turn(3), ("idle", 3)),
+        (ON_TURN_4, HELLO, ("idle", None)),
+        (BETWEEN_TURNS, HELLO, ("idle", None)),
+        (BETWEEN_TURNS, mid_turn(3), ("idle", 3)),
     ],
 )
-def test_the_engine_is_mid_turn_where_it_runs_the_logs_turn(
-    acknowledged: Acknowledged, hello: HelloFrame, state: str
+def test_the_engine_is_mid_turn_where_it_runs_the_logs_turn_and_any_other_it_runs_is_named(
+    acknowledged: Acknowledged, hello: HelloFrame, found: tuple[str, int | None]
 ) -> None:
     async def scenario(hold: Hold) -> None:
         attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.session_home, acknowledged))
         await hold.relay(hello)
-        assert await attaching == state
+        assert await attaching == found
         assert hold.delivery.is_open
         assert hold.runtime.failures == []
 
@@ -406,23 +416,39 @@ def test_the_engine_is_told_what_the_log_holds() -> None:
             await hold.delivery.close()
 
     run(FakeSessionRuntime(), scenario)
-    assert sent == [
-        {
-            "type": "attach",
-            "acknowledged": "life/9",
-            "turn": {"turn": 4, "frame_id": "life/2"},
-            "asks": [{"frame_id": "life/7", "ask_id": "ask-1"}],
-            "held": [],
-        },
-        EMPTY_ATTACH,
-    ]
+    assert sent == [ATTACH_ON_TURN_4, EMPTY_ATTACH]
+
+
+def test_an_engine_joined_again_and_one_found_up_are_told_what_the_log_holds() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.runtime.logged = ON_TURN_4
+        for join in (rejoin_engine, start_engine):
+            joining = asyncio.create_task(join(hold.runtime, hold.delivery, hold.session_home))
+            relay = await hold.relay()
+            assert await read(relay) == ATTACH_ON_TURN_4
+            send(relay, HELLO)
+            await joining
+            await hold.delivery.close()
+
+    run(FakeSessionRuntime(), scenario)
+
+
+def test_an_engine_just_started_is_told_nothing_of_what_the_log_holds() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.runtime.logged = ON_TURN_4
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.session_home))
+        await hold.refuse()
+        assert await read(await hold.relay(HELLO)) == EMPTY_ATTACH
+        await starting
+
+    run(FakeSessionRuntime(), scenario)
 
 
 def test_a_refused_join_is_gone() -> None:
     async def scenario(hold: Hold) -> None:
         attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4))
         await hold.refuse()
-        assert await attaching == "gone"
+        assert await attaching == ("gone", None)
         assert hold.runtime.failures == []
         assert hold.reports == []
         assert [call.argv for call in hold.sandbox.execs] == [HOME_READ, LOOK]
@@ -435,7 +461,7 @@ def test_an_engine_up_under_model_replay_is_left_and_fails_the_session(hello: He
     async def scenario(hold: Hold) -> None:
         attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4))
         relay = await hold.relay(hello)
-        assert await attaching == "idle"
+        assert await attaching == ("idle", None)
         assert hold.runtime.failures == [("engine_start_failed", replay_refusal)]
         assert relay.killed
         assert not hold.delivery.is_open
@@ -449,7 +475,7 @@ def test_a_refused_join_is_gone_under_model_replay_too() -> None:
     async def scenario(hold: Hold) -> None:
         attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4))
         await hold.refuse()
-        assert await attaching == "gone"
+        assert await attaching == ("gone", None)
         assert hold.runtime.failures == []
 
     run(FakeSessionRuntime(), scenario)
@@ -458,7 +484,7 @@ def test_a_refused_join_is_gone_under_model_replay_too() -> None:
 def test_a_home_with_no_socket_is_gone() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(is_look, exited(1, ""))
-        assert await attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4) == "gone"
+        assert await attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4) == ("gone", None)
         assert hold.sandbox.started.empty()
         assert hold.runtime.failures == []
 
@@ -468,7 +494,7 @@ def test_a_home_with_no_socket_is_gone() -> None:
 def test_a_socket_that_cannot_be_looked_for_fails_the_session() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(is_look, SandboxError("the host is gone"))
-        assert await attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4) == "idle"
+        assert await attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4) == ("idle", None)
         message = "the engine's socket could not be looked for: the host is gone"
         assert hold.runtime.failures == [("engine_protocol", message)]
 
@@ -478,7 +504,7 @@ def test_a_socket_that_cannot_be_looked_for_fails_the_session() -> None:
 def test_a_home_that_cannot_be_read_at_an_attach_fails_the_session() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.home_error = SandboxError("the host is gone")
-        assert await attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4) == "idle"
+        assert await attach_engine(hold.runtime, hold.delivery, hold.session_home, ON_TURN_4) == ("idle", None)
         message = "the session's home could not be read: the host is gone"
         assert hold.runtime.failures == [("engine_protocol", message)]
         assert [call.argv for call in hold.sandbox.execs] == [HOME_READ]
@@ -495,7 +521,7 @@ def test_an_attach_with_no_hello_to_read_fails_the_session(said: bytes | None) -
         relay = await hold.relay()
         if said is not None:
             relay.send(said)
-        assert await attaching == "idle"
+        assert await attaching == ("idle", None)
         [(code, message)] = hold.runtime.failures
         assert code == "engine_protocol"
         assert ("the engine gave no hello: nothing within 1 seconds" if said is None else "not a frame") in message

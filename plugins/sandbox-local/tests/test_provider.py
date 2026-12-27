@@ -27,6 +27,7 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
     SandboxStreamExit,
 )
+from tai42_kit.process_stat import process_stat_fields, start_ticks
 from tai42_kit.sandbox import (
     ComputeHolder,
     ComputeMarkers,
@@ -63,18 +64,13 @@ def _refuse_new_entries_in(monkeypatch: pytest.MonkeyPatch, directory: Path) -> 
 async def _dead_holder_compute(root: Path, key: str) -> Path:
     """A compute directory whose record names a holder that ran and ended: a crashed worker's leftover."""
     holder = subprocess.Popen(["/bin/true"])
-    identity = ComputeHolder(pid=holder.pid, start_time=stat_start_time(holder.pid))
+    identity = ComputeHolder(pid=holder.pid, start_time=start_ticks(process_stat_fields(holder.pid)))
     holder.wait(WAIT_TIMEOUT_S)
     directory = root / ".tai-sandbox" / f"{key}.0123"
     directory.mkdir(parents=True)
     markers = ComputeMarkers(workspace_key=key, row_id=f"sbx-{key}", durability="ephemeral", network="egress")
     await write_compute_record(directory, markers=markers, holder=identity)
     return directory
-
-
-def stat_start_time(pid: int) -> int:
-    """The start time of process ``pid``, in clock ticks since boot: the 22nd field of its ``stat``."""
-    return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
 
 
 async def _reap_expired(sandbox: LocalSandbox, session: SandboxSession) -> list[str]:

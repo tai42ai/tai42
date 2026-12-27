@@ -12,6 +12,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.caps import AddressAdmission, AddressRateLimitedError, get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.person_thread import newest_person_route_record
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 from tai42_skeleton.conversations.turn.admission import refuse_turn_while_reloading
@@ -25,7 +26,7 @@ from tai42_skeleton.conversations.turn.errors import (
 from tai42_skeleton.conversations.turn.keys import _api_bucket_key, _api_client_address
 from tai42_skeleton.conversations.turn.record import _new_record
 from tai42_skeleton.conversations.turn.redrive import _resolve_stranded_intake
-from tai42_skeleton.conversations.turn.routing import _Multichannel, _multichannel_context, _resolve_thread_id
+from tai42_skeleton.conversations.turn.routing import _Multichannel, _multichannel_context, _resolve_thread
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn, _spawn_intake_resolution
 
 
@@ -53,12 +54,12 @@ async def _resolve_event_thread(
     Addressed by ``thread_id``: the id is verified live on the route's thread index (it has a
     readable record, a send record included). A route-keyed thread is addressed to the address
     its own id names. A person-aggregated thread has no single address of its own: its newest
-    record that is not a send record supplies the delivery ``client_address`` (and, on an api
-    route, the caller principal), and a person thread that holds only send records raises
-    :class:`ThreadAddressUnknownError` (400). Addressed by ``address``: the address is composed exactly
-    as the TARGET route's own door composes it — a channel route by
+    record from an address the person holds now supplies the delivery ``client_address`` (and,
+    on an api route, the caller principal), and a person thread that holds none raises
+    :class:`ThreadAddressUnknownError` (400); one naming no person is not found. Addressed by
+    ``address``: the address is composed exactly as the TARGET route's own door composes it — a channel route by
     :func:`canonical_address`, an api route by :func:`_api_client_address` (so by ``address``
-    a caller reaches only its own api threads), then :func:`_resolve_thread_id` and the same
+    a caller reaches only its own api threads), then :func:`_resolve_thread` and the same
     existence check. A missing thread raises :class:`ThreadNotFoundError` (404) — an event
     never mints a thread. ``record_caller_principal`` honours ``_new_record``'s door
     invariant: ``None`` for a channel target, the qualifying principal for an api target.
@@ -68,14 +69,19 @@ async def _resolve_event_thread(
     """
     if submission.thread_id is not None:
         thread_id = submission.thread_id.strip()
-        latest = await store.latest_thread_record(route.route_name, thread_id, skip_sends=False)
+        latest = await store.latest_thread_record(route.route_name, thread_id)
         if latest is None:
             raise ThreadNotFoundError(f"no thread {thread_id!r} on conversation route {route.route_name!r}")
         parsed = parse_thread_id(thread_id)
         if isinstance(parsed, RouteThreadId):
             client_address = parsed.client_address
         else:
-            addressed = await store.latest_thread_record(route.route_name, thread_id, skip_sends=True)
+            person = await cache.get_conversations_manager().persons.get_by_id_or_survivor(parsed.person_id)
+            if person is None:
+                raise ThreadNotFoundError(
+                    f"thread {thread_id!r} on conversation route {route.route_name!r} names no person"
+                )
+            addressed = await newest_person_route_record(store, person, route.route_name, thread_id)
             if addressed is None:
                 raise ThreadAddressUnknownError(
                     f"thread {thread_id} holds no message from the participant to address the event to; "
@@ -102,7 +108,7 @@ async def _resolve_event_thread(
         address=composed,
         accountable=caller_principal,
     )
-    thread_id = await _resolve_thread_id(route, multichannel, composed)
+    thread_id = (await _resolve_thread(route, multichannel, composed)).thread_id
     if not await store.thread_exists(route.route_name, thread_id):
         raise ThreadNotFoundError(f"no thread for address on conversation route {route.route_name!r}")
     return thread_id, composed, record_caller_principal, multichannel

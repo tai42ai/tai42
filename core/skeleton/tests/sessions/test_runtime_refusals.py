@@ -13,6 +13,8 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.agent_kinds import (
+    Acknowledged,
+    AcknowledgedTurn,
     BridgeCallResult,
     BridgeTool,
     BridgeToolDefinition,
@@ -24,6 +26,7 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.interactions.models.formats import AnswerFormat
 
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
+from tai42_skeleton.sessions.actor import opening
 from tai42_skeleton.sessions.actor.engine_gone import REPORTED_DURING_START
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
@@ -145,6 +148,9 @@ class _RefusingActs:
     async def report_engine_gone(self, message: str) -> None:
         raise self._refusal
 
+    async def logged_acknowledgement(self) -> Acknowledged:
+        raise self._refusal
+
     def work_is_open(self, work_id: str) -> bool:
         self._read("work_is_open")
         return True
@@ -208,6 +214,10 @@ async def _engine_gone(refusal: Exception) -> Any:
     return await _runtime_over(_RefusingActs(refusal)).engine_gone("the engine broke")
 
 
+async def _acknowledged(refusal: Exception) -> Any:
+    return await _runtime_over(_RefusingActs(refusal)).acknowledged()
+
+
 async def _work_of_a_refused_read(refusal: Exception) -> Any:
     return _work(refusal, refused="work_is_open")
 
@@ -241,6 +251,7 @@ _DOORS: dict[str, Callable[[Exception], Awaitable[Any]]] = {
     "open_turn": _open_turn,
     "fail": _fail,
     "engine_gone": _engine_gone,
+    "acknowledged": _acknowledged,
     "work emit": _work_emit,
     "turn emit": _turn_emit,
     "turn end": _turn_end,
@@ -254,6 +265,17 @@ async def test_an_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_cont
     with pytest.raises(HoldEnded, match=rf"^{_ENDED}$") as refused:
         await _DOORS[door](_ENDED)
     assert refused.value.__cause__ is _ENDED
+
+
+async def test_the_kind_reads_what_the_log_holds_of_its_engine_s_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    logged = Acknowledged(frame_id="life/9", turn=AcknowledgedTurn(turn=4, frame_id="life/2"))
+
+    async def of_session(session_id: str) -> Acknowledged:
+        assert session_id == "s-1"
+        return logged
+
+    monkeypatch.setattr(opening, "logged_acknowledgement", of_session)
+    assert await Holder(held_session(Hold("t-1"))).runtime.acknowledged() is logged
 
 
 async def _unbound_bridge(refusal: Exception) -> ToolBridge:

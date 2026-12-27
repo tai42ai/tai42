@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import re
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
-from tai42_contract.webhooks import WebhookVerificationError
+from tai42_contract.webhooks import SeenSetClaim, WebhookVerificationError
 
 from tai42_webhook_verifier_github.verifier import GitHubWebhookVerifier
 
@@ -145,8 +147,6 @@ def test_empty_secret_env_var_fails_closed(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_replay_defense_keys_on_delivery_id() -> None:
     """The seen-set key is the ``X-GitHub-Delivery`` UUID; default window is a day."""
-    from tai42_contract.webhooks import SeenSetClaim
-
     defense = GitHubWebhookVerifier().replay_defense(_EXAMPLE_BODY, {"X-GitHub-Delivery": "uuid-1"}, _config())
     assert isinstance(defense, SeenSetClaim)
     assert defense.key == "github:uuid-1"
@@ -154,16 +154,12 @@ def test_replay_defense_keys_on_delivery_id() -> None:
 
 
 def test_replay_defense_delivery_header_case_insensitive() -> None:
-    from tai42_contract.webhooks import SeenSetClaim
-
     defense = GitHubWebhookVerifier().replay_defense(_EXAMPLE_BODY, {"x-github-delivery": "uuid-2"}, _config())
     assert isinstance(defense, SeenSetClaim)
     assert defense.key == "github:uuid-2"
 
 
 def test_replay_defense_custom_window_honored() -> None:
-    from tai42_contract.webhooks import SeenSetClaim
-
     defense = GitHubWebhookVerifier().replay_defense(
         _EXAMPLE_BODY, {"X-GitHub-Delivery": "uuid-3"}, {**_config(), "replay_window_seconds": 600}
     )
@@ -176,6 +172,31 @@ def test_replay_defense_missing_delivery_header_fails_closed() -> None:
     dispatched undefended."""
     with pytest.raises(WebhookVerificationError, match="X-GitHub-Delivery"):
         GitHubWebhookVerifier().replay_defense(_EXAMPLE_BODY, {}, _config())
+
+
+def _readme_delivery(delivery_id: str) -> tuple[bytes, dict[str, str]]:
+    """The body and headers the README's local delivery sends, its ``uuidgen`` answering ``delivery_id``."""
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Simulate a signed delivery locally", 1)[1]
+    command = section.split("```bash", 1)[1].split("```", 1)[0]
+    body_line = re.search(r"^BODY='(.*)'$", command, re.MULTILINE)
+    assert body_line is not None
+    body = body_line[1].encode("utf-8")
+    values = {"$SIG": _sign(body, _EXAMPLE_SECRET), "$(uuidgen)": delivery_id}
+    headers: dict[str, str] = dict(re.findall(r'-H "([^:"]+): ([^"]+)"', command))
+    return body, {name: values.get(value, value) for name, value in headers.items()}
+
+
+@pytest.mark.usefixtures("secret_env")
+def test_the_readme_s_local_delivery_is_accepted_under_a_new_id_each_time() -> None:
+    keys = []
+    for delivery_id in ("uuid-1", "uuid-2"):
+        body, headers = _readme_delivery(delivery_id)
+        assert _verify(body, headers, _config()) is None
+        defense = GitHubWebhookVerifier().replay_defense(body, headers, _config())
+        assert isinstance(defense, SeenSetClaim)
+        keys.append(defense.key)
+    assert keys == ["github:uuid-1", "github:uuid-2"]
 
 
 @pytest.mark.parametrize("window", [0, -1])

@@ -255,7 +255,7 @@ def test_a_plugin_pre_auth_door_ignores_a_stale_bearer(synthetic_routes: ModuleT
     assert resp.status_code == 200
 
 
-def test_a_public_route_without_pre_auth_still_verifies_a_presented_credential() -> None:
+def test_a_public_route_without_pre_auth_still_verifies_a_presented_credential(bound_app: object) -> None:
     # Publicness alone never skips verification: a public route keeps the caller's optional
     # identity, so a stale credential presented on it is a loud 401.
     client = _login_client(AccessControlSettings(), ("GET", "/health"))

@@ -19,7 +19,7 @@ import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerBus, WorkerResult
-from tai42_skeleton.app.bus.ops import ReloadTool
+from tai42_skeleton.app.bus.ops import ListFailedMcps, ReloadTool
 from tai42_skeleton.config.recycle_roll import RollOutcome
 from tai42_skeleton.operations import _broadcast
 from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout
@@ -252,6 +252,43 @@ async def test_a_non_member_s_named_failure_publishes_no_self_entry_then_raises_
     assert [local for _, _, local in bus.publish_calls] == [None]
     assert excinfo.value.local is None
     assert [row.name for row in excinfo.value.report.results] == ["backend-1"]
+
+
+def _publish_raises(monkeypatch: pytest.MonkeyPatch, bus: FakeBus) -> None:
+    async def publish(*_args: object, **_kwargs: object) -> FleetResult:
+        raise RuntimeError("WRONGTYPE")
+
+    monkeypatch.setattr(bus, "publish", publish)
+    _install(monkeypatch, bus)
+
+
+async def test_a_publish_that_raises_after_the_change_says_the_change_landed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _publish_raises(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    with pytest.raises(_broadcast.FleetBroadcastError, match="change persisted") as excinfo:
+        await broadcast_after_change(_RELOAD_TOOL, _applied)
+
+    assert isinstance(excinfo.value.__cause__, RuntimeError)
+    assert excinfo.value.report == FleetResult(op="reload_tool", reachable=False, error="RuntimeError: WRONGTYPE")
+    assert excinfo.value.local == LocalApplyResult(outcome=OpOutcome.applied)
+
+
+async def test_a_publish_that_raises_after_a_failed_change_names_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    _publish_raises(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    with pytest.raises(_broadcast.FleetBroadcastError) as excinfo:
+        await broadcast_after_change(_RELOAD_TOOL, _failed_change, publish_on_failure=(LookupError,))
+
+    assert excinfo.value.report.error == (
+        "RuntimeError: WRONGTYPE (local apply also failed: LookupError: change failed)"
+    )
+
+
+async def test_a_query_whose_publish_raises_claims_no_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    _publish_raises(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    with pytest.raises(RuntimeError, match=r"^WRONGTYPE$"):
+        await broadcast(ListFailedMcps(op="list_failed_mcps"), None, _applied)
 
 
 # -- the operation's verdict: workers still awaiting a respawn ------------------

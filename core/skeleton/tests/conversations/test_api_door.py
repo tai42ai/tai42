@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.conversations import ReplyTexts
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -74,7 +74,7 @@ async def test_an_api_error_outcome_carries_the_route_reply_texts_error(conversa
     # An api-door error surfaces the route's ``reply_texts.error`` in the sync-wait
     # ConversationAnswer: the caller sees the custom reply, not the built-in default.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
-    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=ReplyTexts(error=spanish))))
+    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=spanish), locale="es")))
 
     def _boom(kw):
         raise RuntimeError("tool blew up")

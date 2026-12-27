@@ -616,7 +616,7 @@ def test_middleware_decorator_class_and_factory():
     class _FactoryMw:
         pass
 
-    classes = [mw.cls for mw in a._http_surface._middlewares.values()]
+    classes = [mw.cls for mw in a._http_surface._middlewares]
     assert _DirectMw in classes
     assert _FactoryMw in classes
 
@@ -625,7 +625,7 @@ def test_rate_limit_middleware_registered_at_construction():
     # The public-route flood limiter is always on: registered in __init__, not left
     # to a manifest opt-in an operator could forget.
     a = _fresh()
-    classes = [mw.cls for mw in a._http_surface._middlewares.values()]
+    classes = [mw.cls for mw in a._http_surface._middlewares]
     assert RateLimitMiddleware in classes
 
 
@@ -638,8 +638,23 @@ def test_middleware_direct_call_with_options():
     # Direct-call form with options: the class is returned unchanged and the
     # recorded Middleware entry carries the option.
     assert a.http.middleware(_Mw, option=1) is _Mw
-    entry = next(mw for mw in a._http_surface._middlewares.values() if mw.cls is _Mw)
+    entry = next(mw for mw in a._http_surface._middlewares if mw.cls is _Mw)
     assert entry.kwargs == {"option": 1}
+
+
+def test_one_middleware_class_registered_twice_runs_twice_in_order():
+    a = _fresh()
+
+    class _Tagging:
+        pass
+
+    a.http.middleware(_Tagging, tag="first")
+    a.http.middleware(_Tagging, tag="second")
+
+    assert [mw.kwargs for mw in a._http_surface._middlewares if mw.cls is _Tagging] == [
+        {"tag": "first"},
+        {"tag": "second"},
+    ]
 
 
 def test_register_backend_direct_and_decorator():

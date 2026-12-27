@@ -38,13 +38,13 @@ life asked, within the same ready budget.
 The targets of a kind are the workers pinned at the apply's start unioned with the
 census at roll time, the ones the decision rolls over (not the applier, not the workers
 that confirmed they need no restart, and, for a reload naming its targets, only those),
-each recorded as ``(name, generation)`` against a per-kind snapshot, so a
+each recorded as ``(name, generation)`` among the kind's known lives, so a
 replacement that takes over the freed slot name (at a higher generation) is recognised
 as a NEW life, not the same worker. A pinned worker absent
 at roll time (its slot lost and re-minting) is waited to ready and recycled at the
 generation it returns with. The report names each target with its
 ``generation_before``, its status and a ``detail`` for a target that did not
-converge, and a per-kind ``fresh`` list of the new lives observed since the snapshot —
+converge, and a per-kind ``fresh`` list of the new lives observed since the roll began —
 informational, never claimed as any target's successor and never carrying a
 post-recycle generation.
 
@@ -67,7 +67,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import BaseModel, Field
 
@@ -82,6 +82,7 @@ from tai42_skeleton.app.bus import (
     presence_fresh,
 )
 from tai42_skeleton.app.bus.ops import Recycle, ReloadConfig, recycle_leaving
+from tai42_skeleton.app.recycle_lives import KindLives, old_life_gone, row_named
 from tai42_skeleton.config.recycle_policy import judge_row
 from tai42_skeleton.runs.recorded_values import named_error_text
 
@@ -215,6 +216,14 @@ class RecycleReport(BaseModel):
         return self.stopped is None and all(row.status in (RECYCLED, SELF_DEFERRED, WITHHELD) for row in self.rows)
 
 
+class _Target(NamedTuple):
+    """The worker the roll has in hand: its life, and the recycle-class keys that life reported."""
+
+    name: str
+    generation: int
+    keys: tuple[str, ...] = ()
+
+
 class RecycleError(RuntimeError):
     """The roll stopped, carrying the partial :class:`RecycleReport`.
 
@@ -262,26 +271,27 @@ async def orchestrate_recycle(
 
     ``decision`` names the applier (its ``writer``, never a target), the workers that reported
     keys with the life that reported them, the ones whose state is unknown and why, and which
-    workers the roll visits (:meth:`~tai42_skeleton.config.recycle_policy.RecycleDecision.rolls_over`).
-    ``expected`` is the membership pinned at the apply's start, ``name -> (kind, generation)``,
-    applier excluded. For each targeted kind, snapshot the live lives (``name -> generation``)
-    and take as targets the pinned names of the kind unioned with the census rows of the kind
-    the decision rolls over: a row left out, being in the snapshot, never counts as fresh
-    capacity. Then visit them one at a time: a target not ready+fresh (a gap row, or a pinned
-    worker absent from the census) is first waited to ``ready`` on its own budget; the ready
-    life is recycled at once when it is the life that reported keys, else asked first
-    (:func:`_confirm`) and left running when it confirms clean or its restart is withheld
-    (:data:`WITHHELD`). A recycled target's recycle op
-    is published to it alone, and convergence is awaited — the target's old life gone AND
-    enough new READY capacity of the kind to cover the targets recycled so far. A ``failed``
-    terminal or an undeliverable op records the target :data:`FAILED` and raises
-    :class:`RecycleError`; a convergence or ready-wait not confirmed within ``step_timeout``
-    (extended by the drain a departing life announced, :class:`_StepDeadline`) records it
-    :data:`TIMED_OUT` and raises :class:`RecycleTimeoutError`. Every census read goes through
-    :func:`_census`: a bus outage on one stops the roll — the target in hand, if any, recorded
-    :data:`FAILED` — and raises :class:`RecycleError`. Each carries the partial report with its
-    ``stopped`` record. The applier entry (``applier_self_deferred``) is set
-    only once every target converged.
+    workers the roll visits
+    (:meth:`~tai42_skeleton.config.recycle_policy.RecycleDecision.rolls_over`). ``expected`` is
+    the membership pinned at the apply's start, ``name -> (kind, generation)``, applier
+    excluded. For each targeted kind, snapshot the live lives (``name -> generation``) and take
+    as targets the pinned names of the kind unioned with the census rows of the kind the
+    decision rolls over. Pinned lives and snapshot are the lives the roll knows
+    (:class:`~tai42_skeleton.app.recycle_lives.KindLives`): the return of one, or its restart by
+    itself once its old row is gone or decayed, never counts as fresh capacity. Then visit them
+    one at a time: a target not ready+fresh (a gap row, or a pinned worker absent from the census) is first waited to
+    ``ready`` on its own budget; the ready life is recycled at once when it is the life that
+    reported keys, else asked first (:func:`_confirm`) and left running when it confirms clean
+    or its restart is withheld (:data:`WITHHELD`). A recycled target's recycle op is published
+    to it alone, and convergence is awaited — the target's old life gone AND enough new READY
+    capacity of the kind to cover the targets recycled so far. A ``failed`` terminal or an
+    undeliverable op records the target :data:`FAILED` and raises :class:`RecycleError`; a
+    convergence or ready-wait not confirmed within ``step_timeout`` (extended by the drain a
+    departing life announced, :class:`_StepDeadline`) records it :data:`TIMED_OUT` and raises
+    :class:`RecycleTimeoutError`. Every census read goes through :func:`_census`: a bus outage
+    on one stops the roll — the target in hand, if any, recorded :data:`FAILED` — and raises
+    :class:`RecycleError`. Each carries the partial report with its ``stopped`` record. The
+    applier entry (``applier_self_deferred``) is set only once every target converged.
     """
     report = RecycleReport()
     pinned = expected or {}
@@ -301,48 +311,46 @@ async def orchestrate_recycle(
             )
             if row.kind is kind
         ]
-        # Per-kind pre-apply snapshot: every live life of this kind, name -> generation.
         snapshot = {row.name: row.generation for row in rows}
-        # Pinned names absent from the census go FIRST: each is waited back to ready and
-        # its returned life entered into the snapshot before any other target's
-        # convergence is counted, so that life — the same unrecycled worker — never
-        # passes for another target's fresh capacity.
+        pinned_lives = {name: generation for name, (pinned_kind, generation) in pinned.items() if pinned_kind is kind}
+        # A life pinned at the apply's start is known even while it is off the census, so the
+        # one its worker comes back with never passes for a target's fresh capacity.
+        lives = KindLives(kind, ttl, pinned_lives, snapshot)
+        # Pinned names absent from the census go FIRST: each is waited back to ready.
         absent = [
             (name, generation)
-            for name, (pinned_kind, generation) in pinned.items()
-            if pinned_kind is kind and decision.rolls_over(name) and name not in snapshot
+            for name, generation in pinned_lives.items()
+            if decision.rolls_over(name) and name not in snapshot
         ]
         # Roll-time targets: every row of this kind the decision rolls over, captured as
         # (name, generation) so a replacement taking over the freed name is a distinct life.
         present = [(row.name, row.generation) for row in rows if decision.rolls_over(row.name)]
-        recycled = 0
         for name, generation in [*absent, *present]:
             # A target not ready+fresh is first waited to ready on its OWN per-phase
             # budget, so a slow ready-wait never starves the convergence await. The
             # generation observed when it becomes ready is the life acted on.
-            restart = await _ready_restart(
+            ready_generation, restart = await _ready_restart(
                 bus, decision, name, generation, kind, ttl, step_timeout, poll_interval, report
             )
+            lives.visited(name, ready_generation)
             if restart is None:
                 continue
-            ready_generation, keys, detail = restart
-            snapshot[name] = ready_generation
+            keys, detail = restart
             row, verdict = await _recycle_one(bus, name, ready_generation, kind, keys, detail, report)
             if row.status == SELF_DEFERRED:
                 # Its own change's exit restarts it after that change's reply: nothing to await.
                 continue
             # Recycled-so-far count (this target included) the convergence await must see
             # covered by NEW ready capacity.
-            recycled += 1
+            recycled = lives.restarted(name)
             await _await_convergence(
                 bus,
                 kind,
-                snapshot,
+                lives,
                 name,
                 ready_generation,
                 recycled,
                 verdict,
-                ttl,
                 step_timeout,
                 poll_interval,
                 report,
@@ -351,7 +359,9 @@ async def orchestrate_recycle(
         census = await _census(
             bus, report, kind=kind, target=None, phase=f"reading the fresh capacity of the {kind.value} roll"
         )
-        report.fresh.extend(_new_ready_lives(census, kind, snapshot, ttl))
+        report.fresh.extend(
+            FreshLife(name=row.name, kind=row.kind.value, generation=row.generation) for row in lives.new_ready(census)
+        )
     if applier_self_deferred:
         report.applier = ApplierEntry(name=applier.name, generation=applier.generation)
     return report
@@ -367,21 +377,25 @@ async def _ready_restart(
     step_timeout: float,
     poll_interval: float,
     report: RecycleReport,
-) -> tuple[int, list[str], str | None] | None:
-    """Wait a target to ready and decide on that life: ``(generation, keys, detail)`` recycles it, ``None`` leaves it.
+) -> tuple[int, tuple[list[str], str | None] | None]:
+    """Wait a target to ready and decide on that life: its generation, and ``(keys, detail)`` to recycle it or ``None``.
 
-    The life that becomes ready is recycled at once when it is the life whose reload reported
-    keys (same generation). Any other life is asked (:func:`_confirm`): one that confirms clean
-    is recorded in ``confirmed_clean`` and left running; one whose reload is refused at its epoch
-    build yet reports keys is recorded :data:`WITHHELD` with them and left running; one whose
-    life ends during the ask is waited back to ready and its next life asked, all within the target's one ready budget.
+    ``None`` leaves it running. The life that becomes ready is recycled at once when it is the
+    life whose reload reported keys (same generation). Any other life is asked
+    (:func:`_confirm`): one that confirms clean is recorded in ``confirmed_clean`` and left
+    running; one whose reload is refused at its epoch build yet reports keys is recorded
+    :data:`WITHHELD` with them and left running; one whose life ends during the ask is waited
+    back to ready and its next life asked, all within the target's one ready budget.
     """
     deadline = _StepDeadline(step_timeout)
     reported = decision.reported.get(name)
     while True:
-        ready_generation = await _await_ready(bus, name, generation, kind, ttl, deadline, poll_interval, report)
+        # Keys are the statement of one life: a stop at any other life of the target names none.
+        keys = reported.keys if reported is not None and reported.generation == generation else ()
+        target = _Target(name, generation, tuple(keys))
+        ready_generation = await _await_ready(bus, target, kind, ttl, deadline, poll_interval, report)
         if reported is not None and reported.generation == ready_generation:
-            return ready_generation, list(reported.keys), None
+            return ready_generation, (list(reported.keys), None)
         answer = await _confirm(bus, name, ready_generation, kind, report)
         if answer is None:
             # The life ended during the ask: its next life is the one to ask.
@@ -397,7 +411,7 @@ async def _ready_restart(
                 ready_generation,
             )
             report.confirmed_clean.append(name)
-            return None
+            return ready_generation, None
         if reason.withheld is not None:
             logger.info(
                 "recycle: %r (%s) owes a respawn for %s once ready (generation %d) but %s — left running",
@@ -417,10 +431,10 @@ async def _ready_restart(
                     detail=f"{first}; asked once ready: {reason.withheld}",
                 )
             )
-            return None
+            return ready_generation, None
         if reason.unknown is None:
-            return ready_generation, list(reason.keys), f"{first}; confirmed once ready"
-        return ready_generation, [], f"{first}; asked once ready: {reason.unknown}"
+            return ready_generation, (list(reason.keys), f"{first}; confirmed once ready")
+        return ready_generation, ([], f"{first}; asked once ready: {reason.unknown}")
 
 
 async def _confirm(
@@ -434,7 +448,7 @@ async def _confirm(
     """
     result = await bus.publish(ReloadConfig(op="reload_config"), targets=[name], local=None)
     if not result.reachable:
-        _stop(report, kind, (name, generation), FAILED, result.error or "bus unreachable")
+        _stop(report, kind, _Target(name, generation), FAILED, result.error or "bus unreachable")
         raise RecycleError(f"recycle: bus unreachable while asking {name!r} for its env: {result.error}", report)
     entry = next((r for r in result.results if r.name == name), None)
     if entry is None:
@@ -444,8 +458,7 @@ async def _confirm(
 
 async def _await_ready(
     bus: WorkerBus,
-    name: str,
-    generation: int,
+    target: _Target,
     kind: WorkerKind,
     ttl: float,
     deadline: _StepDeadline,
@@ -460,21 +473,21 @@ async def _await_ready(
     returns its current generation at once. The ready-wait runs to ``deadline``, the
     target's OWN ready budget, extended by the drain a life of it seen leaving announced
     (:class:`_StepDeadline`); if it lapses, the target is recorded
-    :data:`TIMED_OUT` (at ``generation``, its last known life) and a loud
+    :data:`TIMED_OUT` (at the generation of its last known life, with the keys that life
+    reported, so it stays listed as awaiting a respawn) and a loud
     :class:`RecycleTimeoutError` names the slot and its last-seen state.
     """
+    name = target.name
     while True:
-        census = await _census(
-            bus, report, kind=kind, target=(name, generation), phase=f"waiting for {name!r} to return to ready"
-        )
-        row = _row(census, name)
+        census = await _census(bus, report, kind=kind, target=target, phase=f"waiting for {name!r} to return to ready")
+        row = row_named(census, name)
         if row is not None and row.state == WorkerState.ready and presence_fresh(row.pttl_ms, ttl):
             return row.generation
         deadline.observe(row)
         if deadline.lapsed():
             last = row.state.value if row is not None else "absent"
             unsatisfied = deadline.unsatisfied(f"gap-row target never returned to ready (last state: {last})")
-            _stop(report, kind, (name, generation), TIMED_OUT, unsatisfied)
+            _stop(report, kind, target, TIMED_OUT, unsatisfied)
             raise RecycleTimeoutError(name, unsatisfied, report)
         await asyncio.sleep(poll_interval)
 
@@ -509,7 +522,7 @@ async def _recycle_one(
     result = await bus.publish(Recycle(op="recycle"), targets=[name], local=None)
     if not result.reachable:
         report.rows.append(row)
-        _stop(report, kind, (name, generation), FAILED, result.error or "bus unreachable")
+        _stop(report, kind, _Target(name, generation), FAILED, result.error or "bus unreachable")
         raise RecycleError(f"recycle: bus unreachable while recycling {name!r}: {result.error}", report)
     entry = next((r for r in result.results if r.name == name), None)
     if entry is None:
@@ -524,7 +537,9 @@ async def _recycle_one(
         row.detail = "; ".join(part for part in (detail, said) if part)
     report.rows.append(row)
     if entry.outcome is OpOutcome.failed:
-        _stop(report, kind, (name, generation), FAILED, entry.error or "the worker reported the recycle op failed")
+        _stop(
+            report, kind, _Target(name, generation), FAILED, entry.error or "the worker reported the recycle op failed"
+        )
         raise RecycleError(f"recycle: worker {name!r} did not apply the recycle op ({entry.error})", report)
     return row, None if entry.outcome is OpOutcome.applied else entry
 
@@ -532,12 +547,11 @@ async def _recycle_one(
 async def _await_convergence(
     bus: WorkerBus,
     kind: WorkerKind,
-    snapshot: dict[str, int],
+    lives: KindLives,
     name: str,
     generation: int,
     recycled: int,
     verdict: WorkerResult | None,
-    ttl: float,
     step_timeout: float,
     poll_interval: float,
     report: RecycleReport,
@@ -547,11 +561,10 @@ async def _await_convergence(
     - **old life gone** for ``(name, generation)``: presence[name] is absent/expired OR
       shows a generation greater than the target's (its row vanishing after
       ``state=recycling`` is the absent case);
-    - **counted ready+fresh capacity**: ready rows of ``kind`` past the freshness gate on
-      the census now whose life is NEW vs the snapshot, at least ``recycled`` of them
-      (covering the targets recycled so far). This is a census-now fact, not a biography —
-      a survivor that re-mints past its claim TTL mid-roll can inflate the count, a
-      documented window.
+    - **counted ready+fresh capacity**: the new ready lives of ``kind`` on the census now that
+      stand for the targets the roll restarted (:meth:`KindLives.replacements`), at least
+      ``recycled`` of them (covering the targets recycled so far). This is a census-now fact,
+      not a biography.
 
     ``verdict`` is the publisher's computed verdict when the target never confirmed
     the op (``None`` after an ``applied`` terminal); the same facts decide either way.
@@ -571,52 +584,24 @@ async def _await_convergence(
             bus,
             report,
             kind=kind,
-            target=(name, generation),
+            target=_Target(name, generation),
             phase=f"awaiting convergence of {name!r}",
             said=said,
         )
-        old_gone = _old_life_gone(rows, name, generation)
-        fresh = len(_new_ready_lives(rows, kind, snapshot, ttl))
+        old_gone = old_life_gone(rows, name, generation)
+        fresh = lives.replacements(rows)
         if old_gone and fresh >= recycled:
             return
-        deadline.observe(_row(rows, name))
+        deadline.observe(row_named(rows, name))
         if deadline.lapsed():
             if not old_gone:
                 unsatisfied = deadline.unsatisfied("old life still present")
             else:
                 unsatisfied = deadline.unsatisfied(f"fresh READY capacity short ({fresh}/{recycled})")
             detail = unsatisfied if verdict is None else f"{unsatisfied}; {said}"
-            _stop(report, kind, (name, generation), TIMED_OUT, detail)
+            _stop(report, kind, _Target(name, generation), TIMED_OUT, detail)
             raise RecycleTimeoutError(name, unsatisfied, report)
         await asyncio.sleep(poll_interval)
-
-
-def _old_life_gone(rows: list[WorkerRow], name: str, generation: int) -> bool:
-    """Whether the target's old life is gone from the census.
-
-    True when its presence row is absent/expired, or a generation greater than
-    the target's holds the name (a replacement took the slot).
-    """
-    row = _row(rows, name)
-    return row is None or row.generation > generation
-
-
-def _new_ready_lives(rows: list[WorkerRow], kind: WorkerKind, snapshot: dict[str, int], ttl: float) -> list[FreshLife]:
-    """The ready+fresh rows of ``kind`` whose life is NEW vs the snapshot.
-
-    A name absent from it, or a generation greater than that name's snapshot
-    generation. A ready-but-decayed row fails the freshness gate and is not
-    counted as capacity, matching the ready+fresh discipline every other consumer
-    applies.
-    """
-    return [
-        FreshLife(name=row.name, kind=row.kind.value, generation=row.generation)
-        for row in rows
-        if row.kind is kind
-        and row.state == WorkerState.ready
-        and presence_fresh(row.pttl_ms, ttl)
-        and (row.name not in snapshot or row.generation > snapshot[row.name])
-    ]
 
 
 class _StepDeadline:
@@ -654,20 +639,27 @@ class _StepDeadline:
         return fact if self._drain is None else f"{fact} after its announced drain of {self._drain:g}s"
 
 
-def _stop(report: RecycleReport, kind: WorkerKind, target: tuple[str, int] | None, status: str, detail: str) -> None:
+def _stop(report: RecycleReport, kind: WorkerKind, target: _Target | None, status: str, detail: str) -> None:
     """Record where the roll stopped and why — the one writer of a stop.
 
-    With a target in hand its row (appended when none exists yet, at the given
-    generation) takes ``status``, and ``detail`` joins the row's own detail (what left
+    With a target in hand its row (appended when none exists yet, at the target's
+    generation with the keys it reported) takes ``status``, and ``detail`` joins the row's own detail (what left
     its state unknown, when it has one); the report's ``stopped`` record is always set.
     """
     name: str | None = None
     if target is not None:
-        name, generation = target
+        name = target.name
         row = next((row for row in report.rows if row.name == name), None)
         if row is None:
             report.rows.append(
-                RecycleRow(name=name, kind=kind.value, generation_before=generation, status=status, detail=detail)
+                RecycleRow(
+                    name=name,
+                    kind=kind.value,
+                    generation_before=target.generation,
+                    status=status,
+                    keys=list(target.keys),
+                    detail=detail,
+                )
             )
         else:
             row.status = status
@@ -680,7 +672,7 @@ async def _census(
     report: RecycleReport,
     *,
     kind: WorkerKind,
-    target: tuple[str, int] | None,
+    target: _Target | None,
     phase: str,
     said: str | None = None,
 ) -> list[WorkerRow]:
@@ -701,7 +693,3 @@ async def _census(
         logger.exception("recycle: bus unreachable while %s", phase)
         _stop(report, kind, target, FAILED, detail)
         raise RecycleError(f"recycle: {detail}", report) from exc
-
-
-def _row(rows: list[WorkerRow], name: str) -> WorkerRow | None:
-    return next((row for row in rows if row.name == name), None)

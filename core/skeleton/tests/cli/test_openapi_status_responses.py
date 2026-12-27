@@ -87,8 +87,6 @@ _EXPECTED_503_GATE_ONLY: set[tuple[str, str]] = {
     # not a declared 503, so only the reload gate's 503 remains here.
     ("POST", "/api/presets"),
     ("POST", "/api/presets/{name}/rename"),
-    ("POST", "/api/presets/{name}/rollback"),
-    ("POST", "/api/presets/{name}/versions"),
     # The runs-index prune is reload-gated (a deployment-wide destructive purge, exactly
     # like the checkpoint sweep) and declares NO 503 of its own: with the store OFF it
     # reports a skip, never a 503. So the reload gate is its only 503 source.
@@ -115,6 +113,9 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     # GET and HEAD carry that 503 alone.
     ("GET", "/api/interactions/media/{media_id}"),
     ("HEAD", "/api/interactions/media/{media_id}"),
+    # The member listing refuses a principal two accounts providers claim with a 503; it is not
+    # reload-gated, so it carries that 503 alone.
+    ("GET", "/api/auth/members"),
     ("GET", "/api/schedules"),
     # The open and the fork refuse a kind whose state lifetime or engine hosts declaration is not
     # valid, the files door answers a transfer the compute's end interrupted, and the media door a
@@ -242,6 +243,13 @@ _EXPECTED_503_COMPLETION_OWED_ONLY: set[tuple[str, str]] = {
     ("POST", "/api/auth/member-actions/invoke"),
 }
 
+_EXPECTED_503_GATE_AND_COMPLETION_OWED: set[tuple[str, str]] = {
+    # A save and a rollback answer a 503 where the version landed and an activation cascade of its
+    # preset raised; both are reload-gated.
+    ("POST", "/api/presets/{name}/rollback"),
+    ("POST", "/api/presets/{name}/versions"),
+}
+
 # The shapes each class publishes, in the order the 503 slot lists them.
 _EXPECTED_503_CLASSES: dict[tuple[str, ...], set[tuple[str, str]]] = {
     (_RELOADING,): _EXPECTED_503_GATE_ONLY,
@@ -250,6 +258,7 @@ _EXPECTED_503_CLASSES: dict[tuple[str, ...], set[tuple[str, str]]] = {
     (_COMPLETION_OWED,): _EXPECTED_503_COMPLETION_OWED_ONLY,
     (_ERROR, _RELOADING): _EXPECTED_503_DECLARED_AND_GATE,
     (_RELOADING, _LEAVING): _EXPECTED_503_GATE_AND_LEAVING,
+    (_RELOADING, _COMPLETION_OWED): _EXPECTED_503_GATE_AND_COMPLETION_OWED,
     (_ERROR, _RELOADING, _LEAVING): _EXPECTED_503_ALL_THREE,
     (_ERROR, _RELOADING, _LEAVING, _COMPLETION_OWED): _EXPECTED_503_ALL_FOUR,
 }
@@ -478,6 +487,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
     ("PUT", "/api/conversations/{route_name}/thread/mode"),
+    ("PUT", "/api/conversations/persons/{person_id}/locale"),
     ("PUT", "/api/conversation-configs/{target_kind}/{target_name}"),
     ("POST", "/api/delete-template"),
     ("POST", "/api/delete-template-dir"),
@@ -519,6 +529,14 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("PUT", "/api/states/{name}"),
     ("DELETE", "/api/states/{name}/attachments/{template}"),
     ("PUT", "/api/states/{name}/attachments/{template}"),
+    ("PATCH", "/api/states/{name}/attachments/{template}"),
+    ("POST", "/api/states/{name}/records/search"),
+    ("POST", "/api/states/{name}/records/validate"),
+    ("PUT", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"),
+    ("PATCH", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"),
+    ("POST", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/deltas"),
+    ("POST", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/fold"),
+    ("POST", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/template-jq/{program}"),
     ("POST", "/api/render-template"),
     ("POST", "/api/resources/get"),
     ("POST", "/api/run-tool"),
@@ -974,3 +992,7 @@ def test_conversation_route_reads_serve_the_door_kind_view(spec: dict) -> None:
         {"$ref": "#/components/schemas/ChannelConversationRouteView"},
     ]
     _assert_door_variants(spec, "ApiConversationRouteView", "ChannelConversationRouteView")
+
+
+def test_the_route_catalog_declares_the_500_of_a_process_that_serves_no_routes(spec: dict) -> None:
+    assert "500" in spec["paths"]["/api/auth/routes"]["get"]["responses"]

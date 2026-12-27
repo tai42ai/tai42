@@ -18,7 +18,6 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
@@ -28,9 +27,9 @@ from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg, require_real_redis
+from .._platform_chains import apply_platform_chains
 from .conftest import install, make_oauth_descriptor
 
 pytestmark = pytest.mark.integration
@@ -43,7 +42,7 @@ async def real_store() -> AsyncIterator[tuple[RedisPgConnectorTokenStore, str, s
     reset_all_settings()
     refresh_owner.reset()
     refresh_mod.reset_keep_alive_stamps()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     store = RedisPgConnectorTokenStore()
     connector_id = f"kalive{uuid.uuid4().hex[:10]}"
     cid = str(uuid.uuid4())

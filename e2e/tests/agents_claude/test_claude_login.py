@@ -209,7 +209,6 @@ async def test_a_model_call_refused_as_authentication_failed_ends_the_turn_with_
     first = await sent_turn(api, session_id, "hello")
     await turn_ended(api, session_id, first)
     assert await kind_events(api, session_id, first) == [
-        ("message.final", {"text": _AUTHENTICATION_FAILED, "structured": None}),
         ("error", {"code": "engine_result_error", "message": _AUTHENTICATION_FAILED, "fails_turn": True}),
         ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}),
     ]

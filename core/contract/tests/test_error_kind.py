@@ -30,6 +30,7 @@ from tai42_contract.errors import (
     ERROR_KIND_ATTR,
     ClientConnectError,
     ClientDisconnectedError,
+    CompletionOwedError,
     ErrorKind,
     error_kind,
     register_error_kind,
@@ -119,6 +120,7 @@ def test_error_kind_is_the_closed_promised_set():
         "unavailable",
         "upstream_error",
         "cancelled",
+        "completion_owed",
         "unknown",
     }
 
@@ -138,6 +140,8 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     # shared client errors
     (ClientDisconnectedError(), ErrorKind.UNAVAILABLE),
     (ClientConnectError(), ErrorKind.UNAVAILABLE),
+    # an act that landed, its completion owed
+    (CompletionOwedError("landed", "owed", ValueError("x")), ErrorKind.COMPLETION_OWED),
     # sandbox family
     (SandboxError("x"), ErrorKind.UPSTREAM_ERROR),
     (SandboxUnavailableError("x"), ErrorKind.UNAVAILABLE),

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -24,6 +26,7 @@ from tai42_kit.interactions import (
     hidden_fields,
     range_end_floors,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 def _properties(predicate: dict[str, object]) -> dict[str, object]:
@@ -86,7 +89,11 @@ def test_the_shared_constants():
     ("form_format", "good", "bad"),
     [
         ("date", ["2026-01-02"], ["2026-1-02", "20260102", "2026-01-02T00:00:00Z"]),
-        ("email", ["a@b.co", "first.last@sub.example.org"], ["dhdhdh", "a@b", "a b@c.de", "a@@b.co", "@b.co", ""]),
+        (
+            "email",
+            ["a@b.co", "first.last@sub.example.org", "a@..b", "a@b..", "a@.b.c"],
+            ["dhdhdh", "a@b", "a b@c.de", "a@@b.co", "@b.co", "", "a@.b", "a@b.", "a@..", "a@b.c@d", "a@b.c d"],
+        ),
         ("time", ["09:30", "23:59:59"], ["9:30", "09:30:", "0930", "09:30\n"]),
         (
             "date-time",
@@ -106,6 +113,25 @@ def test_format_patterns_are_one_regex_per_string_format(form_format, good, bad)
     assert FORMAT_PATTERNS[form_format].startswith("^")
     assert FORMAT_PATTERNS[form_format].endswith("$")
     assert "\\d" not in FORMAT_PATTERNS[form_format]
+
+
+def test_the_email_pattern_judges_a_long_hostile_text_at_once():
+    # Each dot of the domain is a place an address could be cut; a pattern that tries them all takes
+    # time that grows with the square of their number, far past the bound here. A match under way cannot be
+    # stopped in this process, so it runs in a child.
+    judged = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import re, sys; print(re.fullmatch(sys.argv[1], 'a@' + '.' * 500_000 + '@'))",
+            FORMAT_PATTERNS["email"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=WAIT_TIMEOUT_S,
+        check=True,
+    )
+    assert judged.stdout == "None\n"
 
 
 def test_format_patterns_cover_the_typed_string_formats():

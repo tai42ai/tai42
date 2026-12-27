@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env
@@ -55,4 +56,28 @@ def build_schedule_stack(res: StackResources, variants: Variants) -> StackConfig
         run_backend=True,
         run_metrics=True,
         auth=False,
+    )
+
+
+def build_schedule_recycle_stack(res: StackResources, variants: Variants, *, queue_name: str) -> StackConfig:
+    """The schedule profile as one SUPERVISED serve worker, its queue name in the store.
+
+    The deployment env does not set the backend's queue name, so the app may change it through its
+    config doors; the change restarts every process that holds the old value, and the supervisor
+    brings each back. The recycle step and the apply window are the recycle profile's."""
+    base = build_schedule_stack(res, variants)
+    key = variants.backend.queue_name_env
+    return replace(
+        base,
+        name="schedule-recycle",
+        topology=Topology.MULTIWORKER,
+        workers=1,
+        run_metrics=False,
+        supervised=True,
+        env={
+            **{name: value for name, value in base.env.items() if name != key},
+            "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90",
+            "TAI_BUS_APPLY_TIMEOUT": "330",
+        },
+        stored_env={**base.stored_env, key: queue_name},
     )

@@ -13,8 +13,8 @@ as a manifest: a value already recorded is a ``payload_ref`` to the record where
 appeared (by object identity), everything else is walked (at most ``_MAX_DEPTH`` levels) or
 recorded inline once and registered as the origin of later references. An object whose
 top-level members were rebound since its origin record (the shallow snapshot taken at
-registration differs) is written member by member — unchanged members as references into
-the origin, changed ones walked — and re-registered at the new record. A rebound nested
+registration differs) is written member by member — unchanged members as references to the
+record that holds them, changed ones walked — and re-registered at the new record. A rebound nested
 deeper than the walk inside a container left whole is not detected: a reference to that
 container resolves to its form at its origin record. In ``"producer"`` mode chain runs carry
 no input/output (the producer sets them from inside the run with ``update_current_span``).
@@ -55,6 +55,7 @@ from tai42_contract.monitoring import (
 
 from tai42_kit.llm.model_call_usage import generated_message, model_call_usage
 from tai42_kit.monitoring import escape_pointer_token, payload_ref
+from tai42_kit.monitoring.refs import PayloadRefValue
 
 __all__ = ["ChainPayloads", "MonitoringCallbackHandler", "declared_chain_payload"]
 
@@ -133,15 +134,29 @@ _NOT_WALKED: Any = object()
 
 
 class _Origin:
-    __slots__ = ("field", "members", "obj", "pointer", "ref", "span_id")
+    __slots__ = ("field", "member_refs", "members", "obj", "pointer", "ref", "span_id")
 
-    def __init__(self, obj: Any, span_id: str, field: Field | Literal["metadata"], pointer: str) -> None:
+    def __init__(
+        self,
+        obj: Any,
+        span_id: str,
+        field: Field | Literal["metadata"],
+        pointer: str,
+        member_refs: Mapping[str, PayloadRefValue],
+    ) -> None:
         self.obj = obj  # held so its id is never reused while mapped
         self.span_id = span_id
         self.field: Literal["input", "output", "metadata"] = field
         self.pointer = pointer
         self.ref = payload_ref(span_id, field, pointer)
         self.members = _shallow_members(obj)
+        # The members this record writes as references; every other member's value stands in the record itself.
+        self.member_refs = member_refs
+
+    def member_ref(self, key: str) -> PayloadRefValue:
+        """The reference to the record that holds the member ``key``."""
+        held = self.member_refs.get(key)
+        return held or payload_ref(self.span_id, self.field, f"{self.pointer}/{escape_pointer_token(key)}")
 
 
 class _Run:
@@ -234,9 +249,21 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         self.chain_payloads: ChainPayloads = chain_payloads
         self._runs: dict[UUID, _Run] = {}
         self._origins: dict[int, _Origin] = {}
+        self._left: set[UUID] = set()
         self._lock = threading.Lock()
 
     # --- runs -------------------------------------------------------------------
+
+    def leave_run(self, run_id: UUID) -> None:
+        """Leave the run ``run_id``, not started yet, and every run under it to another handler."""
+        with self._lock:
+            self._left.add(run_id)
+
+    def _is_left(self, run_id: UUID, parent_run_id: UUID | None) -> bool:
+        with self._lock:
+            if parent_run_id in self._left:
+                self._left.add(run_id)
+            return run_id in self._left
 
     def _context_for(self, parent_run_id: UUID | None) -> TraceContext:
         parent = self._runs.get(parent_run_id) if parent_run_id is not None else None
@@ -289,10 +316,21 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
                 "monitoring callback %s failed for run %r", callback, run.name if run is not None else str(run_id)
             )
 
+    def _guard_start(self, callback: str, run_id: UUID, parent_run_id: UUID | None, body: Callable[[], object]) -> None:
+        if not self._is_left(run_id, parent_run_id):
+            self._guard(callback, run_id, body)
+
     # --- references ---------------------------------------------------------------
 
-    def _register(self, obj: Any, span_id: str, field: Field | Literal["metadata"], pointer: str) -> None:
-        self._origins[id(obj)] = _Origin(obj, span_id, field, pointer)
+    def _register(
+        self,
+        obj: Any,
+        span_id: str,
+        field: Field | Literal["metadata"],
+        pointer: str,
+        member_refs: Mapping[str, PayloadRefValue] = MappingProxyType({}),
+    ) -> None:
+        self._origins[id(obj)] = _Origin(obj, span_id, field, pointer, member_refs)
 
     def _register_unless_scalar(self, obj: Any, span_id: str, field: Field) -> None:
         if not _is_scalar_inline(obj):
@@ -305,9 +343,10 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             members = _shallow_members(value)
             if _members_unchanged(members, origin.members):
                 return origin.ref
-            form = self._member_wise(value, members, origin, span_id, field, pointer, depth)
-            self._register(value, span_id, field, pointer)
-            return form
+            forms = self._member_wise(value, members, origin, span_id, field, pointer, depth)
+            member_refs = {key: form for key, form in forms if isinstance(form, PayloadRefValue)}
+            self._register(value, span_id, field, pointer, member_refs)
+            return dict(forms) if isinstance(value, (BaseModel, dict)) else [form for _, form in forms]
         if depth < _MAX_DEPTH:
             walked = self._walk(value, span_id, field, pointer, depth)
             if walked is not _NOT_WALKED:
@@ -345,21 +384,17 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         field: Field,
         pointer: str,
         depth: int,
-    ) -> Any:
+    ) -> list[tuple[str, Any]]:
+        """Each member of ``value`` by its key, in the form this record writes it."""
         previous = dict(_keyed(origin.obj, origin.members))
         out: list[tuple[str, Any]] = []
         for key, member in _keyed(value, members):
-            token = escape_pointer_token(key)
             if key in previous and _same(member, previous[key]):
-                if _is_scalar_inline(member):
-                    out.append((key, member))
-                else:
-                    out.append((key, payload_ref(origin.span_id, origin.field, f"{origin.pointer}/{token}")))
+                out.append((key, member if _is_scalar_inline(member) else origin.member_ref(key)))
             else:
-                out.append((key, self._manifest(member, span_id, field, f"{pointer}/{token}", depth + 1)))
-        if isinstance(value, (BaseModel, dict)):
-            return dict(out)
-        return [member for _, member in out]
+                place = f"{pointer}/{escape_pointer_token(key)}"
+                out.append((key, self._manifest(member, span_id, field, place, depth + 1)))
+        return out
 
     def _chain_payload(self, run: _Run, value: Any, field: Field) -> tuple[bool, Any]:
         """Whether the chain run records ``value`` for ``field``, and the payload it records."""
@@ -407,7 +442,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
                 if records:
                     self.writer.update_current_span(input_=payload)
 
-        self._guard("on_chain_start", run_id, body)
+        self._guard_start("on_chain_start", run_id, parent_run_id, body)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any) -> None:
         """Record the chain run's output payload and end its span."""
@@ -475,9 +510,10 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Open the model run's span with its input messages in full."""
-        self._guard(
+        self._guard_start(
             "on_chat_model_start",
             run_id,
+            parent_run_id,
             lambda: self._open_model(
                 run_id, parent_run_id, serialized, [gen_ai_message(m) for batch in messages for m in batch], kwargs
             ),
@@ -494,8 +530,11 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Open the completion run's span with each prompt as one user message."""
         messages = [{"role": "user", "parts": [{"type": "text", "content": p}]} for p in prompts]
-        self._guard(
-            "on_llm_start", run_id, lambda: self._open_model(run_id, parent_run_id, serialized, messages, kwargs)
+        self._guard_start(
+            "on_llm_start",
+            run_id,
+            parent_run_id,
+            lambda: self._open_model(run_id, parent_run_id, serialized, messages, kwargs),
         )
 
     def on_llm_end(
@@ -572,7 +611,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             if inputs is not None and self.chain_payloads == "references":
                 self._register_unless_scalar(inputs, run.span.id, "input")
 
-        self._guard("on_tool_start", run_id, body)
+        self._guard_start("on_tool_start", run_id, parent_run_id, body)
 
     def on_tool_end(self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any) -> None:
         """Record the tool's result in full and end its span."""
@@ -603,9 +642,10 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Open the retriever run's span (a tool record) with its query."""
-        self._guard(
+        self._guard_start(
             "on_retriever_start",
             run_id,
+            parent_run_id,
             lambda: self._open(
                 run_id, parent_run_id, name=_run_name(serialized, kwargs, "retriever"), kind=SpanKind.TOOL, input_=query
             ),

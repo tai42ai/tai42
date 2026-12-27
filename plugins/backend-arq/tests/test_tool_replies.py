@@ -87,7 +87,14 @@ async def test_a_worker_name_is_refused(stub_app, tool) -> None:
         await stub_app.tools.registered[tool](worker_name="w1")
 
 
+async def test_cancel_replies_not_found_for_a_task_of_another_deployment(stub_app, arq_redis) -> None:
+    await arq_redis.enqueue_job("tool_execution", _job_id="job-1", _queue_name="ns-2:arq:queue")
+
+    assert await stub_app.tools.registered["backend_cancel_task"]("job-1") == "Task job-1 not found"
+
+
 async def test_cancel_without_terminate_refuses_a_running_task(stub_app, arq_redis) -> None:
+    await arq_redis.enqueue_job("tool_execution", _job_id="job-1")
     await arq_redis.set(in_progress_key_prefix + "job-1", b"1")
     refusal = "^backend 'arq' does not support backend_cancel_task without terminate for a running task$"
     with pytest.raises(UnsupportedBackendTool, match=refusal):

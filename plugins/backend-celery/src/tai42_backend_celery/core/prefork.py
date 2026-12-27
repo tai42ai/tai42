@@ -4,15 +4,16 @@ A Celery prefork worker forks children that inherit the tool registry at fork
 time, so a bus op that mutates this process's registry has not truly applied
 until the pool re-forks. :meth:`PoolTurnover.turnover_local_pool` re-forks the local pool and
 confirms it: it polls ``stats`` and ``active`` until every idle pre-restart child
-is gone and the pool is back to full size, and raises otherwise (a bare
-``pool_restart`` returns once the restart is only armed). A pre-restart child busy
-with a job is not waited for: once the restart is armed a child checks it before
-taking each job, so a busy child finishes the job it holds, exits after it and
+is gone and the pool is back to full size, and raises otherwise (the restart
+command returns once the restart is only armed). An armed child checks the restart before
+it reads its next job, and an idle one already sits in that read, so the command
+(:func:`recycle_pool`) wakes every child. A pre-restart child busy
+with a job is not waited for: it finishes the job it holds, exits after it and
 takes no new one — including a job that published the very op this turnover
 applies, which waits on this worker's reply. A raise turns this worker's bus reply
 into ``failed``.
 
-The restart propagation itself is bounded: ``pool_restart`` can wedge inside
+The restart propagation itself is bounded: the pool's restart can wedge inside
 billiard on the pool parent's ``_putlock``, so it runs under a watchdog and, past
 its share of the budget, the pre-restart children are killed outright so the pool
 re-forks them. The re-fork is always the mechanism — the children are never
@@ -33,8 +34,9 @@ and the manifest env the re-forked children inherit are all host-shaped, so the
 shared backend base owns them and hands the budget in.
 The worker runtime makes one :class:`PoolTurnover` for the app it runs and registers it from its
 ``build``, never at import; the turnover's state lives on that object, so a config reload that
-re-imports this module leaves the runtime's turnover whole. The turnover no-ops on a non-prefork
-pool.
+re-imports this module leaves the runtime's turnover whole. The process knows its own pool's kind,
+so on a pool that forks no children the turnover does nothing and makes no control call: its jobs
+run on this process's own registry, and a busy ``solo`` worker would not answer one.
 """
 
 from __future__ import annotations
@@ -49,11 +51,15 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from celery import signals
+from celery.utils.functional import noop
 
 if TYPE_CHECKING:
     from celery import Celery
 
 logger = logging.getLogger(__name__)
+
+#: The control command that restarts a worker's pool and wakes its children (:func:`recycle_pool`).
+RECYCLE_COMMAND = "tai42_recycle_pool"
 
 # Per-control-call timeout and the pause between turnover polls; the whole-turnover
 # budget is the caller's, passed into :func:`turnover_local_pool`.
@@ -77,43 +83,62 @@ class _WorkerLeavingError(Exception):
     """Raised inside a turnover once this worker leaves; :meth:`PoolTurnover.turnover_local_pool` reports it."""
 
 
+def recycle_pool(state: Any) -> dict[str, str]:
+    """Restart the pool of the worker that runs this control command, and wake every child so an idle one ends.
+
+    Celery's restart arms every child and hands the pool one empty job, which wakes one; each further
+    child is handed one of its own.
+    """
+    controller = state.consumer.controller
+    controller.reload()
+    for _ in range(controller.pool.num_processes - 1):
+        controller.pool.on_apply(noop)
+    return {"ok": "pool restart armed"}
+
+
 class PoolTurnover:
     """The prefork-pool turnover of the worker process that runs ``app``.
 
-    It holds this worker's own node name (captured at setup), a flag set once the worker is
-    consuming control commands, and a flag set once the worker leaves, which never unsets, as the
-    process launches once. The turnover addresses ``pool_restart`` / ``stats`` to the node name,
-    over ``app``'s broker.
+    It holds this worker's own node name and whether its pool forks children (captured at setup), a
+    flag set once the worker is consuming control commands, and a flag set once the worker leaves,
+    which never unsets, as the process launches once. The turnover addresses its control calls to
+    the node name, over ``app``'s broker.
     """
 
     def __init__(self, app: Celery) -> None:
         """Start with no node name, and with the worker neither ready nor leaving."""
         self._app = app
         self._local_nodename: str | None = None
+        self._forks_children = False
         self._worker_ready = threading.Event()
         self._worker_leaving = threading.Event()
 
     def register(self) -> None:
         """Prepare this worker process for pool turnover.
 
-        Worker-scoped, called from the worker runtime's ``build``, never at import:
-        connects the setup/ready signals that tell :meth:`turnover_local_pool` who to
-        address and when, held strongly under a ``dispatch_uid`` naming this turnover, so a
-        second call adds nothing. The post-apply hook itself is not wired here — the shared
+        Worker-scoped, called from the worker runtime's ``build``, never at import: adds
+        :func:`recycle_pool` to the control commands this process answers, and connects the
+        setup/ready signals that tell :meth:`turnover_local_pool` who to address and when, held
+        strongly under a ``dispatch_uid`` naming this turnover, so a second call adds nothing.
+        The post-apply hook itself is not wired here — the shared
         backend base owns which ops warrant a turnover and drives this object through the runtime.
         """
+        from celery.worker.control import Panel
+
+        Panel.register(name=RECYCLE_COMMAND, type="control")(recycle_pool)
         signals.celeryd_after_setup.connect(
-            self._record_local_nodename, weak=False, dispatch_uid=f"tai42-celery-turnover-setup-{id(self)}"
+            self._record_worker, weak=False, dispatch_uid=f"tai42-celery-turnover-setup-{id(self)}"
         )
         signals.worker_ready.connect(
             self._mark_worker_ready, weak=False, dispatch_uid=f"tai42-celery-turnover-ready-{id(self)}"
         )
 
-    def _record_local_nodename(self, sender: Any = None, instance: Any = None, **kwargs: Any) -> None:
-        """Capture this worker's node name from the ``celeryd_after_setup`` signal."""
-        name = getattr(instance, "hostname", None) or sender
-        if name:
-            self._local_nodename = str(name)
+    def _record_worker(self, sender: Any = None, instance: Any = None, **kwargs: Any) -> None:
+        """Capture this worker's node name and its pool's kind from the ``celeryd_after_setup`` signal."""
+        from celery.concurrency.prefork import TaskPool
+
+        self._local_nodename = str(instance.hostname)
+        self._forks_children = isinstance(instance.pool, TaskPool)
 
     def _mark_worker_ready(self, sender: Any = None, **kwargs: Any) -> None:
         """Mark the worker ready to answer control commands.
@@ -154,7 +179,7 @@ class PoolTurnover:
         worker, the restart, the kill guard and the confirmation — is spent inside it,
         so a stall reports a truthful ``failed`` before the caller's own window closes.
 
-        No-op for a non-prefork pool and before the worker reaches setup
+        No-op, with no control call, for a pool that forks no children, and before the worker reaches setup
         (no node name captured yet — its next-forked children inherit the post-op
         registry). A worker that reached setup but is not yet consuming control
         commands may have a bootstrap child forked from the pre-op registry it cannot
@@ -174,6 +199,8 @@ class PoolTurnover:
         if hostname is None:
             logger.debug("prefork turnover skipped for %s: worker has not reached setup (no forked pool yet)", reason)
             return
+        if not self._forks_children:
+            return
         try:
             self._turn_over(hostname, budget)
         except _WorkerLeavingError:
@@ -192,8 +219,6 @@ class PoolTurnover:
                 "cannot recycle a possibly-stale prefork pool after a mutating bus op"
             )
         before = self._prefork_pool_state(hostname)
-        if before is None:
-            return
         self._restart_pool_and_confirm(hostname, before, max(0.0, deadline - time.monotonic()))
 
     @contextmanager
@@ -201,16 +226,15 @@ class PoolTurnover:
         """A fresh, short-lived broker connection for one turnover control call, never the app's shared pool.
 
         The pooled connection is inherited by the prefork children, and
-        ``pool_restart`` terminating them would break the parent's next write over it.
+        the restart ending them would break the parent's next write over it.
         """
         with self._app.connection_for_write() as conn:
             yield conn
 
-    def _prefork_pool_state(self, hostname: str) -> tuple[set[int], int] | None:
+    def _prefork_pool_state(self, hostname: str) -> tuple[set[int], int]:
         """This worker's prefork pool state ``(child_pids, max_concurrency)`` from a single ``stats`` call.
 
-        ``None`` when the pool is not prefork (no forked children to recycle). A
-        worker that does not answer ``stats``, or answers without a pool section,
+        A worker that does not answer ``stats``, or answers without a pool section,
         raises: its turnover cannot be verified.
         """
         self._raise_if_leaving()
@@ -227,21 +251,18 @@ class PoolTurnover:
         pool = cfg.get("pool")
         if not isinstance(pool, dict):
             raise RuntimeError(f"worker {hostname} stats carried no pool section; cannot verify turnover")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-        if "prefork" not in str(pool.get("implementation", "")).lower():
-            return None
         pids = _pool_pids(pool)
         max_conc = pool.get("max-concurrency")
         return pids, max_conc if isinstance(max_conc, int) and max_conc > 0 else len(pids)
 
     def _restart_pool(self, hostname: str) -> None:
-        """Arm this worker's pool restart.
+        """Arm this worker's pool restart and wake its children.
 
         The turnover itself is confirmed by :meth:`_confirm_turnover`.
         """
         with self._control_connection() as conn:
             replies = self._app.control.broadcast(
-                "pool_restart",
-                arguments={"reload": False},
+                RECYCLE_COMMAND,
                 reply=True,
                 destination=[hostname],
                 timeout=_POOL_RESTART_TIMEOUT,
@@ -273,7 +294,7 @@ class PoolTurnover:
         self._raise_if_leaving()
         if wedged:
             logger.error(
-                "[%s] pool_restart did not return within %.2fs — wedged inside billiard (pool parent's _putlock); "
+                "[%s] the pool restart did not return within %.2fs — wedged inside billiard (pool parent's _putlock); "
                 "killing pre-restart pool children %s so the pool re-forks",
                 hostname,
                 propagation_timeout,
@@ -285,7 +306,7 @@ class PoolTurnover:
         except RuntimeError as exc:
             if wedged:
                 raise RuntimeError(
-                    f"[{hostname}] pool_restart wedged inside billiard (_putlock) and killing its children did not "
+                    f"[{hostname}] the pool restart wedged inside billiard (_putlock) and killing its children did not "
                     f"bring the pool back either: {exc}"
                 ) from exc
             raise
@@ -327,7 +348,7 @@ class PoolTurnover:
         A pre-restart child running a job checks the armed restart before taking its next
         one, so it finishes the job it holds and exits after it without taking new work on
         the pre-op registry; it is not waited for (logged at INFO with its pid). This holds
-        the bus reply until no pre-restart child can take a new job, since ``pool_restart``
+        the bus reply until no pre-restart child can take a new job, since the restart command
         returns once merely armed — a fast follow-up dispatch could still reach an idle
         pre-restart child. Each poll first checks whether this worker left, and the pause
         between polls ends at the leave, so a leave ends the confirmation within one poll.
@@ -410,7 +431,7 @@ def _kill_pool_children(hostname: str, pids: set[int]) -> None:
     is deliberately OS-level. Celery's own child-level hard stop
     (``billiard.pool.Pool.terminate_job``) is itself an ``os.kill`` on the child
     pid, but reaching it needs the in-process pool handle, and every route to it
-    from this seam — another ``pool_restart``, ``pool_shrink``, a ``revoke`` with
+    from this seam — another restart, ``pool_shrink``, a ``revoke`` with
     ``terminate`` — queues behind the very control/pool machinery that is wedged.
     Reaping a killed child is also what releases the parent's ``_putlock``
     (``Pool._maintain_pool``), so the kill unwedges the pool it re-forks. SIGKILL,

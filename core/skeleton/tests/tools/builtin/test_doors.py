@@ -43,9 +43,6 @@ from ...access_control.conftest import (
     install_access_control_stores,
 )
 from ...access_control.conftest import FakeRedis as ACFakeRedis
-from ...access_control.conftest import (
-    _FakeApp as ACFakeApp,
-)
 from ...conversations.conftest import (
     FakeManager,
     _accepting_callback,
@@ -93,14 +90,6 @@ def ac(monkeypatch) -> FakeAccessControlPg:
     role_grants_module.reset_role_grants_cache()
     reset_tool_edge_verifier()
     return pg
-
-
-@pytest.fixture
-def bound_app():
-    """Bind a fake app the tool-edge check renders a policy condition through."""
-    app = ACFakeApp()
-    with tai42_app.bound(app):
-        yield app
 
 
 def _seed_key(pg: FakeAccessControlPg, user_id: str, scopes: list[str], **policy_fields) -> None:

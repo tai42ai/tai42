@@ -26,7 +26,7 @@ _NAME_PREFIX = "tai-sbx."
 
 # The idle command: real work is driven through the exec API, never the container's main
 # process, so the command the engine's init starts just sleeps and keeps the session container
-# alive.
+# alive. It is the container's entrypoint: an image's own entrypoint would take it as arguments.
 IDLE_COMMAND = ("sleep", "infinity")
 
 _NANO = 1_000_000_000
@@ -91,7 +91,8 @@ def build_container_config(
     network = TIER_NETWORKS[spec.network].name
     return {
         "Image": image,
-        "Cmd": list(IDLE_COMMAND),
+        "Entrypoint": list(IDLE_COMMAND),
+        "Cmd": [],
         "WorkingDir": WORKSPACE_PATH,
         "Labels": {**markers.as_text(), MARKER_MAC: mac_address},
         "HostConfig": _host_config(spec, markers.workspace_key, network, default_cpu, default_memory_mb),

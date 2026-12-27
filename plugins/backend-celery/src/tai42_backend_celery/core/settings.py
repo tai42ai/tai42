@@ -7,12 +7,11 @@ name a non-Redis service); when such a URL is Redis, its connection behaviour (r
 socket timeouts) comes from :class:`CeleryBrokerRedisOptions` (``CELERY_BROKER_*``) and
 :class:`CeleryResultBackendRedisOptions` (``CELERY_RESULT_BACKEND_*``).
 
-``tool_name_arg`` / ``task_timeout`` / ``manifest_key`` come from the shared
-:class:`~tai42_kit.backend.BackendDispatchSettings` mixin, so this side and the
-host declare the dispatch surface once and cannot drift on its names, defaults or
-reload classes; ``manifest_key`` names the env var the live manifest JSON is
-written into so preforked children inherit it. ``redbeat_schedule_key`` yields the
-exact ``redbeat::schedule`` zset key RedBeat maintains.
+``tool_name_arg`` / ``task_timeout`` / ``manifest_key`` come from
+:class:`~tai42_kit.backend.BackendDispatchSettings`, the fields every execution backend
+dispatches tools by; the host shares ``manifest_key`` alone, which names the env var the
+live manifest JSON is written into so preforked children inherit it.
+``redbeat_schedule_key`` yields the exact ``redbeat::schedule`` zset key RedBeat maintains.
 """
 
 from __future__ import annotations
@@ -112,8 +111,15 @@ class CelerySettings(BackendDispatchSettings, DefaultNamespaceMixin, TaiBaseSett
     result_backend_redis: CeleryResultBackendRedisOptions = Field(default_factory=CeleryResultBackendRedisOptions)
     # The RedBeat store's Redis connection (a field, not a base).
     redbeat: CeleryRedbeatRedisSettings = Field(default_factory=CeleryRedbeatRedisSettings)
+    # A running worker or beat keeps the prefix and the queue its app was built with at boot.
     redbeat_key_prefix: str = Field(
-        default="redbeat:", description="Prefix of every Redis key the Celery schedule store (RedBeat) writes."
+        default="redbeat:",
+        description=(
+            "Prefix of every Redis key the Celery schedule store (RedBeat) writes, the beat's lock among them. "
+            "Deployments sharing one Redis set distinct values, none the beginning of another's, as well as distinct "
+            "CELERY_QUEUE_NAME values."
+        ),
+        json_schema_extra={"reload": "recycle"},
     )
     beat_max_loop_interval: int = Field(
         default=60, description="Longest the Celery beat scheduler sleeps between checks for due schedules, in seconds."
@@ -123,15 +129,17 @@ class CelerySettings(BackendDispatchSettings, DefaultNamespaceMixin, TaiBaseSett
         description=(
             "Celery queue the host sends tasks to, schedules fire on and a worker started without a label consumes; a "
             "labelled queue is <queue_name>.<label>. Deployments sharing one broker set distinct values, none "
-            "another's value followed by .<label>."
+            "another's value followed by .<label>; those sharing one Redis for their schedules set distinct "
+            "CELERY_REDBEAT_KEY_PREFIX values as well."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
 
     worker_concurrency: int = Field(
         default=1,
         description=(
-            "Worker processes in each Celery worker's pool. Keep it at 1: a live settings change restarts the whole "
-            "pool, and a busy process in a larger pool may not restart in time."
+            "Worker processes in each Celery worker's pool. A live change of the tools or the settings replaces every "
+            "idle process at once and a busy one after its job."
         ),
     )
 

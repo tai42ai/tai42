@@ -29,6 +29,7 @@ from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
+from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError, announce_activation
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
     _body_save_at_door,
@@ -141,15 +142,15 @@ async def _save_version_core(
     state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
-) -> tuple[Any, FleetResult]:
+) -> tuple[Any, FleetResult, list[str]]:
     """The save door's reusable save-a-new-version path.
 
     Read the active body, resolve the carry-forward sentinels, run create's
     validation over the effective new body, (optionally) fence on the base tool's
     authoring tier, save THEN reload (re-pointing the active version back on a
     residual register failure), guard the ``list_changed`` emit on a real
-    wire/extension change, and fan the rebind out. Returns the new version row +
-    the per-worker fleet report.
+    wire/extension change, fan the rebind out, and announce the activation. Returns the
+    new version row + the per-worker fleet report + the activation cascades' lines.
 
     ``input_schema``, ``input_map`` and ``output_map`` carry forward by default (the save door's
     behavior). ``tags`` labels the new version in the SAME save commit (``None`` is the door's
@@ -249,7 +250,8 @@ async def _save_version_core(
     # The rebind fans out regardless of the emit guard: siblings must re-read the
     # active body even when the wire tool is byte-identical (a baked VALUE changed).
     report = await fanout._fanout_reload(name, census)
-    return row, report
+    notes = await announce_activation(name, active.base_tool, row.version)
+    return row, report, notes
 
 
 @operation(
@@ -257,7 +259,14 @@ async def _save_version_core(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
+    errors=[
+        ActivationNotAnnouncedError,
+        BadRequestError,
+        ConflictError,
+        NotFoundError,
+        OperationFailedError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=PresetVersionSave,
     response_model=PresetVersionSaveResult,
 )
@@ -281,13 +290,14 @@ async def save_version(
 
     409 if the record is conflicted, 404 for an absent name. The ``list_changed``
     emit is GUARDED on a real change to the serialized wire tool OR its extension
-    combos. The response embeds the per-worker fleet report under ``fanout``.
+    combos. The response embeds the per-worker fleet report under ``fanout`` and the
+    activation cascades' lines under ``notes``.
     """
     # ``input_schema`` mirrors ``output_schema``'s presence flag: an ABSENT field carries
     # the active value forward (the ``CARRY_FORWARD`` sentinel the core accepts), a PRESENT
     # one — including an explicit ``null`` that clears — is the deliberate value the store
     # persists.
-    row, report = await _save_version_core(
+    row, report, notes = await _save_version_core(
         name,
         fixed_kwargs=fixed_kwargs,
         extensions=extensions,
@@ -299,7 +309,7 @@ async def save_version(
         output_map=output_map if output_map_provided else CARRY_FORWARD,
         state_binding=state_binding if state_binding_provided else CARRY_FORWARD,
     )
-    return _save_version_response(row, report)
+    return _save_version_response(row, report, notes)
 
 
 @operation(
@@ -307,7 +317,14 @@ async def save_version(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
+    errors=[
+        ActivationNotAnnouncedError,
+        BadRequestError,
+        ConflictError,
+        NotFoundError,
+        OperationFailedError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=PresetRollback,
     response_model=PresetRollbackResult,
 )
@@ -316,7 +333,8 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
 
     409 if the record is conflicted, 404 for an absent name or version, 400 if
     the target version cannot bind against the current live registry. The
-    response embeds the per-worker fleet report under ``fanout``. The owner's act: the
+    response embeds the per-worker fleet report under ``fanout`` and the activation
+    cascades' lines under ``notes``. The owner's act: the
     re-point is a new active version, made under the record's lock.
     """
     store = instance.app.presets.store
@@ -384,9 +402,10 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     # The rebind fans out regardless of the emit guard: siblings must re-read the
     # active body even when the wire tool is byte-identical (a baked VALUE changed).
     report = await fanout._fanout_reload(name, census)
+    notes = await announce_activation(name, target_body.base_tool, record.active_version)
     # Embed the per-worker rebind fan-out report (mirrors the template writers): the
     # read-your-writes barrier proving the rolled-back version reached every worker.
-    return {"name": name, "active_version": record.active_version, "fanout": fleet_fanout(report)}
+    return {"name": name, "active_version": record.active_version, "fanout": fleet_fanout(report), "notes": notes}
 
 
 @operation(

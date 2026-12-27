@@ -33,9 +33,10 @@ The conditions are:
   ``null`` or a boolean where it fails. A literal, a string with ``\(...)`` interpolation, a format string, an array
   construction ``[...]`` and an object construction are values jq takes as true or as false on every run;
 - the left side of ``//``: refined as a falsy condition where its right side runs, which is where it yields no
-  output but ``null`` or ``false``, when it is one value and so yields exactly one output. A left side that always
-  yields an output jq takes as true (:func:`~tai42_kit.utils.data.jq_reads.outputs.yields_truthy`), or always yields
-  one and may be no ``null`` and no boolean, leaves its right side to no run (:meth:`Narrowing.falsy`);
+  output but ``null`` or ``false``, when it is one value and always yields it: one that may give no output tells
+  nothing of the value it reads. A left side that always yields an output jq takes as true
+  (:func:`~tai42_kit.utils.data.jq_reads.outputs.yields_truthy`), or always yields one and may be no ``null`` and no
+  boolean, leaves its right side to no run (:meth:`Narrowing.falsy`);
 - ``IN``, a test whether an output of one value equals an output of another: the side it never takes is one no run
   reaches when the two decide it (:meth:`Narrowing.membership`), and nothing is refined on the side it takes.
 
@@ -401,11 +402,16 @@ class Narrowing:
 
         That is where the right side of ``//`` runs. No run reaches it when ``node`` always yields an output jq takes
         as true (:func:`yields_truthy`), or always yields one and every category of its value is one jq takes as
-        true. Otherwise only a value that is one value where the test starts yields exactly one output, so only its
-        names are refined; ``bound`` is :attr:`bound` taken before the value was evaluated.
+        true. Where ``node`` may yield no output its value may be anything. Otherwise only a value that is one value
+        where the test starts yields exactly one output, so only its names are refined; ``bound`` is :attr:`bound`
+        taken before the value was evaluated.
         """
+        if yields_truthy(node):
+            return NO_RUN
+        if not yields(node):
+            return EVERYWHERE
         value = tested.value
-        if yields_truthy(node) or (value and yields(node) and all(alt.category in TRUTHY_CATEGORIES for alt in value)):
+        if value and all(alt.category in TRUTHY_CATEGORIES for alt in value):
             return NO_RUN
         return _refinement(tested, _FALSY, bound)
 

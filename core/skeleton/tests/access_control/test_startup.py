@@ -387,7 +387,11 @@ def _bind_public_check(monkeypatch: pytest.MonkeyPatch, routes: list, prefixes=(
     so lightweight stand-ins suffice."""
     from tai42_skeleton.app import route_registry as rr
 
-    monkeypatch.setattr(rr.route_registry, "routes", lambda: routes)
+    monkeypatch.setattr(rr.route_registry, "pending_routes", lambda: routes)
+    _bind_public_prefixes(monkeypatch, prefixes)
+
+
+def _bind_public_prefixes(monkeypatch: pytest.MonkeyPatch, prefixes: tuple[str, ...]) -> None:
     monkeypatch.setattr(
         startup, "access_control_settings", lambda: SimpleNamespace(always_public_path_prefixes=prefixes)
     )
@@ -434,6 +438,27 @@ async def test_check_always_public_routes_passes_and_logs_the_pre_auth_surface(
     with caplog.at_level("INFO"):
         await check_always_public_routes()  # no raise
     assert "pre-auth routes (no auth): GET /api/login/methods, GET /portal/form" in caplog.text
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_a_corrected_reload_passes_the_pre_auth_check_after_a_refused_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tai42_skeleton.app.route_registry import route_registry
+
+    _bind_public_prefixes(monkeypatch, ("/portal",))
+    commit_generation(route_registry, ProbeRoute("/api/kept"))
+    stage_generation(route_registry, ProbeRoute("/api/kept"), ProbeRoute("/portal/form"))
+    try:
+        with pytest.raises(RuntimeError, match="/portal/form"):
+            await check_always_public_routes()
+    finally:
+        route_registry.abort_staging()
+    stage_generation(route_registry, ProbeRoute("/api/kept"))
+    try:
+        await check_always_public_routes()
+    finally:
+        route_registry.abort_staging()
 
 
 async def test_check_always_public_routes_ignores_routes_outside_the_surface(monkeypatch: pytest.MonkeyPatch) -> None:

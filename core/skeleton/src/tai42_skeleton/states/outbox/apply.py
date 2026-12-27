@@ -17,7 +17,7 @@ import logging
 import os
 import socket
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Coroutine
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
@@ -293,6 +293,10 @@ class _ClaimLostError(Exception):
     """The calls claim was taken over by another runner."""
 
 
+class _EndNotRecordedError(Exception):
+    """The store failed while a call's end was recorded: whether it was recorded is not known."""
+
+
 class _NotRunAgainError(Exception):
     """The call a lapsed claim interrupted is not run again; the message is the save's error."""
 
@@ -374,6 +378,12 @@ async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, previous:
         await _attempt_failed(store, row.id, "calls", own, claim=claim)
     except _NotRunAgainError as exc:
         await _fail_interrupted(store, row.id, str(exc), claim)
+    except _EndNotRecordedError:
+        logger.exception(
+            "states outbox: the end of a deferred call of pending save %s could not be recorded; the save stays "
+            "claimed until its lease lapses",
+            row.id,
+        )
     except _ClaimLostError:
         logger.exception("states outbox: pending save %s lost its calls claim to another runner", row.id)
     except Exception as exc:
@@ -397,11 +407,19 @@ async def _run_claimed(store: PostgresStatesStore, row: OutboxRow, previous: str
             await _refuse_another_run(kind, call, row.attempts)
         with outbox_apply_scope(row.id, subject_keys, claim):
             await kind.apply(call.payload, idempotency_key=f"{row.id}:{index}")
-        if not await store.outbox_call_done(row.id, claim):
-            raise _ClaimLostError
-    if not await store.outbox_delete_claimed(row.id, claim):
-        raise _ClaimLostError
+        await _record_end(store.outbox_call_done(row.id, claim))
+    await _record_end(store.outbox_delete_claimed(row.id, claim))
     outbox_metrics().applied.labels("calls").inc()
+
+
+async def _record_end(recording: Awaitable[bool]) -> None:
+    """Await a write that records what a claimed row's calls have done; it holds only while the claim does."""
+    try:
+        held = await recording
+    except Exception as exc:
+        raise _EndNotRecordedError from exc
+    if not held:
+        raise _ClaimLostError
 
 
 async def _heartbeat(

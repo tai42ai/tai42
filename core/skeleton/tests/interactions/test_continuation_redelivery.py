@@ -1,7 +1,8 @@
 """The reaper's continuation-due redelivery: the ``due_continuations`` scan, the
 ``claim_continuation_retry`` backoff (idempotent within a window), orphan
 reconciliation (``CONTINUATION_DROPPED``) with the loud terminal give-up, and
-per-pass resilience to a poison member; the resume's deadline, its move where a live drive turns the
+per-pass resilience to a poison member; a follow-up that hangs holding up no other due question, in
+its pass or across the passes; the resume's deadline, its move where a live drive turns the
 resume away, its give-up stage and its close at the bound; and a drive's end completing the kills its
 taken-down run owes.
 """
@@ -32,6 +33,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -269,6 +271,87 @@ async def test_redelivery_pass_survives_a_poison_member(wired, monkeypatch, capl
     assert any("poison" in rec.message and "skipping it this pass" in rec.message for rec in caplog.records)
 
 
+async def _expiring(wired, *interaction_ids: str) -> None:
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    for iid in interaction_ids:
+        await wired.store.add(
+            wired.fake,
+            async_req(wired.store, iid=iid, gid=f"g-{iid}", expiry_at=past, on_expiry="kill"),
+            idle_ttl=86400,
+            run_delivery_id=f"rd-{iid}",
+        )
+
+
+@pytest.fixture
+def hanging_kill(wired, monkeypatch) -> SimpleNamespace:
+    """The kill of ``hangs`` claims its question, then waits for ``release``; every other one ends at once."""
+    monkeypatch.setattr(reaper_module, "InteractionStore", lambda _prefix: wired.store)
+    kill = SimpleNamespace(release=asyncio.Event(), claimed=asyncio.Event(), ended=[])
+
+    async def _kill_park(r, store, interaction_id, group_id, **_door):
+        await store.prune_pending(r, interaction_id, group_id, reason="expired")
+        if interaction_id == "hangs":
+            kill.claimed.set()
+            await park_until(kill.release)
+        kill.ended.append(interaction_id)
+        return "pruned"
+
+    monkeypatch.setattr(reaper_module, "kill_park", _kill_park)
+    return kill
+
+
+async def test_a_hanging_follow_up_holds_up_no_other_due_question_of_its_pass(wired, hanging_kill, events):
+    await _expiring(wired, "hangs", "waits")
+
+    reaping = asyncio.create_task(reaper_module.reap_expired_parks_once())
+    await poll_until(lambda: hanging_kill.ended == ["waits"])
+    assert not reaping.done()
+
+    hanging_kill.release.set()
+    assert await reaping == 2
+    assert hanging_kill.ended == ["waits", "hangs"]
+
+
+async def test_a_hanging_follow_up_holds_up_no_later_pass(wired, monkeypatch, hanging_kill, events):
+    monkeypatch.setattr(wired.settings, "expiry_reaper_interval_seconds", 0.01)
+    await _expiring(wired, "hangs")
+
+    loop = asyncio.create_task(reaper_module.run_expiry_reaper_loop())
+    await wait_reached(hanging_kill.claimed, "the hanging kill")
+    await _expiring(wired, "later")
+    await poll_until(lambda: hanging_kill.ended == ["later"])
+
+    # The loop's cancellation ends the follow-up still running with it.
+    loop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await loop
+    assert hanging_kill.ended == ["later"]
+
+
+@pytest.mark.parametrize("leg", ["continuations", "kills"])
+async def test_a_hanging_redelivery_holds_up_no_other_owed_record_of_its_pass(wired, monkeypatch, leg):
+    monkeypatch.setattr(reaper_module, "InteractionStore", lambda _prefix: wired.store)
+    release = asyncio.Event()
+    ended: list[str] = []
+
+    async def _due(_r, _now):
+        return ["hangs", "waits"]
+
+    async def _redeliver(_r, _store, interaction_id, _now):
+        if interaction_id == "hangs":
+            await park_until(release)
+        ended.append(interaction_id)
+        return True
+
+    monkeypatch.setattr(wired.store, f"due_{leg}", _due)
+    monkeypatch.setattr(reaper_module, f"_redeliver_one_{leg.removesuffix('s')}", _redeliver)
+
+    redelivering = asyncio.create_task(getattr(reaper_module, f"redeliver_due_{leg}_once")())
+    await poll_until(lambda: ended == ["waits"])
+    release.set()
+    assert await redelivering == 2
+
+
 # --- the resume's deadline, its give-up and its bound -------------------------------------------
 
 _ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
@@ -435,8 +518,11 @@ async def test_a_receiverless_drive_that_keeps_raising_is_driven_again_at_the_re
 ):
     drives: list[str] = []
 
+    passed = asyncio.Event()
+
     async def _raise(_tool, interaction_id, *_args, **_kwargs):
         drives.append(interaction_id)
+        await park_until(passed)
         raise ConnectionError("the driver is out of reach")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _raise)
@@ -448,8 +534,10 @@ async def test_a_receiverless_drive_that_keeps_raising_is_driven_again_at_the_re
         await wired.fake.zadd(index, {"bo": 0})
         before = now_ms()
         assert await reaper_module.redeliver_due_continuations_once() == 1
+        passed.set()
         with pytest.raises(ConnectionError, match="out of reach"):
             await await_continuation_tasks()
+        passed.clear()
         assert await reaper_module.redeliver_due_continuations_once() == 0
         assert drives == ["bo"] * attempt
         assert await wired.fake.zscore(index, "bo") >= before + base_ms * 2 ** (attempt - 1)
@@ -525,7 +613,10 @@ async def test_a_turned_away_resume_whose_record_was_cleared_meanwhile_writes_no
 async def test_a_redelivered_resume_that_raises_anything_else_logs_at_error_and_moves_nothing(
     wired, monkeypatch, tools, seams, caplog
 ):
+    passed = asyncio.Event()
+
     async def _broken(*_args, **_kwargs):
+        await park_until(passed)
         raise RuntimeError("the drive broke")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _broken)
@@ -534,6 +625,7 @@ async def test_a_redelivered_resume_that_raises_anything_else_logs_at_error_and_
     caplog.set_level(logging.INFO)
 
     assert await reaper_module.redeliver_due_continuations_once() == 1
+    passed.set()
     with pytest.raises(RuntimeError, match="the drive broke"):
         await await_continuation_tasks()
 

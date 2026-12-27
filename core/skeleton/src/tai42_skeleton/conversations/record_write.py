@@ -176,8 +176,8 @@ class RecordWriteMixin(RecordStoreBase):
         ``claim_key`` (a channel or event dedupe key) claims the inbound pair in the same atomic
         step, under ``inbound_dedupe_ttl_seconds``: when another message already owns the pair
         NOTHING is written and that owner's id is returned. ``refresh_mode`` extends the thread's
-        mode override to the retention window in the same step (an absent override stays
-        absent). Otherwise the record's own ``message_id`` is returned.
+        mode override and its stated language to the retention window in the same step (an absent
+        one stays absent). Otherwise the record's own ``message_id`` is returned.
 
         The thread indexes are written only while the record's route still routes: a door
         resolves its route a round trip before this write, and a delete completing in that
@@ -216,6 +216,7 @@ class RecordWriteMixin(RecordStoreBase):
             keys.append(claim_key)
         if refresh_mode:
             keys.append(self.settings.keyspace.mode_key(record.thread_id))
+            keys.append(self.settings.keyspace.thread_locale_key(record.thread_id))
         person_keys = self._person_thread_keys(record.thread_id)
         keys.extend(person_keys)
         inbound_keys = self._inbound_keys(record)

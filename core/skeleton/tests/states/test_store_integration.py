@@ -8,21 +8,24 @@ is no fake here. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and p
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 from tai42_contract.states.models import CompletedOrigin, StateSubject
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.states.templates import compose_effective_schema, validate_template
 from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
+from tai42_skeleton.states.store.writes import DerivedOps
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from .guarded_writes import guarded
 
 pytestmark = pytest.mark.integration
@@ -47,7 +50,7 @@ async def _admit(subject_kinds, canonical):
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresStatesStore, str]]:
     require_real_pg("jsonb + row locking")
     reset_all_settings()
-    await apply_migrations([states_entry()])
+    await apply_platform_chains()
     state = f"st_{uuid.uuid4().hex[:12]}"
     yield PostgresStatesStore(), state
     # Every row this run wrote is scoped by the unique ``state``: state-columned tables
@@ -112,7 +115,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
     assert data is not None
     assert data["a"]["items"][0]["_trace"]["meta"] == {"source": "source1"}
 
-    read, _rseq = await store.read_record(state, subject)
+    read = (await store.read_record_view(state, subject))["data"]
     assert read is not None
     assert read["a"]["items"][0]["id"] == 1
 
@@ -184,7 +187,7 @@ async def test_traced_keyed_write_from_metaless_origin_stamps_null_meta(
     assert trace["meta"] is None
     assert isinstance(trace["at"], str)
 
-    read, _rseq = await store.read_record(state, subject)
+    read = (await store.read_record_view(state, subject))["data"]
     assert read is not None
     assert read["a"]["items"][0]["_trace"]["meta"] is None
 
@@ -242,7 +245,7 @@ async def test_fold_switch_lands_old_key_on_survivor_and_search(
     assert view is not None
     assert view["canonical_subject"].key == "new"
     assert view["data"] == {"n": 2}
-    read, _seq = await store.read_record(state, s1)
+    read = (await store.read_record_view(state, s1))["data"]
     assert read == {"n": 2}
     # content search finds the survivor under its own key …
     rows = await store.search_records(state, {"n": 2}, limit=10, cursor=None)
@@ -274,9 +277,9 @@ async def test_fold_merge_moves_absent_members(real_store: tuple[PostgresStatesS
     # only the member the survivor LACKED moves; the survivor wins the shared member
     assert report["merged_members"] == ["x"]
     merged = {"x": "from-old", "y": "new-wins"}
-    read_new, _s = await store.read_record(state, s2)
+    read_new = (await store.read_record_view(state, s2))["data"]
     assert read_new == merged
-    read_old, _s2 = await store.read_record(state, s1)  # old key resolves to the survivor
+    read_old = (await store.read_record_view(state, s1))["data"]  # old key resolves to the survivor
     assert read_old == merged
 
 
@@ -295,8 +298,8 @@ async def test_fold_switch_into_empty_survivor_leaves_no_record(
     await store.fold_subject(
         state, s1, s2, "switch", origin=_ORIGIN, catalog=CatalogSnapshot(store), validate_subjects_in_txn=_admit
     )
-    assert (await store.read_record(state, s1))[0] is None
-    assert (await store.read_record(state, s2))[0] is None
+    assert (await store.read_record_view(state, s1))["data"] is None
+    assert (await store.read_record_view(state, s2))["data"] is None
     assert await store.list_subjects(state, kind=None, limit=10, cursor=None) == []
 
 
@@ -389,7 +392,7 @@ async def test_threaded_conn_makes_the_record_write_and_the_attach_atomic(
     with pytest.raises(_RollbackError):
         await _write_then_rollback()
 
-    read, _seq = await store.read_record(state, subject)
+    read = (await store.read_record_view(state, subject))["data"]
     assert read == {"n": 1}  # the threaded record write rolled back with the transaction
     assert await store.get_attachment(state, state + "_m") is None
 
@@ -408,7 +411,7 @@ async def test_threaded_conn_makes_the_record_write_and_the_attach_atomic(
         await guarded(
             store, store.upsert_attachment, state, state + "_m", ["x"], {}, {}, effective_schema=schema, conn=conn
         )
-    read, _seq = await store.read_record(state, subject)
+    read = (await store.read_record_view(state, subject))["data"]
     assert read == {"n": 9}
     assert await store.get_attachment(state, state + "_m") is not None
 
@@ -519,7 +522,7 @@ async def test_a_keyed_op_on_the_threaded_conn_closes_a_composing_record(
             validate_subject_in_txn=_admit,
             conn=conn,
         )
-    read, _seq = await store.read_record(state, subject)
+    read = (await store.read_record_view(state, subject))["data"]
     assert read == {"entries": [{"id": 1, "closed": True}]}
 
 
@@ -622,4 +625,145 @@ async def test_a_projected_write_lands_only_on_an_unmoved_base(real_store: tuple
     view = await store.read_record_view(state, subject)
     assert view is not None
     assert view["data"] == {"n": 1}
-    assert not await store.op_applied(f"cas-2:{state}")  # the savepoint rolled the ledger insert back
+    assert not await store.op_applied(state, subject, f"cas-2:{state}")  # the savepoint rolled the ledger insert back
+
+
+def _thread(key: str) -> StateSubject:
+    return StateSubject(target_kind="agent", target_name="a", kind="thread", key=key)
+
+
+async def _declare(store: PostgresStatesStore, state: str) -> int:
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    await store.upsert_declaration(state, "", schema, ["thread"], "thread", None, effective_schema=schema)
+    version = await store.declaration_version(state)
+    assert version is not None
+    return version
+
+
+async def _apply(
+    store: PostgresStatesStore, state: str, key: str, ops: Any, *, op_id: str | None = None
+) -> tuple[bool, dict[str, Any] | None]:
+    applied, data, _seq, _skipped = await store.apply_ops(
+        state,
+        _thread(key),
+        ops,
+        op_id=op_id,
+        origin=_ORIGIN,
+        catalog=CatalogSnapshot(store),
+        validate_subject_in_txn=_admit,
+    )
+    return applied, data
+
+
+async def _merge(store: PostgresStatesStore, state: str, old: str, new: str) -> None:
+    await store.fold_subject(
+        state,
+        _thread(old),
+        _thread(new),
+        "merge",
+        origin=_ORIGIN,
+        catalog=CatalogSnapshot(store),
+        validate_subjects_in_txn=_admit,
+    )
+
+
+async def test_programs_run_at_once_on_one_subject_each_count_from_the_last(
+    real_store: tuple[PostgresStatesStore, str],
+) -> None:
+    store, state = real_store
+    version = await _declare(store, state)
+
+    async def _count(document: dict[str, Any] | None) -> list[dict[str, Any]]:
+        n = (document or {}).get("n", 0)
+        await asyncio.sleep(0.01)
+        return [{"op": "set", "path": ["n"], "value": n + 1}]
+
+    await asyncio.gather(*(_apply(store, state, "t1", DerivedOps(version=version, derive=_count)) for _ in range(5)))
+    assert (await store.read_record_view(state, _thread("t1")))["data"] == {"n": 5}
+
+
+async def test_an_op_id_applies_once_per_subject_and_is_a_repeat_after_a_merge(
+    real_store: tuple[PostgresStatesStore, str],
+) -> None:
+    store, state = real_store
+    await _declare(store, state)
+    op_id = f"once:{state}"
+
+    async def _set(key: str, n: int) -> bool:
+        return (await _apply(store, state, key, [{"op": "set", "path": ["n"], "value": n}], op_id=op_id))[0]
+
+    assert [await _set("old", 1), await _set("other", 2), await _set("old", 3)] == [True, True, False]
+    await _merge(store, state, "old", "new")
+    assert [await _set("old", 4), await _set("new", 5)] == [False, False]
+    assert (await store.read_record_view(state, _thread("new")))["data"] == {"n": 1}
+
+
+async def test_a_read_during_a_merge_answers_the_record_before_it_or_after_it(
+    real_store: tuple[PostgresStatesStore, str],
+) -> None:
+    store, state = real_store
+    await _declare(store, state)
+    for turn in range(20):
+        old, new = f"old-{turn}", f"new-{turn}"
+        await _apply(store, state, old, [{"op": "set", "path": ["n"], "value": turn}])
+        merging = asyncio.create_task(_merge(store, state, old, new))
+        read = await asyncio.gather(*(store.read_record_view(state, _thread(old)) for _ in range(6)))
+        await merging
+        assert [view["data"] for view in read] == [{"n": turn}] * 6
+
+
+async def test_an_erase_leaves_no_link_to_a_survivor_with_no_record(
+    real_store: tuple[PostgresStatesStore, str],
+) -> None:
+    store, state = real_store
+    await _declare(store, state)
+    await _merge(store, state, "old", "new")
+    assert len(await store.list_aliases(state)) == 1
+    await store.clear_subject(_thread("new"), origin=_ORIGIN)
+    assert await store.list_aliases(state) == []
+
+
+async def test_a_state_kept_for_the_longest_time_does_not_stop_the_clean_up(
+    real_store: tuple[PostgresStatesStore, str],
+) -> None:
+    store, state = real_store
+    await _declare(store, state)
+    await _apply(store, state, "t1", [{"op": "set", "path": ["n"], "value": 1}])
+    await execute_store_sql(
+        "UPDATE state_declarations SET retention_days = 2147483647 WHERE name = %s",
+        (state,),
+        component=STATES_COMPONENT,
+    )
+    await store.prune_expired(None)
+    assert (await store.read_record_view(state, _thread("t1")))["data"] == {"n": 1}
+    assert await store.prune_ops(2147483647) == 0
+
+
+async def test_restored_links_point_at_the_survivor(real_store: tuple[PostgresStatesStore, str]) -> None:
+    store, state = real_store
+    await _declare(store, state)
+
+    async def _admit_persons(_subjects: list[StateSubject]) -> None:
+        return None
+
+    def _link(old: str, new: str) -> dict[str, str]:
+        return {
+            "target_kind": "agent",
+            "target_name": "a",
+            "alias_kind": "thread",
+            "alias_key": old,
+            "canonical_kind": "thread",
+            "canonical_key": new,
+            "mode": "switch",
+        }
+
+    async def _restore(*rows: dict[str, str]) -> list[str]:
+        outcome = await store.restore_aliases(state, list(rows), admit_persons_in_txn=_admit_persons, overwrite=False)
+        return outcome.refused
+
+    await _apply(store, state, "live", [{"op": "set", "path": ["n"], "value": 1}])
+    assert await _restore(_link("a", "b")) == []
+    refused = await _restore(_link("b", "c"), _link("live", "c"))
+    assert len(refused) == 1
+    links = {row["alias_key"]: row["canonical_key"] for row in await store.list_aliases(state)}
+    assert links == {"a": "c", "b": "c"}

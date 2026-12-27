@@ -14,8 +14,9 @@ from tai42_contract.backup import BackupSectionReport
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
-from tai42_skeleton.backup.registry import BackupRegistry
+from tai42_skeleton.backup.registry import BackupRegistry, _empty_report
 from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations import backup as backup_operations
 from tai42_skeleton.operations.backup import import_backup
 
 from .._fakes.bus import FakeBus
@@ -120,6 +121,111 @@ async def test_storage_restore_that_changed_nothing_does_not_broadcast(monkeypat
     assert rm.cleared is False
     assert bus.publish_calls == []
     assert result.sections["storage"].fanout is None
+
+
+async def test_a_storage_restore_that_fails_part_way_reports_what_it_wrote_and_evicts_it_fleetwide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _import_storage(_payload: object) -> BackupSectionReport:
+        report = _empty_report()
+        report.created += 1
+        raise ConnectionError("the store is down")
+
+    rm = _storage_backup(monkeypatch, BackupSectionReport(), FakeBus(remotes=["serve-w1"]))
+    registry = BackupRegistry()
+    registry.register_section("storage", dict, _import_storage)
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry, storage=tai42_app.storage))
+
+    result = await import_backup({"version": 1, "sections": {"storage": {}}}, ["storage"])
+
+    assert result.ok is False
+    report = result.sections["storage"]
+    assert (report.created, report.errors) == (1, ["the store is down"])
+    assert rm.cleared is True
+    assert report.fanout is not None
+
+
+async def test_a_failed_eviction_broadcast_is_the_storage_section_s_error_and_every_report_is_answered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def _unreachable(*_args: object) -> None:
+        raise ConnectionError("the bus is down")
+
+    _storage_backup(monkeypatch, BackupSectionReport(), FakeBus())
+    registry = BackupRegistry()
+    registry.register_section("storage", dict, lambda _p: BackupSectionReport(created=2))
+    registry.register_section("widgets", dict, lambda _p: BackupSectionReport(updated=1))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry, storage=tai42_app.storage))
+    monkeypatch.setattr(backup_operations, "broadcast", _unreachable)
+
+    result = await import_backup({"version": 1, "sections": {"storage": {}, "widgets": {}}}, ["storage", "widgets"])
+
+    assert result.ok is False
+    assert result.sections["storage"] == BackupSectionReport(created=2, errors=["the bus is down"])
+    assert result.sections["widgets"] == BackupSectionReport(updated=1)
+    assert "the bus is down" in caplog.text
+
+
+async def test_a_report_with_no_json_is_its_section_s_error_and_the_other_sections_are_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = BackupRegistry()
+    registry.register_section("widgets", dict, lambda _p: BackupSectionReport(details={"raw": object()}))
+    registry.register_section("gadgets", dict, lambda _p: BackupSectionReport(created=1))
+    _registry_backup(monkeypatch, registry)
+
+    result = await import_backup({"version": 1, "sections": {"widgets": {}, "gadgets": {}}}, ["widgets", "gadgets"])
+
+    assert result.ok is False
+    [error] = result.sections["widgets"].errors
+    assert "'widgets'" in error
+    assert result.sections["gadgets"] == BackupSectionReport(created=1)
+    result.model_dump_json()
+
+
+async def test_a_route_restore_that_fails_part_way_still_answers_the_secret_it_minted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tai42_skeleton.conversations import backup as conversations_backup
+
+    class _Scan:
+        async def assert_usable(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    async def _list_routes() -> tuple[dict[str, Any], None]:
+        return {}, None
+
+    async def _restore(route: Any, *, manager: object) -> Any:
+        if route.route_name == "second":
+            raise ConnectionError("the store is down")
+        return SimpleNamespace(callback_secret="minted")
+
+    manager = SimpleNamespace(durable=True, list_routes=_list_routes)
+    monkeypatch.setattr(conversations_backup, "get_conversations_manager", lambda: manager)
+    monkeypatch.setattr(conversations_backup, "RunsAsScan", _Scan)
+    monkeypatch.setattr(conversations_backup, "restore_route", _restore)
+    registry = BackupRegistry()
+    registry.register_section("conversations", dict, conversations_backup.import_conversation_routes)
+    _registry_backup(monkeypatch, registry)
+    rows = [
+        {
+            "owner": "svc",
+            "route_name": name,
+            "door": "api:conversations-messages",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "runs_as": "svc",
+            "runs_as_fingerprint": "fp-1",
+            "callback_url": "https://example.com/cb",
+        }
+        for name in ("first", "second")
+    ]
+
+    result = await import_backup({"version": 1, "sections": {"conversations": {"routes": rows}}}, ["conversations"])
+
+    report = result.sections["conversations"]
+    assert (report.created, report.errors) == (1, ["the store is down"])
+    assert report.details["new_callback_secrets"] == [{"route_name": "first", "callback_secret": "minted"}]
 
 
 async def test_a_document_section_named_templates_is_an_unknown_section_and_storage_still_restores(

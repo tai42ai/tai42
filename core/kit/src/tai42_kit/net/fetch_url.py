@@ -32,7 +32,8 @@ import httpx
 from tai42_kit.clients.base import PooledClient
 from tai42_kit.clients.facade import client_ctx
 from tai42_kit.net import url_guard
-from tai42_kit.net.url_guard import UrlGuardError
+from tai42_kit.net.response_body import ACCEPT_ENCODING, iter_response_body
+from tai42_kit.net.url_guard import HostLookupError, UrlGuardError
 
 
 class _PinningBackend(httpcore.AsyncNetworkBackend):
@@ -41,7 +42,9 @@ class _PinningBackend(httpcore.AsyncNetworkBackend):
     Wrapping the transport's backend closes DNS-rebinding: the host is resolved
     once inside :func:`url_guard.resolve_and_validate`, and the connection is
     made to that validated address rather than re-resolving the hostname (which
-    an attacker could answer differently at connect time). TLS is unaffected —
+    an attacker could answer differently at connect time). A failed lookup is
+    httpcore's connect error, as it is for a backend that resolves the name itself.
+    TLS is unaffected —
     httpcore drives SNI and certificate validation from the request's origin
     hostname, not from this address, so pinning stays transparent to TLS.
 
@@ -60,7 +63,10 @@ class _PinningBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Any = None,
     ) -> httpcore.AsyncNetworkStream:
-        validated_ip = await url_guard.resolve_and_validate(host)
+        try:
+            validated_ip = await url_guard.resolve_and_validate(host)
+        except HostLookupError as exc:
+            raise httpcore.ConnectError(str(exc)) from exc
         return await self._wrapped.connect_tcp(
             validated_ip,
             port,
@@ -201,20 +207,28 @@ class _GuardedFetchClient(PooledClient[httpx.AsyncClient]):
     enabled, httpx's default one when it is not; both pools take :data:`_SHARED_CLIENT_LIMITS`.
     ``trust_env`` is httpx's own switch for the environment's proxy and CA settings, which
     httpx reads only for its default transport. The client follows no redirect, and its cookie
-    jar admits no cookie, so nothing one fetch receives reaches another fetch's request.
+    jar admits no cookie, so nothing one fetch receives reaches another fetch's request. It asks
+    only for the encodings :func:`~tai42_kit.net.response_body.iter_response_body` unpacks, by
+    which every fetch reads its body.
     """
 
     async def _create(self, *, pinned: bool, trust_env: bool) -> httpx.AsyncClient:
+        headers = {"Accept-Encoding": ACCEPT_ENCODING}
         no_cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
         if pinned:
             return httpx.AsyncClient(
                 transport=PinningTransport(limits=_SHARED_CLIENT_LIMITS),
+                headers=headers,
                 follow_redirects=False,
                 cookies=no_cookies,
                 trust_env=trust_env,
             )
         return httpx.AsyncClient(
-            limits=_SHARED_CLIENT_LIMITS, follow_redirects=False, cookies=no_cookies, trust_env=trust_env
+            limits=_SHARED_CLIENT_LIMITS,
+            headers=headers,
+            follow_redirects=False,
+            cookies=no_cookies,
+            trust_env=trust_env,
         )
 
     async def _close(self, client: httpx.AsyncClient) -> None:
@@ -264,7 +278,8 @@ async def fetch_url(url: str) -> tuple[bytes, str | None]:
     validates and pins every connection (initial request and each redirect hop
     that opens a new connection), the body is size-capped while streaming, and at
     most the guard's ``max_redirects`` hops are followed. Raises rather than
-    truncating an over-cap body or reaching a non-public host. When the guard is
+    truncating an over-cap body or reaching a non-public host. A host whose name lookup
+    fails is ``httpx.ConnectError``, with the guard or without it. When the guard is
     disabled the transport caps nothing and pins nothing, and the redirect bound is
     httpx's own (``httpx.TooManyRedirects`` past it).
 
@@ -293,7 +308,7 @@ async def fetch_url(url: str) -> tuple[bytes, str | None]:
                         continue
                     response.raise_for_status()
                     buffer = bytearray()
-                    async for chunk in response.aiter_bytes():
+                    async for chunk in iter_response_body(response):
                         buffer.extend(chunk)
                         if pinned:
                             url_guard.enforce_size(len(buffer))
@@ -309,8 +324,7 @@ async def fetch_url(url: str) -> tuple[bytes, str | None]:
             # Re-raise the guard's own rejection rather than whatever exception is carrying
             # it, so the caller sees the policy that refused the fetch instead of a generic
             # failure. Chaining onto the rejection's own context keeps whatever provoked it
-            # (a resolver failure, say) as the reported cause, and is ``None`` when it was
-            # raised on its own.
+            # as the reported cause, and is ``None`` when it was raised on its own.
             raise guard_error from guard_error.__context__
         raise
 

@@ -8,11 +8,12 @@ import importlib
 import re
 from contextlib import contextmanager
 from typing import cast
+from urllib.parse import quote
 
 import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.responses import Response
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplateBodyError
 from tai42_kit.doors import register_door
 from tai42_kit.settings import reset_all_settings
@@ -23,7 +24,7 @@ from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
-from tai42_skeleton.access_control.path_canon import canonicalize_path
+from tai42_skeleton.access_control.path_canon import canonicalize_path, request_canonical_path
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
 from tai42_skeleton.access_control.role_surface import grantable_feature_tags
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
@@ -31,6 +32,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.authz import check, synthesize_path
+from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, resolve_caller_identity
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
@@ -124,6 +126,36 @@ def test_synthesize_path_refuses_a_dot_segment_in_a_path_converter_value(value):
     meta = _op(reg, route="/api/resources/{resource_id:path}")
     with pytest.raises(PermissionDeniedError, match="is not a path segment"):
         synthesize_path(meta, {"resource_id": value})
+
+
+_RECORD_TEMPLATE = "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"
+_RESOURCE_TEMPLATE = "/api/storage/entries/{resource_id:path}"
+
+
+@pytest.mark.parametrize(
+    "key", ["https://site.example/a?b=1", "https://site.example/a/", "a/../b", "50%2Foff", "%2E%2E"]
+)
+def test_a_record_key_is_judged_at_the_path_its_route_serves(key):
+    from tai42_skeleton.authz.check import _own_route
+
+    reset_route_index()
+    meta = _op(OperationRegistry(), route=_RECORD_TEMPLATE, method="GET")
+    path = synthesize_path(
+        meta, {"name": "s", "target_kind": "agent", "target_name": "a", "kind": "thread", "key": key}
+    )
+    sent = f"/api/states/s/records/agent/a/thread/{quote(key, safe='')}"
+    assert path == request_canonical_path({"raw_path": sent.encode("ascii"), "path": sent})
+    assert _own_route(meta, path, "GET").name == "read_state_record"
+
+
+@pytest.mark.parametrize("name", ["docs/50%25.txt", "docs/a%2Fb.txt", "docs/%2E%2E/x", "docs/100%"])
+def test_a_file_name_with_a_percent_code_is_judged_at_the_path_its_route_serves(name):
+    meta = _op(OperationRegistry(), route=_RESOURCE_TEMPLATE, method="GET")
+    path = synthesize_path(meta, {"resource_id": name})
+    sent = f"/api/storage/entries/{quote(name, safe='/')}"
+    assert path == request_canonical_path({"raw_path": sent.encode("ascii"), "path": sent})
+    # The decision re-reads the path in its canonical form and must find the same one.
+    assert canonicalize_path(path) == path
 
 
 # -- the gates ---------------------------------------------------------------
@@ -364,9 +396,10 @@ def _fenced_op(reg):
 
 
 def test_a_traversing_path_argument_is_denied_on_a_fenced_operation(ac_env, bound_app, fenced_template_route):
-    """``../login/z`` re-parents the synthesized path onto an operator's always-public prefix,
-    whose short-circuit precedes the scope test, both jq passes and the fence. The synthesis
-    refuses the value, so no layer is asked about a target this dispatch is not for."""
+    """Read as separators, the ``/`` of ``../login/z`` would re-parent the synthesized path onto an
+    operator's always-public prefix, whose short-circuit precedes the scope test, both jq passes
+    and the fence. The value stays one segment, which no door of this route serves, so no layer is
+    asked about a target this dispatch is not for."""
     settings = AccessControlSettings(always_public_path_prefixes=("/api/login",))
     # The caller holds the fenced route's resource but is not admin, so the fence decides.
     ac_env.add_route("/api/things/deploy/fenced", "things")
@@ -374,12 +407,12 @@ def test_a_traversing_path_argument_is_denied_on_a_fenced_operation(ac_env, boun
     reg = OperationRegistry()
     meta = _fenced_op(reg)
 
-    # Non-vacuous: the canonical form of the synthesized path really is under the
-    # always-public prefix, so without the refusal ``check`` returns before any policy layer.
+    # Non-vacuous: the canonical form of the path with the value left as it is really is under
+    # the always-public prefix, so without the encoding ``check`` returns before any policy layer.
     steered = canonicalize_path("/api/things/../login/z/fenced")
     assert is_always_public_prefix(steered, settings) is True
 
-    with pytest.raises(PermissionDeniedError, match="path argument 'target'"):
+    with pytest.raises(PermissionDeniedError, match="is not a well-formed path"):
         asyncio.run(check(CallerIdentity(user_id="narrow"), meta, {"target": "../login/z"}, settings=settings))
 
 
@@ -952,6 +985,88 @@ def test_identity_claims_parity_http_mcp(ac_env, bound_app):
     # Non-vacuous: an EMPTY identity (the pre-fix seam) flips the negative predicate to
     # allow — the suspended caller would have been ALLOWED over MCP.
     assert empty_identity_susp is True
+
+
+# -- the identity a request binds, decided at the tool edge ---------------------
+
+
+async def _bound_identity_tool_allows(verifier, user: str, op_meta, settings: AccessControlSettings) -> bool:
+    """Whether a tool call made inside ``user``'s request, on the identity the request bound, is allowed."""
+
+    async def inside() -> bool:
+        identity = get_execution_identity()
+        assert identity is not None
+        try:
+            await check(identity, op_meta, {}, settings=settings)
+            return True
+        except PermissionDeniedError:
+            return False
+
+    reached = await _drive_http_edge(verifier, {"X-Api-Key": f"tok-{user}"}, "/mcp", settings, inside=inside)
+    assert reached["v"] is True
+    return reached["inside"]
+
+
+@pytest.mark.parametrize(("email", "allowed"), [("a@site.example", True), ("b@site.example", False)])
+def test_a_rule_on_a_sign_in_detail_is_judged_alike_through_a_route_and_a_tool(ac_env, bound_app, email, allowed):
+    settings = AccessControlSettings()
+    ac_env.add_route("/mcp", "things")
+    ac_env.add_route("/api/things/wipe", "things")
+    ac_env.add_policy(
+        "alice",
+        scopes=["things"],
+        condition={"content": '.request.path == "/mcp" or .identity.email == "a@site.example"'},
+    )
+    meta = _op(OperationRegistry(), method="POST")
+    verifier = _ClaimsVerifier("alice", {"sub": "alice", "email": email})
+
+    async def run():
+        return (
+            await _http_reaches(verifier, {"X-Api-Key": "tok-alice"}, "/api/things/wipe", settings),
+            await _bound_identity_tool_allows(verifier, "alice", meta, settings),
+        )
+
+    assert asyncio.run(run()) == (allowed, allowed)
+
+
+def test_a_background_identity_is_still_refused_a_rule_on_a_sign_in_detail(ac_env, bound_app):
+    ac_env.add_route("/api/things/wipe", "things")
+    ac_env.add_policy("alice", scopes=["things"], condition={"content": '.identity.email == "a@site.example"'})
+    meta = _op(OperationRegistry(), method="POST")
+    identity = CallerIdentity(
+        user_id="alice", principal="alice", claims={"email": "a@site.example"}, key_fingerprint=""
+    )
+    with pytest.raises(PermissionDeniedError, match="not evaluable at a fire"):
+        asyncio.run(check(identity, meta, {}, settings=AccessControlSettings()))
+
+
+def test_a_key_wider_than_its_owner_is_refused_as_a_tool_what_the_route_refuses(ac_env, bound_app):
+    settings = AccessControlSettings()
+    ac_env.add_route("/mcp", "read")
+    ac_env.add_route("/api/things/write", "write")
+    ac_env.add_policy(
+        "key1", scopes=["read", "write"], policy_data={OWNER_USER_ID_CLAIM: "owner1", KEY_FINGERPRINT_CLAIM: "fp-1"}
+    )
+    ac_env.add_policy("owner1", scopes=["read"])
+    meta = _op(OperationRegistry(), route="/api/things/write", method="POST")
+    verifier = _OwnedKeyVerifier("key1", "owner1")
+
+    async def run():
+        return (
+            await _owned_key_http_allows("/api/things/write", verifier, settings),
+            await _bound_identity_tool_allows(verifier, "key1", meta, settings),
+        )
+
+    assert asyncio.run(run()) == (False, False)
+
+
+def test_a_request_identity_whose_key_was_minted_again_is_refused_at_its_next_tool_call(ac_env, bound_app):
+    ac_env.add_route("/api/things/wipe", "things")
+    ac_env.add_policy("key1", scopes=["things"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-2"})
+    meta = _op(OperationRegistry(), method="POST")
+    identity = CallerIdentity(user_id="key1", principal="key1", claims={}, key_fingerprint="fp-1", is_request=True)
+    with pytest.raises(PermissionDeniedError, match="no longer matches the bound identity"):
+        asyncio.run(check(identity, meta, {}, settings=AccessControlSettings()))
 
 
 # -- the always-public login surface (HTTP <-> MCP parity) --------------------

@@ -23,6 +23,7 @@ from typing import Literal
 
 from tai42_kit.liveness.settings import BackendLivenessSettings
 from tai42_kit.process_existence import process_exists
+from tai42_kit.process_stat import process_stat_fields, start_ticks
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +41,44 @@ def _parse(path: Path, raw: bytes) -> tuple[int, float]:
     return pid, horizon
 
 
-def _owner(path: Path) -> int | None:
-    """The pid the file at ``path`` holds, or ``None`` when there is no file."""
+@dataclass(frozen=True)
+class _Owner:
+    """The process that wrote a liveness file: its pid, and the wall-clock time it wrote the file at."""
+
+    pid: int
+    wrote_at: float
+
+    def lives(self) -> bool:
+        """Whether the process that wrote the file still exists.
+
+        A process that has the pid now but started after the file was written is another one. Where the
+        system does not tell a process's age, the process with the pid counts as the writer.
+        """
+        since_written = time.time() - self.wrote_at
+        age = _process_age(self.pid)
+        return process_exists(self.pid) and (age is None or age >= since_written)
+
+
+def _process_age(pid: int) -> float | None:
+    """The seconds since process ``pid`` started, or ``None`` where ``/proc`` does not say."""
     try:
-        raw = path.read_bytes()
+        fields = process_stat_fields(pid)
+    except PermissionError:
+        return None
+    if not fields:
+        return None
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - start_ticks(fields) / os.sysconf("SC_CLK_TCK")
+
+
+def _owner(path: Path) -> _Owner | None:
+    """The process the file at ``path`` names as its writer, or ``None`` when there is no file."""
+    try:
+        with path.open("rb") as handle:
+            wrote_at = os.fstat(handle.fileno()).st_mtime
+            raw = handle.read()
     except FileNotFoundError:
         return None
-    return _parse(path, raw)[0]
+    return _Owner(pid=_parse(path, raw)[0], wrote_at=wrote_at)
 
 
 @contextmanager
@@ -75,10 +107,10 @@ class LivenessFile:
     promises the file's age never exceeds its own horizon.
 
     :meth:`report` is thread-safe and cheap between writes (one clock read). Each write first checks
-    the file's owner: a file holding the pid of another live process is refused with a
+    the file's owner, the process that wrote it: a file another live process wrote is refused with a
     ``RuntimeError``, because two processes writing one file would hide either one's stall. A file
-    left by a process that no longer exists is taken over, and the temp file that process staged a
-    write in is cleared with it. Claiming a file this process does not
+    left by a process that no longer exists is taken over, also when an unrelated process has its pid
+    by now, and the temp file that process staged a write in is cleared with it. Claiming a file this process does not
     own yet (a missing file, or a dead owner's) happens under a lock on the file's directory, so
     of two processes claiming one file at once the second is refused.
 
@@ -120,20 +152,21 @@ class LivenessFile:
                 return
             pid = os.getpid()
             horizon = self.interval + next_within
-            if _owner(self.path) == pid:
+            owner = _owner(self.path)
+            if owner is not None and owner.pid == pid:
                 # No other process claims a live owner's file, so this write needs no claim.
                 self._write(pid, horizon)
             else:
                 with _claim_lock(self.path):
                     owner = _owner(self.path)
-                    if owner is not None and owner != pid and process_exists(owner):
-                        raise RuntimeError(
-                            f"liveness file {self.path} is owned by live process {owner}; "
-                            "set TAI_BACKEND_LIVENESS_PATH to a distinct path per backend process"
-                        )
-                    if owner is not None and owner != pid:
+                    if owner is not None and owner.pid != pid:
+                        if owner.lives():
+                            raise RuntimeError(
+                                f"liveness file {self.path} is owned by live process {owner.pid}; "
+                                "set TAI_BACKEND_LIVENESS_PATH to a distinct path per backend process"
+                            )
                         # A dead owner killed between its write and its rename left its temp file.
-                        self._temp_file(owner).unlink(missing_ok=True)
+                        self._temp_file(owner.pid).unlink(missing_ok=True)
                     self._write(pid, horizon)
             self._deadline = now + horizon
 
@@ -163,19 +196,21 @@ class LivenessFile:
             owner = _owner(self.path)
             if owner is None:
                 return
-            if owner == pid:
+            if owner.pid == pid:
                 self.path.unlink(missing_ok=True)
                 return
             with _claim_lock(self.path):
                 owner = _owner(self.path)
                 if owner is None:
                     return
-                if owner != pid and process_exists(owner):
+                if owner.pid != pid and owner.lives():
                     logger.warning(
-                        "liveness file %s is owned by process %s, not this one; leaving it in place", self.path, owner
+                        "liveness file %s is owned by process %s, not this one; leaving it in place",
+                        self.path,
+                        owner.pid,
                     )
                     return
-                self._temp_file(owner).unlink(missing_ok=True)
+                self._temp_file(owner.pid).unlink(missing_ok=True)
                 self.path.unlink(missing_ok=True)
 
 

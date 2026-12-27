@@ -14,7 +14,7 @@ import csv
 import io
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -35,6 +35,7 @@ from tai42_skeleton.runs.models import (
     RunScope,
     ScopedRunRow,
 )
+from tai42_skeleton.runs.settings import RunIndexSettings
 
 from .._http_requests import http_request
 from .._http_responses import response_data, response_error, response_json
@@ -232,6 +233,21 @@ async def test_list_parses_time_range(store, caller):
     assert f.t1 == datetime(2026, 1, 2, tzinfo=UTC)
 
 
+async def test_export_reads_a_time_bound_in_its_own_zone(store, caller):
+    query = _q(**{"from": "2026-01-01T02:00:00+02:00", "to": "2026-01-02T00:00:00Z", "format": "json"})
+    await router.export_runs(http_request("GET", "/api/runs", query=query))
+    f = store.list_calls[0]["filter"]
+    assert (f.t0, f.t1) == (datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC))
+
+
+async def test_the_tool_door_refuses_a_time_bound_with_no_zone(store, caller):
+    tool = Tool.from_function(_make_tool(operation_metadata_of(ops.list_runs)), name="list_runs")
+    filters = dict.fromkeys(("preset", "version", "principal", "session", "interaction", "outcome", "t1", "cursor"))
+    with pytest.raises(FastMCPValidationError, match="t0\n  Input should have timezone info"):
+        await tool.run({**filters, "t0": "2026-01-01T00:00:00", "page_size": 2})
+    assert store.list_calls == []
+
+
 async def test_a_page_with_rows_past_it_answers_the_cursor_its_next_page_reads_after(store, caller):
     store.rows = [_row(f"r{i}") for i in range(3)]
     first = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="2"))))
@@ -281,6 +297,8 @@ _REFUSED_FILTERS = [
     ({"outcome": "bogus"}, "outcome", "literal_error"),
     ({"from": "not-a-date"}, "from", "datetime_from_date_parsing"),
     ({"to": "not-a-date"}, "to", "datetime_from_date_parsing"),
+    ({"from": "2026-01-01T00:00:00"}, "from", "timezone_aware"),
+    ({"to": "2026-01-01"}, "to", "timezone_aware"),
 ]
 
 
@@ -440,3 +458,13 @@ async def test_prune_active_deletes_and_reports(store, monkeypatch):
     assert data["pruned_count"] == 4
     assert store.pruned_cutoff is not None
     assert store.pruned_cutoff < datetime.now(UTC)
+
+
+async def test_the_retention_setting_deletes_only_when_the_clean_up_runs(store, caller, monkeypatch):
+    monkeypatch.setattr(ops, "run_index_settings", lambda: RunIndexSettings(retention_days=1))
+    await router.list_runs(http_request("GET", "/api/runs"))
+    assert store.pruned_cutoff is None
+    await router.prune_runs(http_request("POST", "/api/runs"))
+    cutoff = store.pruned_cutoff
+    assert cutoff is not None
+    assert datetime.now(UTC) - cutoff >= timedelta(days=1)

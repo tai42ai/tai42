@@ -9,12 +9,13 @@ machine before the call returns: a send made again for the same key finds the re
 it began, so the address reads a reply twice only where the medium accepted it twice; a record forgotten with its thread
 between its mint and its send is minted again, in the thread the address goes by then. A route with a reply program
 builds a text's parts from ``{text, structured?}`` as it builds them from a tool's result, under a ``$turn`` rebuilt
-from the route's record of the message with the session's read of its thread as of the reply: its null makes the reply
-silence, a record that names no turn, and its failure the reply's failed record, the sender reading the route's error
-line. A turn no participant sent — a structured event's, whose reply carries the event's kind, or one the session's
-engine opened — is answered by no catalogue line: none is owed it, its reply's failure sends none and is
-logged at ERROR, and a part the channel refuses earns no notice. A linked person's key goes where the person last wrote
-from on the route. A route that no longer exists carries no reply: the reply is logged at ERROR and nothing is sent.
+from the route's record of the message with the session's read, as of the reply, of the thread it is delivered on: its
+null makes the reply silence, a record that names no turn, and its failure the reply's failed record, the sender
+reading the route's error line. A turn no participant sent — a structured event's, whose reply carries the event's
+kind, or one the session's engine opened — is answered by no catalogue line: none is owed it, its reply's failure
+sends none and is logged at ERROR, and a part the channel refuses earns no notice. A linked person's key goes where
+the person last wrote from on the route. A route that no longer exists carries no reply: the reply is logged at ERROR
+and nothing is sent.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import deliver
+from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import key_address
@@ -41,7 +43,7 @@ from tai42_skeleton.conversations.turn.outcome import (
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.conversations.turn.route_reply import mapped_reply, rebuild_late_reply_turn
-from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
+from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 from tai42_skeleton.conversations.turn.unseen import read_session_unseen
 from tai42_skeleton.conversations.turn_sender import participant_sent_turn
 from tai42_skeleton.sessions.address_reply import SessionReply
@@ -110,17 +112,23 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
             reply.route_name,
         )
         return False
-    outcome = await _reply_outcome(route, reply, answered, address)
     multichannel = await _multichannel_context(route, address=address, accountable=address)
+    thread = await _resolve_thread(route, multichannel, address)
+    inbound_locale = answered.inbound_locale if answered is not None else None
+    locales = await conversation_locales(
+        route, thread_id=thread.thread_id, person=thread.person, inbound_locale=inbound_locale
+    )
+    outcome = await _reply_outcome(route, reply, answered, address, thread.thread_id, locales)
     record = _new_record(
         route=route,
         message_id=reply.reply_id,
-        thread_id=await _resolve_thread_id(route, multichannel, address),
+        thread_id=thread.thread_id,
         client_address=address,
         caller_principal=SESSION_REPLY_PRINCIPAL,
         provider_message_id=None,
         inbound_text="",
         inbound_kind=reply.inbound_kind,
+        inbound_locale=inbound_locale,
         origin="operator",
         engine_originated=reply.engine_originated,
         turn_message_id=None if isinstance(outcome, _SilentOutcome) or reply.text is None else reply.turn_message_id,
@@ -129,6 +137,7 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
             outcome,
             route,
             participant_sent=participant_sent,
+            locales=locales,
             target_action=None,
             target=None if reply.session_id is None else ("session", reply.session_id),
             unseen_pending=None,
@@ -144,15 +153,21 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
 
 
 async def _reply_outcome(
-    route: ConversationRoute, reply: SessionReply, answered: ConversationRecord | None, address: str
+    route: ConversationRoute,
+    reply: SessionReply,
+    answered: ConversationRecord | None,
+    address: str,
+    thread_id: str,
+    locales: tuple[str, ...],
 ) -> _ResolvedOutcome | _SilentOutcome | _FailedOutcome:
     """What ``reply`` sends: its text, through the route's reply program where it has one, or its catalogue line.
 
-    ``answered`` is the route's record of the message it answers, ``address`` where it goes.
+    ``answered`` is the route's record of the message it answers, ``address`` where it goes,
+    ``thread_id`` the thread it is delivered on and ``locales`` the conversation's languages.
     """
     session_id = reply.session_id
     if reply.text is None or session_id is None:
-        return _ResolvedOutcome(parts=[_text_part(owed_line_text(route, reply.line or "error"))])
+        return _ResolvedOutcome(parts=[_text_part(owed_line_text(route, reply.line or "error", locales))])
     if route.reply_expr is None:
         return _ResolvedOutcome(parts=[_text_part(reply.text)])
     value: dict[str, object] = {"text": reply.text}
@@ -161,15 +176,21 @@ async def _reply_outcome(
     turn = None
     if answered is not None:
         unseen = await read_session_unseen(
-            answered.route_name,
-            answered.thread_id,
+            route.route_name,
+            thread_id,
             session_id=session_id,
             own=answered,
             skip=frozenset(),
             read_queued=lambda: queued_input_messages(session_id),
         )
         turn = await rebuild_late_reply_turn(
-            answered, route, unseen=unseen, delivery_route=route, client_address=address
+            answered,
+            route,
+            thread_id=thread_id,
+            unseen=unseen,
+            delivery_route=route,
+            client_address=address,
+            locales=locales,
         )
     return await mapped_reply(route, value, turn=turn, asks=[], parked=[])
 

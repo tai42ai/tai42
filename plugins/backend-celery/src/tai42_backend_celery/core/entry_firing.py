@@ -9,20 +9,33 @@ The beat loads every entry it selects, then fires them one by one, and an act on
 in between. So a fire is decided and re-armed on the entry as it stands, in one transaction watching
 the entry's hash: an act that lands before that transaction wins, and one after it finds the entry
 re-armed. A fire writes ``meta`` without ``next_run_at``, so a set next run is met once.
+
+A fire whose send fails is put back: the entry gets the run state it had before the fire, so the run
+is still due and each later tick tries it again, and its ``fire_error`` field says why until a send
+succeeds. An act that landed since the fire wins there too: the entry is then left as the act set it.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import MINYEAR, datetime
 from typing import Any, cast
 
 from celery import Celery
+from celery.beat import SchedulingError
 from celery.schedules import BaseSchedule, crontab
 from redbeat import RedBeatScheduler, RedBeatSchedulerEntry
 from redbeat.decoder import RedBeatJSONEncoder
 from redbeat.schedulers import get_redis
+from tai42_contract.backend import ScheduleRowError
+from tai42_kit.backend import derived_queue
+
+from tai42_backend_celery.core.settings import celery_settings
+
+logger = logging.getLogger(__name__)
 
 
 class ScheduledEntry(RedBeatSchedulerEntry):
@@ -90,41 +103,111 @@ def queue_run_state(pipe: Any, schedule_key: str, key: str, meta: Mapping[str, A
     pipe.zadd(schedule_key, {key: score})
 
 
+@dataclass(frozen=True)
+class _Fire:
+    """A claimed fire: the entry to send, what the claim wrote, and what stood on the entry before it."""
+
+    entry: ScheduledEntry
+    wait: float
+    written: Mapping[str, Any]
+    meta: Mapping[str, Any]
+    score: float
+    error: str | None
+
+
 class EntryFiringScheduler(RedBeatScheduler):
     """RedBeat's scheduler over :class:`ScheduledEntry`, claiming each fire on the entry as it stands."""
 
     Entry = ScheduledEntry
 
+    def __init__(self, app: Celery, **kwargs: Any) -> None:
+        """Build RedBeat's scheduler, with the store's name of the entry-hash field that holds a fire's error."""
+        # The store imports this module, so its name can be read only once both are loaded.
+        from tai42_backend_celery.core.schedule_store import _FIRE_ERROR_FIELD
+
+        self._fire_error_field = _FIRE_ERROR_FIELD
+        super().__init__(app, **kwargs)
+
     def maybe_due(self, entry: ScheduledEntry, **kwargs: Any) -> float:
         """Send the schedule ``entry`` names when it is due as stored now, its next run written first.
 
+        It is sent to the queue the settings name when it is sent.
         A paused one that is due is moved to its next run, unsent. One no longer stored sends and writes
-        nothing. A claim whose reply was lost is run again and finds its own write: that run is still sent.
-        Returns the seconds until its next run, or the longest the beat sleeps for one gone.
+        nothing. A send that fails is logged and put back (:meth:`_put_back`); one that succeeds removes
+        the error the entry held. Returns the seconds until its next run, or the longest the beat sleeps
+        for one gone.
         """
-        written: tuple[datetime, tuple[ScheduledEntry, bool, float]] | None = None
+        claimed = self._claim(entry.key)
+        if not isinstance(claimed, _Fire):
+            return claimed
+        options = cast(dict[str, Any], claimed.entry.options)
+        claimed.entry.options = {**options, "queue": derived_queue(celery_settings().queue_name, None)}
+        logger.info("Scheduler: Sending due task %s (%s)", claimed.entry.name, claimed.entry.task)
+        try:
+            self.apply_async(claimed.entry, advance=False, **kwargs)
+        except SchedulingError as failure:
+            logger.exception("Scheduler: the run of %s stays due: its send failed", claimed.entry.name)
+            self._put_back(claimed, failure)
+        else:
+            if claimed.error is not None:
+                self._remove_error(claimed.entry.key, claimed.error)
+        return claimed.wait
 
-        def claim(pipe: Any) -> tuple[ScheduledEntry, bool, float] | None:
-            nonlocal written
+    def _claim(self, key: str) -> _Fire | float:
+        """Write the next run of the entry ``key`` if it is due, and return its fire, or the seconds to wait for none.
+
+        A claim whose reply was lost is run again and finds its own write: that run is still sent.
+        """
+        fire: _Fire | None = None
+
+        def claim(pipe: Any) -> _Fire | float:
+            nonlocal fire
             try:
-                stored = self.Entry.from_key(entry.key, app=self.app)
+                stored = self.Entry.from_key(key, app=self.app)
             except KeyError:
-                return None
-            if written is not None and stored.last_run_at == written[0]:
-                return written[1]
+                return self.max_interval
+            if fire is not None and stored.last_run_at == fire.written["last_run_at"]:
+                return fire
             is_due, wait = stored.is_due()
-            if is_due:
-                runs = stored.total_run_count + (1 if stored.enabled else 0)
-                meta, score = cadence_from_now(self.app, stored.schedule, {"total_run_count": runs})
-                pipe.multi()
-                queue_run_state(pipe, self.app.redbeat_conf.schedule_key, entry.key, meta, score)
-                written = meta["last_run_at"], (stored, is_due, wait)
-            return stored, is_due, wait
+            if not is_due:
+                return wait
+            schedule_key = self.app.redbeat_conf.schedule_key
+            stored_meta, error = pipe.hmget(key, "meta", self._fire_error_field)
+            stored_score = pipe.zscore(schedule_key, key)
+            runs = stored.total_run_count + (1 if stored.enabled else 0)
+            meta, score = cadence_from_now(self.app, stored.schedule, {"total_run_count": runs})
+            pipe.multi()
+            queue_run_state(pipe, schedule_key, key, meta, score)
+            before = self.Entry.decode_meta(stored_meta)
+            fire = _Fire(stored, wait, meta, before, stored_score, error) if stored.enabled else None
+            return wait if fire is None else fire
 
-        claimed = get_redis(self.app).transaction(claim, entry.key, value_from_callable=True)
-        if claimed is None:
-            return self.max_interval
-        stored, is_due, wait = claimed
-        if is_due and stored.enabled:
-            return super().maybe_due(stored, advance=False, **kwargs)
-        return wait
+        return get_redis(self.app).transaction(claim, key, value_from_callable=True)
+
+    def _put_back(self, fire: _Fire, failure: SchedulingError) -> None:
+        """Make the run of ``fire`` due again and record ``failure`` as the entry's error.
+
+        Nothing is written on an entry that an act changed or removed since the claim.
+        """
+        key = fire.entry.key
+        error = ScheduleRowError(message=str(failure), at_iso=self.app.now().isoformat())
+
+        def put_back(pipe: Any) -> None:
+            if self.Entry.decode_meta(pipe.hget(key, "meta")) != fire.written:
+                return
+            pipe.multi()
+            queue_run_state(pipe, self.app.redbeat_conf.schedule_key, key, fire.meta, int(fire.score))
+            pipe.hset(key, self._fire_error_field, error.model_dump_json())
+
+        get_redis(self.app).transaction(put_back, key)
+
+    def _remove_error(self, key: str, error: str) -> None:
+        """Remove ``error`` from the entry ``key``, unless the sent job has recorded one of its own by now."""
+
+        def remove(pipe: Any) -> None:
+            if pipe.hget(key, self._fire_error_field) != error:
+                return
+            pipe.multi()
+            pipe.hdel(key, self._fire_error_field)
+
+        get_redis(self.app).transaction(remove, key)

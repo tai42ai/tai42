@@ -30,6 +30,7 @@ loud.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal
@@ -52,9 +53,7 @@ if TYPE_CHECKING:
 type ApiKeyState = Literal["absent", "live", "orphaned", "account"]
 """What the policy store and the identity provider hold for one user id (:func:`api_key_state`)."""
 
-# Identities that are infrastructure, not provisioned end-user keys, and so are
-# omitted from the enumerated tokens payload.
-_RESERVED_USER_IDS = frozenset({"__root__"})
+logger = logging.getLogger(__name__)
 
 
 def is_minted_policy(body: Mapping[str, Any]) -> bool:
@@ -148,9 +147,9 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
     The identities (``user_id``/``description``) come from the active provider's
     ``list_identities`` enumeration (it owns the identity records); each is merged
     with its policy read from the PG store and carries ``orphaned: False``.
-    Infrastructure identities (falsy or reserved ``user_id``, e.g. ``__root__``) are
-    skipped; policy fields win on merge. Key material is never included — only the
-    stored ``user_id``/``description`` plus policy fields.
+    An identity with an empty ``user_id`` is skipped; policy fields win on merge. Key
+    material is never included — only the stored ``user_id``/``description`` plus policy
+    fields.
 
     A minted policy row (one carrying the key fingerprint) whose identity record is
     gone is an ORPHAN: it is appended with ``orphaned: True`` and an empty
@@ -181,7 +180,7 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
     seen: set[str] = set()
     payload: list[dict[str, Any]] = []
     for user_id, description in identities:
-        if not user_id or user_id in _RESERVED_USER_IDS:
+        if not user_id:
             continue
         seen.add(user_id)
         merged: dict[str, Any] = {"user_id": user_id, "description": description}
@@ -191,9 +190,9 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
         merged["orphaned"] = False
         payload.append(merged)
     # Minted policy rows with no matching identity record are orphans (their principal
-    # is gone): surfaced flagged, description-less, reserved ids excluded.
+    # is gone): surfaced flagged, description-less.
     for user_id, policy in await store.list_minted_policies():
-        if user_id in seen or user_id in _RESERVED_USER_IDS:
+        if user_id in seen:
             continue
         payload.append({"user_id": user_id, "description": "", **policy, "orphaned": True})
     return sorted(payload, key=lambda row: row["user_id"])
@@ -364,11 +363,14 @@ async def write_principal_policy_held[W, T](
     ``transaction`` has committed, then the holds are released: a hold spans the commit and its
     invalidation and nothing after them. A body that raises rolls the transaction back and
     propagates, nothing invalidated; a bump that raises propagates as ``unrefreshed`` makes it of
-    its error where given, else as it is; a release that raises after the bump propagates.
+    its error where given, else as it is. A release that raises after the commit is logged: the
+    write stands and is answered.
     """
-    async with AsyncExitStack() as holds:
+    async with AsyncExitStack() as entered:
         async with transaction as tx:
-            written = await body(tx, holds)
+            written = await body(tx, entered)
+        holds = entered.pop_all()
+    try:
         if written is not None:
             try:
                 await policy_version.record_policy_change()
@@ -376,6 +378,11 @@ async def write_principal_policy_held[W, T](
                 if unrefreshed is None:
                     raise
                 raise unrefreshed(exc) from exc
+    finally:
+        try:
+            await holds.aclose()
+        except Exception:
+            logger.exception("the files a committed policy write held were released with an error; the write stands")
     return written
 
 

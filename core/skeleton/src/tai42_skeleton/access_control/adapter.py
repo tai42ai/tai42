@@ -8,13 +8,13 @@ from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
 from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
-from tai42_contract.access_control.context import get_current_user_id
 from tai42_contract.access_control.identity import IdentityProvider
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control.backend import (
     AccessControlAuthBackend,
     AuthorizationError,
+    CredentialCheckUnavailableError,
     IdentityProviderUnavailableError,
     ReloadInProgressError,
 )
@@ -27,14 +27,14 @@ from tai42_skeleton.access_control.role_gate import refusal_route
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.middleware.audit_log import ANONYMOUS, UNAUTHENTICATED, emit_audit_line
+from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
 from tai42_skeleton.settings.audit_log import audit_log_settings
 
 logger = logging.getLogger(__name__)
 
 
 def handle_auth_error(conn: HTTPConnection, exc: Exception) -> JSONResponse:
-    """Render an auth-middleware exception as a generic 401/403 (or the retriable reload envelope).
+    """Render an auth-middleware exception as a generic 401/403/503 (or the retriable reload envelope).
 
     Emits a refusal audit line at the door and never leaks the exception's
     internal detail to the caller.
@@ -49,28 +49,32 @@ def handle_auth_error(conn: HTTPConnection, exc: Exception) -> JSONResponse:
     # Log the full failure server-side (loud), but never surface the exception
     # string to the caller — it can carry internal detail (redis host:port, jq
     # internals). An authenticated-but-denied caller (AuthorizationError) gets a
-    # 403; an authentication failure gets a 401. Both bodies are fixed and generic.
+    # 403; a credential a provider failed on gets a 503, since it may be valid; any other
+    # authentication failure gets a 401. Every body is fixed and generic.
     logger.error("Authentication middleware error: %s", exc, exc_info=exc)
-    denied = isinstance(exc, AuthorizationError)
-    status = 403 if denied else 401
+    if isinstance(exc, AuthorizationError):
+        status, error, principal, cause = 403, "Forbidden", exc.principal, exc.cause
+    elif isinstance(exc, CredentialCheckUnavailableError):
+        status, error, principal, cause = 503, "Service Unavailable", UNAUTHENTICATED, None
+    else:
+        status, error, principal, cause = 401, "Unauthorized", UNAUTHENTICATED, None
 
     # Refusal audit line, emitted AT the refusal site because the accept trail
     # (AuditLogMiddleware) covers only ADMITTED requests. A 403 is authenticated-but-
-    # denied: the caller id MAY be bound (else ``anonymous``), and an
-    # AuthorizationError carries the internal DenialCause, recorded as ``reason=``
-    # when the per-tag pass set it. A 401 has no authenticated caller — the explicit
-    # ``unauthenticated`` marker, never ``anonymous``. Duration is 0: the request is
+    # denied: the AuthorizationError carries the caller it refused, and the internal
+    # DenialCause, recorded as ``reason=`` when the per-tag pass set it. A 401 or a 503
+    # has no authenticated caller — the explicit ``unauthenticated`` marker, never
+    # ``anonymous``. Duration is 0: the request is
     # refused at the door, with no downstream work to time. Gated on the same switch
     # and only for http (a websocket carries no method/status), mirroring the accept
     # middleware.
     if audit_log_settings().enable and conn.scope.get("type") == "http":
-        cause = exc.cause if isinstance(exc, AuthorizationError) else None
         try:
             refusal_path = request_canonical_path(conn.scope)
         except MalformedPathError:
             refusal_path = conn.url.path
         emit_audit_line(
-            (get_current_user_id() or ANONYMOUS) if denied else UNAUTHENTICATED,
+            principal,
             conn.scope["method"],
             refusal_route(refusal_path, conn.scope.get("method")),
             status,
@@ -79,9 +83,7 @@ def handle_auth_error(conn: HTTPConnection, exc: Exception) -> JSONResponse:
             reason=cause.value if cause else None,
         )
 
-    if denied:
-        return JSONResponse({"error": "Forbidden"}, status_code=403)
-    return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    return JSONResponse({"error": error}, status_code=status)
 
 
 class AuthAdapter(TokenVerifier):
@@ -120,12 +122,21 @@ class AuthAdapter(TokenVerifier):
         # Resolve EVERY configured provider from the CURRENT epoch's eagerly-instantiated
         # providers (recorded by ``probe_identity_provider`` at build time), preserving
         # the configured order (the verifier tries them in turn) — no per-request
-        # re-instantiation on the serving path. A missing name — an epoch whose providers
-        # are mid-build, or a genuine misconfiguration — raises the precise
-        # ``IdentityProviderUnavailableError`` so the backend answers the retriable
+        # re-instantiation on the serving path. With no chain configured the names are the
+        # live providers' own, name-sorted: the registry's are those a reload is filling, and
+        # the caller remembers what is returned here. No live provider, or a missing name —
+        # an epoch whose providers are mid-build, or a genuine misconfiguration — raises the
+        # precise ``IdentityProviderUnavailableError`` so the backend answers the retriable
         # ``reloading`` envelope while a build is in flight and fails closed otherwise.
+        from tai42_skeleton.app.instance import app
+
+        names = self.settings.auth_providers
+        if names is None:
+            names = sorted(app._live_serving_core.active_auth_providers)
+            if not names:
+                raise IdentityProviderUnavailableError("no identity provider is live")
         providers: list[IdentityProvider] = []
-        for name in self.settings.resolved_auth_providers():
+        for name in names:
             provider = tai42_app.accounts.active_provider(name)
             if provider is None:
                 raise IdentityProviderUnavailableError(f"identity provider {name!r} is not registered")

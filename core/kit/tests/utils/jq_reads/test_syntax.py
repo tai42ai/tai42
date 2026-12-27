@@ -5,7 +5,7 @@ import pytest
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.syntax import JqLiteral, JqParser, literal_value
-from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode, walk
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode, path_ends, walk
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 
 type _Stream = list[tuple[object, ...]]
@@ -199,6 +199,8 @@ def _stream(tokens: list[Token] | tuple[Token, ...]) -> _Stream:
             id="if-elif",
         ),
         pytest.param("\t.a\r\n.b  # c\n", [("field", "a"), ("field", "b")], id="blank-space"),
+        pytest.param("1 # a\r\n+ 2", [("num", "1"), ("op", "+"), ("num", "2")], id="comment-ended-by-crlf"),
+        pytest.param("1 # a\r2\n+ 3", [("num", "1"), ("op", "+"), ("num", "3")], id="carriage-return-in-comment"),
         pytest.param('"\\\\"', [("str", '"\\\\"', ("\\\\",), ())], id="escaped-backslash"),
         pytest.param("", [], id="empty"),
     ],
@@ -220,7 +222,7 @@ def test_token_stream(text: str, expected: _Stream) -> None:
         pytest.param('"open', "an unterminated string", id="unterminated-string"),
         pytest.param('"a\\', "an unterminated string", id="escape-at-end"),
         pytest.param("1 # note \\\n + 2", "a comment continued onto the next line", id="continued-comment"),
-        pytest.param("1 # a\r\n2", "a comment continued onto the next line", id="carriage-return-in-comment"),
+        pytest.param("1 # a \\\r\n2", "a comment continued onto the next line", id="comment-continued-over-crlf"),
         pytest.param(".a ` 1", "an unrecognised character '`'", id="backtick"),
         pytest.param("é", "an unrecognised character 'é'", id="non-ascii"),
         pytest.param("\x0c", "an unrecognised character '\\x0c'", id="form-feed"),
@@ -280,6 +282,16 @@ def test_a_scalar_literal_carries_its_text(text: str, expected: JqLiteral | None
     assert literal_value(_parse(text)) == expected
 
 
+@pytest.mark.parametrize("text", [".a?", "[..]?", ".a[]?", "(1, 2)?"])
+def test_a_term_with_a_question_mark_is_its_try(text: str) -> None:
+    assert _parse(text) == _parse(f"try {text.removesuffix('?')}")
+
+
+def test_a_path_goes_on_from_a_term_with_a_question_mark() -> None:
+    node = _parse(".a?.b")
+    assert (node.kind, node.name, node.children[0].kind) == ("key", "b", "try")
+
+
 def test_an_assignment_binds_tighter_than_the_alternative() -> None:
     node = _parse(".a = 1 // 2")
     assert node.kind == "alt"
@@ -333,3 +345,30 @@ def test_a_binding_that_opens_a_stage_binds_for_the_stages_after_it_in_the_same_
 def test_the_source_of_a_fold_is_everything_tighter_than_a_comma() -> None:
     node = _parse("reduce .a + 1 as $x (0; .)")
     assert node.children[0].kind == "arithmetic"
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        (".a.b", ["b"]),
+        ("(.a | .b)", ["b"]),
+        ("(.a, .b)", ["a", "b"]),
+        ("if .ok then .a else .b end", ["a", "b"]),
+        ("if .ok then .a elif .no then .b else .c end", ["a", "b", "c"]),
+        ("if .ok then .a end", ["a"]),
+        ("(.a // .b)", ["b"]),
+        ("try .a catch .b", ["a"]),
+        (".a?", ["a"]),
+        ("(.a as $v | .b)", ["b"]),
+        ("(.a | select(. > 1))", []),
+        (".a[0]", []),
+        (".a[]", []),
+        (".[$k]", []),
+        ("f", []),
+        ('getpath(["a"])', []),
+        ("..", []),
+        (".", []),
+    ],
+)
+def test_path_ends_names_the_key_steps_that_end_each_path(text: str, names: list[str]) -> None:
+    assert [end.name for end in path_ends(_parse(text))] == names

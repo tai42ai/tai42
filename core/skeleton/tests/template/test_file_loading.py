@@ -26,10 +26,14 @@ from .._fakes.content_fixtures import (
     SQL,
     SQL_LATIN1,
     TEMPLATED_HTML,
+    epub,
     large_json,
     large_xlsx,
     locked_pdf,
+    odt_with_headings,
     png,
+    pptx_with_table_and_nested_group,
+    xlsx,
     zip_archive,
 )
 
@@ -242,9 +246,7 @@ def test_csv_and_html_are_text_entries() -> None:
     assert fl.classify(CSV, "data/a.csv").kind == "text"
     assert _magika_label(HTML) == ("html", True)
     assert fl.classify(HTML, "page.html").kind == "text"
-    content = fl.load_content(HTML, "page.html")
-    assert isinstance(content, str)
-    assert "<h1>" not in content
+    assert fl.load_content(HTML, "page.html") == "Notes\nNotes\nPlain page.\n"
 
 
 def test_an_html_template_labelled_twig_loads_its_source_as_text() -> None:
@@ -259,6 +261,128 @@ def test_an_extracting_handler_is_a_document_unless_the_bytes_are_text(
 ) -> None:
     monkeypatch.setattr(fl, "_identify", lambda data, source: fl.Detection("pdf", "application/pdf", ".pdf", is_text))
     assert fl.classify(b"%PDF", "a.pdf").kind == kind
+
+
+# -- what each extracting loader keeps of its format -----------------------------
+
+
+def _text(data: bytes, source: str) -> str:
+    content = fl.load_content(data, source)
+    assert isinstance(content, str)
+    return content
+
+
+def _cells(table: str) -> list[list[str]]:
+    """The cells of a printed table: its header, then its rows."""
+    header, _rule, *rows = table.splitlines()
+    return [[cell.strip() for cell in line.strip("|").split("|")] for line in (header, *rows)]
+
+
+def test_a_workbook_loads_every_sheet_under_its_name() -> None:
+    text = _text(xlsx({"North": [["code"], ["A17"]], "South": [["qty"], [4]], "Blank": []}), "book.xlsx")
+    north, south, blank = text.split("\n\n## ")
+    name, table = north.split("\n\n")
+    assert (name, _cells(table)) == ("## North", [["code"], ["A17"]])
+    name, table = south.split("\n\n")
+    assert (name, _cells(table)) == ("South", [["qty"], ["4"]])
+    assert blank == "Blank"
+
+
+def test_a_csv_cell_loads_with_its_own_text() -> None:
+    rows = [["code", "phone", "country", "price"], ["00123", "+15551234567", "NA", "1.50"], ["7", "", "nan", "1e5"]]
+    data = "".join(",".join(row) + "\n" for row in rows).encode()
+    assert _cells(_text(data, "a.csv")) == rows
+
+
+def test_a_workbook_cell_loads_with_its_own_text_and_a_typed_number_with_its_value() -> None:
+    rows = [
+        ["code", "phone", "country", "price", "count"],
+        ["00123", "+15551234567", "NA", 1234567.891, 3],
+        [None, "#N/A", "nan", 0.5, 3.0],
+    ]
+    _name, table = _text(xlsx({"Sheet": rows}), "a.xlsx").split("\n\n")
+    assert _cells(table) == [
+        ["code", "phone", "country", "price", "count"],
+        ["00123", "+15551234567", "NA", "1234567.891", "3"],
+        ["", "#N/A", "nan", "0.5", "3"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"code,city,qty\nA17,Rome,4,\nB20,Oslo,5,\n", id="on-every-row"),
+        pytest.param(b"code,city,qty\nA17,Rome,4\nB20,Oslo,5,\n", id="on-one-row"),
+    ],
+)
+def test_a_csv_row_ending_in_an_extra_comma_keeps_every_column_under_its_header(
+    monkeypatch: pytest.MonkeyPatch, data: bytes
+) -> None:
+    monkeypatch.setattr(fl, "_magika_client", _fake_magika("csv", "text/csv", ["csv"], is_text=True))
+    assert _cells(_text(data, "a.csv")) == [["code", "city", "qty"], ["A17", "Rome", "4"], ["B20", "Oslo", "5"]]
+
+
+@pytest.mark.parametrize(
+    ("extra", "saw"), [pytest.param("9", 4, id="a-fourth-value"), pytest.param("9,8", 5, id="a-fourth-and-a-fifth")]
+)
+def test_a_csv_whose_rows_hold_more_values_than_its_header_is_refused(
+    monkeypatch: pytest.MonkeyPatch, extra: str, saw: int
+) -> None:
+    monkeypatch.setattr(fl, "_magika_client", _fake_magika("csv", "text/csv", ["csv"], is_text=True))
+    data = f"code,city,qty\nA17,Rome,4,{extra}\nB20,Oslo,5,{extra}\n".encode()
+    with pytest.raises(ContentNotLoadableError, match=f"Expected 3 fields in line 2, saw {saw}"):
+        fl.load_content(data, "a.csv")
+
+
+_MARKUP = (
+    "<p>One</p><p>Two</p><table><tr><td>10</td><td>20</td></tr><tr><td>30</td><td>40</td></tr></table>"
+    "<div><b>wo</b>rd<br>next</div>"
+)
+_MARKUP_TEXT = "One\nTwo\n10\t20\n30\t40\nword\nnext"
+
+
+def test_neighbouring_blocks_of_a_page_stay_apart_and_a_word_split_by_inline_markup_stays_one() -> None:
+    page = f"<!DOCTYPE html><html><body>{_MARKUP}</body></html>".encode()
+    assert _text(page, "page.html") == _MARKUP_TEXT
+
+
+def test_text_a_page_already_sets_apart_gains_no_separator() -> None:
+    page = b"<!DOCTYPE html><html><body><ul>\n <li>One</li>\n <li>Two</li>\n</ul></body></html>"
+    assert _text(page, "page.html") == "\nOne\nTwo\n"
+
+
+def test_neighbouring_blocks_of_a_book_stay_apart() -> None:
+    assert _text(epub(_MARKUP), "book.epub").split() == ["One", "Two", "10", "20", "30", "40", "word", "next"]
+
+
+def test_a_deck_loads_its_tables_and_the_shapes_of_its_groups() -> None:
+    lines = _text(pptx_with_table_and_nested_group(), "deck.pptx").splitlines()
+    assert (lines[0], lines[-2:]) == ("Top text", ["Grouped text", "Nested text"])
+    assert _cells("\n".join(lines[1:-2])) == [["code", "qty"], ["00123", "4"]]
+
+
+def test_an_odt_loads_its_headings_and_paragraphs_in_document_order() -> None:
+    assert _text(odt_with_headings(), "notes.odt") == "First\nFirst body\nSecond\nSecond body"
+
+
+@pytest.mark.parametrize(
+    ("label", "mime"),
+    [
+        ("doc", "application/msword"),
+        ("dotx", "application/vnd.openxmlformats-officedocument.wordprocessingml.template"),
+        ("xls", "application/vnd.ms-excel"),
+        ("ppt", "application/vnd.ms-powerpoint"),
+        ("xlsb", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ],
+)
+def test_an_office_type_no_installed_reader_reads_is_unsupported(
+    monkeypatch: pytest.MonkeyPatch, label: str, mime: str
+) -> None:
+    monkeypatch.setattr(fl, "_magika_client", _fake_magika(label, mime, [label]))
+    data = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(64)
+    assert fl.classify(data, f"old.{label}").kind == "binary"
+    with pytest.raises(ContentNotLoadableError, match=f"Unsupported file type: label='{label}'"):
+        fl.load_content(data, f"old.{label}")
 
 
 # -- an extractor's failure on the stored bytes ---------------------------------

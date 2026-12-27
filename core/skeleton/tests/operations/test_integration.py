@@ -154,6 +154,8 @@ def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool
                             "thread_id": "bridge:line:+15550002222",
                             "result": "hi",
                             "completion_id": "cmpl-x",
+                            "route_name": "line",
+                            "client_address": "+15550002222",
                             "inbound_kind": "message",
                             "target_name": "echo",
                         },

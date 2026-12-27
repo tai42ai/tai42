@@ -16,7 +16,6 @@ from contextlib import contextmanager, nullcontext
 from typing import cast
 
 import pytest
-from pydantic import ValidationError
 from tai42_contract.channels import (
     NOTIFICATION_ADDRESS_MAX_CHARS,
     NOTIFICATION_MESSAGE_MAX_CHARS,
@@ -396,38 +395,46 @@ def test_notify_user_projected_tool_carries_form_data_and_pages() -> None:
     assert projected.__annotations__["pages"] == (list[FormPage] | None)
 
 
-def test_notifyuser_model_enforces_composition_matrix() -> None:
-    # The composition matrix is enforced ON the operator request model itself (the shared
-    # check_interactive_composition, reused not duplicated), so a bad combination is a clean
-    # request-boundary ValidationError → 400 — parity with the turn AnswerPart.
-    section = OptionSection(title="Pick", rows=[ReplyOption(text="A")])
-    header = MediaItem(kind=MediaKind.IMAGE, url="https://example.com/h.png")
+_SECTION = OptionSection(title="Pick", rows=[ReplyOption(text="A")])
+_HEADER = MediaItem(kind=MediaKind.IMAGE, url="https://example.com/h.png")
 
-    # options XOR sections — one choice surface.
-    with pytest.raises(ValidationError, match="options and sections are mutually exclusive"):
-        notifications_ops.NotifyUser(message="hi", options=[ReplyOption(text="A")], sections=[section])
-    # schema excludes a choice surface.
-    with pytest.raises(ValidationError, match="mutually exclusive"):
-        notifications_ops.NotifyUser(message="hi", schema={"type": "object"}, sections=[section])
-    # header/footer require a choice surface.
-    with pytest.raises(ValidationError, match="header requires options or sections"):
-        notifications_ops.NotifyUser(message="hi", header=header)
-    with pytest.raises(ValidationError, match="footer requires options or sections"):
-        notifications_ops.NotifyUser(message="hi", footer="ps")
-    # template is the standalone out-of-window send.
-    with pytest.raises(ValidationError, match="sections and template are mutually exclusive"):
-        notifications_ops.NotifyUser(
-            message="hi",
-            template=ChannelTemplate(name="t", language="en_US"),
-            sections=[section],
-        )
-    # A valid sectioned interactive message with a header/footer composes cleanly.
-    ok = notifications_ops.NotifyUser(message="pick", sections=[section], header=header, footer="thanks")
-    assert ok.sections == [section]
-    assert ok.header == header
-    assert ok.footer == "thanks"
-    # A blank message may ride a location alone (content-only send).
-    assert notifications_ops.NotifyUser(message="", location=LocationElement(latitude=1.0, longitude=2.0)).message == ""
+
+@pytest.mark.parametrize(
+    ("fields", "rule"),
+    [
+        ({"options": [ReplyOption(text="A")], "sections": [_SECTION]}, "options and sections are mutually exclusive"),
+        ({"schema": {"type": "object"}, "sections": [_SECTION]}, "mutually exclusive"),
+        ({"header": _HEADER}, "header requires options or sections"),
+        ({"footer": "ps"}, "footer requires options or sections"),
+        (
+            {"template": ChannelTemplate(name="t", language="en_US"), "sections": [_SECTION]},
+            "sections and template are mutually exclusive",
+        ),
+    ],
+)
+async def test_a_wrong_composition_is_refused_by_the_operation_naming_the_rule(
+    monkeypatch: pytest.MonkeyPatch, fields: dict, rule: str
+) -> None:
+    helper = _RecordingHelper()
+    monkeypatch.setattr(notifications_ops, "_notify_user", helper)
+    with pytest.raises(BadRequestError, match=rule):
+        await notifications_ops.notify_user("hi", **fields)
+    assert helper.calls == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"message": "pick", "sections": [_SECTION], "header": _HEADER, "footer": "thanks"},
+        {"message": "", "location": LocationElement(latitude=1.0, longitude=2.0)},
+    ],
+    ids=["sections with header and footer", "a location alone"],
+)
+async def test_a_right_composition_is_sent(monkeypatch: pytest.MonkeyPatch, fields: dict) -> None:
+    helper = _RecordingHelper()
+    monkeypatch.setattr(notifications_ops, "_notify_user", helper)
+    await notifications_ops.notify_user(**fields)
+    assert len(helper.calls) == 1
 
 
 def test_notifyuser_options_description_is_accurate_for_the_extended_model() -> None:

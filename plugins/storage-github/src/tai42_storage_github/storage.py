@@ -2,7 +2,9 @@
 
 ``stat``, ``load``, ``load_bytes`` and ``load_object`` are one Contents API call each
 at the configured branch: the object form answers the size, the raw form every byte
-of the file (GitHub stores no content type, so it is inferred from the path).
+of the file (GitHub stores no content type, so it is inferred from the path). GitHub
+answers 404 for a repository or branch it will not show as well, so a 404 reads as a
+missing file only once the branch answers.
 ``list`` of a directory reads only that directory's tree. ``load_range`` resolves the
 branch's head commit through the Git refs API and reads the raw host at that
 commit with a ``Range`` header, so a ranged read answers the branch's current
@@ -43,6 +45,7 @@ MAX_UPLOAD_BYTES = 1024 * 1024
 # raw form is the file's bytes, and a directory answers its JSON listing instead.
 _OBJECT_FORM: Final = "application/vnd.github.object+json"
 _RAW_FORM: Final = "application/vnd.github.raw+json"
+_JSON_FORM: Final = "application/vnd.github+json"
 _JSON: Final = "application/json"
 
 
@@ -66,9 +69,19 @@ def _path_segments(path: str) -> list[str]:
     return segments
 
 
+def _quoted(segments: list[str]) -> str:
+    """``segments`` joined by ``/``, each percent-encoded whole, so a URL names exactly that path."""
+    return "/".join(quote(segment, safe="") for segment in segments)
+
+
+def _quoted_branch(settings: GithubStorageSettings) -> str:
+    """The configured branch, percent-encoded but for the ``/`` a branch name may hold."""
+    return quote(settings.branch, safe="/")
+
+
 def _join(base: str, path: str) -> str:
-    """Join the :func:`_path_segments` of ``path`` onto ``base``."""
-    joined = "/".join(_path_segments(path))
+    """Join the percent-encoded :func:`_path_segments` of ``path`` onto ``base``."""
+    joined = _quoted(_path_segments(path))
     base = base.rstrip("/")
     return f"{base}/{joined}" if joined else base
 
@@ -113,7 +126,7 @@ def _auth_headers(settings: GithubStorageSettings) -> dict[str, str]:
     return {"Authorization": f"Bearer {settings.token.get_secret_value()}"}
 
 
-def _api_headers(settings: GithubStorageSettings, accept: str = "application/vnd.github+json") -> dict[str, str]:
+def _api_headers(settings: GithubStorageSettings, accept: str = _JSON_FORM) -> dict[str, str]:
     return {
         **_auth_headers(settings),
         "Accept": accept,
@@ -166,9 +179,7 @@ class GithubStorage(Storage):
         settings = _configured_settings()
         url = _contents_url(settings, path)
         async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
-            resp = await client.get(url, headers=_api_headers(settings, _RAW_FORM), params={"ref": settings.branch})
-            if resp.status_code == 404:
-                raise FileNotFoundError(f"Object not found: {path}")
+            resp = await self._get_contents(client, settings, path, _RAW_FORM)
             _raise_unless_ok(resp, 200, "loading", path, url)
             media_type = _media_type(resp)
             if media_type == _RAW_FORM:
@@ -192,9 +203,7 @@ class GithubStorage(Storage):
         settings = _configured_settings()
         url = _contents_url(settings, path)
         async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
-            resp = await client.get(url, headers=_api_headers(settings, _OBJECT_FORM), params={"ref": settings.branch})
-            if resp.status_code == 404:
-                raise FileNotFoundError(f"Object not found: {path}")
+            resp = await self._get_contents(client, settings, path, _OBJECT_FORM)
             _raise_unless_ok(resp, 200, "reading the size of", path, url)
             data = resp.json()
         if not isinstance(data, dict) or data.get("type") != "file":
@@ -250,10 +259,28 @@ class GithubStorage(Storage):
                     chunks.append(chunk)
                 return b"".join(chunks)
 
+    async def _get_contents(
+        self, client: httpx.AsyncClient, settings: GithubStorageSettings, path: str, accept: str
+    ) -> httpx.Response:
+        """The Contents API answer for ``path`` at the branch, in the ``accept`` form.
+
+        A 404 raises ``FileNotFoundError`` once the branch answers; a repository or branch
+        that does not answer raises its own error.
+        """
+        resp = await client.get(
+            _contents_url(settings, path), headers=_api_headers(settings, accept), params={"ref": settings.branch}
+        )
+        if resp.status_code == 404:
+            await self._head_commit(client, settings, path)
+            raise FileNotFoundError(f"Object not found: {path}")
+        return resp
+
     @staticmethod
     async def _head_commit(client: httpx.AsyncClient, settings: GithubStorageSettings, path: str) -> str:
         """The branch's current head commit sha, from the Git refs API."""
-        url = settings.ref_api_url.format(username=settings.username, repo=settings.repo, branch=settings.branch)
+        url = settings.ref_api_url.format(
+            username=settings.username, repo=settings.repo, branch=_quoted_branch(settings)
+        )
         resp = await client.get(url, headers=_api_headers(settings))
         _raise_unless_ok(resp, 200, "resolving the branch head for", path, url)
         data = resp.json()
@@ -284,7 +311,8 @@ class GithubStorage(Storage):
         """
         settings = _configured_settings()
         segments = [] if prefix is None else _path_segments(prefix)
-        tree = settings.branch if prefix is None else f"{settings.branch}:{quote('/'.join(segments), safe='/')}"
+        branch = _quoted_branch(settings)
+        tree = branch if prefix is None else f"{branch}:{_quoted(segments)}"
         url = settings.trees_api_url.format(username=settings.username, repo=settings.repo, branch=tree)
         async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
             resp = await client.get(url, headers=_api_headers(settings), params={"recursive": "1"})
@@ -346,7 +374,9 @@ class GithubStorage(Storage):
                     raise StoragePathConflictError(path, conflicts)
                 if isinstance(existing, dict):
                     sha = existing.get("sha")
-            elif get_resp.status_code != 404:
+            elif get_resp.status_code == 404:
+                await self._refuse_beneath_a_file(client, settings, path)
+            else:
                 _raise_for_status(get_resp, "resolving for upload", path, url)
 
             payload: dict[str, str] = {"message": f"Update {path}", "content": encoded, "branch": settings.branch}
@@ -356,15 +386,31 @@ class GithubStorage(Storage):
             # The 422 backstop: an oversize/invalid payload the API itself rejects.
             _raise_for_status(resp, "uploading", path, url)
 
+    @staticmethod
+    async def _refuse_beneath_a_file(client: httpx.AsyncClient, settings: GithubStorageSettings, path: str) -> None:
+        """Raise :class:`StoragePathConflictError` naming the file ``path`` lies beneath, if any.
+
+        Asks the nearest parent first and ends at the first that exists.
+        """
+        segments = _path_segments(path)
+        for depth in range(len(segments) - 1, 0, -1):
+            parent = "/".join(segments[:depth])
+            url = _contents_url(settings, parent)
+            resp = await client.get(url, headers=_api_headers(settings, _OBJECT_FORM), params={"ref": settings.branch})
+            if resp.status_code == 404:
+                continue
+            _raise_unless_ok(resp, 200, "resolving a parent for upload", parent, url)
+            existing = resp.json()
+            if isinstance(existing, dict) and existing.get("type") != "dir":
+                raise StoragePathConflictError(path, [parent])
+            return
+
     async def delete(self, path: str) -> None:
         """Delete the file at ``path``; a missing object raises ``FileNotFoundError``."""
         settings = _configured_settings()
         url = _contents_url(settings, path)
-        headers = _api_headers(settings)
         async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
-            get_resp = await client.get(url, headers=headers, params={"ref": settings.branch})
-            if get_resp.status_code == 404:
-                raise FileNotFoundError(f"Object not found: {path}")
+            get_resp = await self._get_contents(client, settings, path, _JSON_FORM)
             _raise_for_status(get_resp, "resolving for delete", path, url)
 
             data = get_resp.json()
@@ -381,14 +427,19 @@ class GithubStorage(Storage):
 
             await self._delete_blob(client, settings, path, sha)
 
-    @staticmethod
-    async def _delete_blob(client: httpx.AsyncClient, settings: GithubStorageSettings, path: str, sha: str) -> None:
-        """Delete the file at ``path`` holding blob ``sha``; a missing object raises ``FileNotFoundError``."""
+    async def _delete_blob(
+        self, client: httpx.AsyncClient, settings: GithubStorageSettings, path: str, sha: str
+    ) -> None:
+        """Delete the file at ``path`` holding blob ``sha``; a missing object raises ``FileNotFoundError``.
+
+        GitHub answers 404 to a token without the write right too, so a refused delete is
+        taken as a missing file only where the file is gone.
+        """
         url = _contents_url(settings, path)
         payload = {"message": f"Delete {path}", "sha": sha, "branch": settings.branch}
         resp = await client.request("DELETE", url, headers=_api_headers(settings), json=payload)
         if resp.status_code == 404:
-            raise FileNotFoundError(f"Object not found: {path}")
+            await self._get_contents(client, settings, path, _JSON_FORM)
         _raise_for_status(resp, "deleting", path, url)
 
 

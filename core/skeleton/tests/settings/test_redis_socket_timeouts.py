@@ -13,6 +13,7 @@ from tai42_skeleton.interactions.settings import (
     interactions_settings,
 )
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsRedisSettings
+from tai42_skeleton.settings.model_call import ModelCallRedisSettings
 from tai42_skeleton.settings.rate_limit import RateLimitRedisSettings
 
 
@@ -24,6 +25,7 @@ from tai42_skeleton.settings.rate_limit import RateLimitRedisSettings
         HooksRedisSettings,
         ConnectorStoreRedisSettings,
         InteractionsRedisSettings,
+        ModelCallRedisSettings,
     ],
 )
 def test_client_kwargs_carries_both_socket_timeouts(cls):

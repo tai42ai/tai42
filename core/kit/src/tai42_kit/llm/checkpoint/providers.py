@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, get_args
@@ -88,7 +88,8 @@ class CheckpointWrite:
 
     ``saver`` is the store's own saver, ``values`` the value store the write's large values go to,
     ``encoding`` the store's value encoding and ``threshold`` the encoded size above which a value is
-    stored once (a preparation runs only where sharing is on).
+    stored once; ``None`` stores every value inline, and no preparation runs. ``shared`` holds the digest
+    of every value the write references, with its encoding where the write has it.
     """
 
     saver: BaseCheckpointSaver
@@ -96,7 +97,8 @@ class CheckpointWrite:
     thread_id: str
     values: CheckpointValueStore
     encoding: ValueEncoding
-    threshold: int
+    threshold: int | None
+    shared: dict[str, tuple[str, bytes] | None] = field(default_factory=dict)
 
     def chunker(self) -> ValueChunker:
         """A chunker over the store's encoding and the threshold."""
@@ -112,29 +114,46 @@ class CheckpointWrite:
         return cast("_GuardedSerializer", self.saver.serde).inline_form(encoded)
 
     async def store(self, digests: Collection[str], blobs: Mapping[str, tuple[str, bytes]]) -> None:
-        """Re-arm every digest of ``digests`` and store the missing ones from ``blobs``, in their store form.
+        """Have every digest of ``digests`` held when the write lands, a missing one stored from ``blobs``."""
+        self.shared.update({digest: blobs.get(digest) for digest in digests})
 
-        A digest the value store does not hold and ``blobs`` does not encode raises
-        :class:`~tai42_kit.llm.checkpoint.chunking.CheckpointReferenceError` naming the thread and the digest.
+    async def put_missing(self, values: CheckpointValueStore | None = None) -> bool:
+        """Re-arm every value the write references and store those its thread lacks; whether it lacked any.
+
+        ``values`` is the value store to use in place of the write's own. A value the thread lacks and this write
+        does not encode raises :class:`~tai42_kit.llm.checkpoint.chunking.CheckpointReferenceError` naming the
+        thread and the digest.
         """
-        if not digests:
-            return
-        import asyncio
-
         from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError
 
-        missing = await self.values.touch(self.thread_id, digests)
-        if not missing:
-            return
-        unknown = sorted(digest for digest in missing if digest not in blobs)
+        missing, unknown = await self.put_lacking(self.shared, self.values if values is None else values)
         if unknown:
             raise CheckpointReferenceError(
-                f"checkpoint thread {self.thread_id!r} references a value {unknown[0]} it does not hold and this "
+                f"checkpoint thread {self.thread_id!r} references a value {min(unknown)} it does not hold and this "
                 "write does not encode"
             )
-        encoding = self.encoding
-        stored = await asyncio.to_thread(lambda: {digest: encoding.store_form(blobs[digest]) for digest in missing})
-        await self.values.put(self.thread_id, stored)
+        return bool(missing)
+
+    async def put_lacking(
+        self, referenced: Mapping[str, tuple[str, bytes] | None], values: CheckpointValueStore
+    ) -> tuple[set[str], set[str]]:
+        """Re-arm every digest of ``referenced`` in ``values`` and store those the thread lacks from their encodings.
+
+        Returns the digests the thread lacked, and those of them ``referenced`` holds no encoding of; where there is
+        one, nothing is stored.
+        """
+        if not referenced:
+            return set(), set()
+        import asyncio
+
+        missing = await values.touch(self.thread_id, referenced)
+        encoded = {digest: blob for digest in missing if (blob := referenced[digest]) is not None}
+        unknown = missing - encoded.keys()
+        if encoded and not unknown:
+            encoding = self.encoding
+            stored = await asyncio.to_thread(lambda: {d: encoding.store_form(blob) for d, blob in encoded.items()})
+            await values.put(self.thread_id, stored)
+        return missing, unknown
 
 
 class CheckpointProvider(ABC):
@@ -206,7 +225,7 @@ class CheckpointProvider(ABC):
     async def prepare_checkpoint(
         self, write: CheckpointWrite, checkpoint: Checkpoint, new_versions: ChannelVersions
     ) -> tuple[Checkpoint, ChannelVersions]:
-        """The checkpoint and versions the saver is handed; every value they reference is held when this returns.
+        """The checkpoint and versions the saver is handed; every value they reference is given to ``write.store``.
 
         Default: the kit's preparation for :attr:`facts`' ``channel_storage``. A store overrides it
         only with knowledge of its own saver's storage.
@@ -218,13 +237,38 @@ class CheckpointProvider(ABC):
     async def prepare_writes(
         self, write: CheckpointWrite, writes: Sequence[tuple[str, Any]]
     ) -> Sequence[tuple[str, Any]]:
-        """The pending writes the saver is handed; every value they reference is held when this returns.
+        """The pending writes the saver is handed; every value they reference is given to ``write.store``.
 
         Default: every write value chunked and pre-encoded.
         """
         from tai42_kit.llm.checkpoint import shared_values
 
         return await shared_values.prepare_writes(write, writes)
+
+    async def save[T](self, write: CheckpointWrite, land: Callable[[BaseCheckpointSaver], Awaitable[T]]) -> T:
+        """Store the values ``write`` references and run ``land``, the library's write.
+
+        A store that can makes the two one act: :meth:`delete_thread` of the same thread comes whole before it or
+        whole after it. A store that cannot looks at the values again once the checkpoint has landed, and stores
+        those a delete took in between. A value the thread lacks and ``write`` does not encode raises
+        :class:`~tai42_kit.llm.checkpoint.chunking.CheckpointReferenceError`; a store of the second kind may then
+        have left the checkpoint without it. ``land`` is given the saver to write through: the store's own, or a
+        copy of it bound to the act. Default: for a store in this process, whose calls never wait. A store that
+        another process or a connection answers overrides it.
+        """
+        while await write.put_missing():
+            # Encoding a value waits, and a delete may have run meanwhile.
+            pass
+        return await land(write.saver)
+
+    @abstractmethod
+    async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
+        """Delete every checkpoint, pending write and shared value of ``thread_id`` as one act of the store.
+
+        ``saver`` and ``values`` are the store's, as :meth:`saver` or :meth:`saver_with_waiting` gave them. A delete
+        that stops midway leaves all of them or none. A store whose saver cannot delete raises
+        ``NotImplementedError``.
+        """
 
     @abstractmethod
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:

@@ -13,13 +13,11 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from tai42_kit.clients import client_ctx
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import presets as router
 
@@ -27,6 +25,7 @@ from .._env_gated_tiers import require_real_pg
 from .._fakes.mcp_surface import remove_every_preset, remove_every_surface_tool
 from .._http_requests import json_request
 from .._http_responses import response_data, response_error
+from .._platform_chains import apply_platform_chains
 from .._refused_text import each_refused_text
 
 pytestmark = [
@@ -55,7 +54,7 @@ async def kept(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     require_real_pg("a json column's check")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     name = f"kept_{uuid.uuid4().hex[:12]}"
     async with instance.app.app_context(Manifest.model_validate(_MANIFEST)):
         try:

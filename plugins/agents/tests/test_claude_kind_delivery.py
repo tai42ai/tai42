@@ -6,13 +6,24 @@ import asyncio
 import gc
 import logging
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
+from tai42_contract.agent_kinds import (
+    ErrorEvent,
+    HoldEnded,
+    KindEvent,
+    KindFailure,
+    ResolvedInput,
+    RuntimeRefused,
+    SessionRuntime,
+)
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 
+from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, frame_id
+from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import (
     AnswerFrame,
     AskFrame,
@@ -31,6 +42,8 @@ from tai42_agents.claude_code.engine.protocol import (
     FiguresFrame,
     HelloFrame,
     InterruptFrame,
+    OpenTurn,
+    RaisedAsk,
     RelayEndFrame,
     RewindFrame,
     RewindResultFrame,
@@ -56,8 +69,8 @@ from tai42_agents.claude_code.kind.delivery import (
 )
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
-from ._kind_engine import REFUSED, read, send
-from ._session_runtime_fake import SESSION_HOME, FakeExecHandle, FakeSessionRuntime
+from ._kind_engine import LOOK, REFUSED, read, send, started, usage
+from ._session_runtime_fake import SESSION_HOME, FakeExecHandle, FakeSessionRuntime, exited
 from ._waits import DEADLINE_SECONDS, let_run, until
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
@@ -105,8 +118,8 @@ class Kind:
     async def engine_gone(self, runtime: SessionRuntime, message: str) -> None:
         await self._ended("engine_gone", message)
 
-    async def protocol_fault(self, runtime: SessionRuntime, message: str) -> None:
-        await self._ended("protocol_fault", message)
+    async def relays_failed(self, runtime: SessionRuntime, code: ErrorCode, message: str) -> None:
+        await self._ended(code, message)
 
     async def act_failed(self, runtime: SessionRuntime, error: BaseException) -> None:
         await self._ended("act_failed", error)
@@ -122,7 +135,7 @@ class Kind:
             act=self.act,
             fail=self.fail,
             engine_gone=self.engine_gone,
-            protocol_fault=self.protocol_fault,
+            relays_failed=self.relays_failed,
             relay_killed=self.relay_killed,
             act_failed=self.act_failed,
         )
@@ -291,12 +304,12 @@ def test_figures_are_handed_each_time_and_acknowledged_by_nothing() -> None:
     figures = FiguresFrame(seq=1, turn=1, input_tokens=1, output_tokens=None, cost_usd=None)
 
     async def scenario(hold: Hold) -> None:
-        first = await hold.opened(figures, event(2))
-        assert await read(first) == ack(2)
+        first = await hold.opened(figures, event(4))
+        assert await read(first) == ack(4)
         first.exit(0)
-        second = await hold.relay(HELLO, figures, event(3))
-        assert await read(second) == ack(3)
-        assert hold.kind.acted == [figures, event(2), figures, event(3)]
+        second = await hold.relay(HELLO, figures, event(5))
+        assert await read(second) == ack(5)
+        assert hold.kind.acted == [figures, event(4), figures, event(5)]
 
     run(scenario)
 
@@ -623,7 +636,7 @@ def test_a_relay_that_fails_before_the_hello_is_the_fault_and_not_the_engines_en
                 f"the relay failed before the engine's hello: {cause}",
             )
             await hold.wait_closed()
-            assert hold.kind.ends.pop() == ("protocol_fault", str(ended))
+            assert hold.kind.ends.pop() == ("engine_protocol", str(ended))
             assert hold.sandbox.started.empty()
         # The engine may live: what it did not take is sent to it again.
         assert (await read(await hold.opened()))["id"] == "1"
@@ -637,7 +650,7 @@ def test_a_relay_the_sandbox_does_not_start_is_the_fault_with_its_text() -> None
         hold.sandbox.start_error = SandboxError("no exec")
         handle.exit(0)
         await hold.wait_closed()
-        assert hold.kind.ends == [("protocol_fault", "the relay failed before the engine's hello: no exec")]
+        assert hold.kind.ends == [("engine_protocol", "the relay failed before the engine's hello: no exec")]
 
     run(scenario)
 
@@ -662,9 +675,28 @@ def test_an_open_whose_join_is_refused_raises_and_reports_nothing() -> None:
         with pytest.raises(EngineGoneError, match=r"^ValueError: no$"):
             await opening
         assert not hold.delivery.is_open
+        assert not hold.delivery.left_engine_up
         assert hold.kind.ends == []
         # No engine was sent the frame, so the next one is.
         assert (await read(await hold.opened()))["id"] == "1"
+
+    run(scenario)
+
+
+def test_an_open_looks_for_the_engines_socket_first_and_no_socket_is_the_engines_end() -> None:
+    async def scenario(hold: Hold) -> None:
+        relay = await hold.opened()
+        relay.send(b"no frame\n")
+        await hold.wait_closed()
+        assert hold.delivery.left_engine_up
+        reported = list(hold.kind.ends)
+        hold.sandbox.on_exec = lambda _: exited(1)
+        with pytest.raises(EngineGoneError, match=f"^{ENGINE_ENDED}$"):
+            await hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME)
+        assert [call.argv for call in hold.sandbox.execs] == [LOOK, LOOK]
+        assert hold.sandbox.started.empty()
+        assert not hold.delivery.left_engine_up
+        assert hold.kind.ends == reported
 
     run(scenario)
 
@@ -702,7 +734,7 @@ def test_a_fault_ends_the_relays_and_the_next_open_sends_what_was_not_taken() ->
         assert isinstance(cause, RelayFailedError)
         assert (cause.code, str(cause)) == ("engine_protocol", "a frame's body is not a JSON object: []")
         await hold.wait_closed()
-        assert hold.kind.ends == [("protocol_fault", "a frame's body is not a JSON object: []")]
+        assert hold.kind.ends == [("engine_protocol", "a frame's body is not a JSON object: []")]
         assert handle.killed
         assert hold.sandbox.started.empty()
         assert (await read(await hold.opened()))["id"] == "1"
@@ -720,7 +752,7 @@ def test_a_spilled_payload_that_cannot_be_read_is_the_fault() -> None:
         handle.send(frame_bytes(body))
         await hold.wait_closed()
         [(name, text)] = hold.kind.ends
-        assert name == "protocol_fault"
+        assert name == "engine_protocol"
         assert text.startswith("the spilled file .outbox/1/frames/1 could not be read: SandboxFileNotFoundError")
 
     run(scenario)
@@ -750,7 +782,7 @@ def test_a_second_hello_is_the_fault() -> None:
     async def scenario(hold: Hold) -> None:
         await hold.opened(HELLO)
         await hold.wait_closed()
-        assert hold.kind.ends == [("protocol_fault", "a frame out of its place: hello")]
+        assert hold.kind.ends == [("engine_protocol", "a frame out of its place: hello")]
 
     run(scenario)
 
@@ -759,7 +791,7 @@ def test_a_relay_that_carries_no_frame_past_its_hello_is_not_started_for_ever() 
     async def scenario(hold: Hold) -> None:
         (await hold.opened(RelayEndFrame())).exit(0)
         await hold.wait_closed()
-        assert hold.kind.ends == [("protocol_fault", NO_FRAME_FITS)]
+        assert hold.kind.ends == [("engine_protocol", NO_FRAME_FITS)]
         assert hold.sandbox.started.empty()
 
     run(scenario)
@@ -785,9 +817,69 @@ def test_a_killed_relay_is_told_and_the_kind_says_whether_the_next_is_started(go
             await hold.wait_closed()
             assert hold.sandbox.started.empty()
         assert hold.kind.kills == [RELAY_KILLED]
-        assert hold.kind.ends == []
+        assert hold.kind.ends == ([] if goes_on else [("relay_killed", RELAY_KILLED)])
 
     run(scenario)
+
+
+async def _killed_between_turns(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> tuple[FakeExecHandle, asyncio.Event]:
+    """A relay killed with no turn open, its close waiting for the event."""
+    relay = await started(kind, rt)
+    closing, release = asyncio.Event(), asyncio.Event()
+    kill = relay.kill
+
+    async def held_kill() -> None:
+        closing.set()
+        await release.wait()
+        await kill()
+
+    relay.kill = held_kill  # type: ignore[method-assign]
+    relay.exit(137, output_truncated=True)
+    await closing.wait()
+    return relay, release
+
+
+@pytest.mark.usefixtures("claude_deployment")
+def test_a_turn_that_opens_as_a_killed_relay_ends_the_relays_is_ended_failed_and_is_never_sent() -> None:
+    async def scenario() -> None:
+        kind, rt = ClaudeCodeKind(), FakeSessionRuntime()
+        _, release = await _killed_between_turns(kind, rt)
+
+        async def events() -> list[KindEvent]:
+            return [event async for event in kind.turn(rt, ResolvedInput(turn=3, text="Go"))]
+
+        running = asyncio.create_task(events())
+        await let_run(10)
+        release.set()
+        failure = KindFailure(code="relay_killed", message=RELAY_KILLED, fails_turn=True)
+        assert await running == [ErrorEvent(data=failure), usage(None)]
+        assert rt.failures == []
+        later = await started(kind, rt)
+        await let_run(10)
+        assert later.written.empty()
+
+    asyncio.run(asyncio.wait_for(scenario(), DEADLINE_SECONDS))
+
+
+@pytest.mark.usefixtures("claude_deployment")
+def test_the_relays_have_ended_when_a_killed_relay_is_reported() -> None:
+    async def scenario() -> None:
+        kind, rt = ClaudeCodeKind(), FakeSessionRuntime()
+        reporting, release = asyncio.Event(), asyncio.Event()
+
+        async def held_fail(code: str, message: str) -> None:
+            reporting.set()
+            await release.wait()
+
+        rt.fail = held_fail  # type: ignore[method-assign]
+        relay = await started(kind, rt)
+        relay.exit(137, output_truncated=True)
+        await reporting.wait()
+        with pytest.raises(RuntimeError, match=r"^the engine's relay is not open$"):
+            await anext(aiter(kind.turn(rt, ResolvedInput(turn=3, text="Go"))))
+        release.set()
+
+    asyncio.run(asyncio.wait_for(scenario(), DEADLINE_SECONDS))
 
 
 class _OddEnd(BaseException):
@@ -795,7 +887,7 @@ class _OddEnd(BaseException):
 
 
 @pytest.mark.parametrize(
-    "frame", [event(1), CallFrame(seq=1, turn=1, call_id="c", name="relay_send", arguments={})], ids=["event", "call"]
+    "frame", [event(4), CallFrame(seq=4, turn=1, call_id="c", name="relay_send", arguments={})], ids=["event", "call"]
 )
 @pytest.mark.parametrize(
     "failure", [RuntimeError("the log refused it"), _OddEnd("an odd end")], ids=["failure", "no_exception"]
@@ -812,10 +904,10 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
         assert hold.kind.ends == [("act_failed", str(failure))]
         assert handle.written.empty()
         hold.kind.act_error = None
-        second = await hold.opened(frame, event(2))
+        second = await hold.opened(frame, event(5))
         await read(second)
         await until(lambda: len(hold.kind.acted) >= 3)
-        assert hold.kind.acted == [frame, frame, event(2)]
+        assert hold.kind.acted == [frame, frame, event(5)]
 
     run(scenario)
 
@@ -845,7 +937,7 @@ def _logged_failures(caplog: pytest.LogCaptureFixture, failure: BaseException) -
         (RuntimeError("the platform broke"), ("act_failed", "the platform broke")),
         (
             ProtocolFault("an answer format of no kind", b"riddle"),
-            ("protocol_fault", "an answer format of no kind: riddle"),
+            ("engine_protocol", "an answer format of no kind: riddle"),
         ),
         (_OddEnd("an odd end"), ("act_failed", "an odd end")),
     ],
@@ -1108,7 +1200,7 @@ _REPORTED_ENDS = pytest.mark.parametrize(
     ("end", "report"),
     [
         (_end_by_refused_join, ("engine_gone", ENGINE_ENDED)),
-        (_end_by_second_hello, ("protocol_fault", "a frame out of its place: hello")),
+        (_end_by_second_hello, ("engine_protocol", "a frame out of its place: hello")),
         (_end_by_failed_act, ("act_failed", "the log refused it")),
         (_end_by_kill_whose_report_raises, ("act_failed", "the kill was not written")),
     ],
@@ -1273,7 +1365,7 @@ def test_a_member_cancelled_as_the_relays_end_is_cancelled(monkeypatch: pytest.M
         await hold.wait_closed()
         with pytest.raises(asyncio.CancelledError):
             await waiting
-        assert hold.kind.ends == [("protocol_fault", "a frame out of its place: hello")]
+        assert hold.kind.ends == [("engine_protocol", "a frame out of its place: hello")]
 
     run(scenario)
 
@@ -1488,6 +1580,64 @@ def test_a_new_relay_tells_the_engine_what_the_holder_has_of_its_frames() -> Non
     run(scenario)
 
 
+async def lose_relays_after_event_6(hold: Hold, *asking: UpFrame) -> None:
+    """End the relays by the failed act of the event after event 6 and ``asking``, which were acted on."""
+    first = await hold.opened(event(4), event(5), event(6), *asking)
+    await until(lambda: len(hold.kind.acted) == 3 + len(asking))
+    hold.kind.act_error = RuntimeError("the act broke after its write")
+    send(first, event(7 + len(asking)))
+    await hold.wait_closed()
+    hold.kind.act_error = None
+
+
+async def reopened(hold: Hold, attach: AttachFrame, *frames: UpFrame) -> tuple[FakeExecHandle, dict[str, Any]]:
+    """The relays opened again with ``attach``: the first, and the ``attach`` it began with."""
+    opening = asyncio.create_task(hold.delivery.open(attach, SETTINGS, home=SESSION_HOME))
+    handle, sent = await joined(hold)
+    send(handle, HELLO, *frames)
+    await opening
+    return handle, sent
+
+
+def test_a_frame_the_log_holds_past_the_last_act_that_returned_is_acknowledged_and_acted_on_no_more() -> None:
+    async def scenario(hold: Hold) -> None:
+        await lose_relays_after_event_6(hold)
+        acted = len(hold.kind.acted)
+        later = [event(seq) for seq in (7, 8, 9)]
+        handle, attach = await reopened(hold, replace(ATTACH, acknowledged="life/8"), *later)
+        assert attach["acknowledged"] == "life/8"
+        assert [await read(handle) for _ in later] == [ack(7), ack(8), ack(9)]
+        assert hold.kind.acted[acted:] == [event(9)]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("logged", ["life/5", "other/9", None])
+def test_what_this_side_acted_on_past_the_logs_word_is_acknowledged(logged: str | None) -> None:
+    async def scenario(hold: Hold) -> None:
+        await lose_relays_after_event_6(hold)
+        _, attach = await reopened(hold, replace(ATTACH, acknowledged=logged))
+        assert attach["acknowledged"] == "life/6"
+
+    run(scenario)
+
+
+def test_a_turn_and_an_ask_whose_frames_this_side_answers_are_not_answered_by_the_attach() -> None:
+    async def scenario(hold: Hold) -> None:
+        await lose_relays_after_event_6(hold, EngineTurnFrame(seq=7, kind="timer"), call(8))
+        logged = AttachFrame(
+            acknowledged="life/8",
+            turn=OpenTurn(turn=2, frame_id="life/7"),
+            asks=[RaisedAsk(frame_id="life/8", ask_id="ask-8"), RaisedAsk(frame_id="life/3", ask_id="ask-3")],
+            held=[],
+        )
+        _, attach = await reopened(hold, logged)
+        assert (attach["turn"], attach["asks"]) == (None, [{"frame_id": "life/3", "ask_id": "ask-3"}])
+        assert attach["held"] == ["life/7", "life/8"]
+
+    run(scenario)
+
+
 def test_an_answer_given_between_two_relays_goes_first_on_the_next() -> None:
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(call(5), RelayEndFrame())
@@ -1528,7 +1678,7 @@ def test_a_relay_that_carries_figures_alone_is_not_started_for_ever() -> None:
         figures = FiguresFrame(seq=1, turn=1, input_tokens=1, output_tokens=1, cost_usd=None)
         (await hold.opened(figures, RelayEndFrame())).exit(0)
         await hold.wait_closed()
-        assert hold.kind.ends == [("protocol_fault", NO_FRAME_FITS)]
+        assert hold.kind.ends == [("engine_protocol", NO_FRAME_FITS)]
         assert hold.sandbox.started.empty()
 
     run(scenario)

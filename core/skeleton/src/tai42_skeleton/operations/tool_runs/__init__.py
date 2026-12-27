@@ -29,10 +29,11 @@ bound, never truncated by other identities' volume) and may GET only a run whose
 is simply not the caller's). An unrestricted caller keeps the full view over the
 shared window.
 
-A supervisor wraps each run: it refreshes a per-run liveness key while the tool
-runs, writes the terminal record when the tool returns or raises (``succeeded``
-+ result, or ``failed`` + the caught error string — the error becomes visible
-record data, never swallowed), and in ``finally`` cancels the liveness refresher.
+A supervisor wraps each run: it refreshes a per-run liveness key, and with it the
+life of the record and its index entries, while the tool runs, writes the terminal
+record when the tool returns or raises (``succeeded`` + result, or ``failed`` + the
+caught error string — the error becomes visible record data, never swallowed), and in
+``finally`` cancels the liveness refresher.
 ``lost`` is computed-and-persisted one way: the FIRST read of a record still
 ``running`` whose liveness key has expired writes ``status: lost`` (a dead
 process never wrote its terminal record, so it cannot later flip to succeeded).

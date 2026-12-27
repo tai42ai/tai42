@@ -366,6 +366,21 @@ def test_a_dropped_engine_turn_is_neither_presented_nor_waited_for(delivery: Del
     assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
 
 
+def test_dropped_requests_are_neither_presented_nor_waited_for(delivery: Delivery, tmp_path: Path) -> None:
+    requests = [delivery.send(build) for build in (call("c-1"), ask, describe("lookup"), engine_turn)]
+    kept = [delivery.send(build) for build in (event(), figures(1), turn_done(1), fail)]
+
+    delivery.drop_requests()
+
+    assert presented(delivery, tmp_path) == kept
+    # An answer that was on its way answers nothing.
+    assert delivery.acknowledge(CallResultFrame(call_id="c-1", ok=True, result=None)) is None
+    assert delivery.acknowledge(AskRaisedFrame(seq=requests[1].seq, ask_id="a-1")) is None
+    for frame in (kept[0], kept[2], kept[3]):
+        delivery.acknowledge(AckFrame(seq=frame.seq))
+    asyncio.run(asyncio.wait_for(delivery.wait_until_acknowledged(), timeout=DEADLINE_SECONDS))
+
+
 # --- A new connection -----------------------------------------------------------------------
 
 

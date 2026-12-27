@@ -16,6 +16,7 @@ from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.turn.message_media import claimed_message_media, named_media_ids, parts_media
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
+from tai42_skeleton.conversations.turn.standing_locales import record_locales
 from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.runs.recorded_values import error_text
 
@@ -46,13 +47,13 @@ async def write_answer(
             record.route_name,
             refusal,
         )
-        refused = _refused_answer(record, route, error_text(refusal), leading_parts)
+        refused = await _refused_answer(record, route, error_text(refusal), leading_parts)
         await write(refused)
         return refused
     return record
 
 
-def _refused_answer(
+async def _refused_answer(
     record: ConversationRecord, route: ConversationRoute, error: str, leading_parts: tuple[AnswerPart, ...]
 ) -> ConversationRecord:
     target = None
@@ -62,6 +63,7 @@ def _refused_answer(
         record,
         _FailedOutcome(error=error, reply=None, leading_parts=leading_parts),
         route,
+        locales=await record_locales(route, record),
         target_action=record.target_action,
         target=target,
         unseen_pending=record.unseen_pending,

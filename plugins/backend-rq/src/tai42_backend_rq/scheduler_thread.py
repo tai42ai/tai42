@@ -16,7 +16,10 @@ beat``, the rq-scheduler package) is a different program.
 from __future__ import annotations
 
 import threading
+import time
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rq.scheduler import RQScheduler, run
 
 
@@ -26,10 +29,32 @@ class ThreadedScheduler(RQScheduler):
     The thread keeps rq's ``_process`` name, so rq's supervision works unchanged: the worker's
     maintenance pass restarts a thread that has died (``acquire_locks(auto_start=True)`` calls
     :meth:`start`), and rq's ``run`` logs the loop's start, its stop and any exception it raises.
+    A lost Redis connection does not end the thread (:meth:`work`).
     """
 
     def _install_signal_handlers(self) -> None:
         """The worker process owns its signals; the stop arrives through :meth:`request_stop`."""
+
+    def work(self) -> None:
+        """Run rq's scheduler loop until it is stopped, again after each Redis connection error, which is logged.
+
+        An error met once a stop is asked is raised.
+        """
+        while True:
+            try:
+                super().work()
+            except (RedisConnectionError, RedisTimeoutError) as error:
+                if self._stop_requested:
+                    raise
+                self.log.warning(
+                    "Scheduler for %s lost Redis: %s; trying again in %s seconds",
+                    ", ".join(self._queue_names),
+                    error,
+                    self.interval,
+                )
+                time.sleep(self.interval)
+            else:
+                return
 
     def start(self) -> threading.Thread:  # pyright: ignore[reportIncompatibleMethodOverride]
         """Run the scheduler loop on a daemon thread of this process, keeping the connection already built.

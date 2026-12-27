@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from langchain.agents.middleware import (
@@ -10,8 +10,11 @@ from langchain.agents.middleware import (
 )
 from langchain.agents.middleware.context_editing import ClearToolUsesEdit
 from langchain.agents.middleware.summarization import DEFAULT_SUMMARY_PROMPT
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.runtime import Runtime
+from pydantic import Field
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
@@ -38,25 +41,6 @@ def _summary_model(text: str = "SUMMARY") -> FakeListChatModel:
     return FakeListChatModel(responses=[text])
 
 
-@contextmanager
-def _patch_summary_build(*, main_config=None, provider="openai", get_llm=None):
-    """Patch the summary-LLM build chain used by the 'summarization' factory case.
-
-    Summaries are written by the main agent LLM:
-    get_llm(llm_provider_settings().llm, **llm_settings().model_dump()). Yields the
-    get_llm mock so callers can assert on the resolved (provider, **kwargs).
-    """
-    get_llm = get_llm if get_llm is not None else MagicMock(return_value=_summary_model())
-    main = SimpleNamespace(model_dump=lambda exclude_none: dict(main_config or {"model": "gpt-4o"}))
-    prov = SimpleNamespace(llm=provider)
-    with (
-        patch.object(co, "get_llm", get_llm),
-        patch.object(co, "llm_settings", return_value=main),
-        patch.object(co, "llm_provider_settings", return_value=prov),
-    ):
-        yield get_llm
-
-
 def _tool_heavy_history() -> list:
     return [
         HumanMessage("hi", id="1"),
@@ -74,7 +58,7 @@ class TestMiddlewareFactory:
 
     async def test_default_method_builds_trimming(self):
         with patch.object(co, "context_overflow_settings", return_value=self._settings(["trimming"])):
-            mws = await context_overflow_middlewares()
+            mws = await context_overflow_middlewares(_summary_model())
         assert [type(m).__name__ for m in mws] == ["TrimmingMiddleware"]
 
     async def test_composed_methods_ordered_editing_before_summarization(self):
@@ -82,12 +66,11 @@ class TestMiddlewareFactory:
         settings = self._settings(["summarization", "context_editing"])
         with (
             patch.object(co, "context_overflow_settings", return_value=settings),
-            _patch_summary_build(),
         ):
-            mws = await context_overflow_middlewares()
+            mws = await context_overflow_middlewares(_summary_model())
         assert [type(m).__name__ for m in mws] == [
             "ContextEditingMiddleware",
-            "SummarizationMiddleware",
+            "HistorySummarizationMiddleware",
         ]
 
     def _summarization_settings(self, summary_prompt):
@@ -102,9 +85,8 @@ class TestMiddlewareFactory:
         with (
             patch.object(co, "context_overflow_settings", return_value=self._settings(["summarization"])),
             patch.object(co, "summarization_middleware_settings", return_value=self._summarization_settings(None)),
-            _patch_summary_build(),
         ):
-            mws = await context_overflow_middlewares()
+            mws = await context_overflow_middlewares(_summary_model())
         assert isinstance(mws[0], SummarizationMiddleware)
         assert mws[0].summary_prompt == DEFAULT_SUMMARY_PROMPT
 
@@ -113,36 +95,33 @@ class TestMiddlewareFactory:
         with (
             patch.object(co, "context_overflow_settings", return_value=self._settings(["summarization"])),
             patch.object(co, "summarization_middleware_settings", return_value=smw),
-            _patch_summary_build(),
             _bound_manager(),
         ):
-            mws = await context_overflow_middlewares()
+            mws = await context_overflow_middlewares(_summary_model())
         assert isinstance(mws[0], SummarizationMiddleware)
-        assert mws[0].summary_prompt == "CUSTOM PROMPT"
+        assert mws[0].summary_prompt == "CUSTOM PROMPT\n\n{messages}"
 
     async def test_summary_prompt_resolves_a_stored_id(self):
         smw = self._summarization_settings(TemplatedText(id="sum"))
         with (
             patch.object(co, "context_overflow_settings", return_value=self._settings(["summarization"])),
             patch.object(co, "summarization_middleware_settings", return_value=smw),
-            _patch_summary_build(),
             _bound_manager() as manager,
         ):
             manager.templates["sum"] = "STORED PROMPT"
-            mws = await context_overflow_middlewares()
+            mws = await context_overflow_middlewares(_summary_model())
         assert isinstance(mws[0], SummarizationMiddleware)
-        assert mws[0].summary_prompt == "STORED PROMPT"
+        assert mws[0].summary_prompt == "STORED PROMPT\n\n{messages}"
 
     async def test_summary_prompt_missing_id_raises(self):
         smw = self._summarization_settings(TemplatedText(id="absent"))
         with (
             patch.object(co, "context_overflow_settings", return_value=self._settings(["summarization"])),
             patch.object(co, "summarization_middleware_settings", return_value=smw),
-            _patch_summary_build(),
             _bound_manager(),
             pytest.raises(TemplateNotFoundError, match="'absent'"),
         ):
-            await context_overflow_middlewares()
+            await context_overflow_middlewares(_summary_model())
 
 
 class TestAreduceContext:
@@ -150,13 +129,13 @@ class TestAreduceContext:
         # Trigger far above this tiny history -> nothing to do.
         mw = ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=1_000_000)])
         msgs = _tool_heavy_history()
-        result = asyncio.run(areduce_context(msgs, middlewares=[mw]))
+        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
         assert result is None
 
     def test_context_editing_clears_oldest_tool_output(self):
         mw = ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=20, keep=1)])
         msgs = _tool_heavy_history()
-        result = asyncio.run(areduce_context(msgs, middlewares=[mw]))
+        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
         assert result is not None
         by_id = {m.id: m for m in result}
         assert by_id["3"].content == "[cleared]"  # oldest tool result cleared
@@ -168,7 +147,7 @@ class TestAreduceContext:
             HumanMessage("aaaa " * 20, id=str(i)) if i % 2 == 0 else AIMessage("bbbb " * 20, id=str(i))
             for i in range(8)
         ]
-        result = asyncio.run(areduce_context(msgs, middlewares=[mw]))
+        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
         assert result is not None
         assert len(result) < len(msgs)
         # The invariant holds through areduce_context too: the newest human survives.
@@ -184,7 +163,7 @@ class TestAreduceContext:
             HumanMessage("hello " * 10, id=str(i)) if i % 2 == 0 else AIMessage("world " * 10, id=str(i))
             for i in range(8)
         ]
-        result = asyncio.run(areduce_context(msgs, middlewares=[mw]))
+        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
         assert result is not None
         assert "CONDENSED" in result[0].content
         # recent messages preserved verbatim after the summary
@@ -197,26 +176,181 @@ class TestAreduceContext:
             trigger=("tokens", 10),
             keep=("messages", 2),
         )
-        result = asyncio.run(areduce_context(_tool_heavy_history(), middlewares=[editing, summarizing]))
+        result = asyncio.run(
+            areduce_context(_tool_heavy_history(), _summary_model(), middlewares=[editing, summarizing])
+        )
         assert result is not None
         assert "CONDENSED" in result[0].content
 
 
-class TestSummaryModelUsesMainLLM:
-    """The 'summarization' factory case builds its summarizer from the main agent
-    LLM (same provider + config) — no separate summary-LLM settings."""
+def _history_with_a_large_file() -> list:
+    """A short history whose first tool result is a file of 40,000 encoded characters."""
+    file = {"type": "file", "base64": "A" * 40_000, "mime_type": "application/pdf"}
+    return [
+        HumanMessage("read it", id="1"),
+        AIMessage("", id="2", tool_calls=[{"id": "t1", "name": "foo", "args": {}}]),
+        ToolMessage([file], id="3", tool_call_id="t1"),
+        AIMessage("", id="4", tool_calls=[{"id": "t2", "name": "foo", "args": {}}]),
+        ToolMessage("ok", id="5", tool_call_id="t2"),
+        HumanMessage("thanks", id="6"),
+    ]
 
-    async def test_summary_model_built_from_main_llm(self):
+
+class _RecordingSummaryModel(FakeListChatModel):
+    """A chat model that writes a fixed summary and keeps each prompt it was sent."""
+
+    responses: list[str] = Field(default_factory=lambda: ["SUMMARY"])
+    prompts: list[str] = Field(default_factory=list)
+
+    def _call(self, messages, *arguments, **options):
+        self.prompts.append(messages[0].text)
+        return super()._call(messages, *arguments, **options)
+
+
+@contextmanager
+def _configured(methods, *, trigger=100, keep=1, budget=4000, prompt=None, clear_at=50):
+    """The strategies ``methods`` in force, at these bounds."""
+    summarization = SimpleNamespace(
+        trigger_tokens=trigger, keep_messages=keep, trim_tokens_to_summarize=budget, summary_prompt=prompt
+    )
+    editing = SimpleNamespace(
+        trigger_tokens=clear_at, keep_tool_results=1, clear_at_least=0, clear_tool_inputs=False, exclude_tools=()
+    )
+    with (
+        patch.object(co, "context_overflow_settings", return_value=SimpleNamespace(methods=methods)),
+        patch.object(co, "summarization_middleware_settings", return_value=summarization),
+        patch.object(co, "context_editing_settings", return_value=editing),
+        _bound_manager(),
+    ):
+        yield
+
+
+async def _reduced(messages, model):
+    return await areduce_context(messages, model)
+
+
+class TestSummary:
+    async def test_the_given_model_writes_the_summary(self):
+        model = _RecordingSummaryModel()
+        with _configured(["summarization"]):
+            reduced = await _reduced([HumanMessage("a" * 800, id="1"), HumanMessage("now", id="2")], model)
+        assert reduced is not None
+        assert "SUMMARY" in reduced[0].text
+        assert len(model.prompts) == 1
+
+    @pytest.mark.parametrize(
+        ("prompt", "opening"),
+        [
+            ('Sum it up as {"short": true}.', 'Sum it up as {"short": true}.\n\n<message'),
+            ("Of {messages} write {one} line.", "Of <message"),
+        ],
+        ids=["no mark", "a mark"],
+    )
+    async def test_a_prompt_in_plain_words_is_sent_with_the_conversation(self, prompt, opening):
+        model = _RecordingSummaryModel()
+        with _configured(["summarization"], prompt=TemplatedText(content=prompt)):
+            await _reduced([HumanMessage("the question " * 60, id="1"), HumanMessage("now", id="2")], model)
+        [sent] = model.prompts
+        assert sent.startswith(opening)
+        assert "the question" in sent
+        assert sent.endswith("write {one} line.") == ("{one}" in prompt)
+
+    @pytest.mark.parametrize("large", ["result", "arguments"])
+    async def test_a_message_over_the_budget_is_cut_and_the_rest_of_the_history_is_summarized(self, large):
+        result, arguments = ("X" * 40_000, {}) if large == "result" else ("ok", {"text": "X" * 40_000})
+        history = [
+            HumanMessage("an older line", id="1"),
+            AIMessage("an older answer", id="2"),
+            HumanMessage("the question", id="3"),
+            AIMessage("", id="4", tool_calls=[{"id": "t1", "name": "foo", "args": arguments}]),
+            ToolMessage(result, id="5", tool_call_id="t1"),
+            AIMessage("a later answer", id="6"),
+            HumanMessage("now", id="7"),
+        ]
+        model = _RecordingSummaryModel()
+        with _configured(["summarization"], budget=1000):
+            await _reduced(history, model)
+        [sent] = model.prompts
+        for line in ("an older line", "an older answer", "the question", "XXXX", "a later answer"):
+            assert line in sent
+        assert sent.count("X") < 4000
+
+    async def test_the_question_is_summarized_with_the_last_of_the_many_steps_that_followed_it(self):
+        steps = [
+            message
+            for index in range(20)
+            for message in (
+                AIMessage("", id=f"a{index}", tool_calls=[{"id": f"t{index}", "name": "foo", "args": {}}]),
+                ToolMessage(f"result {index} " * 20, id=f"r{index}", tool_call_id=f"t{index}"),
+            )
+        ]
+        model = _RecordingSummaryModel()
+        with _configured(["summarization"], budget=500):
+            await _reduced([HumanMessage("the question", id="q"), *steps, HumanMessage("now", id="n")], model)
+        [sent] = model.prompts
+        assert "the question" in sent
+        assert "result 19" in sent
+        assert "result 0 " not in sent
+
+    async def test_a_short_thread_with_a_large_reported_use_is_left_as_it_is(self):
+        def reported(text, message_id):
+            return AIMessage(
+                text,
+                id=message_id,
+                response_metadata={"model_provider": "openai"},
+                usage_metadata={"input_tokens": 90_000, "output_tokens": 1, "total_tokens": 90_001},
+            )
+
+        model = _RecordingSummaryModel()
+        history = [HumanMessage("hi", id="1"), reported("hello", "2"), HumanMessage("and?", id="3")]
         with (
-            patch.object(co, "context_overflow_settings", return_value=SimpleNamespace(methods=["summarization"])),
-            patch.object(
-                co,
-                "summarization_middleware_settings",
-                return_value=SimpleNamespace(
-                    trigger_tokens=5000, keep_messages=20, trim_tokens_to_summarize=4000, summary_prompt=None
-                ),
-            ),
-            _patch_summary_build(main_config={"model": "gpt-4o"}, provider="openai") as get_llm,
+            _configured(["summarization"]),
+            patch.object(FakeListChatModel, "_get_ls_params", return_value={"ls_provider": "openai"}),
         ):
-            await context_overflow_middlewares()
-        get_llm.assert_called_once_with("openai", model="gpt-4o")
+            assert await _reduced(history, model) is None
+        assert model.prompts == []
+
+    async def test_a_history_clearing_brings_under_the_trigger_makes_no_summary_call(self):
+        model = _RecordingSummaryModel()
+        history = _tool_heavy_history()
+        with _configured(["context_editing", "summarization"], trigger=170):
+            reduced = await _reduced(history, model)
+            [_editing, summarizing] = await context_overflow_middlewares(model)
+            left = await summarizing.abefore_model({"messages": history}, Runtime())
+        assert reduced is not None
+        assert [message.content for message in reduced if isinstance(message, ToolMessage)] == ["[cleared]", "Y" * 400]
+        assert left is None
+        assert model.prompts == []
+
+    async def test_a_history_clearing_leaves_over_the_trigger_is_summarized(self):
+        model = _RecordingSummaryModel()
+        with _configured(["context_editing", "summarization"], trigger=100):
+            await _reduced(_tool_heavy_history(), model)
+        assert len(model.prompts) == 1
+
+
+class TestAFileInTheHistory:
+    """A file is counted at a fixed cost, never by its encoded text."""
+
+    async def test_the_loop_clears_no_result_for_it(self):
+        history = _history_with_a_large_file()
+        sent = []
+
+        async def answer(request):
+            sent.extend(request.messages)
+            return ModelResponse(result=[AIMessage("done")])
+
+        with _configured(["context_editing"], clear_at=1000):
+            [editing] = await context_overflow_middlewares(_summary_model())
+        await editing.awrap_model_call(ModelRequest(model=_summary_model(), messages=history), answer)
+        assert [message.content for message in sent] == [message.content for message in history]
+
+    async def test_a_raw_graph_clears_no_result_for_it(self):
+        with _configured(["context_editing"], clear_at=1000):
+            assert await _reduced(_history_with_a_large_file(), _summary_model()) is None
+
+    async def test_it_alone_brings_no_summary(self):
+        model = _RecordingSummaryModel()
+        with _configured(["summarization"], trigger=1000):
+            assert await _reduced(_history_with_a_large_file(), model) is None
+        assert model.prompts == []

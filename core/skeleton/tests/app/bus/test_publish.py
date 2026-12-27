@@ -42,6 +42,7 @@ from .conftest import (
     _end_life,
     _FramePubsub,
     _make_nonmember_bus,
+    _noop_op,
     _RaisingPubsub,
     _RecordingRedis,
     _register_bare_presence,
@@ -1254,6 +1255,38 @@ async def test_bus_unreachable_shape_on_wrapped_disconnect(
     assert result.results == []
     assert result.error is not None
     assert "ClientDisconnectedError" in result.error
+
+
+async def test_answers_received_before_the_bus_drops_are_reported(
+    wire_bus_client: None,
+    server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # One worker replied, the other never does; the bus goes away between the two and stays away.
+    publisher = make_bus()
+    task, replied = await _spawn_subscriber(make_bus(), _noop_op)
+    await _register_bare_presence(server, publisher._settings, "serve-silent", WorkerKind.serve, 60_000)
+    fold = publisher._fold_reply
+
+    def fold_then_the_bus_drops(msg: Any, expected: Any, op_id: str, collection: Any) -> None:
+        fold(msg, expected, op_id, collection)
+        if collection.terminal:
+            server.connected = False
+
+    monkeypatch.setattr(publisher, "_fold_reply", fold_then_the_bus_drops)
+    try:
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.bus.publish"):
+            result = await publisher.publish(_RELOAD, targets=None, local=LocalApplyResult(outcome=OpOutcome.applied))
+        assert result.reachable is True, result.error
+        by_name = {row.name: row for row in result.results}
+        assert by_name[replied.name].outcome == OpOutcome.applied
+        assert by_name["serve-silent"].outcome == OpOutcome.missing
+        assert "transport error" in (by_name["serve-silent"].detail or "")
+        assert any("leaving the reply channel" in r.getMessage() for r in caplog.records)
+    finally:
+        server.connected = True
+        await _stop(task)
 
 
 # -- validate_targets ---------------------------------------------------------

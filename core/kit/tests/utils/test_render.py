@@ -31,12 +31,12 @@ class _FakeResourceManager:
     """
 
     def __init__(self) -> None:
-        self.calls: list[tuple[TemplatedText, str | None]] = []
+        self.calls: list[tuple[TemplatedText, tuple[str, ...]]] = []
         self.resources: dict[str, str] = {}
         self.fault: Exception | None = None
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        self.calls.append((text, locale))
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
+        self.calls.append((text, locales))
         if self.fault is not None:
             raise self.fault
         if text.id is not None:
@@ -57,7 +57,7 @@ def manager():
 async def test_inline_text_renders_through_the_manager(manager: _FakeResourceManager) -> None:
     text = TemplatedText(content="Hi {{ who }}", kwargs={"who": "Ada"})
     assert await render_templated_text(text) == "Hi {{ who }}|[('who', 'Ada')]"
-    assert manager.calls == [(text, None)]
+    assert manager.calls == [(text, ())]
 
 
 async def test_stored_text_renders_through_the_manager(manager: _FakeResourceManager) -> None:
@@ -65,10 +65,10 @@ async def test_stored_text_renders_through_the_manager(manager: _FakeResourceMan
     assert await render_templated_text(TemplatedText(id="greeting")) == "Shalom"
 
 
-async def test_locale_reaches_the_manager(manager: _FakeResourceManager) -> None:
+async def test_the_languages_reach_the_manager(manager: _FakeResourceManager) -> None:
     manager.resources["greeting"] = "Shalom"
-    await render_templated_text(TemplatedText(id="greeting"), "he-IL")
-    assert manager.calls[0][1] == "he-IL"
+    await render_templated_text(TemplatedText(id="greeting"), ("he-IL", "he"))
+    assert manager.calls[0][1] == ("he-IL", "he")
 
 
 async def test_a_manager_failure_propagates(manager: _FakeResourceManager) -> None:
@@ -132,10 +132,10 @@ async def test_resolve_text_body_none_and_plain_text(manager: _FakeResourceManag
 
 async def test_resolve_text_body_renders_inline_and_stored(manager: _FakeResourceManager) -> None:
     manager.resources["map"] = ".temp"
-    assert await resolve_text_body("output_map", TemplatedText(id="map"), locale="he") == ".temp"
+    assert await resolve_text_body("output_map", TemplatedText(id="map"), locales=("he",)) == ".temp"
     inline = TemplatedText(content="{x: .y}")
     assert await resolve_text_body("output_map", inline) == "{x: .y}|[]"
-    assert manager.calls == [(TemplatedText(id="map"), "he"), (inline, None)]
+    assert manager.calls == [(TemplatedText(id="map"), ("he",)), (inline, ())]
 
 
 async def test_resolve_text_body_unrenderable_names_the_field_and_the_id(manager: _FakeResourceManager) -> None:

@@ -1,15 +1,15 @@
-"""Backend dispatch settings — the manifest key, task timeout and tool-name arg, from ``BACKEND_*``."""
+"""The host's backend settings — the manifest key, from ``BACKEND_*``."""
 
 from pydantic_settings import SettingsConfigDict
-from tai42_kit.backend import BackendDispatchSettings
+from tai42_kit.backend.settings import BackendManifestSettings
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
-class BackendSettings(BackendDispatchSettings, TaiBaseSettings):
-    """The host side of the backend dispatch wiring, read from ``BACKEND_*`` env.
+class BackendSettings(BackendManifestSettings, TaiBaseSettings):
+    """The one value of a backend's wiring the host reads, from ``BACKEND_*`` env.
 
-    The manifest key, task timeout and tool-name arg are the shared dispatch group's, so the host
-    and every execution backend name them identically.
+    The manifest key is declared once for the host and every execution backend. The job limit and
+    the tool-name argument are the backend plugin's own settings.
     """
 
     model_config = SettingsConfigDict(env_prefix="BACKEND_")

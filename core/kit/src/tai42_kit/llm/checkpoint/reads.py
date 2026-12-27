@@ -8,7 +8,8 @@ is decoded, and the saver resolves a read only when it holds one.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
@@ -18,6 +19,7 @@ decode_failures: ContextVar[list[CheckpointSerializationError] | None] = Context
     "tai42_checkpoint_decode_failures", default=None
 )
 _read_references: ContextVar[list[Any] | None] = ContextVar("tai42_checkpoint_read_references", default=None)
+_presence_only: ContextVar[bool] = ContextVar("tai42_checkpoint_presence_only", default=False)
 
 
 def record_failure(error: CheckpointSerializationError) -> None:
@@ -52,6 +54,21 @@ class CheckpointRead:
         failures, references = self._tokens
         _read_references.reset(references)
         decode_failures.reset(failures)
+
+
+@contextmanager
+def presence_read() -> Iterator[None]:
+    """Reads inside the block ask only whether a checkpoint is there: no shared value is fetched, none can be missed."""
+    token = _presence_only.set(True)
+    try:
+        yield
+    finally:
+        _presence_only.reset(token)
+
+
+def presence_only() -> bool:
+    """Whether the read in progress is inside a :func:`presence_read`."""
+    return _presence_only.get()
 
 
 def open_failures() -> tuple[list[CheckpointSerializationError], Token[Any]]:

@@ -139,3 +139,28 @@ async def test_a_grouped_row_without_its_dimension_fails_loudly(fake, reader, mo
     monkeypatch.setattr(reader._metrics, "_metrics", _metrics)
     with pytest.raises(MonitoringError, match="providedModelName"):
         await reader.query_metrics(_query(measures=[Measure.COST], dimensions=[Dimension.MODEL]))
+
+
+async def test_every_hour_of_a_week_comes_back(fake, reader):
+    for hour in range(168):
+        fake.run(f"r{hour}", T0 + timedelta(hours=hour))
+    query = MetricsQuery(
+        from_timestamp=T0, to_timestamp=T0 + timedelta(hours=168), measures=[Measure.COUNT], granularity="hour"
+    )
+    result = await reader.query_metrics(query)
+    assert [row.measures[Measure.COUNT] for row in result.rows] == [1.0] * 168
+    assert [sent["config"] for sent in _sent(fake)] == [{"row_limit": 1000}]
+
+
+@pytest.mark.parametrize(("rows", "whole"), [(999, True), (1000, False)])
+async def test_an_answer_that_fills_the_row_limit_is_an_error(fake, reader, rows, whole):
+    for hour in range(rows):
+        fake.run(f"r{hour}", T0 + timedelta(hours=hour))
+    query = MetricsQuery(
+        from_timestamp=T0, to_timestamp=T0 + timedelta(hours=rows), measures=[Measure.COUNT], granularity="hour"
+    )
+    if whole:
+        assert len((await reader.query_metrics(query)).rows) == rows
+        return
+    with pytest.raises(MonitoringError, match="1000 rows, the most one query gives"):
+        await reader.query_metrics(query)

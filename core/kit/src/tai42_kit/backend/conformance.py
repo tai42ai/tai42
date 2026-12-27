@@ -80,20 +80,25 @@ def _check_mode(runtime: BackendRuntime | type[BackendRuntime], cls: type[Backen
     return problems
 
 
-def _check_consumes_work(
-    runtime: BackendRuntime | type[BackendRuntime], cls: type[BackendRuntime], mode: Any, name: str
-) -> list[str]:
-    """A ``consumes_work`` runtime owes a ``request_drain`` and may never be ``inline``."""
-    if not runtime.consumes_work:
+def _check_consumes_work(runtime: BackendRuntime | type[BackendRuntime], mode: Any, name: str) -> list[str]:
+    """A ``consumes_work`` runtime may never be ``inline``."""
+    if not runtime.consumes_work or mode is not ExecutionMode.inline:
+        return []
+    return [
+        f"{name} declares consumes_work with mode={mode.value}: a runtime that blocks the serving loop "
+        "cannot be drained from it, so it may not consume work"
+    ]
+
+
+def _check_stop(cls: type[BackendRuntime], mode: Any, name: str) -> list[str]:
+    """A runtime the host drives owes a ``request_drain`` and a ``drain_window``; an inline one's engine stops it."""
+    if mode not in (ExecutionMode.on_loop, ExecutionMode.worker_thread):
         return []
     problems: list[str] = []
     if not _overrides(cls, "request_drain"):
-        problems.append(f"{name} declares consumes_work but implements no request_drain")
-    if mode is ExecutionMode.inline:
-        problems.append(
-            f"{name} declares consumes_work with mode={mode.value}: a runtime that blocks the serving loop "
-            "cannot be drained from it, so it may not consume work"
-        )
+        problems.append(f"{name} declares no request_drain: the host cannot ask its run body to return")
+    if not _overrides(cls, "drain_window"):
+        problems.append(f"{name} declares no drain_window: the host cannot bound its stop")
     return problems
 
 
@@ -169,7 +174,8 @@ def check_runtime_declarations(runtime: BackendRuntime | type[BackendRuntime]) -
     return [
         *_check_name(runtime, name),
         *_check_mode(runtime, cls, name),
-        *_check_consumes_work(runtime, cls, mode, name),
+        *_check_consumes_work(runtime, mode, name),
+        *_check_stop(cls, mode, name),
         *_check_pool_turnover(runtime, cls, name),
         *_check_liveness(runtime, name),
         *_check_process_prelude(runtime, name),

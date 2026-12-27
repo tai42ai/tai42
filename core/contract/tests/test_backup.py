@@ -25,3 +25,11 @@ def test_backup_section_info_is_frozen():
     info = BackupSectionInfo(name="settings", secret=False)
     with pytest.raises(pydantic.ValidationError):
         info.secret = True  # frozen model — assignment must raise
+
+
+def test_a_backup_section_report_carries_its_notes() -> None:
+    from tai42_contract.backup import BackupSectionReport
+
+    assert BackupSectionReport().notes == []
+    report = BackupSectionReport.model_validate({"notes": ["first line", "second line"]})
+    assert report.model_dump()["notes"] == ["first line", "second line"]

@@ -41,7 +41,7 @@ from pydantic import (
 )
 
 from tai42_contract.conversation_target import ConversationTargetKind
-from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.locale import canonical_locale
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
@@ -133,16 +133,15 @@ class SubjectCandidates(BaseModel):
     target_kind: ConversationTargetKind
     target_name: str = Field(min_length=1)
     by_kind: dict[str, str] = Field(default_factory=dict)
-    # The subject's BCP 47 locale the rendering layer resolves text against — the
-    # channel-supplied or operator-set language, canonical (see
-    # :func:`tai42_contract.locale.canonical_locale`). ``None`` is the explicit
-    # "no locale known" marker: the renderer never silently defaults to a language.
-    locale: str | None = None
+    # The BCP 47 languages to try for the conversation, canonical, most specific first, as the
+    # platform decided them; the first is its language. ``()`` is the explicit "none known"
+    # marker: the renderer never silently defaults to a language.
+    locales: tuple[str, ...] = ()
 
-    @field_validator("locale")
+    @field_validator("locales")
     @classmethod
-    def _canonical_locale(cls, value: str | None) -> str | None:
-        return normalize_optional_locale(value)
+    def _canonical_locales(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(canonical_locale(tag) for tag in value)
 
 
 class StateContext(BaseModel):
@@ -197,10 +196,12 @@ class StateContext(BaseModel):
 class WriteOrigin(BaseModel):
     """What a CONSUMER knows about a write — and nothing else.
 
-    A consumer supplies its own ``consumer`` name, ``run_id`` (its run), ``op_id`` (its
-    idempotency key), and an opaque ``meta`` bag: a JSON object the platform stores and
-    echoes verbatim — never reading a key from it — in which a consumer keeps its own
-    provenance (its own identifiers, say). ``door``, ``actor`` and ``turn_id`` are NOT here:
+    A consumer supplies its own ``consumer`` name, ``run_id`` (its run), and an opaque ``meta``
+    bag: a JSON object the platform stores and echoes verbatim — never reading a key from it —
+    in which a consumer keeps its own provenance (its own identifiers, say). An ``op_id`` here
+    protects nothing and is not stored: the idempotency key is the ``op_id`` argument of an apply
+    or of a template's program, or the ``op_id`` of a write in a batch, and the audit trail shows
+    that one. A merge and a replace take no key. ``door``, ``actor`` and ``turn_id`` are NOT here:
     they are stamped by the platform chokepoint from the ambient context, so the audit
     ledger cannot be forged by a consumer. Frozen.
     """
@@ -286,7 +287,10 @@ class StateRegimeRule(BaseModel):
 
 
 class StateTemplateTrace(BaseModel):
-    """The trace switch: when ``enabled``, every write under an attachment of the template stamps ``_trace``."""
+    """The trace switch: when ``enabled``, an operation under an attachment of the template stamps ``_trace``.
+
+    The stamp lands in the object the operation writes, or in each object of the list it writes.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -626,12 +630,13 @@ class StateBatchWrite(BaseModel):
     """One item of an :meth:`~tai42_contract.app.facets.AppStates.apply_batch` write set.
 
     A single subject write, named exactly as ``apply`` / ``apply_template_jq`` name theirs:
-    the ``state`` and ``subject`` it targets, its ``op_id`` idempotency key, and its consumer
-    ``origin``. Exactly ONE authoring source is set — a raw ``ops`` batch (applied as ``apply``
-    would) OR a ``template_jq`` program name with its ``input`` (applied as ``apply_template_jq``
-    would); setting both, or neither, is refused loudly, and ``input`` is meaningful only with
-    ``template_jq``. Frozen so a queued item cannot be mutated between build and the one
-    transaction that applies the batch.
+    the ``state`` and ``subject`` it targets, its ``op_id`` idempotency key (applied once per
+    state and surviving subject), and its consumer ``origin``. Exactly ONE authoring source is
+    set — a raw ``ops`` batch (applied as ``apply`` would) OR a ``template_jq`` program name with its
+    ``input`` (applied as ``apply_template_jq`` would); setting both, or neither, is refused
+    loudly, and ``input`` is meaningful only with ``template_jq``. Frozen
+    so a queued item cannot be mutated between build and the one transaction that applies the
+    batch.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

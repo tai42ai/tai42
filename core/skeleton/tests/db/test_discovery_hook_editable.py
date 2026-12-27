@@ -17,12 +17,10 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from click.testing import CliRunner
 from tai42_cli import app as app_module
-from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import (
     AppliedMigration,
     ComponentStatus,
@@ -203,9 +201,8 @@ def test_doctor_schema_probe_passes_and_names_the_distribution(
     monkeypatch: pytest.MonkeyPatch, hook_plugin: _hook_editable.HookInstall
 ) -> None:
     _fake_runner(monkeypatch)
-    target = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
 
-    check = asyncio.run(doctor_checks._probe_schema(target))
+    check = asyncio.run(doctor_checks._probe_schema())
 
     assert check.status == doctor_checks.OK, check.detail
     assert f"distribution {DIST!r} is an editable install served by an import hook" in check.detail

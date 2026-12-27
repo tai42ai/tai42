@@ -16,11 +16,12 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.errors import OperationError
 from tai42_contract.hooks import HookParams, TopicVerifierBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
-from tai42_skeleton.backup.registry import _empty_report, current_import_mode
+from tai42_skeleton.backup.registry import _empty_report
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.hooks.trigger_link_backup import (
     bound_hashes_by_name,
@@ -211,6 +212,10 @@ async def _restore_tombstones(report: BackupSectionReport, tombstones: list[Any]
             report.skipped += 1
 
 
+#: Why a trigger link is not restored without being refused, by the restore's outcome.
+_NOT_RESTORED_REASONS = {"skipped_expired": "expired", "skipped_tombstoned": "revoked"}
+
+
 async def _restore_trigger_links(
     report: BackupSectionReport,
     mode: str,
@@ -221,7 +226,9 @@ async def _restore_trigger_links(
 ) -> None:
     """Restore each trigger link, reporting per-item outcomes.
 
-    A link on an unlocked topic is refused (it would go back on an unverified public route).
+    A link on an unlocked topic is refused (it would go back on an unverified public route). A link
+    expired or revoked since the backup is no rejection: it is named with its reason in the
+    ``not_restored_links`` detail.
     """
     for item in trigger_links:
         name = item.get("name") if isinstance(item, dict) else None
@@ -250,8 +257,10 @@ async def _restore_trigger_links(
             report.errors.append(f"trigger link {name!r}: {message}")
             report.skipped += 1
             continue
-        if outcome in ("skipped_expired", "skipped_tombstoned"):
-            report.skipped += 1
+        if outcome in _NOT_RESTORED_REASONS:
+            report.details.setdefault("not_restored_links", []).append(
+                {"name": item["name"], "reason": _NOT_RESTORED_REASONS[outcome]}
+            )
         elif outcome == "updated":
             report.updated += 1
         else:
@@ -289,6 +298,9 @@ async def _import_webhooks(payload: dict[str, Any]) -> BackupSectionReport:
 
     await _restore_hooks(manager, mode, report, scan, hooks, frozenset(unlocked_topics))
     await _restore_tombstones(report, tombstones)
+    if tombstones:
+        # A tombstone unbinds the name its link held, so a link remade under that name is new here.
+        live_link_names = await bound_hashes_by_name()
     await _restore_trigger_links(report, mode, trigger_links, live_link_names, unlocked_topics, scan)
     return report
 

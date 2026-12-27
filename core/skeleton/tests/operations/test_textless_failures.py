@@ -13,6 +13,7 @@ from tai42_contract.interactions import MalformedParkMarkerError
 from tai42_contract.manifest.errors import McpListingUnavailableError
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.backup.registry import BackupRegistry, _empty_report
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.interactions.ask import delivery
 from tai42_skeleton.operations import _broadcast, backup, tools
@@ -144,6 +145,24 @@ async def test_a_backup_section_s_import_that_raises(error: Exception, monkeypat
         "broken": [type(error).__name__],
         "deferred": [type(error).__name__],
     }
+
+
+@textless_errors
+async def test_a_storage_section_s_import_and_its_eviction_that_raise(
+    error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fails_part_way(_payload: object) -> BackupSectionReport:
+        report = _empty_report()
+        report.updated += 1
+        raise error
+
+    registry = BackupRegistry()
+    registry.register_section("storage", dict, fails_part_way)
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry))
+    monkeypatch.setattr(backup, "_evict_templates_fleetwide", _raising(error))
+    report = await backup.import_backup({"version": 1, "sections": {"storage": {}}}, ["storage"])
+    assert report.sections["storage"].errors == [type(error).__name__] * 2
+    assert report.sections["storage"].updated == 1
 
 
 @textless_errors

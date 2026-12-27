@@ -137,6 +137,13 @@ async def _apply_when_due(service: _StatesServiceBase, row_id: int, deadline: fl
             return outcome
 
 
+def _measure_wait(door: Literal["read", "run_entry"], started: float) -> None:
+    """Count one drain's wait at ``door`` and how long it took, whether the wait ended well or raised."""
+    metrics = outbox_metrics()
+    metrics.drain_waits.labels(door).inc()
+    metrics.drain_wait_seconds.labels(door).observe(monotonic() - started)
+
+
 # -- the read side ----------------------------------------------------------
 async def drained[T](service: _StatesServiceBase, call: Callable[[], Awaitable[T]]) -> T:
     """Run ``call``; while it meets an unapplied pending save, drain it and run ``call`` again.
@@ -146,24 +153,22 @@ async def drained[T](service: _StatesServiceBase, call: Callable[[], Awaitable[T
     """
     started: float | None = None
     deadline = 0.0
-    while True:
-        try:
-            result = await call()
-        except OutboxPending as pending:
-            if started is None:
-                started = monotonic()
-                deadline = started + _drain_timeout()
-            elif monotonic() >= deadline:
-                rows = await service._store.outbox_unapplied_on_records(pending.keys)
-                if rows:
-                    raise _timed_out(pending.keys[0], rows[0][0]) from None
-            await drain_records(service, pending.keys, deadline)
-            continue
+    try:
+        while True:
+            try:
+                return await call()
+            except OutboxPending as pending:
+                if started is None:
+                    started = monotonic()
+                    deadline = started + _drain_timeout()
+                elif monotonic() >= deadline:
+                    rows = await service._store.outbox_unapplied_on_records(pending.keys)
+                    if rows:
+                        raise _timed_out(pending.keys[0], rows[0][0]) from None
+                await drain_records(service, pending.keys, deadline)
+    finally:
         if started is not None:
-            metrics = outbox_metrics()
-            metrics.drain_waits.labels("read").inc()
-            metrics.drain_wait_seconds.labels("read").observe(monotonic() - started)
-        return result
+            _measure_wait("read", started)
 
 
 async def drain_records(service: _StatesServiceBase, keys: Sequence[str], deadline: float) -> None:
@@ -359,14 +364,14 @@ async def drain_subjects(
     if not rows:
         return
     started = monotonic()
-    for row_id, status, row_keys in rows:
-        if applying is not None and row_id == applying.save_id:
-            continue
-        key = next((k for k in row_keys if k in keys), next(iter(keys)))
-        await _finish_row(service, row_id, status, row_keys, key, deadline, applying)
-    metrics = outbox_metrics()
-    metrics.drain_waits.labels("run_entry").inc()
-    metrics.drain_wait_seconds.labels("run_entry").observe(monotonic() - started)
+    try:
+        for row_id, status, row_keys in rows:
+            if applying is not None and row_id == applying.save_id:
+                continue
+            key = next((k for k in row_keys if k in keys), next(iter(keys)))
+            await _finish_row(service, row_id, status, row_keys, key, deadline, applying)
+    finally:
+        _measure_wait("run_entry", started)
 
 
 async def _finish_row(
@@ -469,8 +474,10 @@ async def drain_for_erase(
     pending save is applied, once released when it or a save it is held behind awaits its reply's
     outcome; a failed one, or one held behind a failed one, is named; a save still awaiting its
     outcome or running its deferred calls is waited for until the deadline, then named. A parked
-    save waits on a later execution of its turn, so it is named at once. A save on no cleared
-    subject holds nothing up.
+    save waits on a later execution of its turn, so it is not waited for: each save parked,
+    awaiting its outcome or failed when the wait ends is named, one put back under a new id included. Inside
+    a deferred call, a save whose records are applied and whose calls wait on that call is neither
+    waited for nor named. A save on no cleared subject holds nothing up.
     """
     applying = await _live_scope(service, _applying_save.get())
     keys: set[str] = set()
@@ -480,42 +487,70 @@ async def drain_for_erase(
         )
         keys.update(subject_key_of(cleared) for cleared in await service._store.subjects_cleared_with(named))
     where = f"target {target_kind}/{target_name}"
-    lines: list[str] = []
-    for row_id, status, row_keys in await service._store.outbox_outstanding_or_parked_on_subjects(sorted(keys)):
-        if applying is not None and (row_id == applying.save_id or _waits_on(applying, row_id, row_keys)):
+    rows = await service._store.outbox_outstanding_or_parked_on_subjects(sorted(keys))
+    if not rows:
+        return []
+    # Keyed by the save named, so a failed save and the saves held behind it name the same holder once.
+    unfinished_saves: dict[int, str] = {}
+    for row_id, status, row_keys in rows:
+        if status == "parked" or (applying is not None and row_id == applying.save_id):
             continue
         key = next(k for k in row_keys if k in keys)
-        line = await _finish_under_target(service, row_id, status, key, where, deadline)
-        if line is not None:
-            lines.append(line)
-    # A failed save and the saves held behind it name the same holder once.
-    return list(dict.fromkeys(lines))
+        unfinished = await _finish_under_target(service, row_id, status, row_keys, key, deadline, applying)
+        if unfinished is not None:
+            held_by, held_status = unfinished
+            unfinished_saves[held_by] = held_status
+    after = await service._store.outbox_outstanding_or_parked_on_subjects(sorted(keys))
+    unfinished_saves.update(
+        (row_id, status) for row_id, status, _keys in after if status in ("parked", "awaiting_outcome", "failed")
+    )
+    return [save_under_target_line(row_id, status, where) for row_id, status in unfinished_saves.items()]
 
 
 async def _finish_under_target(
-    service: _StatesServiceBase, row_id: int, status: str, key: str, where: str, deadline: float
-) -> str | None:
-    """Finish one save under a target; the line naming it when it cannot finish by the deadline."""
+    service: _StatesServiceBase,
+    row_id: int,
+    status: str,
+    row_keys: Sequence[str],
+    key: str,
+    deadline: float,
+    applying: _ApplyingSave | None,
+) -> tuple[int, str] | None:
+    """Finish one save an erase meets; the save to name, and its status, when it cannot finish by the deadline."""
     store = service._store
     current: str | None = status
-    if current == "parked":
-        return save_under_target_line(row_id, current, where)
     if current in ("pending", "awaiting_outcome"):
         outcome = await _apply_when_due(service, row_id, deadline)
         if outcome.outcome == "awaiting":
-            return save_under_target_line(_holder(outcome), "awaiting_outcome", where)
+            return _holder(outcome), "awaiting_outcome"
         if outcome.outcome == "held":
-            return save_under_target_line(_holder(outcome), "failed", where)
+            return _holder(outcome), "failed"
         if outcome.outcome == "failed":
-            return save_under_target_line(row_id, "failed", where)
+            return row_id, "failed"
         if outcome.outcome in ("contended", "retry"):
             raise _timed_out(key, row_id)
         now = await store.outbox_status(row_id)
         current = None if now is None else now[0]
     while current in ("calls", "running"):
+        if applying is not None and await _calls_wait_on(service, applying, row_id, row_keys):
+            return None
         if monotonic() >= deadline:
-            return save_under_target_line(row_id, current, where)
+            return row_id, current
         await asyncio.sleep(states_settings().outbox_drain_poll_seconds)
         now = await store.outbox_status(row_id)
         current = None if now is None else now[0]
-    return save_under_target_line(row_id, current, where) if current == "failed" else None
+    return (row_id, current) if current == "failed" else None
+
+
+async def _calls_wait_on(
+    service: _StatesServiceBase, applying: _ApplyingSave, row_id: int, row_keys: Sequence[str]
+) -> bool:
+    """Whether the calls of row ``row_id`` can only run after the applying save's, directly or down the chain."""
+    while not _waits_on(applying, row_id, row_keys):
+        blocker = await service._store.outbox_blocker(row_id, row_keys)
+        if blocker is None or blocker[1] == "failed":
+            return False
+        row_id, _status, row_keys = blocker
+        if row_id == applying.save_id:
+            return True
+    return True

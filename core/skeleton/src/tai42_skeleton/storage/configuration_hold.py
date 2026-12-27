@@ -1,18 +1,19 @@
-"""The hold a deployment-wide configuration keeps on a stored file shared with everyone that it names.
+"""The hold a deployment-wide configuration keeps on a stored file shared with everyone that it reads.
 
-While a setting, a role or a principal's policy names a stored file shared with ``*``, the file is
-held as it is: its edit, and a write of its record that would leave it not shared with ``*``, are
-refused with the configurations naming it. A file not shared with ``*`` is held by nothing here,
-whatever names it. Each refusal is read while the file's record is held, against the
-configurations the deployment holds then — a setting as the stored env converges every worker to
-it, never one process's env. A configuration's write holds the records of the files it names
-through its commit, so a refusal waits for that write and reads what it landed.
+While a setting, a role or a principal's policy names a stored file shared with ``*``, or a text
+that includes it at any depth, the file is held as it is: its edit, and a write of its record that
+would leave it not shared with ``*``, are refused with those configurations. A file not shared with
+``*`` is held by nothing here, whatever reads it. Each refusal is read while the file's record is
+held, against the configurations the deployment holds then — a setting as the stored env converges
+every worker to it, never one process's env. A configuration's write holds the records of the files
+it names through its commit, so a refusal waits for that write and reads what it landed.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
+from tai42_contract.app import tai42_app
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
@@ -27,12 +28,20 @@ _TAIL: Final = "change those configurations first"
 
 
 async def _configuration_holders(resource_id: str) -> list[ReferenceHolder]:
-    """Every deployment-wide configuration naming ``resource_id``: its setting, role and principal holders, in order."""
-    holders: list[ReferenceHolder] = []
+    """Every deployment-wide configuration reading ``resource_id``: its setting, role and principal holders, in order.
+
+    One reads it by naming it, or by naming a text that includes it at any depth by a literal name.
+    """
+    named: list[tuple[str, ReferenceHolder]] = []
     for referee in CONFIGURATION_REFEREES:
-        held = await referee()
-        holders.extend(holder for holder in held.get(resource_id, []) if holder.kind in _CONFIGURATION_KINDS)
-    return holders
+        for named_id, holders in (await referee()).items():
+            named.extend((named_id, holder) for holder in holders if holder.kind in _CONFIGURATION_KINDS)
+    reading = frozenset({resource_id})
+    others = frozenset(named_id for named_id, _holder in named) - reading
+    if others:
+        including = await tai42_app.storage.resource_manager.roots_reaching_each(others, reading, unread=reading)
+        reading |= including[resource_id]
+    return [holder for named_id, holder in named if named_id in reading]
 
 
 async def _refuse_held(resource_id: str, head: str) -> None:

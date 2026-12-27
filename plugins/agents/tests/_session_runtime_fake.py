@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
+    Acknowledged,
     AskExpiryAction,
     BridgeCallResult,
     BridgeTool,
@@ -426,7 +427,8 @@ class FakeSessionRuntime(_FakeAsker):
     platform's does. ``works`` holds the runtime of each open work. ``open_turn`` numbers each turn it opens
     from ``next_turn`` and keeps its runtime in ``turns``, or raises ``open_turn_refusal`` where that is set.
     ``failures`` holds the code and the message of every ``fail``, ``gone`` the message of every ``engine_gone``.
-    ``connection_entries`` are those handed with ``credentials``. ``end_hold`` ends the hold its acts go through:
+    ``connection_entries`` are those handed with ``credentials``. ``logged`` is what the log holds of the engine's
+    frames, as ``acknowledged`` reads it. ``end_hold`` ends the hold its acts go through:
     ``fail``, ``engine_gone`` and ``open_turn`` then raise ``HoldEnded``.
     """
 
@@ -451,6 +453,7 @@ class FakeSessionRuntime(_FakeAsker):
         self.open_turn_refusal: Exception | None = None
         self.failures: list[tuple[str, str]] = []
         self.gone: list[str] = []
+        self.logged = Acknowledged(frame_id=None, turn=None)
         self._hold_end = asyncio.Event()
         self._session = session or session_record()
         self._template = template or agent_template()
@@ -495,6 +498,9 @@ class FakeSessionRuntime(_FakeAsker):
         self.next_turn += 1
         self.turns.append(turn)
         return turn
+
+    async def acknowledged(self) -> Acknowledged:
+        return self.logged
 
     async def fail(self, code: str, message: str) -> None:
         self._through_hold()

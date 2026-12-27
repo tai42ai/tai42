@@ -6,6 +6,7 @@ import importlib.metadata
 import tracemalloc
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
+import jq
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
 
@@ -319,6 +320,20 @@ def test_a_program_reaching_no_library_def_keeps_the_prelude_defs_it_calls() -> 
 def _own_prelude(composition: jq_library.Composition) -> str:
     """The part of the composed prelude that follows the library's defs."""
     return composition.prelude.split("\n", composition.library_lines)[-1]
+
+
+@pytest.mark.parametrize("end", ["\\\\", "\\\\\r", "\\\\\\\\"])
+def test_a_library_comment_that_ends_in_escaped_backslashes_ends_at_its_line(end: str) -> None:
+    text = f"# a folder path, C:{end}\ndef twice($x): $x * 2;"
+    assert jq.compile(f"{text} twice(4)").input(None).first() == 8
+    composition = build_library({"lib/a.jq": text}).compose("twice(4)", "")
+    assert jq.compile(f"{composition.prelude}twice(4)").input(None).first() == 8
+
+
+@pytest.mark.parametrize("end", ["\\", "\\\r", "\\\\\\"])
+def test_a_library_comment_continued_onto_the_next_line_is_refused(end: str) -> None:
+    with pytest.raises(ValueError, match="a comment continued onto the next line"):
+        build_library({"lib/a.jq": f"# a folder path, C:{end}\ndef twice($x): $x * 2;"})
 
 
 _CALLERS_PRELUDE = (

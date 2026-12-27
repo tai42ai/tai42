@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from tai42_contract.monitoring import MonitoringExportHealth, SpanKind
+from tai42_contract.monitoring import MonitoringExportHealth, MonitoringLevel, SpanKind
 
 from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.monitoring.otel import attributes as attr
 from tai42_kit.monitoring.otel._span import OtelSpan
+
+from .conftest import finished
 
 
 def _raise(*_: Any, **__: Any) -> None:
@@ -101,3 +108,78 @@ def test_the_at_fork_hook_resets_through_a_weak_reference(writer: OtelWriter):
     assert writer._pid == os.getpid()
     writer._reset_after_fork()  # same process: nothing to reset
     assert writer._pid == os.getpid()
+
+
+class _AcceptingSession:
+    """A session whose every request is answered 200."""
+
+    def request(self, **_: Any) -> Any:
+        return SimpleNamespace(status_code=200, reason="OK")
+
+    def close(self) -> None:
+        pass
+
+
+class _SendingExporter(InMemorySpanExporter):
+    """An in-memory exporter that keeps a batch only when the wire exporter could send it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        session: Any = _AcceptingSession()
+        self._wire = OTLPSpanExporter(endpoint="http://127.0.0.1/v1/traces", session=session)
+
+    def export(self, spans: Any) -> SpanExportResult:
+        sent = self._wire.export(spans)
+        return super().export(spans) if sent is SpanExportResult.SUCCESS else sent
+
+
+def test_a_lone_surrogate_in_an_error_leaves_the_batch_whole():
+    exporter = _SendingExporter()
+    writer = OtelWriter(exporter=exporter)
+    broken = writer.open_span(name="broken", kind=SpanKind.TOOL)
+    broken.update(level=MonitoringLevel.ERROR, status_message="cannot read '\ud83d'")
+    broken.end()
+    writer.open_span(name="other", kind=SpanKind.TOOL).end()
+    writer.flush()
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(spans) == {"broken", "other"}
+    assert spans["broken"].status.description == "cannot read '\\ud83d'"
+    assert (spans["broken"].attributes or {})[attr.STATUS_MESSAGE] == "cannot read '\\ud83d'"
+    assert writer.export_health().records_failed == 0
+    writer.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("settings", "named"),
+    [
+        ({"OTEL_BSP_MAX_QUEUE_SIZE": "100"}, ["OTEL_BSP_MAX_QUEUE_SIZE", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"]),
+        (
+            {"OTEL_BSP_MAX_QUEUE_SIZE": "100", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "512"},
+            ["OTEL_BSP_MAX_QUEUE_SIZE", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"],
+        ),
+        ({"OTEL_BSP_MAX_QUEUE_SIZE": "0"}, ["OTEL_BSP_MAX_QUEUE_SIZE"]),
+        ({"OTEL_BSP_SCHEDULE_DELAY": "0"}, ["OTEL_BSP_SCHEDULE_DELAY"]),
+        ({"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "0"}, ["OTEL_BSP_MAX_EXPORT_BATCH_SIZE"]),
+    ],
+    ids=["queue alone", "queue below the batch", "queue 0", "delay 0", "batch 0"],
+)
+def test_a_batch_setting_the_sdk_refuses_is_refused_when_the_writer_is_made(
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, str], named: list[str]
+):
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    threads = threading.active_count()
+    with pytest.raises(RuntimeError) as refused:
+        OtelWriter(exporter=InMemorySpanExporter())
+    assert [name for name in named if name not in str(refused.value)] == []
+    assert threading.active_count() == threads
+
+
+def test_a_queue_as_large_as_its_batch_records(monkeypatch: pytest.MonkeyPatch, exporter: InMemorySpanExporter):
+    monkeypatch.setenv("OTEL_BSP_MAX_QUEUE_SIZE", "100")
+    monkeypatch.setenv("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "100")
+    writer = OtelWriter(exporter=exporter)
+    writer.open_span(name="n", kind=SpanKind.CHAIN).end()
+    assert [span.name for span in finished(writer, exporter)] == ["n"]
+    writer.shutdown()

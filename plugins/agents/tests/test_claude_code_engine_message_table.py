@@ -197,7 +197,7 @@ async def test_a_bound_is_named_by_its_subtype(subtype: str) -> None:
 )
 @asynchronous
 async def test_any_other_error_carries_what_the_engine_said_and_the_log(frame: frames.Frame, message: str) -> None:
-    name, data = (await _result_events(frame))[-1]
+    ((name, data),) = await _result_events(frame)
     failure = {"code": "engine_result_error", "message": f"{message}\nthe log", "fails_turn": True}
     assert (name, data) == ("error", failure)
     KindFailure.model_validate(data)

@@ -179,7 +179,7 @@ async def test_an_end_at_a_door_with_no_address_waits_once_on_the_doors_subject(
     assert tools.fires == []
 
 
-@pytest.mark.usefixtures("driving", "wired")
+@pytest.mark.usefixtures("driving", "wired", "access_control_off")
 async def test_an_end_of_a_run_started_at_no_door_is_logged_and_dropped(
     tools: _Tools, caplog: pytest.LogCaptureFixture
 ) -> None:

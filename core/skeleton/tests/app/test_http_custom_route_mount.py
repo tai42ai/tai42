@@ -1,9 +1,10 @@
 """``HttpSurface.custom_route`` mount resolution: relative-path resolution under a
-binding, explicit-authed rejection, undeclared/forbidden rejection, and the
-core-route passthrough off a binding."""
+binding, explicit-authed rejection, undeclared rejection, and off a binding
+the core-route passthrough and the refusal of a plugin module's route."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -57,7 +58,7 @@ def surface(monkeypatch: pytest.MonkeyPatch) -> HttpSurface:
     return bound
 
 
-def _register(surface: HttpSurface, path: str, methods: list[str], **extra: object):
+def _register(surface: HttpSurface, path: str, methods: list[str], *, handler=_handler, **extra: object):
     return surface.custom_route(
         path,
         methods,
@@ -67,14 +68,11 @@ def _register(surface: HttpSurface, path: str, methods: list[str], **extra: obje
         no_body_reason="test fixture: response body not under test",
         door=TEST_ROUTES_DOOR.name,
         **extra,  # type: ignore[arg-type]
-    )(_handler)
+    )(handler)
 
 
-def _binding(
-    base: str = "acme/one", *, path: str = "/ping", public: bool = True, forbidden: bool = False
-) -> MountBinding:
-    routes = () if forbidden else (RouteDecl(path=path, methods=["GET"], public=public),)
-    return MountBinding("acme/one", "web", "" if forbidden else base, routes, forbidden=forbidden)
+def _binding(base: str = "acme/one", *, path: str = "/ping", public: bool = True) -> MountBinding:
+    return MountBinding("acme/one", "web", base, (RouteDecl(path=path, methods=["GET"], public=public),))
 
 
 def test_core_route_off_binding_keeps_absolute_path_and_defaults_authed_true(surface: HttpSurface) -> None:
@@ -118,9 +116,25 @@ def test_undeclared_route_under_binding_is_rejected(surface: HttpSurface) -> Non
         _register(surface, "/nope", ["GET"])
 
 
-def test_route_from_route_less_item_is_rejected(surface: HttpSurface) -> None:
-    with pytest.raises(MountRegistrationError, match="declares no routes"), bind_module(_binding(forbidden=True)):
-        _register(surface, "/whatever", ["GET"])
+def test_a_plugin_modules_route_off_a_binding_is_rejected(
+    surface: HttpSurface, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def opened(request: Request) -> Response:
+        return JSONResponse({})
+
+    opened.__module__ = "acme_one.tools"
+    spec = SimpleNamespace(ref="acme/one")
+    monkeypatch.setattr(
+        "tai42_skeleton.app.mount_map.packaged_spec_for_module",
+        lambda module: spec if module == "acme_one.tools" else None,
+    )
+
+    with pytest.raises(MountRegistrationError, match="outside the import"):
+        _register(surface, "/whatever", ["GET"], handler=opened, action="read")
+
+    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)  # type: ignore[attr-defined]
+    assert fast_mcp._additional_http_routes == []
+    assert surface._registry.match("/whatever", "GET") is None  # type: ignore[attr-defined]
 
 
 def test_mount_base_returns_resolved_base_under_binding(surface: HttpSurface) -> None:
@@ -137,11 +151,6 @@ def test_mount_base_follows_the_override_base(surface: HttpSurface) -> None:
 
 def test_mount_base_raises_off_binding(surface: HttpSurface) -> None:
     with pytest.raises(MountRegistrationError, match="no mount binding present"):
-        surface.mount_base()
-
-
-def test_mount_base_raises_from_route_less_item(surface: HttpSurface) -> None:
-    with pytest.raises(MountRegistrationError, match="declares no routes"), bind_module(_binding(forbidden=True)):
         surface.mount_base()
 
 

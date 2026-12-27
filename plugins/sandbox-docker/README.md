@@ -164,14 +164,17 @@ cache's hit; a failed build raises with its last output lines.
   engine host and one from `INPUT` for what it sends to the engine host's own addresses. The
   chain `INPUT` jumps to only refuses: what the tier reaches goes on to the engine host's own rules. Every tier reaches
   the engine's resolvers and the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
-  names; `egress` no private range and the public internet, or only `TAI_SANDBOX_EGRESS_ALLOW`'s
-  addresses. A reload rewrites the chains in one transaction per address family and reaches
-  running sessions at once; a reload whose helper run fails ends every running session.
+  names; `egress` no private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fe80::/10`) and the public internet, or only
+  `TAI_SANDBOX_EGRESS_ALLOW`'s addresses. A reload rewrites the chains in one transaction per
+  address family and reaches running sessions at once; a reload whose helper run fails ends every
+  running session.
 - A session's own way hosts are accepted in the chains `TAI-SBX-OWN` and `TAI-SBX-OWN-IN`, one
   of each path, by its container's MAC address, written before the container starts and removed once it is gone.
 - The filter is installed at registration, at every reload, and again by the next create or
-  environment build after the engine restarts, which the provider reads from the end of the
-  engine's event stream; nothing runs on an engine whose filter is not installed.
+  environment build after the engine restarts. Each create, wake and build first asks the engine,
+  with one run of the helper, whether the filter stands; the end of the engine's event stream tells
+  of a restart too. Nothing runs on an engine whose filter is not installed.
 - Under open egress, data a session produces can leave for the public internet;
   `TAI_SANDBOX_EGRESS_ALLOW` narrows it.
 

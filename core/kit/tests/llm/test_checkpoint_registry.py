@@ -3,6 +3,7 @@ and the saver views kept per waiting.
 """
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -230,3 +231,58 @@ async def test_a_saver_with_its_own_waiting_refuses_a_resource_of_another_store(
     resource = CheckpointResource("memory", object(), MemoryFinishedThreadLedger(), MemoryCheckpointValueStore())
     with pytest.raises(ValueError, match="of provider 'memory' cannot serve provider 'redis'"):
         await create_saver_with_waiting("redis", resource, 2)
+
+
+# --------------------------------------------------------------------------- #
+# The store a caller names, and the deployment's address
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def deployment(monkeypatch):
+    """A deployment on Postgres at an address of its own."""
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT", "postgres")
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_CONN_STRING", "postgresql://own/db")
+    reset_all_settings()
+    yield
+    reset_all_settings()
+
+
+@pytest.mark.parametrize(
+    ("provider", "conn_string", "store"),
+    [
+        (None, None, ("postgres", "postgresql://own/db")),
+        ("postgres", None, ("postgres", "postgresql://own/db")),
+        ("redis", None, ("redis", None)),
+        ("redis", "redis://given/0", ("redis", "redis://given/0")),
+        (None, "postgresql://given/db", ("postgres", "postgresql://given/db")),
+    ],
+)
+def test_the_deployments_address_goes_to_its_own_store_alone(deployment, provider, conn_string, store):
+    from tai42_kit.llm.checkpoint.checkpoint_registry import configured_store
+
+    assert configured_store(provider, conn_string) == store
+
+
+# --------------------------------------------------------------------------- #
+# The in-memory store lives as long as the process
+# --------------------------------------------------------------------------- #
+@pytest.mark.usefixtures("noop_monitoring")
+async def test_an_in_memory_thread_outlives_a_settings_reload():
+    from langgraph.checkpoint.base import empty_checkpoint
+
+    from tai42_kit.clients.base import advance_client_epoch
+    from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+
+    config: Any = {"configurable": {"thread_id": "kept", "checkpoint_ns": ""}}
+    before = checkpoint_registry()
+    saver = await before.get_checkpointer("memory", None)
+    await saver.aput(config, empty_checkpoint(), {"source": "input", "step": 0, "parents": {}}, {})
+    try:
+        advance_client_epoch()
+        await before.close_all()
+        after = checkpoint_registry()
+        assert after is not before
+        assert await (await after.get_checkpointer("memory", None)).aget_tuple(config) is not None
+    finally:
+        await saver.adelete_thread("kept")

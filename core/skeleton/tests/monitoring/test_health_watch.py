@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.monitoring import MonitoringExportHealth
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.monitoring import NoOpWriter, init_monitoring, metrics, registry, reset_monitoring
 from tai42_skeleton.monitoring import health_watch as hw
@@ -147,6 +149,21 @@ def test_the_previous_writer_is_shut_down_and_counted_before_the_swap():
     assert _total("spans_failed") - before == 5
 
 
+def test_a_writer_a_reload_replaced_is_counted_until_it_is_shut_down():
+    first = FakeWriter()
+    first.shutdown = first.flush  # type: ignore[method-assign]
+    _install(first)
+    before = _total("spans_failed")
+    registry.begin_staging()
+    _install(FakeWriter())
+    registry.commit_staging()
+    first.grow(spans_failed=5)
+    [replaced] = registry.take_replaced_backends()
+    assert _total("spans_failed") - before == 0
+    replaced.writer.shutdown()
+    assert _total("spans_failed") - before == 5
+
+
 def test_a_writer_that_records_nothing_gets_no_listener_and_no_recorder():
     writer = NoOpWriter()
     _install(writer)
@@ -235,6 +252,36 @@ async def test_an_emit_failure_leaves_the_growth_for_the_next_pass(
     payload = await watch.run_pass()
     assert payload is not None
     assert payload["records_failed"] == 2
+
+
+async def test_a_worker_stopped_while_it_sends_the_alert_leaves_it_to_another_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    totals = dict.fromkeys(hw.HEALTH_FIELDS, 0) | {"records_failed": 2}
+    monkeypatch.setattr(hw, "_multiproc_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(hw, "family_totals", lambda: totals)
+    sending = asyncio.Event()
+
+    async def send_and_hang(payload: dict[str, int]) -> None:
+        sending.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(hw, "_emit", send_and_hang)
+    stopped = asyncio.create_task(hw.MonitoringHealthWatch().run_pass())
+    await asyncio.wait_for(sending.wait(), WAIT_TIMEOUT_S)
+    stopped.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopped
+
+    sent: list[dict[str, int]] = []
+
+    async def send(payload: dict[str, int]) -> None:
+        sent.append(payload)
+
+    monkeypatch.setattr(hw, "_emit", send)
+    assert await hw.MonitoringHealthWatch().run_pass() == totals
+    assert await hw.MonitoringHealthWatch().run_pass() is None
+    assert sent == [totals]
 
 
 _FORK_SCRIPT = textwrap.dedent(

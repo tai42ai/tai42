@@ -55,14 +55,17 @@ def _is_kept_block(item: Any) -> bool:
 
 
 def _reduced_item(item: Any) -> Any:
-    """A content item reduced: a block other than text kept as itself, anything else its text, parsed where JSON."""
+    """A content item reduced: a block other than text kept as itself, anything else its text, parsed where JSON.
+
+    A text Python does not read as JSON, one of too many digits or levels included, is given as it came.
+    """
     if _is_kept_block(item):
         return item
     text_val = item.text if getattr(item, "type", None) == "text" and hasattr(item, "text") else item
-    text = str(text_val).strip()
+    text = str(text_val)
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
+        return json.loads(text.strip())
+    except (ValueError, RecursionError):
         return text
 
 

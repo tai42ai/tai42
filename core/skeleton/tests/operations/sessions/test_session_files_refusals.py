@@ -1,7 +1,10 @@
-"""The files door's answer to each refusal of the sandbox contract, read by the kind its class carries."""
+"""The files door's answer to each refusal of the sandbox contract, read by the kind its class carries, and to an act
+on a sleeping session whose kind is not installed."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -142,3 +145,47 @@ async def test_a_compute_the_provider_cannot_reach_is_the_interrupted_transfer(
     assert str(answered.value) == (
         "the transfer was interrupted: the compute the row sbx-1 records could not be reached: gone"
     )
+
+
+async def test_an_act_on_a_sleeping_session_whose_kind_is_not_installed_is_refused_with_no_wake_written(
+    record: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record.state, record.sandbox_session_id, record.kind = "idle", "sbx-1", "gone_kind"
+    written: list[str] = []
+
+    async def reached(session_id: str) -> Any:
+        return record
+
+    async def newest(session_id: str) -> int:
+        return 1
+
+    async def asleep(sandbox_session_id: str | None) -> str:
+        return "asleep"
+
+    @asynccontextmanager
+    async def session_write() -> AsyncIterator[Any]:
+        async def write_command(session_id: str, kind: str, payload: dict[str, Any]) -> None:
+            written.append(kind)
+
+        yield SimpleNamespace(write_command=write_command)
+
+    async def held_by_none(session_id: str) -> None:
+        return None
+
+    async def never_ends(session_id: str, after: int, ends: Any) -> Any:
+        raise AssertionError("the act waited on a wake no worker executes")
+
+    monkeypatch.setattr(session_files, "reached_session", reached)
+    monkeypatch.setattr(session_files, "newest_event_seq", newest)
+    monkeypatch.setattr(session_files, "_reread", reached)
+    monkeypatch.setattr(session_files, "_refuse_by_state", lambda record, *, put: None)
+    monkeypatch.setattr(session_files, "compute_state", asleep)
+    monkeypatch.setattr(session_files, "session_write", session_write)
+    monkeypatch.setattr(session_files, "hold_and_serve", held_by_none)
+    monkeypatch.setattr(session_files, "_waited", never_ends)
+
+    with pytest.raises(ConflictError) as refused:
+        await session_files.list_session_files("s1", ".")
+
+    assert str(refused.value) == "session s1 is asleep and cannot wake: kind gone_kind is not installed"
+    assert written == []

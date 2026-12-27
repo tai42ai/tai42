@@ -1,9 +1,9 @@
 """An engine restart under a running provider, on the live engine.
 
 A restart stops every session container and recreates the daemon's network namespace, the
-engine's filter with it, empty. The engine's event stream ends with it, which clears the
-provider's record of its install: with no call in flight across the restart, the next create
-installs the filter again, and so does a prepare's build. The recovery after the restart meets
+engine's filter with it, empty. The next create installs the filter again, and so does a prepare's
+build: the engine is asked at each whether the filter stands, so it holds too where the event
+stream died in silence and told of no restart. The recovery after the restart meets
 the sessions that ran across it: their stopped containers removed, the persistent row asleep with
 its volumes kept and woken with its workspace's content, the ephemeral row removed.
 
@@ -12,12 +12,15 @@ Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
 from tai42_contract.sandbox import SandboxSessionNotFoundError
 from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_kit.sandbox.conformance_harness import free_environment_key
+from tai42_kit.sandbox.reach_in_force import reach_in_force
+from tai42_sandbox_docker.installed_filter import installed_filter
 
 from ._support import (
     CONFORMANCE_ENVIRONMENT_TEMPLATE,
@@ -85,3 +88,22 @@ async def test_a_prepare_after_a_restart_installs_the_filter(sandbox: DockerSand
         assert await filter_stands(sandbox), "the prepare after the restart did not install the filter"
     finally:
         await free_environment_key(sandbox, definition)
+
+
+async def test_a_create_after_a_restart_the_stream_told_nothing_of_installs_the_filter(sandbox: DockerSandbox) -> None:
+    await sandbox.create_session(session_spec("restart-before"))
+    assert await filter_stands(sandbox)
+
+    await restart_engine()
+    assert not await filter_stands(sandbox), "the engine's filter outlived its restart"
+    # What a connection that died in silence leaves: a stream still read, the filter still taken to stand.
+    held = await installed_filter(sandbox._settings().host)
+    await held.close()
+    held._closing = False
+    held._stream = asyncio.create_task(asyncio.Event().wait())  # type: ignore[assignment]
+    held.installed_reach = reach_in_force()
+
+    after = await sandbox.create_session(session_spec("restart-after"))
+    assert await filter_stands(sandbox), "the create after the restart did not install the filter"
+    assert await reaches(after, PUBLIC_HOST)
+    assert not await reaches(after, PRIVATE_LISTENER)

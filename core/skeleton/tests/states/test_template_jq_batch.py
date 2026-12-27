@@ -30,7 +30,7 @@ class _InlineResourceManager:
     generation = 0
     cache_enabled = True
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         assert text.content is not None
         return text.content
 

@@ -228,6 +228,33 @@ def test_a_marker_lacking_a_valid_id_list_is_refused(payload: dict[str, object],
         read_suspended_interaction_marker(content)
 
 
+@pytest.mark.parametrize(
+    ("wrong", "field"),
+    [
+        ({"interaction_ids": {"i1": 1}}, "interaction_ids"),
+        ({"caller_interaction_ids": 7}, "caller_interaction_ids"),
+        ({"resume_owner": 7}, "resume_owner"),
+        ({"resume_owner": ["agent_resume"]}, "resume_owner"),
+        ({"expiry_at": 7}, "expiry_at"),
+        ({"expiry_at": "tomorrow"}, "expiry_at"),
+        ({"expiry_at": "2026-01-02T00:00:00"}, "expiry_at"),
+    ],
+)
+def test_a_marker_with_a_wrong_value_in_a_field_is_refused(wrong: dict[str, object], field: str):
+    marker = suspended_interaction_marker(
+        "i1", datetime(2026, 1, 2, tzinfo=UTC), "agent_resume", interaction_ids=["i1"], caller_interaction_ids=[]
+    )
+    marker[SUSPENDED_INTERACTION_MARKER_KEY].update(wrong)
+    with pytest.raises(MalformedParkMarkerError, match=f"{field!r}"):
+        read_suspended_interaction_marker(json.dumps(marker))
+
+
+def test_a_deeply_nested_text_is_a_normal_result():
+    text = "[" * 200_000
+    assert read_suspended_interaction_marker(text) is None
+    assert not carries_park_marker(text)
+
+
 def test_a_marker_built_without_an_owner_is_not_adoptable():
     # A marker naming no owner names no driver entitled to claim it.
     marker = read_suspended_interaction_marker(

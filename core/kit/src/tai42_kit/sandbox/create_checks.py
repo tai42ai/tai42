@@ -21,6 +21,7 @@ from tai42_kit.sandbox.markers import MARKER_SANDBOX
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy, resolve_way_hosts
 
 _NETWORK_UNAVAILABLE = "the network is not available"
+_NO_ALLOW_LIST = "this provider cannot enforce an egress allow-list"
 
 
 def resolve_spec(spec: SandboxSessionSpec, policy: SandboxPolicy) -> SandboxSessionSpec:
@@ -66,7 +67,7 @@ def check_offered(
     if spec.network not in capabilities.tiers:
         raise SandboxSpecRejectedError(f"this provider does not enforce the network tier {spec.network}")
     if spec.network == "egress" and egress_allow_list and not capabilities.egress_allow_list:
-        raise SandboxSpecRejectedError("this provider cannot enforce an egress allow-list")
+        raise SandboxSpecRejectedError(_NO_ALLOW_LIST)
     if spec.network == "internal" and capabilities.internal_cidrs and not internal_cidrs:
         raise SandboxSpecRejectedError(
             "the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated"
@@ -118,15 +119,28 @@ def check_environment_offered(definition: PreparedEnvironment, offered: SandboxE
         )
 
 
-def check_prepare_reach(definition: PreparedEnvironment, reach: ReachPolicy) -> None:
-    """Refuse the prepare of a definition that fetches packages while an entry of the allow-list did not build.
+def check_prepare_offered(
+    definition: PreparedEnvironment, capabilities: ProviderCapabilities, *, egress_allow_list: bool
+) -> None:
+    """Refuse the prepare of a definition that fetches packages under a list ``capabilities`` cannot enforce.
 
-    Packages are fetched on the ``egress`` tier, so such a prepare needs the list as an ``egress`` create does.
+    ``egress_allow_list`` is whether the public reach in force is a list's.
     """
-    packages = definition.packages
-    if packages.apt or packages.pip or packages.npm:
+    if egress_allow_list and not capabilities.egress_allow_list and _fetches_packages(definition):
+        raise SandboxSpecRejectedError(_NO_ALLOW_LIST)
+
+
+def check_prepare_reach(definition: PreparedEnvironment, reach: ReachPolicy) -> None:
+    """Refuse the prepare of a definition that fetches packages while an entry of the allow-list did not build."""
+    if _fetches_packages(definition):
         for entry in reach.allow_list:
             _refuse_unbuilt(entry)
+
+
+def _fetches_packages(definition: PreparedEnvironment) -> bool:
+    """Whether the prepare fetches packages, on the ``egress`` tier: it needs the list as an ``egress`` create does."""
+    packages = definition.packages
+    return bool(packages.apt or packages.pip or packages.npm)
 
 
 async def resolve_way_host_addresses(spec: SandboxSessionSpec) -> tuple[str, ...]:

@@ -12,14 +12,16 @@ from tai42_contract.states.errors import StateNotFoundError, ValueValidationErro
 
 from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.states import template_jq as template_jq_mod
+from tai42_kit.states.apply import partition_guarded
 from tai42_kit.states.template_jq import (
     BoundProgram,
     TemplateJqCompileError,
     compile_template_jq,
     derive_update_ops,
     evaluate_input_program,
+    input_order,
     select_template_jq,
-    template_jq_prelude,
+    sibling_prelude,
 )
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqProgramError
 from tai42_kit.utils.data.jq_library import JqLibrary, bind_library_provider, build_library, compose_prelude, pinned
@@ -44,6 +46,10 @@ def _bound(
         parameters={"limit": 3},
         declarations={"allowed": ["a"]},
     )
+
+
+def _prelude(inputs: Mapping[str, str]) -> str:
+    return sibling_prelude(inputs, input_order(inputs))
 
 
 class _Record:
@@ -131,7 +137,7 @@ async def test_an_input_program_runs_over_the_attachment_subtree_with_the_member
     program = _bound(
         "{dot: ., parameters: $parameters, declarations: $declarations, params: $params, sibling: tjq_twice({n: .n})}",
         params=["x"],
-        prelude=template_jq_prelude({"twice": "$params.n * 2"}),
+        prelude=_prelude({"twice": "$params.n * 2"}),
     )
     value = await evaluate_input_program(program, {"x": None}, record)
     assert value == {
@@ -162,7 +168,7 @@ async def test_a_missing_record_or_a_non_object_node_reads_as_an_empty_object(
 
 
 async def test_a_sibling_call_resolves_within_the_programs_own_template_only() -> None:
-    prelude = template_jq_prelude({"a": "1"})
+    prelude = _prelude({"a": "1"})
     assert await evaluate_input_program(_bound("tjq_a({}) + 1", prelude=prelude), {}, _Record(None)) == 2
     for body in ("tjq_probe__a({})", "$states", "$attachments", "tjq_b({})"):
         with pytest.raises(ValueValidationError) as excinfo:
@@ -233,7 +239,7 @@ async def test_a_program_is_handed_only_the_top_level_keys_of_the_subtree_it_rea
 
 async def test_a_program_calling_a_sibling_is_handed_what_the_sibling_reads_too(handed_run: _HandedRun) -> None:
     record = _Record({"probe": {"n": 2, "c": 1, "unread": True}})
-    prelude = template_jq_prelude({"twice": ".n * $params.by", "unused": ".unread"})
+    prelude = _prelude({"twice": ".n * $params.by", "unused": ".unread"})
     program = _bound("tjq_twice({by: $params.f}) + .c", params=["f"], prelude=prelude)
     assert await evaluate_input_program(program, {"f": 3}, record) == 7
     assert handed_run.handed == [
@@ -353,7 +359,7 @@ async def test_update_ops_are_rebased_under_the_attachment_path() -> None:
 
 
 async def test_an_update_program_runs_with_its_templates_sibling_prelude_and_its_three_variables() -> None:
-    prelude = template_jq_prelude({"seed": ".n + 10"})
+    prelude = _prelude({"seed": ".n + 10"})
     body = (
         '[{op: "set", path: ["n"], value: (tjq_seed({}) + $input.by)}, '
         '{op: "set", path: ["meta"], value: {limit: $parameters.limit, allowed: $declarations.allowed}}]'
@@ -436,17 +442,17 @@ async def test_an_input_program_with_an_empty_body_is_refused_naming_it_with_jqs
 
 @pytest.mark.parametrize("empty", ["", "   "])
 def test_an_input_program_with_an_empty_body_declares_no_sibling_def(empty: str) -> None:
-    assert template_jq_prelude({"a": ".", "b": empty}) == template_jq_prelude({"a": "."})
+    assert _prelude({"a": ".", "b": empty}) == _prelude({"a": "."})
 
 
 async def test_a_sibling_evaluates_beside_an_input_program_with_an_empty_body() -> None:
-    program = _bound("tjq_a({}) + 1", prelude=template_jq_prelude({"a": ".n", "b": ""}))
+    program = _bound("tjq_a({}) + 1", prelude=_prelude({"a": ".n", "b": ""}))
 
     assert await evaluate_input_program(program, {}, _Record({"probe": {"n": 1}})) == 2
 
 
 async def test_a_template_program_composes_only_the_siblings_it_calls() -> None:
-    prelude = template_jq_prelude({"a": ".n", "b": "tjq_a($params) + 1", "c": "tjq_b($params)", "d": ".tjq_c"})
+    prelude = _prelude({"a": ".n", "b": "tjq_a($params) + 1", "c": "tjq_b($params)", "d": ".tjq_c"})
 
     composition = await compose_prelude("tjq_b({}), .tjq_c", prelude)
 
@@ -473,7 +479,7 @@ async def test_an_input_program_ending_in_a_continued_comment_compiles_with_its_
 
 @pytest.mark.parametrize("body", _CONTINUED_COMMENT_BODIES)
 async def test_an_input_program_ending_in_a_continued_comment_leaves_the_next_sibling_def_intact(body: str) -> None:
-    program = _bound("tjq_b({})", prelude=template_jq_prelude({"a": f".n {body[2:]}", "b": "tjq_a({}) + 1"}))
+    program = _bound("tjq_b({})", prelude=_prelude({"a": f".n {body[2:]}", "b": "tjq_a({}) + 1"}))
 
     assert await evaluate_input_program(program, {}, _Record({"probe": {"n": 1}})) == 2
 
@@ -522,3 +528,23 @@ async def test_a_library_that_fails_to_load_is_the_programs_refusal() -> None:
             await evaluate_input_program(_bound("."), {}, _Record({"probe": {}}))
     finally:
         bind_library_provider(replaced)
+
+
+async def test_an_ops_guard_is_read_at_the_attachments_place() -> None:
+    body = (
+        '[{op: "set", path: ["owner"], value: $input, guard: {path: ["owner"], expected: null}}, '
+        '{op: "remove", path: ["note"]}]'
+    )
+    record = {"probe": {"owner": "a"}}
+    ops = await derive_update_ops(_bound(body), "b", _Record(record))
+    assert ops == [
+        {
+            "op": "set",
+            "path": ["probe", "owner"],
+            "value": "b",
+            "guard": {"path": ["probe", "owner"], "expected": None},
+        },
+        {"op": "remove", "path": ["probe", "note"]},
+    ]
+    applied, skipped = partition_guarded(record, ops)
+    assert ([op["op"] for op in applied], [op["op"] for op in skipped]) == (["remove"], ["set"])

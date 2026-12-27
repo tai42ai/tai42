@@ -88,6 +88,16 @@ async def test_answer_text_success_then_conflict(wired):
         await ops.answer_interaction("p1", "again")
 
 
+async def test_an_answers_reply_list_outlives_the_deadline_by_the_blocking_reads_grace(wired, monkeypatch):
+    settings = wired.settings.model_copy(update={"blocking_grace_seconds": 1.5})
+    monkeypatch.setattr(ops, "interactions_settings", lambda: settings)
+    await wired.store.add(wired.fake, _req(wired.store, AnswerFormat.TEXT), idle_ttl=86400)
+
+    await ops.answer_interaction("p1", "hello")
+
+    assert await wired.fake.ttl(wired.store.reply_key("p1")) == 62
+
+
 async def test_answer_invalid_value_raises_bad_request(wired):
     await wired.store.add(wired.fake, _req(wired.store, AnswerFormat.CONFIRM), idle_ttl=86400)
     with pytest.raises(BadRequestError, match="must be a boolean"):

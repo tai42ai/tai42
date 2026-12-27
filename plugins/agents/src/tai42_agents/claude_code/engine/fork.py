@@ -53,7 +53,8 @@ async def copy_conversation(
 ) -> str:
     """Copy the conversation as it stood before ``turn``, or as it stands where that is ``None``.
 
-    As it stands, it holds nothing of a turn the engine began by itself and the session has not opened.
+    It holds nothing a rewind dropped and, as it stands, nothing of a turn the engine began by itself and the
+    session has not opened.
     The placed values a rewrite of the store is owed for are redacted in what is copied.
 
     Returns:
@@ -68,20 +69,24 @@ async def copy_conversation(
     store = store_path(engine_home)
     if store.exists():
         shutil.rmtree(store)
+    if conversation_id is None:
+        return ""
     recorded = TurnsLedger(engine_home).read()
     content = read_transcript_content(workspace, conversation_id)
     if values := read_placed_values(engine_home):
         # Before the SDK reads it: the title it gives the copy may hold a value cut short, which no search finds.
         content = redact_content(content, values)
     transcript = parse_transcript(content)
+    cut_rows = read_cut_rows(transcript)
     if turn is None:
-        last_entry = _last_entry_as_it_stands(recorded, transcript)
+        last_entry = _last_entry_as_it_stands(recorded, transcript, cut_rows)
     else:
         last_entry = find_turn_point(turn, recorded.first_message(turn), transcript).point or _Extent.NOTHING
-    if conversation_id is None or last_entry is _Extent.NOTHING:
+    if last_entry is _Extent.NOTHING:
         return ""
     up_to = None if last_entry is _Extent.WHOLE else last_entry
-    copied = await _copy_rows(transcript.entries, workspace, conversation_id, up_to)
+    kept = [entry for entry in transcript.entries if entry.get("uuid") not in cut_rows]
+    copied = await _copy_rows(kept, workspace, conversation_id, up_to)
     if copied is None:
         return ""
     copy_id, entries = copied
@@ -90,8 +95,9 @@ async def copy_conversation(
     return f"{copy_id} {size} {project.name}"
 
 
-def _last_entry_as_it_stands(recorded: RecordedTurns, transcript: Transcript) -> str | _Extent:
-    cut_rows = read_cut_rows(transcript)
+def _last_entry_as_it_stands(
+    recorded: RecordedTurns, transcript: Transcript, cut_rows: frozenset[str]
+) -> str | _Extent:
     for message in recorded.unopened:
         # Without an entry Claude Code has written nothing of that turn; with one a cut dropped, the turn is gone.
         if (entry := transcript.turn_entry(message)) is not None and entry["uuid"] not in cut_rows:

@@ -12,13 +12,16 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.interactions import ParkedEntry
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend import fire_schedule_door
+from tai42_kit.backend.schedule_fire import ScheduleExpressionError
 from tai42_kit.backend.testing import StoredTemplates
+from tai42_kit.utils.data import JqEvaluationError
 from tai42_kit.utils.state_context import current_state_context
 
 from .job_fakes import FakeJobInteractions
@@ -102,6 +105,36 @@ async def test_fire_schedule_door_binds_parked_with_no_null_keys(app: _FakeApp) 
         "greet", {"m": "hi"}, subject=subject, state_binding=None, contract=contract, receives_outcome=False
     )
     assert app.tools.calls[0].arguments == {"nulls": []}
+
+
+@pytest.mark.parametrize(
+    ("program", "words"),
+    [('"text"', "start_expr must yield an object or null, got str"), ('error("boom")', "boom"), ("{", "syntax error")],
+    ids=["another-shape", "raises", "does-not-compile"],
+)
+async def test_a_schedule_s_own_failing_expression_is_the_schedule_s_failure_with_nothing_started(
+    app: _FakeApp, program: str, words: str
+) -> None:
+    contract = ParkableDoorMixin(start_expr=TemplatedText(content=program))
+    with pytest.raises(ScheduleExpressionError, match=words) as caught:
+        await fire_schedule_door(
+            "greet", {"m": "hi"}, subject=None, state_binding=None, contract=contract, receives_outcome=True
+        )
+    assert error_kind(caught.value) is ErrorKind.BAD_INPUT
+    assert app.tools.calls == []
+
+
+async def test_a_tool_s_own_failing_expression_propagates_as_the_tool_raised_it(
+    app: _FakeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _failing(key: str, arguments: Any, **kwargs: Any) -> Any:
+        raise JqEvaluationError("the tool's own")
+
+    monkeypatch.setattr(app.tools, "run_tool", _failing)
+    with pytest.raises(JqEvaluationError, match="the tool's own"):
+        await fire_schedule_door(
+            "greet", {"m": "hi"}, subject=None, state_binding=None, contract=None, receives_outcome=True
+        )
 
 
 def test_the_schedule_door_declaration() -> None:

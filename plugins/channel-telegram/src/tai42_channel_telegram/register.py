@@ -1,6 +1,6 @@
 """Self-register the Telegram channel, its inbound route, and the setWebhook hook.
 
-Loaded when the manifest's ``channel_modules`` lists ``tai42_channel_telegram``.
+Loaded when the manifest's ``channel_modules`` lists ``tai42_channel_telegram.register``.
 Importing this module registers :class:`TelegramChannel` under ``"telegram"``,
 imports :mod:`tai42_channel_telegram.inbound` (registering the
 ``POST /api/channels/telegram/inbound`` route), registers the bot-token mask with

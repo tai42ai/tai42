@@ -10,6 +10,7 @@ import pytest
 from langchain_core.messages import ToolMessage
 from tai42_kit.time_testing import poll_until, wait_reached
 
+from tai42_skeleton.interactions import continuation_dispatch
 from tai42_skeleton.operations.model_call import thread_lease
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_skeleton.operations.model_call.pause import drive
@@ -49,6 +50,16 @@ async def lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task
     held.released.set()
 
 
+async def stopped_while_a_tool_runs(running: asyncio.Task[Any], held: HeldTool) -> None:
+    """Stop the worker that drives ``running`` while its ``slow`` tool runs."""
+    await wait_reached(held.running, "the drive's slow tool")
+    for delivery in list(continuation_dispatch._CONTINUATION_TASKS):
+        delivery.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    held.released.set()
+
+
 async def answered(platform: AskingPlatform, tool: str, *steps: Any) -> tuple[str, asyncio.Task[Any], HeldTool]:
     """A call on thread ``t`` paused on a question and answered, its resumed model answering ``steps``: the question,
     the resume running and the ``slow`` tool it holds at."""
@@ -74,4 +85,11 @@ def lose_once_indexed(monkeypatch: pytest.MonkeyPatch, platform: AskingPlatform)
     monkeypatch.setattr(drive, "persist_pause", _lost)
 
 
-__all__ = ["answered", "lose_once_indexed", "lost_while_a_tool_runs", "other_call_back", "refresh_at_once"]
+__all__ = [
+    "answered",
+    "lose_once_indexed",
+    "lost_while_a_tool_runs",
+    "other_call_back",
+    "refresh_at_once",
+    "stopped_while_a_tool_runs",
+]

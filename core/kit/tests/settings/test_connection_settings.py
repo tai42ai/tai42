@@ -8,6 +8,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import SettingsConfigDict
 
+from tai42_kit.clients.impl.redis import blocking_read_settings
 from tai42_kit.clients.settings import (
     PostgresConnectionOptions,
     PostgresConnectionSettings,
@@ -299,3 +300,10 @@ def test_a_pool_size_at_its_bounds_is_read(low: int, high: int) -> None:
     kwargs = _pg(pg_min_connections=low, pg_max_connections=high).client_kwargs()
 
     assert (kwargs["min_size"], kwargs["max_size"]) == (low, high)
+
+
+def test_blocking_read_settings_lift_the_socket_timeout_alone():
+    settings = RedisConnectionSettings(redis_url="redis://x", socket_timeout=2, socket_connect_timeout=1)
+    blocking = blocking_read_settings(settings)
+    assert blocking.client_kwargs() == {k: v for k, v in settings.client_kwargs().items() if k != "socket_timeout"}
+    assert settings.socket_timeout == 2

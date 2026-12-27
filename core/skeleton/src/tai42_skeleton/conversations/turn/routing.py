@@ -10,12 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from tai42_contract.conversations import ConversationDoor, ConversationRoute, PersonAddress, channel_door
+from tai42_contract.conversations import ConversationDoor, ConversationRoute, Person, PersonAddress, channel_door
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.pair_codes import MintingConversation
 from tai42_skeleton.conversations.persons import PairingTarget
-from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.conversations.thread_ids import person_id_of, person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn.errors import ConversationRouteResolutionError
 from tai42_skeleton.conversations.turn.keys import _throttle_source_key
 
@@ -103,8 +103,19 @@ async def _multichannel_context(route: ConversationRoute, *, address: str, accou
     )
 
 
-async def _resolve_thread_id(route: ConversationRoute, multichannel: _Multichannel | None, address: str) -> str:
-    """The thread key for this accept.
+@dataclass(frozen=True, slots=True)
+class _Thread:
+    """The thread an address's conversation goes by, and the person of the address.
+
+    ``person`` is ``None`` off a multichannel target and for an address with no person yet.
+    """
+
+    thread_id: str
+    person: Person | None
+
+
+async def _resolve_thread(route: ConversationRoute, multichannel: _Multichannel | None, address: str) -> _Thread:
+    """The thread key for this accept, with the person its read found.
 
     A LINKED person on any multichannel target keys the aggregated
     ``bridge:@person:{person_id}`` thread; everyone else uses the route-keyed
@@ -116,16 +127,42 @@ async def _resolve_thread_id(route: ConversationRoute, multichannel: _Multichann
     person thread. Histories are never migrated (linked memory starts at the pairing
     moment).
     """
-    if multichannel is not None:
-        person = await cache.get_conversations_manager().persons.get_person(
-            multichannel.target,
-            door=multichannel.door,
-            our_identity=multichannel.our_identity,
-            address=multichannel.address,
-        )
-        if person is not None and len(person.addresses) > 1:
-            return person_thread_id(person.person_id)
-    return route_thread_id(route.route_name, address)
+    person = await _address_person(multichannel)
+    if person is not None and len(person.addresses) > 1:
+        return _Thread(person_thread_id(person.person_id), person)
+    return _Thread(route_thread_id(route.route_name, address), person)
+
+
+async def resolve_thread_id(route: ConversationRoute, address: str) -> str:
+    """The thread the conversation of ``address`` on ``route`` goes by now: the one a message from them keys to."""
+    multichannel = await _multichannel_context(route, address=address, accountable=address)
+    return (await _resolve_thread(route, multichannel, address)).thread_id
+
+
+async def _address_person(multichannel: _Multichannel | None) -> Person | None:
+    """The existing person of the sending address, read READ-ONLY; ``None`` with multichannel off."""
+    if multichannel is None:
+        return None
+    return await cache.get_conversations_manager().persons.get_person(
+        multichannel.target,
+        door=multichannel.door,
+        our_identity=multichannel.our_identity,
+        address=multichannel.address,
+    )
+
+
+async def _resolve_existing_person(thread_id: str, multichannel: _Multichannel | None) -> Person | None:
+    """The EXISTING person of the conversation on ``thread_id``, resolved READ-ONLY.
+
+    A linked-person thread (``bridge:@person:{id}``) names it by id, a person a link absorbed
+    resolving to its survivor, otherwise a multichannel route reads it by the sending address.
+    No identity is minted, so a thread with no such person carries no person fields — exactly like
+    a plain, non-multichannel thread.
+    """
+    person_id = person_id_of(thread_id)
+    if person_id is not None:
+        return await cache.get_conversations_manager().persons.get_by_id_or_survivor(person_id)
+    return await _address_person(multichannel)
 
 
 async def _resolve_channel_route(channel: str, our_identity_canonical: str) -> ConversationRoute:

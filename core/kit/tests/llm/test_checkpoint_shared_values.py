@@ -30,7 +30,7 @@ from tai42_kit.llm.checkpoint.checkpoint import (
     create_checkpoint_resource,
     get_saver_from_resource,
 )
-from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError
+from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef
 from tai42_kit.llm.checkpoint.envelope import envelope_reference
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDIS_VALUE_KEY_PREFIX
 from tai42_kit.settings import reset_all_settings
@@ -144,13 +144,18 @@ def _config(thread_id: str) -> Any:
     return {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
 
 
+def _reference(stored: Any) -> CheckpointValueRef | None:
+    """The reference ``stored`` is: the Redis document's envelope, or the type Postgres's msgpack writes."""
+    return stored if isinstance(stored, CheckpointValueRef) else envelope_reference(stored)
+
+
 async def test_a_value_above_the_threshold_is_stored_once_and_referenced(store: Store) -> None:
     thread_id = f"shared-{uuid.uuid4().hex}"
     try:
         await put_checkpoint(store.saver, _config(thread_id), None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
         assert len(await store.digests(thread_id)) == 3
         stored = await store.stored_channel(thread_id, "docs")
-        assert all(envelope_reference(item) is not None for item in stored.values())
+        assert all(_reference(item) is not None for item in stored.values())
         tup = await store.saver.aget_tuple(_config(thread_id))
         assert tup.checkpoint["channel_values"] == {"docs": DOCS, "n": 1}
     finally:
@@ -652,7 +657,7 @@ async def test_redis_shares_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
         await put_checkpoint(opened.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
         assert len(await opened.digests(thread_id)) == 3
         stored = await opened.stored_channel(thread_id, "docs")
-        assert all(envelope_reference(item) is not None for item in stored.values())
+        assert all(_reference(item) is not None for item in stored.values())
     finally:
         await opened.saver.adelete_thread(thread_id)
         await closer()
@@ -737,7 +742,7 @@ async def test_a_thread_written_with_sharing_on_reads_back_with_it_off(
         assert listed[1].pending_writes == [("task-1", "docs", {"d9": _doc(9)})]
         if provider == "postgres":
             history = await off.saver.aget_delta_channel_history(config=listed[0].config, channels=["docs"])
-            assert all(envelope_reference(item) is None for item in _leaves(history))
+            assert all(_reference(item) is None for item in _leaves(history))
         await off.saver.adelete_thread(thread_id)
         assert await off.digests(thread_id) == set()
     finally:

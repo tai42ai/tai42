@@ -3,9 +3,11 @@ creator is gone before it is kept is left nowhere."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -74,6 +76,42 @@ async def test_a_failed_kill_of_a_holder_that_reported_a_failed_step_is_noted_on
         await _start("report", _FAILED_STEP)
     assert str(raised.value) == _FAILED_STEP
     assert raised.value.__notes__ == ["the kill was not proven"]
+
+
+async def test_the_loop_goes_on_while_the_start_of_a_holder_that_does_not_end_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left: list[subprocess.Popen[bytes]] = []
+    in_time: list[bool] = []
+
+    async def kill_without_effect(process: subprocess.Popen[bytes], name: str) -> None:
+        left.append(process)
+        raise SandboxError(f"{name} did not end on its kill")
+
+    monkeypatch.setattr(holder_start, "_kill", kill_without_effect)
+    monkeypatch.setattr(holder_start, "HOLDER_READY_SECONDS", 0.2)
+
+    failed = threading.Event()
+
+    def end_the_holder() -> None:
+        # At the start's failure, or past it where the start holds the loop, so the test fails on its assertion.
+        in_time.append(failed.wait(WAIT_TIMEOUT_S))
+        left[0].kill()
+
+    ending = asyncio.get_running_loop().run_in_executor(None, end_the_holder)
+    with pytest.raises(SandboxError, match=r"^it did not report within 0\.2 s\n") as raised:
+        await start_holder(
+            ["sleep", "60"],
+            env={"PATH": os.environ["PATH"]},
+            holder_pid=lambda pid: pid,
+            name="the holder",
+            ready_line=READY,
+            keep_line=KEEP,
+        )
+    failed.set()
+    await ending
+    assert raised.value.__notes__ == ["the holder did not end on its kill"]
+    assert in_time == [True], "the loop waited for the holder's end"
 
 
 async def test_a_holder_whose_pid_cannot_be_read_is_killed_and_named_not_found() -> None:

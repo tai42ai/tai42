@@ -25,7 +25,13 @@ from tai42_skeleton.operations.model_call.pause.middleware import LEFT_PAUSE_END
 
 from ..._fakes.scripted_chat import answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
-from ._lost_drive import answered, lose_once_indexed, lost_while_a_tool_runs, refresh_at_once
+from ._lost_drive import (
+    answered,
+    lose_once_indexed,
+    lost_while_a_tool_runs,
+    refresh_at_once,
+    stopped_while_a_tool_runs,
+)
 from ._rig import DURABLE
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
@@ -300,3 +306,19 @@ async def test_another_runs_question_named_on_the_lost_drives_thread_stands(
 
     assert await platform.waiting_outcomes() == [("failed", _FAILED)]
     assert await platform.standing() == [others]
+
+
+async def test_a_drive_stopped_with_its_worker_goes_on_when_its_answer_is_delivered_again(
+    platform: AskingPlatform,
+) -> None:
+    question, resumed, held = await answered(platform, "ask", step(tool_call("slow", "c2")))
+
+    await stopped_while_a_tool_runs(resumed, held)
+
+    assert len(await platform.live_steps("t")) == 1
+    assert await platform.ends("t") == []
+    assert await platform.waiting_outcomes() == []
+    platform.stores.script(answer("went on"))
+    await platform.redeliver_resume(question)
+    assert await platform.waiting_outcomes() == [("finished", "went on")]
+    assert await platform.live_steps("t") == []

@@ -74,9 +74,9 @@ async def test_a_render_by_id_with_includes_reads_its_records_once(manager, reco
 
 
 async def test_a_render_by_id_for_a_locale_reads_every_probe_and_the_closure_once(manager, records) -> None:
-    assert await manager.render_by_id("t/page.j2", locale="fr-FR") == "PANBC"
+    assert await manager.render_by_id("t/page.j2", locales=("fr-FR", "fr")) == "PANBC"
     records.reads = 0
-    assert await manager.render_by_id("t/page.j2", locale="fr-FR") == "PANBC"
+    assert await manager.render_by_id("t/page.j2", locales=("fr-FR", "fr")) == "PANBC"
     assert records.reads == 1
 
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from tai42_contract.template.errors import (
     TemplateBodyError,
@@ -117,21 +117,22 @@ class TemplatedText(BaseModel):
     @model_validator(mode="after")
     def _require_exactly_one_source(self) -> Self:
         if self.content is not None and self.id is not None:
-            raise ValueError(
-                f"a templated text takes 'content' or 'id', not both: content={self.content!r}, id={self.id!r}"
-            )
+            raise ValueError("a templated text takes 'content' or 'id', not both")
         if self.content is None and self.id is None:
             raise ValueError("a templated text takes inline 'content' or a stored 'id'; neither was supplied")
         return self
 
     @model_serializer(mode="wrap")
-    def _serialize_canonical(self, handler: Any) -> dict[str, Any]:
+    def _serialize_canonical(self, handler: SerializerFunctionWrapHandler):
         """The single wire shape every door emits.
 
         Exactly the ONE source key that is set (``content`` or ``id``) and ``kwargs`` only when it carries
         render parameters. The unset source key and an empty ``kwargs`` are dropped, so the wire never
         carries a null source or empty noise regardless of the caller's dump flags — a strict consumer
         sees exactly one source and no nulls.
+
+        No return annotation: pydantic would publish it as the type's schema in an answer, in place of
+        the fields and the marker.
         """
         data = handler(self)
         data.pop("content" if self.content is None else "id", None)

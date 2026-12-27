@@ -62,7 +62,7 @@ async def _extract_setup(request: Request) -> dict:
         "key_description": parsed.key_description,
         "login": parsed.login,
         "client_ip": client_bucket(
-            request.client.host if request.client else None, request.headers.get(XFF_HEADER, "")
+            request.client.host if request.client else None, request.headers.getlist(XFF_HEADER)
         ),
     }
 

@@ -217,7 +217,7 @@ def test_config_profile_diff_posts_no_body(monkeypatch: pytest.MonkeyPatch) -> N
         assert request.method == "POST"
         assert request.url.path == "/api/config/profiles/staging/diff"
         assert not request.content
-        return data_response({"added": ["A"], "removed": [], "changed": [], "recycle_keys": [], "refused_keys": []})
+        return data_response({"added": ["A"], "removed": [], "changed": [], "recycle_keys": []})
 
     result = run_cli(monkeypatch, handler, ["config", "profile", "diff", "staging"], json_output=True)
     assert result.exit_code == 0, result.output
@@ -292,7 +292,7 @@ def test_config_profile_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
         if method == "GET" and path == "/api/config/profiles/staging":
             return data_response({"description": "d", "env": {"A": "1"}, "secret_keys": []})
         if method == "POST" and path == "/api/config/profiles/staging/diff":
-            return data_response({"added": [], "removed": [], "changed": [], "recycle_keys": [], "refused_keys": []})
+            return data_response({"added": [], "removed": [], "changed": [], "recycle_keys": []})
         if method == "GET" and path == "/api/config/profiles/staging/versions":
             return data_response([{"version": 1, "tags": [], "created_at": "t", "is_current": True}])
         if method == "POST" and path == "/api/config/profiles/staging/rollback":

@@ -12,9 +12,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control.backend import (
-    AuthorizationError,
-)
+from tai42_skeleton.access_control.backend import AuthorizationError, CredentialCheckUnavailableError
 from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser, effective_scopes
@@ -142,6 +140,30 @@ async def test_verifier_error_falls_through_to_next_candidate(monkeypatch, bound
     )
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u4"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Authorization": "Bearer boom"},
+        {"Authorization": "Bearer boom", "X-Api-Key": "bad"},
+        {"Authorization": "Bearer bad", "X-Api-Key": "boom"},
+    ],
+    ids=["alone", "before-an-invalid-key", "after-an-invalid-key"],
+)
+async def test_a_provider_failure_on_a_credential_is_not_an_invalid_key(headers):
+    backend = auth_backend(TokenTableVerifier({}, raise_for={"boom"}))
+    with pytest.raises(CredentialCheckUnavailableError) as excinfo:
+        await backend.authenticate(http_connection(headers))
+    # It stays an authentication error, so access stays closed.
+    assert isinstance(excinfo.value, AuthenticationError)
+
+
+async def test_a_rejected_key_is_an_invalid_key_and_no_provider_failure():
+    backend = auth_backend(TokenTableVerifier({}, raise_for={"boom"}))
+    with pytest.raises(AuthenticationError, match="Invalid API key") as excinfo:
+        await backend.authenticate(http_connection({"Authorization": "Bearer bad"}))
+    assert not isinstance(excinfo.value, CredentialCheckUnavailableError)
 
 
 async def test_authenticate_attaches_policy_scopes_when_condition_passes(monkeypatch, bound_app, pg):
@@ -370,7 +392,7 @@ async def test_editor_key_denied_on_public_routes_baseline(monkeypatch, bound_ap
 async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, bound_app, pg):
     # Under a mount prefix (root_path="/mnt") the request still routes to
     # ``/api/auth/public-routes``, but the jq auth context's ``request.path`` must be the
-    # ROOT-STRIPPED path — otherwise the ceiling's ``startswith("/api/auth")`` fence misses
+    # ROOT-STRIPPED path — otherwise the ceiling's ``/api/auth`` fence misses
     # ``/mnt/api/auth/public-routes``, admits the editor, and the pin route (which carries no
     # admin check of its own) lets an editor key pin routes public.
     settings = AccessControlSettings()
@@ -473,10 +495,10 @@ async def test_a_served_method_decides_the_pre_auth_skip():
     assert backend._is_pre_auth_surface("/api/login/methods", None) is False
 
 
-@pytest.mark.parametrize("path", ["/api//login/methods", "/api/login/./methods", "/api/login/methods/"])
+@pytest.mark.parametrize("path", ["/api/login/methods", "/%61pi/login/methods", "/api/login/methods/"])
 async def test_step0_decides_the_pre_auth_surface_on_the_canonical_form(path):
     """Step 0 and the resource guard read ONE route declaration over ONE canonical form, so a
-    non-canonical login path cannot be public to the guard yet credential-verified here."""
+    login path spelled another way cannot be public to the guard yet credential-verified here."""
     settings = AccessControlSettings()
     spy = _SpyVerifier()
     backend = auth_backend(spy, settings)
@@ -489,6 +511,10 @@ async def test_step0_decides_the_pre_auth_surface_on_the_canonical_form(path):
     "path",
     [
         "/api/login/../auth/api-keys",
+        "/api//login/methods",
+        "/api/login/./methods",
+        "/api/login/methods/.",
+        "/api/tools/../login/methods",
         "/api/login",
         "/api/login%2Fmethods",
         "/api/login\\x",
@@ -498,11 +524,11 @@ async def test_step0_decides_the_pre_auth_surface_on_the_canonical_form(path):
     ],
 )
 async def test_step0_never_admits_a_path_that_only_looks_like_the_pre_auth_surface(path):
-    """A traversal out of a declared login route or an operator prefix, a path no route
+    """A traversal out of or into a declared login route or an operator prefix, a path no route
     declares, a neighbour the segment-aware prefix match must not swallow, and a path with no
     canonical form: none may skip credential verification.
 
-    ``authenticate`` canonicalizes the raw target FIRST (dot-resolved, malformed → ``None``)
+    ``authenticate`` canonicalizes the raw target FIRST (malformed → ``None``)
     then asks ``_is_pre_auth_surface`` of that form — the same two steps composed here."""
     from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
 

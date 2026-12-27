@@ -14,6 +14,10 @@ an absent REQUIRED variable — a bare ``${VAR}`` — raises loudly naming the v
 and the leaf, never a silent empty or ``"N/A"`` bake. The marker grammar is the
 platform's one authority (:data:`~tai42_kit.utils.data.env_markers.ENV_REF`).
 
+A resolved value keeps its reference (:class:`ReferencedSecret`), so what must store it stores the
+reference in its place: :func:`take_out_secrets` takes each such value out of a structure, and
+:func:`put_back_secrets` reads the references again at those places alone.
+
 The read views :func:`redact_baked_secrets` and :func:`mask_all_baked_secrets` mask a
 baked value a read-scoped principal must not see, walking the base tool's input schema
 with the tool-argument schema walker
@@ -23,7 +27,8 @@ with the tool-argument schema walker
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
@@ -37,6 +42,61 @@ from tai42_skeleton.tools.binding.secret_arguments import (
     _is_object_schema,
 )
 
+#: A secret's place in a JSON-shaped structure, key by key, and the reference it is read by.
+type SecretPlace = tuple[list[str | int], str]
+
+
+class ReferencedSecret(SecretValue):
+    """A secret read from the environment that names the ``!ENV`` reference it was read by."""
+
+    __slots__ = ("reference",)
+
+    def __init__(self, value: str, reference: str) -> None:
+        """Wrap ``value``, read by ``reference``."""
+        super().__init__(value)
+        self.reference = reference
+
+
+def take_out_secrets(value: dict[str, Any]) -> tuple[dict[str, Any], list[SecretPlace]]:
+    """``value`` with ``None`` in each secret's place, and each such place with its reference.
+
+    A secret that names no reference raises :class:`ValueError` naming its place: it could not be read again.
+    """
+    places: list[SecretPlace] = []
+    return {key: _taken_out(child, [key], places) for key, child in value.items()}, places
+
+
+def _taken_out(node: Any, path: list[str | int], places: list[SecretPlace]) -> Any:
+    if isinstance(node, SecretValue):
+        places.append((path, _reference_of(node, path)))
+        return None
+    if isinstance(node, Mapping):
+        return {key: _taken_out(child, [*path, key], places) for key, child in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_taken_out(child, [*path, index], places) for index, child in enumerate(node)]
+    return node
+
+
+def _reference_of(secret: SecretValue, path: Sequence[str | int]) -> str:
+    if isinstance(secret, ReferencedSecret):
+        return secret.reference
+    raise ValueError(f"the secret at {_pointer(path)} names no reference it could be read by again")
+
+
+def _pointer(path: Sequence[str | int]) -> str:
+    return "".join(f"/{escape_json_pointer_token(str(part))}" for part in path)
+
+
+def put_back_secrets(value: dict[str, Any], places: Sequence[SecretPlace]) -> dict[str, Any]:
+    """A copy of ``value`` with each reference of ``places`` resolved in its place, every other text left a text."""
+    whole = deepcopy(value)
+    for path, reference in places:
+        node: Any = whole
+        for part in path[:-1]:
+            node = node[part]
+        node[path[-1]] = _resolve_leaf(reference, _pointer(path))
+    return whole
+
 
 def resolve_secret_refs(fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Return ``fixed_kwargs`` with every ``!ENV`` secret-reference leaf resolved.
@@ -44,7 +104,7 @@ def resolve_secret_refs(fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
     Walks every scalar string leaf (through nested dicts and lists). A leaf that is
     not an ``!ENV`` marker — and every non-string value — passes through unchanged,
     so a literal kwarg bakes exactly as authored. A marker leaf resolves per the
-    module rules: a present variable → its value wrapped in :class:`SecretValue`; an
+    module rules: a present variable → its value wrapped in :class:`ReferencedSecret`; an
     absent variable with a ``:default`` → the default text; an absent required
     variable, or a marker that is not a single ``${VAR[:default]}`` reference → a
     loud :class:`ValueError` naming the variable and the leaf's json-pointer. The
@@ -77,7 +137,7 @@ def _resolve_leaf(leaf: str, pointer: str) -> Any:
         )
     var = ref.var
     if var in os.environ:
-        return SecretValue(os.environ[var])
+        return ReferencedSecret(os.environ[var], leaf)
     if ref.default is not None:
         return ref.default
     raise ValueError(
@@ -194,4 +254,12 @@ def _is_secret_schema(schema: Any) -> bool:
     return isinstance(schema, Mapping) and (schema.get("format") == "password" or schema.get("writeOnly") is True)
 
 
-__all__ = ["mask_all_baked_secrets", "redact_baked_secrets", "resolve_secret_refs"]
+__all__ = [
+    "ReferencedSecret",
+    "SecretPlace",
+    "mask_all_baked_secrets",
+    "put_back_secrets",
+    "redact_baked_secrets",
+    "resolve_secret_refs",
+    "take_out_secrets",
+]

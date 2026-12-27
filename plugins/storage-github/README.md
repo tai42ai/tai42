@@ -62,7 +62,7 @@ Configure through `STORAGE_GITHUB_`-prefixed environment variables:
 | `STORAGE_GITHUB_USERNAME` | — | Repository owner (user or org). |
 | `STORAGE_GITHUB_REPO` | — | Repository name. |
 | `STORAGE_GITHUB_BRANCH` | `main` | Branch to read/write. |
-| `STORAGE_GITHUB_TOKEN` | — | Access token; omit for a public repository. |
+| `STORAGE_GITHUB_TOKEN` | — | Access token. Without one, a public repository can only be read: GitHub refuses every write and delete. |
 | `STORAGE_GITHUB_TIMEOUT_TOTAL` | `15.0` | HTTP timeout (seconds). |
 | `STORAGE_GITHUB_MAX_CONNECTIONS` | `200` | Connection-pool ceiling. |
 | `STORAGE_GITHUB_MAX_KEEPALIVE_CONNECTIONS` | `50` | Keep-alive pool size. |
@@ -87,12 +87,22 @@ a log line, repr, or error message.
   branch's current bytes, not a cached copy. An answer that ignores the range or
   is still encoded raises; there is no whole-object read in its place. A
   zero-length range sends no request.
+- **Missing files**: GitHub answers 404 for a missing file and for a repository or
+  branch it will not show. On a 404, `load`, `load_bytes`, `load_object`, `stat` and
+  `delete` resolve the branch head with one more REST call: `FileNotFoundError` once
+  the branch answers, GitHub's own error where it does not.
 - **Rate limit**: GitHub allows 60 REST calls an hour without a token and 5000
-  with one; `stat`, `load` and `load_bytes` cost one REST call each and
-  `load_range` one.
+  with one; `stat`, `load` and `load_bytes` cost one REST call each, two for a
+  missing file, and `load_range` one.
 - **Writes** (`upload`, `upload_bytes`) go through the Contents API (base64) and
   are capped conservatively at 1 MiB. A larger payload raises `ValueError` before
-  the request rather than truncating; the API's own `422` is the backstop.
+  the request rather than truncating; the API's own `422` is the backstop. An
+  upload is two REST calls. A new file in a folder costs one more for each folder
+  it checks to be no file (`StoragePathConflictError` naming it otherwise): the file's
+  own, then each one above it, up to the first that exists.
+- **Deletes** are two REST calls. A delete GitHub answers with a 404 is taken as a
+  missing file only where the file is gone; one refused because the token may not write
+  raises GitHub's error.
 - **Listing** uses the recursive Git Trees API (one request) and raises loudly on
   a `truncated` response rather than acting on a partial listing. `list(directory)`
   reads the tree of that directory alone (`<branch>:<directory>`), so it grows with
@@ -105,9 +115,11 @@ a log line, repr, or error message.
 
 ## Development
 
+From `plugins/storage-github` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

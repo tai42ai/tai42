@@ -29,7 +29,7 @@ def test_completion_owed_error_names_what_landed_what_is_owed_and_its_cause():
     err = CompletionOwedError("record r landed", "its reader is not yet told", ValueError("store down"))
     assert isinstance(err, UnavailableError)
     assert err.status == 503
-    assert error_kind(err) is ErrorKind.UNAVAILABLE
+    assert error_kind(err) is ErrorKind.COMPLETION_OWED
     assert err.message == "record r landed; its reader is not yet told: store down"
     assert err.extra == {"completion_owed": True}
 

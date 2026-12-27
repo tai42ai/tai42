@@ -210,11 +210,12 @@ EXPECTED_FACADE = {
     "mcp_sub_app_router",
     # versioning (1)
     "store",
-    # presets (12) — `store` shared with versioning above
+    # presets (13) — `store` shared with versioning above
     "bind",
     "create",
     "save_version",
     "register_write_validator",
+    "register_activation_cascade",
     "register_seed",
     "register_input_schema_support",
     "input_schema_support",
@@ -414,12 +415,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 212 (sub-protocol, member) pairs over 205 distinct names — ``store`` is exposed
+    # 213 (sub-protocol, member) pairs over 206 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 205, f"union={len(union)}"
-    assert total == 212 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 206, f"union={len(union)}"
+    assert total == 213 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():
@@ -808,6 +809,7 @@ def test_app_conversations_is_runtime_checkable_and_shaped():
             sender_identity: str | None,
             kind: str,
             reason: object,
+            locale: str | None = None,
         ) -> None:
             return None
 
@@ -879,8 +881,10 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
     assert pending_sig.parameters["after"].kind is inspect.Parameter.KEYWORD_ONLY
     assert inspect.iscoroutinefunction(AppConversations.notify_inbound_rejected)
     rejected_sig = inspect.signature(AppConversations.notify_inbound_rejected)
-    assert list(rejected_sig.parameters) == ["self", "channel_id", "recipient", "sender_identity", "kind", "reason"]
-    for name in ("channel_id", "recipient", "sender_identity", "kind", "reason"):
+    rejected_names = ["channel_id", "recipient", "sender_identity", "kind", "reason", "locale"]
+    assert list(rejected_sig.parameters) == ["self", *rejected_names]
+    assert rejected_sig.parameters["locale"].default is None
+    for name in rejected_names:
         assert rejected_sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
     # The receiving identity is the route key the notice's words are read from, so it is required.
     assert rejected_sig.parameters["sender_identity"].annotation == "str"

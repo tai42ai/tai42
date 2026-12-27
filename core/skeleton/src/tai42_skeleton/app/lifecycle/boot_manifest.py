@@ -8,6 +8,7 @@ from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.manifest.refusals import read_configured_manifest, read_configured_manifest_as_written
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class BootManifestMixin(LifecycleState):
         reads.
         """
         await self._apply_stored_env_at_boot(kind=kind)
-        manifest = Manifest.model_validate(self._config_manager.read_manifest())
+        manifest = read_configured_manifest(self._config_manager)
         self._warn_dangling_boot_env_markers()
         return manifest
 
@@ -113,7 +114,7 @@ class BootManifestMixin(LifecycleState):
         their var names can be named.
         """
         try:
-            preserved = self._config_manager.read_manifest_preserved()
+            preserved = read_configured_manifest_as_written(self._config_manager)
         except FileNotFoundError:
             return
         dangling = sorted(
@@ -160,7 +161,7 @@ class BootManifestMixin(LifecycleState):
         copy stays authoritative; one that is there and cannot be read raises.
         """
         try:
-            fresh = Manifest.model_validate(self._config_manager.read_manifest())
+            fresh = read_configured_manifest(self._config_manager)
         except FileNotFoundError:
             logger.warning(
                 "no external manifest to re-read; using the in-memory MCP rows",

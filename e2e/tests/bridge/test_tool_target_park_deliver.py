@@ -144,7 +144,9 @@ async def test_tool_target_park_non_success_resume_delivers_the_routes_own_error
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     error_reply = "The assistant could not finish that one."
-    web, _route_name = await open_tool_target_web_visitor(bridge, uniq, "tterrtext", reply_texts={"error": error_reply})
+    web, _route_name = await open_tool_target_web_visitor(
+        bridge, uniq, "tterrtext", reply_texts={"error": {"en": error_reply}}
+    )
     marker = uniq("tterrtext-msg")
     interaction_id = await park_tool_target_message(bridge, web, marker)
 

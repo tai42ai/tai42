@@ -9,14 +9,19 @@ import threading
 from collections.abc import Iterator
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
 
 import pytest
+from jsonschema import Draft4Validator, Draft7Validator, Draft202012Validator, FormatChecker
+from jsonschema.protocols import Validator
+from jsonschema.validators import extend
 
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.json_schema_util import (
     InvalidJsonSchemaError,
     JsonSchemaValidationError,
     check_json_schema,
+    schema_validator,
     validate_against_json_schema,
     validation,
 )
@@ -416,3 +421,65 @@ def test_a_schema_with_no_exact_json_text_is_checked_and_validated_on_every_call
     with pytest.raises(JsonSchemaValidationError):
         validate_against_json_schema({"decimal_bound": 2}, schema)
     assert len(checked) == 3
+
+
+# -- decimal limits ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [19.99, 0.07, 1.1, -4.35, 100, 1e22, 0])
+def test_a_number_whose_decimal_text_fits_the_step_is_taken(value: float) -> None:
+    validate_against_json_schema(value, {"multipleOf": 0.01})
+
+
+@pytest.mark.parametrize("value", [19.999, 0.001, float("nan"), float("inf")])
+def test_a_number_whose_decimal_text_does_not_fit_the_step_is_refused(value: float) -> None:
+    with pytest.raises(JsonSchemaValidationError, match=r"is not a multiple of 0\.01"):
+        validate_against_json_schema(value, {"multipleOf": 0.01})
+
+
+def test_a_whole_step_judges_whole_and_fractional_numbers() -> None:
+    validate_against_json_schema(10**5000, {"multipleOf": 5})
+    validate_against_json_schema(15.0, {"multipleOf": 5})
+    for value in (7, 7.5):
+        with pytest.raises(JsonSchemaValidationError, match="is not a multiple of 5"):
+            validate_against_json_schema(value, {"multipleOf": 5})
+
+
+@pytest.mark.parametrize("dialect", [Draft202012Validator, Draft7Validator, Draft4Validator])
+def test_the_decimal_rule_holds_in_every_schema_version(dialect: type[Validator]) -> None:
+    validator = schema_validator({"properties": {"amount": {"multipleOf": 0.01}}}, dialect)
+    assert validator.is_valid({"amount": 19.99})
+    assert not validator.is_valid({"amount": 19.999})
+
+
+@pytest.mark.parametrize(
+    "dialect", ["https://json-schema.org/draft/2020-12/schema", "http://json-schema.org/draft-07/schema#"]
+)
+def test_the_decimal_rule_holds_in_a_subschema_that_names_its_version(dialect: str) -> None:
+    schema = {"properties": {"amount": {"$schema": dialect, "allOf": [{"multipleOf": 0.01}]}}}
+    validate_against_json_schema({"amount": 19.99}, schema)
+    with pytest.raises(JsonSchemaValidationError):
+        validate_against_json_schema({"amount": 19.999}, schema)
+
+
+def test_the_decimal_rule_keeps_the_class_s_own_pick_for_a_subschema() -> None:
+    picked: list[Any] = []
+
+    picking = extend(Draft202012Validator)
+
+    def evolve(self: Any, **changes: Any) -> Validator:
+        picked.append(changes["schema"])
+        return Draft202012Validator.evolve(self, **changes)
+
+    picking.evolve = evolve
+    amount = {"$schema": "http://json-schema.org/draft-07/schema#", "multipleOf": 0.01}
+    validator = schema_validator({"properties": {"amount": amount}}, picking)
+    assert validator.is_valid({"amount": 19.99})
+    assert not validator.is_valid({"amount": 19.995})
+    assert amount in picked
+
+
+def test_a_format_is_judged_where_a_checker_is_given() -> None:
+    schema = {"format": "ipv4"}
+    assert schema_validator(schema).is_valid("x")
+    assert not schema_validator(schema, format_checker=FormatChecker()).is_valid("x")

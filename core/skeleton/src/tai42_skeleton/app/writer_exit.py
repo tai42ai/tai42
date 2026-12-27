@@ -40,6 +40,7 @@ raises: no edge would ever run it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -76,6 +77,14 @@ class WorkerLeavingError(UnavailableError):
         )
         self.reason = reason
         self.change = change
+
+
+def _log_unrun_exit(why: str) -> None:
+    logger.error(
+        "writer exit: a change rolled the fleet and owes this writer's own restart, but %s — the exit "
+        "is not run and this worker awaits a respawn",
+        why,
+    )
 
 
 class WriterExitScope:
@@ -174,7 +183,8 @@ class WriterExitScope:
         """Close the scope: run the writer's exit it owes, for ``reason``, else release the exit it holds.
 
         The exit owns the held exits from here (:func:`~tai42_skeleton.app.graceful_exit.depart`)
-        and releases them on every path; a failed exit raises. A scope that owes nothing releases
+        and releases them on every path; a failed exit raises. A cancel before the worker decided
+        to leave is logged at ERROR, since the exit is then not run. A scope that owes nothing releases
         its hold: a recycle op that reached the worker meanwhile leaves it now
         (:meth:`~tai42_skeleton.app.lifecycle.bus_subscription.BusSubscriptionMixin._apply_recycle`).
         """
@@ -194,7 +204,12 @@ class WriterExitScope:
             holder._owes = True
             holder._holds.extend(holds)
             return
-        await depart(bus, reason, holds)
+        try:
+            await depart(bus, reason, holds)
+        except asyncio.CancelledError:
+            if bus.departing is None:
+                _log_unrun_exit("its edge was cancelled while the exit waited for another change")
+            raise
 
     def abandon(self, why: str) -> None:
         """Close the scope without the exit it owes: release the held exits, ERROR-logging ``why`` when it owed one.
@@ -207,11 +222,7 @@ class WriterExitScope:
         for hold in holds:
             bus.release_deferred_exit(hold)
         if owes:
-            logger.error(
-                "writer exit: a change rolled the fleet and owes this writer's own restart, but %s — the exit "
-                "is not run and this worker awaits a respawn",
-                why,
-            )
+            _log_unrun_exit(why)
 
 
 _scope: ContextVar[WriterExitScope | None] = ContextVar("tai42_writer_exit_scope", default=None)

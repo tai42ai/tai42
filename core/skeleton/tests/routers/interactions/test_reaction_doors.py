@@ -26,9 +26,9 @@ from tai42_skeleton.routers import interactions as router
 from ..._http_responses import response_data, response_error, response_json
 from ._harness import _identity, _seed_reacting_form, make_request
 
-# The callback door reads ``fire_continuation_after_claim`` as its OWN module global; resolve the
-# submodule through ``sys.modules`` (the package attribute ``callback`` is the route function, not
-# the module) so a clean-record test can stub the detached continuation fire on it.
+# The callback door reads ``enforce_submitted_check`` as its OWN module global; resolve the submodule
+# through ``sys.modules`` (the package attribute ``callback`` is the route function, not the module) so
+# a test can stub the check on it.
 callback_module = sys.modules["tai42_skeleton.routers.interactions.callback"]
 
 
@@ -233,7 +233,7 @@ async def test_callback_answer_submitted_clean_records_the_answer(wired, fake_cl
     async def _noop_fire(*args, **kwargs):
         return None
 
-    wired.monkeypatch.setattr(callback_module, "fire_continuation_after_claim", _noop_fire)
+    wired.monkeypatch.setattr(ops, "fire_continuation_after_claim", _noop_fire)
     captured: dict = {}
     _wire_submitted(wired, fake_client_ctx, returns={}, captured=captured)
     await _seed_reacting_form(wired, schema=_SUBMITTED_SCHEMA, reactions=_SUBMITTED_REACTIONS)

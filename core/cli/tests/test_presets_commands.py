@@ -476,6 +476,27 @@ def test_presets_rollback_posts_version(monkeypatch: pytest.MonkeyPatch) -> None
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize(
+    ("argv", "answer"),
+    [
+        (["save-version", "greet", "--description", "updated"], {"version": 5}),
+        (["rollback", "greet", "2"], {"active_version": 2}),
+    ],
+)
+def test_an_activation_prints_its_notes_after_the_result(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], answer: dict[str, int]
+) -> None:
+    noted = {**answer, "notes": ["first line", "second line"]}
+
+    result = run_cli(monkeypatch, lambda _request: data_response(noted), ["presets", *argv])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[-2:] == ["first line", "second line"]
+    assert "notes" not in result.output
+
+    result = run_cli(monkeypatch, lambda _request: data_response(noted), ["presets", *argv], json_output=True)
+    assert json.loads(result.output) == noted
+
+
 def test_presets_rename(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/presets/old/rename"

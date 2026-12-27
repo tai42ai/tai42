@@ -713,6 +713,7 @@ async def test_an_unreadable_form_reply_gets_one_unreadable_notice(
             "sender_identity": PHONE_NUMBER_ID,
             "kind": "form",
             "reason": InboundRejectionReason.UNREADABLE,
+            "locale": None,
         }
     ]
     assert not fake_httpx.calls

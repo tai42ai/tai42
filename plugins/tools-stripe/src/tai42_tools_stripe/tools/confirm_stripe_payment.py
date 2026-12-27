@@ -28,7 +28,7 @@ async def confirm_stripe_payment(event: dict[str, Any]) -> dict[str, Any]:
     """Answer a payment ask from a projected ``checkout.session.completed`` event.
 
     The single ``event`` param is required: a var-keyword signature cannot register as a tool, and
-    the hook's canonical ``expr`` is what puts an ``event`` key into the tool kwargs. Only a
+    the hook's canonical ``start_expr`` is what puts an ``event`` key into the tool kwargs. Only a
     ``paid`` session answers -- ``unpaid`` (async payment methods) and ``no_payment_required``
     (zero-total sessions) are rejected loudly by name. The later ``async_payment_succeeded`` event
     is out of scope.

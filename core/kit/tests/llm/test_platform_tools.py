@@ -62,6 +62,18 @@ async def test_a_handle_calls_the_callers_call_with_its_name_and_the_models_argu
 
 
 @pytest.mark.parametrize("by_preset", [False, True])
+@pytest.mark.parametrize("argument", ["config", "run_manager", "callbacks", "self", "args", "kwargs"])
+async def test_an_argument_of_any_name_reaches_the_call(by_preset: bool, argument: str) -> None:
+    call = _RecordingCall()
+    preset = PresetSpec(name="lookup", base_tool="lookup")
+    handle = preset_tool_handle(preset, call) if by_preset else platform_tool_handle("lookup", "", call)
+
+    await handle.ainvoke(_tool_call("lookup", {argument: {"a": 1}, "q": "x"}))
+
+    assert call.calls == [("lookup", {argument: {"a": 1}, "q": "x"})]
+
+
+@pytest.mark.parametrize("by_preset", [False, True])
 async def test_a_running_handle_reads_the_id_of_the_models_call_and_nothing_outside_it(by_preset: bool) -> None:
     read: list[str | None] = []
 
@@ -325,6 +337,25 @@ def test_a_presets_arguments_are_its_base_tools_less_the_fixed_kwargs() -> None:
         "type": "object",
         "properties": {"q": {"type": "string"}, "n": {"type": "integer"}},
         "required": ["q"],
+    }
+
+
+@pytest.mark.parametrize("key", ["$defs", "definitions"])
+def test_a_presets_arguments_keep_the_definitions_its_base_tools_point_to(key: str) -> None:
+    preset = PresetSpec(name="p", base_tool="base", fixed_kwargs={"fixed": 1})
+    place = {"type": "object", "properties": {"city": {"type": "string"}}}
+    base = {
+        "type": "object",
+        key: {"Place": place},
+        "properties": {"fixed": {"type": "integer"}, "where": {"$ref": f"#/{key}/Place"}},
+        "required": ["fixed", "where"],
+    }
+
+    assert preset_arguments_schema(preset, base) == {
+        "type": "object",
+        key: {"Place": place},
+        "properties": {"where": {"$ref": f"#/{key}/Place"}},
+        "required": ["where"],
     }
 
 

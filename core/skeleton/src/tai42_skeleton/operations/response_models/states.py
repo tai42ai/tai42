@@ -143,6 +143,75 @@ class StateDetachRequest(BaseModel):
     )
 
 
+class StateAttachmentUpdateRequest(BaseModel):
+    """An attachment's new ``declarations``, and the ``options`` of this one update."""
+
+    declarations: dict[str, JsonValue] = Field(
+        description="The template's declared inputs, as its parameter schema takes them; they replace the stored ones."
+    )
+    options: dict[str, JsonValue] = Field(
+        default_factory=dict[str, JsonValue],
+        description=(
+            "Directives for this update alone: `close`, the close input the template declares (`{}` when it declares "
+            "none), closes the open records the new declarations orphan."
+        ),
+    )
+
+
+class StateSearchRequest(BaseModel):
+    """A record search: the ``filters`` a record's document must contain, and the page to read."""
+
+    filters: dict[str, JsonValue] = Field(
+        default_factory=dict[str, JsonValue],
+        description="The JSON object a matching document contains; an empty one is refused.",
+    )
+    cursor: str | None = Field(default=None, description="The `next_cursor` of the page before; absent for the first.")
+    page_size: int | None = Field(
+        default=None, ge=1, description="Matches per page. A value over the server's cap is capped, never refused."
+    )
+
+
+class StateRecordDocument(RootModel[dict[str, JsonValue]]):
+    """The whole body is the subject's new document; no field wraps it."""
+
+
+class StateRecordPatch(RootModel[dict[str, JsonValue]]):
+    """The whole body is the patch: each of its top-level members replaces the document's; no field wraps it."""
+
+
+class StateValidateRequest(RootModel[dict[str, JsonValue]]):
+    """The whole body is the candidate document; no field wraps it."""
+
+
+class StateApplyRequest(BaseModel):
+    """An ordered batch of path ops for one subject's document."""
+
+    ops: list[dict[str, JsonValue]] = Field(
+        description="The ops, applied in order: each `{op, path, ...}`, its `path` the list of keys to its place."
+    )
+    op_id: str | None = Field(
+        default=None, description="The idempotency key: a repeat of it on the same state and subject applies nothing."
+    )
+
+
+class StateTemplateJqApplyRequest(BaseModel):
+    """An ``update`` program's ``input``, and the write's idempotency key."""
+
+    input: JsonValue = Field(default=None, description="The program's `$input`, any JSON.")
+    op_id: str | None = Field(
+        default=None, description="The idempotency key: a repeat of it on the same state and subject applies nothing."
+    )
+
+
+class StateFoldRequest(BaseModel):
+    """The subject a fold moves this one ``into``, and the ``mode`` the two documents combine by."""
+
+    into: StateSubject = Field(description="The subject that survives.")
+    mode: FoldMode = Field(
+        description="`switch` keeps the survivor's document alone; `merge` fills it with the folded one's members."
+    )
+
+
 class StateMigrationList(RootModel[list[StateMigrationEntry]]):
     """The bare-list body of ``list_state_migrations`` — every migration applied to the state, newest first."""
 

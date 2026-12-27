@@ -166,8 +166,9 @@ async def state_apply(
             ``set``/``remove`` and the keyed collection ops). A whole-path write over a
             ``composing`` path is refused before anything is committed.
         subject: The subject to address; see ``state_read``.
-        op_id: An optional idempotency key — a replayed ``op_id`` returns
-            ``applied=false`` without re-writing.
+        op_id: An optional idempotency key. It holds for one state and one subject: repeated
+            there it returns ``applied=false`` and changes nothing, on another state or subject
+            it applies.
 
     Returns:
         The apply result — ``{applied, data, seq, skipped}`` — with the resulting
@@ -206,8 +207,9 @@ async def state_apply_program(
         input: The program's ``$input``. When the program declares ``params`` it must be an
             object carrying exactly those keys; a program that declares none accepts any value.
         subject: The subject to address; see ``state_read``.
-        op_id: An optional idempotency key — a replayed ``op_id`` returns
-            ``applied=false`` without re-writing.
+        op_id: An optional idempotency key. It holds for one state and one subject: repeated
+            there it returns ``applied=false`` and changes nothing, on another state or subject
+            it applies.
 
     Returns:
         The apply result — ``{name, applied, data, seq, skipped}`` — with the resulting

@@ -10,8 +10,14 @@ import logging
 import re
 import sys
 import time
+from pathlib import Path
 
+import httpcore
+import httpcore2
+import httpx
+import httpx2
 import pytest
+from uvicorn.logging import AccessFormatter
 
 from tai42_kit.logging import (
     REDACTOR_FAILED,
@@ -24,6 +30,7 @@ from tai42_kit.logging import (
     register_record_redactor,
     register_transport_redaction,
 )
+from tai42_kit.logging.logger import AccessLogQueryMaskingFilter
 
 _SYNTH_RE = re.compile(r"SYNTH-\w+")
 
@@ -102,6 +109,20 @@ def test_tai_scope_scrubs_exc_text_and_stack_info():
     assert record.stack_info == "Stack: SYNTH-<masked>"
     # The handler's formatter reuses the redacted exc_text verbatim.
     assert "SYNTH-in-exception" not in logging.Formatter().format(record)
+
+
+def test_a_handler_that_formats_the_exception_itself_prints_it_masked():
+    _register_synth()
+    install_record_redaction()
+    try:
+        raise ValueError("SYNTH-in-exception")
+    except ValueError:
+        exc_info = sys.exc_info()
+    record = logging.getLogRecordFactory()("tai42_x", logging.ERROR, __file__, 1, "failed", None, exc_info)
+    assert record.exc_info is not None
+    printed = logging.Formatter().formatException(record.exc_info)  # type: ignore[arg-type]
+    assert "SYNTH-in-exception" not in printed
+    assert "ValueError: SYNTH-<masked>" in printed
 
 
 def test_a_marker_free_exception_is_not_rendered():
@@ -203,6 +224,36 @@ def test_every_matching_redactor_applies_and_a_marker_free_one_does_not():
     assert _make("tai42_x", "SYNTH-a and OTHER-x").getMessage() == "SYNTH-<masked> and OTHER-*"
 
 
+def test_a_marker_beside_an_apostrophe_is_found_as_the_text_is_printed():
+    register_record_redactor("quoted", markers=("'token'",), redact=lambda text: text.replace("s3cret", "***"))
+    install_record_redaction()
+    mapping = str({"note": "it's here", "token": "s3cret"})
+    assert "'token'" not in str((mapping,))  # its repr escapes the marker's quotes
+    record = _make("tai42_x", "config %s", (mapping,))
+    assert "s3cret" not in record.getMessage()
+    assert "it's here" in record.getMessage()
+
+
+def test_a_marker_only_in_an_argument_the_text_leaves_out_still_masks():
+    _register_synth()
+    install_record_redaction()
+    record = _make("tai42_x", "step %(step)s", ({"step": 1, "extra": "SYNTH-secret"},))
+    assert record.getMessage() == "step 1"
+    assert record.args is None
+
+
+def test_an_access_record_keeps_its_args_and_its_line():
+    _register_synth()
+    install_record_redaction("process")
+    path = "/cb?code=ONE-TIME&note=SYNTH-secret"
+    record = _make("uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("10.0.0.9:5", "GET", path, "1.1", 200))
+    assert record.args == ("10.0.0.9:5", "GET", "/cb?code=ONE-TIME&note=SYNTH-<masked>", "1.1", 200)
+
+    AccessLogQueryMaskingFilter().filter(record)
+    line = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False).format(record)
+    assert line == '10.0.0.9:5 - "GET /cb?code=<redacted>&note=<redacted> HTTP/1.1" 200 OK'
+
+
 def test_a_marker_free_record_keeps_its_lazy_args():
     _register_synth()
     install_record_redaction()
@@ -259,6 +310,25 @@ def test_transport_redaction_masks_both_transport_loggers(caplog: pytest.LogCapt
     assert all(record.args is None for record in caplog.records)
 
 
+@pytest.mark.parametrize("name", ["httpcore.http11", "httpcore.connection", "httpx2", "httpcore2.http11"])
+def test_transport_redaction_masks_a_debug_record_of_every_transport_logger(
+    name: str, caplog: pytest.LogCaptureFixture
+):
+    register_transport_redaction("synthetic", markers=("SYNTH-",), redact=_mask_synth)
+    with caplog.at_level(logging.DEBUG, logger=name):
+        logging.getLogger(name).debug("receive_response_headers.complete location=%r", "https://h/SYNTH-a")
+    assert "https://h/SYNTH-<masked>" in caplog.text
+    assert "SYNTH-a" not in caplog.text
+
+
+def test_the_transport_loggers_are_every_logger_the_http_libraries_log_on():
+    declared: set[str] = set()
+    for library in (httpx, httpx2, httpcore, httpcore2):
+        for source in Path(str(library.__file__)).parent.rglob("*.py"):
+            declared.update(re.findall(r'getLogger\("([^"]+)"\)', source.read_text(encoding="utf-8")))
+    assert declared <= set(TRANSPORT_LOGGERS)
+
+
 def test_transport_redaction_leaves_other_loggers_and_clean_records(caplog: pytest.LogCaptureFixture):
     register_transport_redaction("synthetic", markers=("SYNTH-",), redact=_mask_synth)
     with caplog.at_level(logging.INFO):
@@ -307,7 +377,12 @@ def test_a_transport_marker_that_is_not_a_non_empty_string_is_refused():
         ("https://h/p@q", "https://h/p@q"),
         ("https://h#a@b", "https://h#a@b"),
         ("https://h/x", "https://h/x"),
-        ("u:p@h/x", "u:p@h/x"),
+        ("u:p@h/x", f"{URL_REDACTION}@h/x"),
+        ("user:password@host:8080", f"{URL_REDACTION}@host:8080"),
+        ("user:p@ss@host:8080", f"{URL_REDACTION}@host:8080"),
+        ("//user:password@host:8080", f"//{URL_REDACTION}@host:8080"),
+        ("host:8080/p@q", "host:8080/p@q"),
+        ("https://relay/https://u:p@h/x", f"https://relay/https://{URL_REDACTION}@h/x"),
         ("", ""),
     ],
 )
@@ -327,14 +402,51 @@ def test_redact_urls_in_text_keeps_the_last_at_of_the_authority():
     assert redact_urls_in_text("see https://u:p@ss@h/x") == f"see https://{URL_REDACTION}@h/x"
 
 
+@pytest.mark.parametrize("joint", [",", ";", "|", "/", "-", "'", "#", "?", "/x?"])
+def test_redact_urls_in_text_masks_both_addresses_of_a_joined_pair(joint: str):
+    masked = redact_urls_in_text(f"tried https://u1:first@h1{joint}https://u2:second@h2/y?t=tok failed")
+    assert masked == f"tried https://{URL_REDACTION}@h1{joint}https://{URL_REDACTION}@h2/y?t={URL_REDACTION} failed"
+
+
+def test_redact_urls_in_text_masks_the_query_of_an_address_joined_after_a_fragment():
+    masked = redact_urls_in_text("https://h1/x?a=one#top,https://u:p@h2/y?b=two&c=three#end")
+    assert masked == (
+        f"https://h1/x?a={URL_REDACTION}#top,https://{URL_REDACTION}@h2/y?b={URL_REDACTION}&c={URL_REDACTION}#end"
+    )
+
+
+def test_redact_urls_in_text_masks_an_address_given_as_a_query_value_whole():
+    masked = redact_urls_in_text("https://h/cb?next=https://u:p@h2/hook/secret-path&k=v")
+    assert masked == f"https://h/cb?next={URL_REDACTION}&k={URL_REDACTION}"
+
+
+def test_redact_urls_in_text_masks_a_password_and_a_query_value_that_hold_an_apostrophe():
+    text = "connect to https://user:pa'ss@h/x?key=it's+secret failed"
+    assert redact_urls_in_text(text) == f"connect to https://{URL_REDACTION}@h/x?key={URL_REDACTION} failed"
+
+
+def test_redact_urls_in_text_keeps_the_quote_that_closes_an_address():
+    text = "Client error for url 'https://u:p@h/x?key=v' and 'http://h2/y'"
+    assert redact_urls_in_text(text) == (
+        f"Client error for url 'https://{URL_REDACTION}@h/x?key={URL_REDACTION}' and 'http://h2/y'"
+    )
+
+
 def test_redact_urls_in_text_leaves_non_url_text_untouched():
     text = "user@example plain words key=value ?q=1"
     assert redact_urls_in_text(text) == text
 
 
-def test_redact_urls_in_text_scans_an_adversarial_scheme_run_linearly():
-    # A long run of scheme-valid characters never followed by "://" must not backtrack quadratically.
-    text = "a" * 200_000
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * 200_000,  # scheme-valid characters never followed by "://"
+        "a://" + "'" * 200_000,
+        "http://h" + "a" * 200_000,
+        "a://#" * 40_000,
+    ],
+)
+def test_redact_urls_in_text_scans_an_adversarial_run_linearly(text: str):
     started = time.process_time()
     assert redact_urls_in_text(text) == text
     assert time.process_time() - started < 2.0

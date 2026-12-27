@@ -22,14 +22,16 @@ _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key
 _X_ONLY: dict[str, Any] = {"additionalProperties": False, "properties": {"x": {"type": "integer"}}}
 
 
-async def _seed_traced(states_pg: FakeStatesPg, fragment: dict[str, Any]) -> None:
-    """Declare ``alerts`` with a tracing template holding ``fragment`` attached at ``["a"]``.
+async def _seed_traced(
+    states_pg: FakeStatesPg, fragment: dict[str, Any], *, path: tuple[str, ...] = ("a",), **own: Any
+) -> None:
+    """Declare ``alerts``, with the fields ``own``, and a tracing template holding ``fragment`` attached at ``path``.
 
     The stored effective schema is the one the platform composes for that attachment.
     """
     body = {"kind": "state-template", "name": "m", "schema": fragment, "trace": {"enabled": True}}
-    base = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    effective = compose_effective_schema(base, [(validate_template(body), ["a"], {})])
+    base = {"type": "object", "properties": {"n": {"type": "integer"}, **own}}
+    effective = compose_effective_schema(base, [(validate_template(body), list(path), {})])
     states_pg.seed_declaration("alerts", schema=base, effective_schema=effective)
     states_pg.templates["m"] = {
         "name": "m",
@@ -41,7 +43,7 @@ async def _seed_traced(states_pg: FakeStatesPg, fragment: dict[str, Any]) -> Non
     states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
-        "path": ["a"],
+        "path": list(path),
         "parameters": {},
         "declarations": {},
         "updated_at": states_pg.tick(),
@@ -90,6 +92,11 @@ def _record(schema: dict[str, Any]) -> dict[str, Any]:
         ),
         pytest.param(_record({"type": "object", "maxProperties": 1}), ["a", "record"], id="max-properties"),
         pytest.param(_record({"type": "object", "maxProperties": 1.0}), ["a", "record"], id="max-properties-decimal"),
+        pytest.param(
+            _record({"type": "object", "patternProperties": {"^[a-z_]+$": {"type": "integer"}}}),
+            ["a", "record"],
+            id="key-pattern",
+        ),
     ],
 )
 async def test_traced_object_write_validates_under_the_composed_schema(
@@ -112,3 +119,24 @@ async def test_nullable_record_still_refuses_an_undeclared_property_and_admits_n
         await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": {"x": 1, "y": 2}}])
     data = await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": None}])
     assert data["a"]["record"] is None
+
+
+async def test_a_write_to_a_states_own_closed_object_is_admitted_under_a_tracing_root_attach(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    fragment = {"type": "object", "properties": {"y": {"type": "integer"}}}
+    await _seed_traced(states_pg, fragment, path=(), record={"type": "object", **_X_ONLY})
+    data = await _apply(store, catalog, [{"op": "set", "path": ["record"], "value": {"x": 1}}])
+    assert (data["record"]["x"], data["record"]["_trace"]["meta"]) == (1, {"source": "s1"})
+    with pytest.raises(ValueValidationError, match="'y' was unexpected"):
+        await _apply(store, catalog, [{"op": "set", "path": ["record"], "value": {"x": 1, "y": 2}}])
+
+
+async def test_an_empty_object_is_refused_where_one_property_is_asked_for_and_the_stamp_does_not_count(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    await _seed_traced(states_pg, _record({"type": "object", "minProperties": 1}))
+    with pytest.raises(ValueValidationError, match="does not have enough properties"):
+        await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": {}}])
+    data = await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": {"x": 1}}])
+    assert data["a"]["record"]["x"] == 1

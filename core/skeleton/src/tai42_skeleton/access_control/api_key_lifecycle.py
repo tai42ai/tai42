@@ -17,9 +17,9 @@ A key spans three homes, and every op here keeps them in step:
   Redis, created by the first counter write and deleted at revoke here.
 
 Backend errors are never swallowed — they propagate so a failed lifecycle op is loud.
-The orchestration is fail-closed (identity record first on mint, policy row first on
-revoke); a failure mid-way raises loudly rather than leaving a silent orphan, and every
-step is ordered so a plain retry finishes the job.
+The orchestration is fail-closed: a mint writes the identity record first, a revoke takes the
+rights off the policy row first and deletes that row last. A failure mid-way raises loudly
+rather than leaving a silent orphan; a repeated revoke finishes the one that failed.
 """
 
 from __future__ import annotations
@@ -117,18 +117,20 @@ async def add_user_api_key(
     *,
     owner_user_id: str,
     owner_may_be_disabled: bool = False,
+    key_fingerprint: str | None = None,
 ) -> tuple[str, dict[str, Any], str]:
     """Provision a new key for ``user_id`` and return ``(raw_sk_key, committed_body, key_fingerprint)``.
 
     The tuple is the raw ``sk-…`` (surfaced to the caller exactly once), the exact policy body
     committed to Postgres (so the caller records it as durable version history without re-reading
-    the store), and the fresh per-mint ``key_fingerprint`` (so the caller can surface it for a
+    the store), and the key's ``key_fingerprint`` (so the caller can surface it for a
     subsequent bind).
 
-    Every mint stamps a fresh ``key_fingerprint`` (``uuid4`` hex) into the committed
-    ``policy_data`` under :data:`KEY_FINGERPRINT_CLAIM` — the key's immutable, per-mint,
-    non-reusable identity a hook binding resolves against at fire, so a revoke+remint of
-    the same ``user_id`` leaves an old binding resolving to nothing.
+    Every mint stamps a ``key_fingerprint`` into the committed ``policy_data`` under
+    :data:`KEY_FINGERPRINT_CLAIM` — the immutable identity a hook binding resolves against at
+    fire. It is a fresh ``uuid4`` hex, so a revoke+remint of the same ``user_id`` leaves an old
+    binding resolving to nothing, unless ``key_fingerprint`` gives one: the backup restore gives
+    the archived key's own, so what was bound to that key resolves to the restored one.
 
     ``owner_user_id`` is REQUIRED: every api key belongs to a principal. The owner must be
     an EXISTING, ENABLED principal (a loud ``ValueError`` naming the state otherwise);
@@ -188,21 +190,20 @@ async def add_user_api_key(
     state = await api_key_state(user_id)
     if state == "orphaned":
         raise _orphaned_key_refusal(user_id)
-    if state in ("live", "account"):
+    if state == "live":
         raise ValueError(
-            f"user id {user_id!r} is already in use; to replace its key, revoke the key for "
-            "that user id, then re-import"
+            f"user id {user_id!r} is already in use by an api key; to replace that key, revoke it, then create it again"
         )
+    if state == "account":
+        raise ValueError(f"user id {user_id!r} is already in use by an account; choose another user id for the key")
     await _refuse_unmintable_policy(scopes, policy_data, condition)
 
     # 1. Identity record FIRST (fail-closed order) — the provider owns it. The owner
     #    claim rides the record so it surfaces in AuthIdentity.claims on every request.
     raw_key = await provider.provision(user_id, description, owner_user_id=owner_user_id)
 
-    # Fresh per-mint fingerprint: the immutable identity a hook binding resolves against
-    # at fire, so a binding to a previous mint of this user_id fails closed. The owner
-    # claim is always the second home the management/listing surface reads.
-    key_fingerprint = uuid4().hex
+    # The owner claim is always the second home the management/listing surface reads.
+    key_fingerprint = key_fingerprint or uuid4().hex
     policy_data = {
         **(policy_data or {}),
         KEY_FINGERPRINT_CLAIM: key_fingerprint,
@@ -326,7 +327,8 @@ async def remint_orphaned_api_key(user_id: str, description: str) -> str:
     restore. Returns the raw ``sk-…`` key (surfaced to the caller once).
 
     Raises ``ValueError`` when ``user_id`` is not in the ``orphaned`` state — never a
-    silent re-mint over a live key or an account row.
+    silent re-mint over a live key or an account row — and when the row holds no right,
+    as a revoke that failed part-way leaves it: a key minted onto it would open no door.
     """
     state = await api_key_state(user_id)
     if state != "orphaned":
@@ -336,8 +338,13 @@ async def remint_orphaned_api_key(user_id: str, description: str) -> str:
         )
     provider = _identity_provider()
     store = access_control_store()
-    body = await store.get_policy_body(user_id)
-    owner_user_id = ((body or {}).get("policy_data") or {}).get(OWNER_USER_ID_CLAIM)
+    body = await store.get_policy_body(user_id) or {}
+    if not body.get("scopes") and body.get("condition") is None:
+        raise ValueError(
+            f"the policy row of user id {user_id!r} holds no scope and no condition, so a key minted onto it "
+            "would grant nothing; revoke the key, then restore it"
+        )
+    owner_user_id = (body.get("policy_data") or {}).get(OWNER_USER_ID_CLAIM)
     if not owner_user_id:
         # A minted policy row with no owner claim is an ownerless key row: it has no
         # principal to re-home onto. The clean break re-initializes, never a silent
@@ -348,23 +355,20 @@ async def remint_orphaned_api_key(user_id: str, description: str) -> str:
     return raw_key
 
 
-async def _clear_policy_records(user_id: str) -> None:
-    """Delete the PG policy row, bump the policy version, and delete the live-context hash.
+async def _withdraw_rights(user_id: str) -> dict[str, Any] | None:
+    """Empty the policy row, bump the policy version, then delete the live-context hash; return the emptied row.
 
-    The FAIL-CLOSED order revoke depends on: the PG policy row FIRST (the whole authority a
-    bound background execution runs on, so the fire dies even if a later step fails); the
-    policy-version bump IMMEDIATELY behind it (the enforcer's cache is keyed
-    ``(user_id, version)``, so a warm slot serves the deleted key's scopes until the bump
-    lands); then the live-context hash ``ac:context:{user_id}`` (a residue would hand a
-    future remint of the same ``user_id`` the dead key's usage/quota counters). A failure in
-    any step RAISES loudly; every step is retriable.
+    The version bump follows the emptied row at once: the enforcer's cache is keyed
+    ``(user_id, version)``, so a warm slot serves the key's old scopes until it lands. A
+    residual ``ac:context:{user_id}`` hash would hand a later key of the same ``user_id``
+    this key's usage counters. ``None`` means the id has no policy row.
     """
     s = access_control_settings()
-    store = access_control_store()
-    await store.delete_policy(user_id)
+    emptied = await access_control_store().empty_policy(user_id)
     await policy_version.bump_policy_version()
     async with client_ctx(RedisClient, s.redis) as r:
         await awaited(r.delete(_context_key(s, user_id)))
+    return emptied
 
 
 async def revoke_api_key(user_id: str) -> bool:
@@ -375,33 +379,25 @@ async def revoke_api_key(user_id: str) -> bool:
     is already gone). Returns ``False`` for an unknown id and for a role-assigned ACCOUNT
     row (no fingerprint, no identity record) this surface must never delete.
 
-    The existence signal is the PROVIDER's identity record, read BEFORE deleting anything and
-    destroyed LAST: so a half-finished revoke of a live key still has the evidence a plain
-    retry needs (the policy row is deleted first, but the surviving identity record keeps the
-    retry on the live path). Only when no identity record exists does the policy row's
-    fingerprint decide the orphan-vs-account branch.
-
-    The record teardown (:func:`_clear_policy_records`) runs fail-closed; for a live key the
-    provider's ``revoke`` runs LAST, once every other record is gone. An orphaned row has no
-    identity record, so that final step is skipped. A failure mid-teardown RAISES loudly; the
-    residue (a key that verifies while holding no policy) is refused by the auth backend and a
-    repeat call clears it.
+    The rights go FIRST (:func:`_withdraw_rights`), then the identity record, and the emptied
+    policy row LAST: it holds the key's fingerprint and its owner, so whatever step fails, the
+    row still tells a repeat that there is a key to revoke and whose it is. Only the row this
+    revoke emptied is deleted: a key minted on the id since keeps its own. A failure at any
+    step RAISES loudly and a repeat runs every step again.
     """
     provider = _identity_provider()
     store = access_control_store()
 
-    if await provider.has_identity(user_id):
-        await _clear_policy_records(user_id)
-        # A concurrent revoke that won the race reached the same outcome, so still report True.
+    live = await provider.has_identity(user_id)
+    if not live:
+        body = await store.get_policy_body(user_id)
+        if body is None or not is_minted_policy(body):
+            return False
+    emptied = await _withdraw_rights(user_id)
+    if live:
+        # A concurrent revoke that won the race reached the same outcome, so its answer is not read.
         await provider.revoke(user_id)
-        logger.info("access_control: revoked api key for user_id=%s", user_id)
-        return True
-
-    # No identity record: an orphaned MINTED policy row (it carries the key fingerprint) is
-    # cleared here; a role-assigned account row and an unknown id are left untouched (False).
-    body = await store.get_policy_body(user_id)
-    if body is None or not is_minted_policy(body):
-        return False
-    await _clear_policy_records(user_id)
-    logger.info("access_control: revoked orphaned api key policy for user_id=%s (no identity record)", user_id)
+    if emptied is not None:
+        await store.delete_policy(user_id, fingerprint=emptied["policy_data"].get(KEY_FINGERPRINT_CLAIM))
+    logger.info("access_control: revoked api key for user_id=%s (identity record: %s)", user_id, live)
     return True

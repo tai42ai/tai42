@@ -14,7 +14,7 @@ def ask_text_form(question: str, payload: dict[str, Any] | None) -> str:
     """The text form of an ask of ``question`` carrying ``payload``."""
     if payload is None:
         return question
-    payload_text = json.dumps(payload)
+    payload_text = json.dumps(payload, ensure_ascii=False)
     return f"{question}\n\n{payload_text}" if question else payload_text
 
 

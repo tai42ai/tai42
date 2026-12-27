@@ -15,6 +15,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
+    emit_result_then_notes,
     load_json_object_arg,
     load_text_arg,
     parse_extension_combos,
@@ -385,7 +386,7 @@ def save_version(
         )
     with ctx_obj.client() as client:
         data = client.post(f"/api/presets/{seg(name)}/versions", json=body)
-    emit_result(ctx_obj, data)
+    emit_result_then_notes(ctx_obj, data)
 
 
 @app.command("rollback")
@@ -402,7 +403,7 @@ def rollback_preset(
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.post(f"/api/presets/{seg(name)}/rollback", json={"version": version})
-    emit_result(ctx_obj, data)
+    emit_result_then_notes(ctx_obj, data)
 
 
 @app.command("rename")

@@ -375,3 +375,46 @@ def test_person_store_refuses_without_the_redis_conversations_backend(monkeypatc
     monkeypatch.delenv("CONVERSATIONS_REDIS_URL", raising=False)
     with pytest.raises(NotSupportedError):
         ConversationPersonStore(ConversationsSettings())
+
+
+# -- the person an id stands for ------------------------------------------------
+
+
+async def test_an_absorbed_id_reads_as_the_last_survivor_and_its_own_row_as_gone(monkeypatch):
+    fake = FakeRecordRedis()
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPersonStore)
+    now = datetime.now(UTC)
+    for person_id, days in (("p-old", 2), ("p-mid", 1), ("p-new", 0)):
+        _seed_person(fake, _person(person_id, [person_address(f"+1555{days}")], created_at=now - timedelta(days=days)))
+    await store.merge("p-new", "p-mid")
+    await store.merge("p-mid", "p-old")
+
+    for person_id in ("p-old", "p-mid", "p-new"):
+        found = await store.get_by_id_or_survivor(person_id)
+        assert found is not None
+        assert found.person_id == "p-old"
+    assert await store.get_by_id("p-new") is None
+    assert await store.get_by_id_or_survivor("p-unknown") is None
+
+
+async def test_a_survivor_being_erased_reads_as_gone_for_every_id_it_stands_for(monkeypatch):
+    fake = FakeRecordRedis()
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPersonStore)
+    now = datetime.now(UTC)
+    _seed_person(fake, _person("p-old", [person_address("+15551")], created_at=now - timedelta(days=1)))
+    _seed_person(fake, _person("p-new", [person_address("+15552")], created_at=now))
+    await store.merge("p-new", "p-old")
+
+    await store.mark_erasing("p-old")
+
+    assert await store.get_by_id_or_survivor("p-old") is None
+    assert await store.get_by_id_or_survivor("p-new") is None
+
+
+async def test_a_pointer_at_a_survivor_with_no_row_raises(monkeypatch):
+    fake = FakeRecordRedis()
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPersonStore)
+    fake.seed_absorbed("p-new", "p-gone")
+
+    with pytest.raises(RuntimeError, match="points at the survivor p-gone, whose row is gone"):
+        await store.get_by_id_or_survivor("p-new")

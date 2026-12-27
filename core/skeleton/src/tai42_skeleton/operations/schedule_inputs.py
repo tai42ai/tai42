@@ -162,9 +162,11 @@ async def create_input_schedule(
     contract: ParkableDoorMixin | None,
 ) -> Any:
     """Create the schedule at a session or an agent: write a recurring one, or hand a run-once one's fire over now."""
+    region = binding_save(instance.app) if state_binding is not None else nullcontext(None)
     if cadence is None:
-        with definition_door("schedule"):
-            await check_schedule_definition(None, None, contract)
+        async with region as save:
+            with definition_door("schedule"):
+                await check_schedule_definition(save, state_binding, contract)
         return await _fire_run_once(
             target_kind, target_name, schedule_input, subject=subject, state_binding=state_binding, contract=contract
         )
@@ -173,7 +175,6 @@ async def create_input_schedule(
         {"target_kind": target_kind, "target_name": target_name, "input": schedule_input.model_dump(mode="json")},
         cadence,
     )
-    region = binding_save(instance.app) if state_binding is not None else nullcontext(None)
     async with region as save:
         with definition_door("schedule"):
             await check_schedule_definition(save, state_binding, contract, name=name)

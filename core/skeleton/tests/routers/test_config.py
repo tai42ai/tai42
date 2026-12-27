@@ -109,14 +109,28 @@ def install(monkeypatch):
 
 
 async def test_read_env(install, monkeypatch):
-    install({"API_KEY": "abc", "DEBUG": "1"})
-    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "API_KEY")
-    env_secret_marks_settings.cache_clear()
+    env = {"API_KEY": "abc", "DEBUG": "1", "TAI_ENV_SECRET_KEYS": "API_KEY"}
+    install(env)
     resp = await router.read_env(path_params_request())
     assert resp.status_code == 200
-    assert response_json(resp) == {
-        "data": {"env": {"API_KEY": "abc", "DEBUG": "1"}, "secret_keys": ["API_KEY"], "deployment_keys": []}
-    }
+    assert response_json(resp) == {"data": {"env": env, "secret_keys": ["API_KEY"], "deployment_keys": []}}
+
+
+async def test_read_env_shows_a_mark_just_written_before_this_worker_reloads(install, monkeypatch):
+    # The write landed in the store; this process still runs on what it loaded before it.
+    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "OLD_MARK")
+    env_secret_marks_settings.cache_clear()
+    install({"API_KEY": "abc", "TAI_ENV_SECRET_KEYS": "OLD_MARK,API_KEY"})
+    assert response_data(await router.read_env(path_params_request()))["secret_keys"] == ["API_KEY", "OLD_MARK"]
+
+
+async def test_read_env_shows_the_marks_the_deployment_sets(install, monkeypatch):
+    # The deployment's value wins over a stored copy, which never takes effect.
+    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "API_KEY")
+    recapture_deployment_env()
+    env_secret_marks_settings.cache_clear()
+    install({"API_KEY": "abc", "TAI_ENV_SECRET_KEYS": "STALE"})
+    assert response_data(await router.read_env(path_params_request()))["secret_keys"] == ["API_KEY"]
 
 
 async def test_read_env_names_the_stored_keys_the_deployment_sets(install, monkeypatch):

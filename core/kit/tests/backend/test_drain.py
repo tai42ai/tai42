@@ -24,7 +24,7 @@ import pytest
 from tai42_contract.backend.runtime import BackendRuntime
 
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .fakes import (
     FakeApp,
@@ -43,8 +43,7 @@ _BACKENDS = [
     pytest.param(FakeForkingBackend, FakeThreadWorker, id="worker-thread"),
 ]
 
-# The other half of the mode grid: a runtime driven off the inline path that
-# pulls no work, so none of the drain machinery may touch it.
+# The same two modes for a runtime that pulls no work.
 _REPORTERS = [
     pytest.param(FakeOnLoopBackend, FakeOnLoopReporter, id="on-loop"),
     pytest.param(FakeForkingBackend, FakeThreadReporter, id="worker-thread"),
@@ -167,6 +166,57 @@ async def test_a_repeated_signal_escalates_from_drain_to_terminate(
     assert "drained" in runtime.calls
 
 
+@pytest.mark.parametrize(("backend_cls", "runtime_cls"), _BACKENDS)
+async def test_a_repeated_cancellation_does_not_cut_the_wait_for_the_running_work(
+    backend_cls: type[FakeOnLoopBackend], runtime_cls: type[RecordingRuntime], app: FakeApp
+) -> None:
+    backend = backend_cls()
+    task = asyncio.create_task(backend.launch(["worker"]))
+    app.lifecycle.mark_ready()
+    runtime = await running_runtime(runtime_cls)
+    runtime.drain_stalls = True
+    task.cancel()
+    await poll_until(lambda: runtime.drain_requests == 1)
+
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    assert "aclose" not in runtime.calls
+
+    runtime.release()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
+    assert runtime.calls.index("drained") < runtime.calls.index("aclose")
+
+
+async def test_a_repeated_cancellation_does_not_extend_the_drain_s_limit(
+    app: FakeApp, caplog: pytest.LogCaptureFixture
+) -> None:
+    class _ImpatientBackend(FakeOnLoopBackend):
+        @property
+        def drain_timeout(self) -> float:
+            return 0.3
+
+    task = asyncio.create_task(_ImpatientBackend().launch(["worker"]))
+    app.lifecycle.mark_ready()
+    runtime = await running_runtime(FakeOnLoopWorker)
+    runtime.drain_stalls = True
+    loop = asyncio.get_running_loop()
+    asked_at = loop.time()
+
+    with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
+        while not task.done() and loop.time() < asked_at + WAIT_TIMEOUT_S:
+            task.cancel()
+            await asyncio.sleep(0.02)
+
+    assert task.cancelled()
+    assert "did not return within 0.3s of the drain request" in caplog.text
+    assert runtime.calls[-1] == "aclose"
+    runtime.release()
+
+
 async def test_a_runtime_with_no_cold_stop_keeps_draining(app: FakeApp, caplog: pytest.LogCaptureFixture) -> None:
     # The contract's default cold stop reports the gap and lets the warm drain
     # run out, rather than raising into the host's signal path.
@@ -263,58 +313,73 @@ def _settle() -> None:
     poll_until_blocking(lambda: not any(thread.name.startswith("tai-backend-") for thread in threading.enumerate()))
 
 
-# -- the non-consuming half of the grid ---------------------------------------
+# -- the runtimes that pull no work --------------------------------------------
 
 
 @pytest.mark.parametrize(("backend_cls", "runtime_cls"), _REPORTERS)
-async def test_cancelling_a_non_consuming_runtime_ends_it_cleanly(
+async def test_a_cancelled_runtime_that_pulls_no_work_is_asked_to_return_and_awaited(
     backend_cls: type[FakeOnLoopBackend], runtime_cls: type[RecordingRuntime], app: FakeApp
 ) -> None:
-    # A runtime that pulls no work holds no in-flight work and declares no
-    # ``request_drain``. Routing it through the drain path would call the
-    # contract's raising default and turn a clean stop into a NotImplementedError
-    # that swallows the cancellation.
     backend = backend_cls()
     task = asyncio.create_task(backend.launch(["reporter"]))
+    app.lifecycle.mark_ready()
     runtime = await running_runtime(runtime_cls)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
-    assert task.cancelled()
-    assert runtime.drain_requests == 0
-    assert runtime.terminate_requests == 0
-    assert runtime.calls[-1] == "aclose"
-    # The body never RETURNED — a cancellation is not a drain, and nothing here
-    # waits for in-flight work that by declaration does not exist.
-    assert "drained" not in runtime.calls
-    # It still built (that is every runtime's own step); only the readiness gate
-    # and the drain wiring are the consumer's.
-    assert runtime.calls[0] == "build"
+    assert runtime.calls == ["build", "run", "request_drain", "drained", "aclose"]
     assert signal_chain.subscribers(signal.SIGTERM) == ()
+
+
+@pytest.mark.parametrize(("backend_cls", "runtime_cls"), _REPORTERS)
+async def test_a_stop_signal_asks_a_runtime_that_pulls_no_work_to_return(
+    backend_cls: type[FakeOnLoopBackend], runtime_cls: type[RecordingRuntime], app: FakeApp
+) -> None:
+    backend = backend_cls()
+    task = asyncio.create_task(backend.launch(["reporter"]))
+    app.lifecycle.mark_ready()
+    runtime = await running_runtime(runtime_cls)
+
+    signal_chain._dispatch(signal.SIGTERM)
+
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
+    assert runtime.calls == ["build", "run", "request_drain", "drained", "aclose"]
+
+
+@pytest.mark.parametrize(("backend_cls", "runtime_cls"), _REPORTERS)
+async def test_a_body_that_pulls_no_work_and_outlasts_its_window_is_abandoned_and_reported(
+    backend_cls: type[FakeOnLoopBackend],
+    runtime_cls: type[RecordingRuntime],
+    app: FakeApp,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("tai42_kit.backend.base.DRAIN_MARGIN_SECONDS", 0.0)
+    monkeypatch.setattr(runtime_cls, "drain_window", 0.05)
+    backend = backend_cls()
+    task = asyncio.create_task(backend.launch(["reporter"]))
+    app.lifecycle.mark_ready()
+    runtime = await running_runtime(runtime_cls)
+    runtime.drain_stalls = True
+
+    with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
+
+    assert "reporter: the run body did not return within 0.05s of the drain request" in caplog.text
+    assert runtime.calls == ["build", "run", "request_drain", "aclose"]
 
     runtime.release()
     await asyncio.to_thread(_settle)
 
 
-async def test_a_cancelled_non_consuming_loop_body_receives_the_cancellation(app: FakeApp) -> None:
-    # Awaited, not shielded: the cancellation reaches the body itself, which is
-    # the only stop a non-consuming runtime has.
+async def test_a_body_that_pulls_no_work_and_returns_closes_cleanly(app: FakeApp) -> None:
     backend = FakeOnLoopBackend()
     task = asyncio.create_task(backend.launch(["reporter"]))
-    runtime = await running_runtime(FakeOnLoopReporter)
-
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
-
-    assert "body_cancelled" in runtime.calls
-
-
-async def test_a_non_consuming_body_that_returns_closes_cleanly(app: FakeApp) -> None:
-    backend = FakeOnLoopBackend()
-    task = asyncio.create_task(backend.launch(["reporter"]))
+    app.lifecycle.mark_ready()
     runtime = await running_runtime(FakeOnLoopReporter)
 
     runtime.release()
@@ -409,50 +474,7 @@ async def test_a_cancelled_aclose_after_an_overrun_is_expected_noise(
     await asyncio.to_thread(_settle)
 
 
-async def test_a_thread_body_the_cancellation_cannot_stop_is_reported(
-    app: FakeApp, caplog: pytest.LogCaptureFixture
-) -> None:
-    # Cancelling the bridge ends the AWAIT, never the thread. Nothing here can stop
-    # a thread already inside the run body, so it is abandoned as a daemon and said
-    # out loud — the same bounded-and-loud discipline as an overrun drain.
-    backend = FakeForkingBackend()
-    task = asyncio.create_task(backend.launch(["reporter"]))
-    runtime = await running_runtime(FakeThreadReporter)
-
-    with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
-
-    assert "cannot stop a run body already on its thread" in caplog.text
-    assert "fake-forking reporter" in caplog.text
-    assert "drained" not in runtime.calls
-
-    runtime.release()
-    await asyncio.to_thread(_settle)
-
-
-async def test_a_loop_body_that_takes_the_cancellation_is_not_reported_as_abandoned(
-    app: FakeApp, caplog: pytest.LogCaptureFixture
-) -> None:
-    # The on-loop half of the same quadrant: the cancellation really does reach the
-    # body, so there is nothing abandoned and nothing to report.
-    backend = FakeOnLoopBackend()
-    task = asyncio.create_task(backend.launch(["reporter"]))
-    runtime = await running_runtime(FakeOnLoopReporter)
-
-    with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
-
-    assert "body_cancelled" in runtime.calls
-    assert "abandoning it on its daemon thread" not in caplog.text
-
-
-async def test_a_non_consuming_thread_body_that_raises_surfaces_on_the_loop(app: FakeApp) -> None:
-    # The non-consuming quadrant gets the same bridge as the consuming one: a
-    # thread's exception is carried back rather than dying with the thread.
+async def test_a_thread_body_that_pulls_no_work_and_raises_surfaces_on_the_loop(app: FakeApp) -> None:
     class _FailingReporter(FakeThreadReporter):
         def __init__(self, args) -> None:
             super().__init__(args)
@@ -461,6 +483,7 @@ async def test_a_non_consuming_thread_body_that_raises_surfaces_on_the_loop(app:
     class _Backend(FakeForkingBackend):
         runtimes: ClassVar[_Runtimes] = {"reporter": _FailingReporter}
 
+    app.lifecycle.mark_ready()
     with pytest.raises(RuntimeError, match="the exporter died on its own thread"):
         await asyncio.wait_for(_Backend().launch(["reporter"]), timeout=WAIT_TIMEOUT_S)
 

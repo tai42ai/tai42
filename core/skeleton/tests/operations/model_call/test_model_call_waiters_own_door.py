@@ -12,23 +12,29 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CallerAskLanding,
     DeferredBinding,
+    RunFailed,
+    RunIdentityUnboundError,
+    SuspendedInteraction,
     current_caller_ask_landing,
     declare_caller_ask_landing,
     deferred_binding_scope,
 )
 from tai42_contract.states.binding import StateBinding
-from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_contract.tools import TOOL_META_PAUSES, tool_call_frame
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.interactions.park_waited import open_questions_behind
 from tai42_kit.utils.state_context import current_state_context
 from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.execution_identity import capture_fire_identity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
-from ..._fakes.scripted_chat import answer
+from ..._fakes.access_control_gate import set_access_control
+from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ._another_driver import (
     DOOR_LANDS,
     LateParkingRun,
@@ -39,10 +45,11 @@ from ._another_driver import (
     questions_of,
     sent_to_doors,
 )
-from ._asking_platform import PERSON, AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._asking_platform import PERSON, AskingPlatform, ask_call, asking_platform, step, subject_context, tool_call
 from ._rig import DURABLE
 
 _HOLDER_LANDS = CallerAskLanding(can_land=True, label="holder")
+_NAMES_NO_KEY = "the continuation door's identity cannot be bound: it names no key"
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
 
@@ -137,6 +144,104 @@ async def test_a_waiter_whose_identity_is_refused_ends_failed_where_it_is_about_
     assert not await platform.store.continuation_due_present(platform.redis, persons)
     await platform.redeliver_due()
     assert len(await platform.ends("t")) == 1
+
+
+def _look(platform: AskingPlatform, **registration: Any) -> list[str | None]:
+    """Register the tool ``look``; who each run of it acts as, in order."""
+    ran_as: list[str | None] = []
+
+    def look() -> str:
+        """Note who the run acts as."""
+        ran_as.append(capture_fire_identity()[0])
+        return "seen"
+
+    platform.app.tools.tool(force=True, name="look", **registration)(look)
+    return ran_as
+
+
+async def _woken_without_identity(platform: AskingPlatform, *, door_held: bool) -> tuple[str, ScriptedChatModel]:
+    """A call on ``t`` waiting for a held call paused on a person's question, whose door is gone, or where
+    ``door_held`` names no identity; the question, and the model the call goes on with: it looks, then asks."""
+    await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
+    platform.stores.script(step(tool_call("nested", input={"text": "ask"})))
+    platform.stores.script(step(ask_call("n1")))
+    with at_door("starters"), declare_caller_ask_landing(DOOR_LANDS):
+        await platform.run(
+            input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["nested", "ask", "look"]
+        )
+    [persons] = await questions_of(platform, "n1?")
+    [waiter] = await platform.waiting_on(persons)
+    door = await platform.store.read_waiter_door(platform.redis, waiter.chain_key)
+    assert door is not None
+    await platform.store.drop_waiter_door(platform.redis, waiter.chain_key)
+    if door_held:
+        nobodys = door.model_copy(update={"identity": None, "fingerprint": None})
+        await platform.store.add_waiter_door(platform.redis, waiter.chain_key, nobodys, 900)
+    platform.stores.script(answer("nested done"))
+    return persons, platform.stores.script(step(tool_call("look")), step(ask_call("late")))
+
+
+@pytest.mark.parametrize("door_held", [False, True], ids=["no-door", "door-without-identity"])
+async def test_a_waiter_that_names_no_identity_ends_failed_and_runs_nothing_with_access_control_on(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch, door_held: bool
+) -> None:
+    sent = sent_to_doors(platform)
+    ran_as = _look(platform)
+    persons, model = await _woken_without_identity(platform, door_held=door_held)
+
+    set_access_control(monkeypatch, enable=True)
+    await platform.answer(persons, "blue")
+    set_access_control(monkeypatch, enable=False)
+
+    assert (model.sent, ran_as, sent) == ([], [], [])
+    [end] = await platform.ends("t")
+    assert isinstance(end.value, RunFailed)
+    assert end.value.outcome["error"] == _NAMES_NO_KEY
+    failed = [("failed", {"tai42:identity_unbound": _NAMES_NO_KEY})]
+    assert await platform.waiting_outcomes() == (failed if door_held else [])
+    assert (await platform.live_steps("t"), await platform.standing()) == ([], [])
+
+
+@pytest.mark.parametrize("door_held", [False, True], ids=["no-door", "door-without-identity"])
+async def test_a_waiter_that_names_no_identity_goes_on_as_the_deployment_and_asks_with_access_control_off(
+    platform: AskingPlatform, door_held: bool
+) -> None:
+    ran_as = _look(platform)
+    persons, _model = await _woken_without_identity(platform, door_held=door_held)
+
+    await platform.answer(persons, "blue")
+
+    assert ran_as == [DEPLOYMENT_IDENTITY.user_id]
+    assert await questions_of(platform, "late?") == await platform.standing()
+    [end] = await platform.ends("t")
+    assert isinstance(end.value, SuspendedInteraction)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "registration"),
+    [
+        ("look", {}, {}),
+        ("look", {}, {"tier": "fenced"}),
+        ("model_call", {"input": {"text": "go"}}, {}),
+    ],
+    ids=["plain-tool", "fenced-tool", "model-call"],
+)
+async def test_nothing_a_run_with_no_door_starts_is_run_with_access_control_on(
+    platform: AskingPlatform,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, Any],
+    registration: dict[str, Any],
+) -> None:
+    ran_as = _look(platform, **registration)
+    model = platform.stores.script(answer("done"))
+    set_access_control(monkeypatch, enable=True)
+
+    with subject_context(), tool_call_frame(), pytest.raises(RunIdentityUnboundError, match="it names no key"):
+        async with waiter_frame_module.door_frame(None):
+            await platform.app.tools.run_tool(tool, arguments)
+
+    assert (ran_as, model.sent) == ([], [])
 
 
 async def test_an_end_a_receiver_took_is_told_a_late_waiter_and_not_the_door_of_the_call(

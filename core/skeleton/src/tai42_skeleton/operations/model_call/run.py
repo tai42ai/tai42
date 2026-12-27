@@ -2,13 +2,14 @@
 
 The loop is the kit's, with the pause's hook first where the run can pause. A drive that ends with neither an answer
 nor a pause ends with the refusal its cause maps to; a cause no refusal names propagates as it is. Whoever ends the
-run takes down what such a drive left.
+run takes down what such a drive left. An input whose own request the provider refused is taken back out of the thread.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
@@ -21,6 +22,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
+from tai42_kit.llm.model_requests import CutOffToolCallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError
 from tai42_kit.llm.runtime import validate_structured_output
 from tai42_kit.llm.stream_projection import LoopEvent
@@ -29,11 +31,13 @@ from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.run_trace import open_run_trace
 
+from tai42_skeleton.operations.model_call.content import InputMessages
 from tai42_skeleton.operations.model_call.errors import (
     CallerAskRefusedError,
     ProviderRefusalError,
     StepBoundReachedError,
     StructuredOutputSpentError,
+    ToolCallCutOffError,
     UnsupportedToolResultError,
     UsageMissingError,
 )
@@ -41,10 +45,11 @@ from tai42_skeleton.operations.model_call.pause.drive import DrivePause, pause_b
 from tai42_skeleton.operations.model_call.pause.errors import PausedCheckpointMissingError
 from tai42_skeleton.operations.model_call.pause.middleware import PauseMiddleware, left_pause_ends
 from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
-from tai42_skeleton.operations.model_call.pause.takedown import end_left, thread_left
+from tai42_skeleton.operations.model_call.pause.takedown import ThreadLeft, end_left, thread_left
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
 from tai42_skeleton.operations.model_call.tools import CallReach
+from tai42_skeleton.presets.secret_refs import take_out_secrets
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.tool_search import tool_search_settings
 
@@ -75,6 +80,8 @@ def _refusal(exc: BaseException, loop: ModelLoop, max_steps: int) -> BaseExcepti
         return StepBoundReachedError(max_steps)
     if isinstance(exc, StructuredOutputRetriesSpentError):
         return StructuredOutputSpentError(str(exc))
+    if isinstance(exc, CutOffToolCallError):
+        return ToolCallCutOffError(str(exc))
     if isinstance(exc, UsageFiguresMissingError):
         return UsageMissingError(str(exc))
     if isinstance(exc, UncarriedMediaResultError):
@@ -93,12 +100,21 @@ def _answer(parts: LoopParts, text: str, structured: Any) -> Any:
     return to_jsonable_python(validate_structured_output(structured, response_format))
 
 
-def pause_identity(parts: LoopParts, thread: CallThread, dispatched_under: str | None) -> PauseIdentity:
-    """What a pause of this drive records: the loop's fields, the thread, the chain key and the run's end record."""
+def pause_identity(
+    parts: LoopParts, thread: CallThread, dispatched_under: str | None, requests_made: int
+) -> PauseIdentity:
+    """What a pause of this drive records: the loop's fields, the thread, the chain key and the run's end record.
+
+    The fields name the provider the model was built for, so the resumed loop goes on with it.
+    A secret of the fields is recorded as the reference it was read by; one that names none raises ``ValueError``.
+    """
+    call, secrets = take_out_secrets({**parts.fields.model_dump(), "llm_provider": parts.provider})
     return PauseIdentity(
         provider=thread.provider,
         stored_name=thread.stored_name,
-        call=parts.fields.model_dump(mode="json"),
+        call=to_jsonable_python(call),
+        secrets=secrets,
+        requests_made=requests_made,
         run_delivery_id=get_run_delivery_id(),
         end_record=tai42_app.interactions.capture_run_end_record(),
         dispatched_under=dispatched_under,
@@ -107,7 +123,9 @@ def pause_identity(parts: LoopParts, thread: CallThread, dispatched_under: str |
     )
 
 
-async def _built_loop(parts: LoopParts, thread: CallThread | None, can_pause: bool, trace: Any) -> ModelLoop:
+async def _built_loop(
+    parts: LoopParts, thread: CallThread | None, can_pause: bool, trace: Any, requests_made: int
+) -> ModelLoop:
     fields = parts.fields
     tools_on_demand = (
         await ToolsOnDemandMiddleware.start(
@@ -123,7 +141,7 @@ async def _built_loop(parts: LoopParts, thread: CallThread | None, can_pause: bo
     )
     return await build_model_loop(
         parts.llm,
-        fields.llm_provider,
+        parts.provider,
         tools=parts.tools.handles,
         instructions=fields.instructions,
         max_steps=fields.max_steps,
@@ -133,6 +151,7 @@ async def _built_loop(parts: LoopParts, thread: CallThread | None, can_pause: bo
         middlewares=[PauseMiddleware()] if can_pause else [],
         tools_on_demand=tools_on_demand,
         trace=trace,
+        requests_made=requests_made,
     )
 
 
@@ -165,8 +184,9 @@ async def drive_call(
     can_pause: bool,
     pause: DrivePause,
     dispatched_under: str | None,
-    messages: Sequence[BaseMessage] = (),
+    messages: InputMessages | None = None,
     resume: Any = None,
+    requests_made: int = 0,
     sink: EventSink | None = None,
     written: Written | None = None,
 ) -> CallEnd:
@@ -178,30 +198,42 @@ async def drive_call(
     ended asks the model nothing and ends with the answer the thread holds. ``dispatched_under`` is the chain key the
     call was dispatched under, kept with its pause. ``pause`` is the caller's, and holds what
     the drive came to of its pause; a drive that raises takes nothing down, its caller does where the raise ends the
-    run.
+    run. A drive that ends with an answer withdraws the questions its calls stored. ``requests_made`` are the model
+    requests the call's earlier drives made, counted against its step bound.
+
+    Where the provider refuses what the first request holds, the call's input is taken back out of the thread, the
+    lines written with it left in words; after any other failure the thread stands as it is.
     """
     with open_run_trace(input_=None) as root:
-        loop = await _built_loop(parts, thread, can_pause, root.context)
+        loop = await _built_loop(parts, thread, can_pause, root.context, requests_made)
+        unwritten: Sequence[BaseMessage] = messages.written if messages is not None else ()
         try:
             async with pause_bindings(can_pause, pause):
                 if resume is not None:
                     await _refuse_gone_thread(loop)
-                if thread is not None and messages:
+                if thread is not None and unwritten:
                     left = await thread_left(thread.key)
-                    await loop.write([*left_pause_ends(await loop.history()), *messages])
+                    await loop.write([*left_pause_ends(await loop.history()), *unwritten])
                     if written is not None:
                         written()
-                    messages = ()
+                    unwritten = ()
                     await end_left((), DrivePause(), left)
-                text, structured = await _driven(loop, parts, messages, resume, sink)
+                text, structured = await _driven(loop, parts, unwritten, resume, sink)
                 usage = _usage(loop)
                 if can_pause and thread is not None:
-                    identity = pause_identity(parts, thread, dispatched_under)
-                    paused = await pending_pause(loop.graph, loop.config, identity, pause)
+                    paused = await pending_pause(
+                        loop.graph,
+                        loop.config,
+                        partial(pause_identity, parts, thread, dispatched_under, loop.requests_made),
+                        pause,
+                    )
                     if paused is not None:
                         return CallEnd(usage=usage, pause=paused)
                 answer = _answer(parts, text, structured)
+                await end_left(parts.tools.questions, DrivePause(), ThreadLeft())
         except BaseException as exc:
+            if thread is not None and messages is not None and loop.first_request_refused:
+                await loop.write(messages.taken_back)
             refusal = _refusal(exc, loop, parts.fields.max_steps)
             if refusal is None:
                 raise

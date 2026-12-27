@@ -80,7 +80,7 @@ async def test_unsupported_provider_raises():
 
 
 async def test_sqlite_requires_conn_string():
-    with pytest.raises(ValueError, match="sqlite checkpoint provider requires"):
+    with pytest.raises(ValueError, match="the sqlite checkpoint store has no default connection"):
         await cp.create_checkpoint_resource("sqlite", None)
 
 
@@ -594,7 +594,7 @@ async def test_sqlite_resource_builds_and_closes(monkeypatch):
     monkeypatch.setitem(sys.modules, "langgraph.checkpoint.sqlite.aio", saver_mod)
 
     resource, closer = await cp.create_checkpoint_resource("sqlite", "/tmp/x.db")
-    assert isinstance(resource.handle, _FakeConn)
+    assert isinstance(resource.handle.conn, _FakeConn)
     assert isinstance(resource.ledger, sqlite_store_mod.SqliteFinishedThreadLedger)
     assert isinstance(resource.values, sqlite_store_mod.SqliteCheckpointValueStore)
     await closer()
@@ -749,7 +749,7 @@ def test_the_sqlite_store_builds_its_saver_on_the_connection(monkeypatch):
     saver_mod: Any = types.ModuleType("langgraph.checkpoint.sqlite.aio")
     saver_mod.AsyncSqliteSaver = _FakeSaver
     monkeypatch.setitem(sys.modules, "langgraph.checkpoint.sqlite.aio", saver_mod)
-    out: Any = cp.get_saver_from_resource("sqlite", _resource("sqlite", "conn"))
+    out: Any = cp.get_saver_from_resource("sqlite", _resource("sqlite", sqlite_store_mod.SqliteHandle("conn")))
     assert isinstance(_shared(out).inner, _FakeSaver)
     assert _shared(out).inner.resource == "conn"
     # The saver the graph checkpoints through has its serializer guarded, with no codec.
@@ -810,6 +810,8 @@ async def test_the_saver_is_built_with_the_resolved_threshold(
         handle = redis_store_mod.RedisHandle(handle, cast("Any", object()), cast("Any", object()))
     elif provider == "postgres":
         handle = "pool"
+    elif provider == "sqlite":
+        handle = sqlite_store_mod.SqliteHandle("conn")
     out: Any = cp.get_saver_from_resource(provider, _resource(provider, handle))
     assert _shared(out).threshold == expected
 

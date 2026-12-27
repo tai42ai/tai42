@@ -2,8 +2,8 @@
 
 The bus URLs and ``TAI_BUS_NAMESPACE`` decide which bus, and which census on it, a worker
 joins; the recycle orchestrator's census rides that bus, so no recycle can carry a change to
-one. The merge write, the combined env + manifest write, the profile apply and the profile
-diff each refuse it, naming the key, before anything is persisted.
+one. The merge write, the combined env + manifest write and the profile apply each refuse it,
+naming the key, before anything is persisted.
 """
 
 from __future__ import annotations

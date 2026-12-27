@@ -13,7 +13,7 @@ import sysconfig
 from pathlib import Path
 
 import pytest
-from tests._fakes.plugin_environment_dists import write_dist_info
+from tests._fakes.plugin_environment_dists import install_fake_server_dist, write_dist_info
 from tests.marketplace._specs import install_row, make_spec, mcp_server_item
 
 from tai42_skeleton.marketplace.compat import running_contract_version
@@ -23,6 +23,7 @@ from tai42_skeleton.marketplace.environments.layout import (
     Excluded,
     layer_dir,
     layer_site_dirs,
+    read_build_record,
     server_dir,
     write_build_record,
 )
@@ -34,6 +35,7 @@ _RUNNING = f"Python {sys.version_info.major}.{sys.version_info.minor} on {syscon
 _TOOLBOX = make_spec(name="toolbox", package="tai42-fixture-toolbox")
 _OTHER = make_spec(name="other", package="tai42-fixture-other", version="2.0.0")
 _SERVER = make_spec(name="srv", package="tai42-fixture-srv", provides=[mcp_server_item()], contract=None)
+_SCRIPT = "srv-mcp"
 _DESCRIPTOR = make_spec(name="desc", package=None, provides=[mcp_server_item()], contract=None)
 
 
@@ -62,13 +64,12 @@ def _lay_layer(
     return build
 
 
-def _lay_server(plugins_dir: Path, item: BuildInput, *, venv_version: str | None = None) -> Path:
+def _lay_server(plugins_dir: Path, item: BuildInput, *, python: str | None = None) -> Path:
     environment = server_dir(plugins_dir, item.package)
     build = environment.build("s1")
-    (build / "bin").mkdir(parents=True)
+    install_fake_server_dist(build, item.package, item.version, console_scripts=[_SCRIPT], python=python)
     (build / "bin" / "python").symlink_to(sys.executable)
-    version = venv_version or f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    (build / "pyvenv.cfg").write_text(f"home = /usr/bin\nversion = {version}\n", encoding="utf-8")
+    (build / "bin" / _SCRIPT).write_text(f"#!{build / 'bin' / 'python'}\n", encoding="utf-8")
     write_build_record(build, [item], [])
     point_current(environment, "s1")
     return build
@@ -246,7 +247,7 @@ def test_a_layer_built_for_another_interpreter_needs_a_rebuild_against_this_imag
 
 def test_a_server_venv_of_another_python_needs_a_rebuild_against_this_image(tmp_path: Path) -> None:
     _lay_layer(tmp_path, [])
-    _lay_server(tmp_path, _input(_SERVER), venv_version="3.0.1")
+    _lay_server(tmp_path, _input(_SERVER), python="3.0")
 
     assert _texts(tmp_path, [install_row(_SERVER)]) == [
         "plugin environment of server package tai42-fixture-srv was built for Python 3.0 on "
@@ -262,6 +263,46 @@ def test_a_server_build_without_its_interpreter_needs_a_rebuild(tmp_path: Path) 
     assert _texts(tmp_path, [install_row(_SERVER)]) == [
         f"plugin environment of server package tai42-fixture-srv has no interpreter at {build / 'bin' / 'python'}. "
         "Run 'tai marketplace rebuild' against this image"
+    ]
+
+
+def test_a_server_script_that_starts_another_folder_s_interpreter_needs_a_rebuild(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    _lay_layer(before, [])
+    _lay_server(before, _input(_SERVER))
+    moved = tmp_path / "moved"
+    before.rename(moved)
+
+    build = server_dir(moved, "tai42-fixture-srv").build("s1")
+    named = server_dir(before, "tai42-fixture-srv").build("s1") / "bin" / "python"
+    assert _texts(moved, [install_row(_SERVER)]) == [
+        "plugin environment of server package tai42-fixture-srv was made in another folder: "
+        f"its console script {build / 'bin' / _SCRIPT} starts {named}, not the interpreter in {build / 'bin'}. "
+        "Run 'tai marketplace rebuild' against this deployment, then start again"
+    ]
+
+
+def test_a_server_directory_reached_through_a_link_passes(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    _lay_layer(before, [])
+    _lay_server(before, _input(_SERVER))
+    moved = tmp_path / "moved"
+    before.rename(moved)
+    before.symlink_to(moved)
+
+    assert _texts(moved, [install_row(_SERVER)]) == []
+
+
+def test_a_server_build_without_its_package_is_incomplete(tmp_path: Path) -> None:
+    _lay_layer(tmp_path, [])
+    build = _lay_server(tmp_path, _input(_SERVER))
+    (info,) = build.rglob("*.dist-info")
+    info.rename(info.with_name("other"))
+
+    assert _texts(tmp_path, [install_row(_SERVER)]) == [
+        "plugin environment of server package tai42-fixture-srv is incomplete: "
+        "its current build s1 holds no distribution tai42-fixture-srv. "
+        "Run 'tai marketplace rebuild' against this deployment, then start again"
     ]
 
 
@@ -326,6 +367,16 @@ def test_a_recorded_exclusion_counts_as_matching_the_store(tmp_path: Path) -> No
     _lay_layer(tmp_path, [_input(_TOOLBOX)], excluded=(_left_out(_STRANDED),))
 
     assert _texts(tmp_path, [install_row(_TOOLBOX), install_row(_STRANDED)]) == []
+
+
+def test_a_plugin_left_out_of_the_layer_is_counted_apart_and_named(tmp_path: Path) -> None:
+    build = _lay_layer(tmp_path, [_input(_TOOLBOX)], excluded=(_left_out(_STRANDED),))
+    record = read_build_record(build)
+    assert record is not None
+
+    (layer,) = verify_environments(tmp_path, [install_row(_TOOLBOX), install_row(_STRANDED)]).environments
+
+    assert layer.summary() == f"1 plugins, built {record.built_at}; 1 left out: tai42/stranded 1.0.0"
 
 
 def test_a_recorded_exclusion_the_store_no_longer_names_is_held_not_recorded(tmp_path: Path) -> None:

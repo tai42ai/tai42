@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,7 +15,7 @@ from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
 from tai42_contract.backend import IntervalCadence, ScheduleRecord
 
-from tai42_backend_arq import scheduler
+from tai42_backend_arq import schedule_store, scheduler
 from tai42_backend_arq.records import ScheduleStoreFormatError
 from tai42_backend_arq.schedule_store import ArqScheduleStore
 from tai42_backend_arq.settings import TaskFailedError
@@ -27,7 +27,9 @@ from .conftest import (
     DeleteOnLockRedis,
     HangingJob,
     backend_tools,
+    built_worker,
     handle_of,
+    unlocked_schedule,
 )
 
 
@@ -362,12 +364,11 @@ async def test_abort_schedule_task_error_propagates(fake_redis, monkeypatch, bin
 
 
 class _EnqueueRecordingRedis:
-    """Extends the fake with target-job results so ``task_scheduler`` can await
-    the enqueued target's result."""
+    """Extends the fake by recording the targets ``task_scheduler`` enqueues, each confirmed unless told not to."""
 
-    def __init__(self, base: Any, result: Any = "ran") -> None:
+    def __init__(self, base: Any, *, confirms: bool = True) -> None:
         self._base = base
-        self._result = result
+        self._confirms = confirms
         self.targets: list[tuple[Any, ...]] = []
 
     def __getattr__(self, name: str) -> Any:
@@ -377,17 +378,7 @@ class _EnqueueRecordingRedis:
         if function == "task_scheduler":
             return await self._base.enqueue_job(function, *args, **kwargs)
         self.targets.append((function, args, kwargs))
-        result = self._result
-
-        class _TargetJob:
-            job_id = "target-1"
-
-            async def result(self, timeout: float | None = None) -> Any:
-                if isinstance(result, BaseException):
-                    raise result
-                return result
-
-        return _TargetJob()
+        return object() if self._confirms else None
 
 
 async def test_task_scheduler_runs_target_and_reschedules(fake_redis, monkeypatch) -> None:
@@ -395,14 +386,18 @@ async def test_task_scheduler_runs_target_and_reschedules(fake_redis, monkeypatc
     key = _seed(fake_redis, "s1")
     redis = _EnqueueRecordingRedis(fake_redis)
 
-    out = await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
+    await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
 
-    assert out == "ran"
     assert redis.targets == [
         (
             "tool_execution",
             ("a",),
-            {"_queue_name": "arq:queue", "backend_tool_name": "t", "backend_schedule_target_kind": "tool"},
+            {
+                "_job_id": "pending-1-run",
+                "_queue_name": "arq:queue",
+                "backend_tool_name": "t",
+                "backend_schedule_target_kind": "tool",
+            },
         )
     ]
     # Rescheduled: the hash now points at the replacement scheduler job.
@@ -410,29 +405,13 @@ async def test_task_scheduler_runs_target_and_reschedules(fake_redis, monkeypatc
     assert float(fake_redis._store[key][b"last_scheduled_ts"]) > datetime.now(UTC).timestamp() - 5
 
 
-async def test_task_scheduler_aborted_target_records_failure_and_reschedules(fake_redis, monkeypatch) -> None:
-    """A target aborted mid-run replays its stored abort as a revived
-    ``CancelledError``. It surfaces as ``TaskFailedError`` (a raw
-    CancelledError would read to the worker as a cancellation of the scheduler
-    job and trigger a retry) and the schedule still reschedules itself."""
-    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
-    key = _seed(fake_redis, "s1")
-    redis = _EnqueueRecordingRedis(fake_redis, result=asyncio.CancelledError("CancelledError()"))
-
-    with pytest.raises(TaskFailedError, match=r"CancelledError\(\)"):
-        await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
-
-    assert fake_redis._store[key][b"job_id"] != b"pending-1"
-
-
 async def test_task_scheduler_paused_skips_target_but_reschedules(fake_redis, monkeypatch) -> None:
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
     key = _seed(fake_redis, "s1", paused=b"true")
     redis = _EnqueueRecordingRedis(fake_redis)
 
-    out = await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
+    await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
 
-    assert out is None
     assert redis.targets == []
     assert fake_redis._store[key][b"job_id"] != b"pending-1"
 
@@ -463,8 +442,7 @@ async def test_watchdog_records_a_hash_without_its_paused_flag_as_the_schedule_s
 
 
 async def test_task_scheduler_missing_key_fast_exits(fake_redis) -> None:
-    out = await scheduler.task_scheduler({"redis": fake_redis, "job_id": "j", "job_try": 1}, "absent")
-    assert out is None
+    await scheduler.task_scheduler({"redis": fake_redis, "job_id": "j", "job_try": 1}, "absent")
     assert fake_redis.enqueued == []
 
 
@@ -476,9 +454,8 @@ async def test_task_scheduler_stale_job_skips_without_duplicate_run(fake_redis, 
     key = _seed(fake_redis, "s1", job_id=b"replacement-2")
     redis = _EnqueueRecordingRedis(fake_redis)
 
-    out = await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
+    await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
 
-    assert out is None
     assert redis.targets == []
     assert fake_redis.enqueued == []
     assert fake_redis._store[key][b"job_id"] == b"replacement-2"
@@ -489,9 +466,8 @@ async def test_task_scheduler_aborted_marker_stops_run(fake_redis, monkeypatch) 
     _seed(fake_redis, "s1", aborted=b"pending-1")
     redis = _EnqueueRecordingRedis(fake_redis)
 
-    out = await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
+    await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
 
-    assert out is None
     assert redis.targets == []
     assert fake_redis.enqueued == []
 
@@ -533,23 +509,210 @@ async def test_task_scheduler_bad_last_scheduled_ts_treated_as_unset(fake_redis,
     assert float(fake_redis._store[key][b"last_scheduled_ts"]) > datetime.now(UTC).timestamp() + 30
 
 
-async def test_task_scheduler_defers_the_next_run_from_the_end_of_a_long_run(fake_redis, monkeypatch) -> None:
+def _driver(redis: Any, *, held: bool = False, job_try: int = 1) -> Awaitable[None]:
+    """The schedule ``s1``'s own job, ``pending-1``, running."""
+    return scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": job_try}, "s1", held=held)
+
+
+async def test_task_scheduler_names_the_run_it_started_and_defers_the_next(fake_redis, monkeypatch) -> None:
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
     due = datetime.now(UTC).timestamp()
     key = _seed(fake_redis, "s1", last_scheduled_ts=str(due).encode())
 
-    async def long_run(job: Any) -> str:
-        await asyncio.sleep(1)
-        return "ran"
+    await _driver(_EnqueueRecordingRedis(fake_redis))
 
-    monkeypatch.setattr(scheduler, "wait_job_result", long_run)
-
-    await scheduler.task_scheduler(
-        {"redis": _EnqueueRecordingRedis(fake_redis), "job_id": "pending-1", "job_try": 1}, "s1"
-    )
-
+    assert fake_redis._store[key][b"run_job_id"] == b"pending-1-run"
     assert float(fake_redis._store[key][b"last_scheduled_ts"]) == pytest.approx(due + 60)
-    assert fake_redis.enqueued_opts[0]["_defer_by"] == pytest.approx(due + 60 - datetime.now(UTC).timestamp(), abs=0.5)
+    assert fake_redis.enqueued_opts[0]["_defer_by"] == pytest.approx(60, abs=0.5)
+
+
+async def test_an_interval_s_run_due_while_the_last_one_goes_on_is_held(fake_redis, monkeypatch) -> None:
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:last": JobStatus.in_progress})))
+    due = datetime.now(UTC).timestamp() - 90
+    key = _seed(fake_redis, "s1", last_scheduled_ts=str(due).encode(), run_job_id=b"last")
+    redis = _EnqueueRecordingRedis(fake_redis)
+
+    await _driver(redis, held=True)
+
+    assert redis.targets == []
+    stored = fake_redis._store[key]
+    assert float(stored[b"last_scheduled_ts"]) == pytest.approx(due)
+    assert stored[b"run_job_id"] == b"last"
+    [opts] = fake_redis.enqueued_opts
+    assert opts["held"] is True
+    assert opts["_defer_by"] == 1.0
+
+
+@pytest.mark.parametrize(("late", "held", "made"), [(50, True, True), (70, True, False), (70, False, True)])
+async def test_an_interval_s_held_run_is_made_up_to_a_minute_late(fake_redis, monkeypatch, late, held, made) -> None:
+    """A run late for another reason than the schedule's own last run is made however late it is."""
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:last": JobStatus.complete})))
+    now = datetime.now(UTC).timestamp()
+    key = _seed(
+        fake_redis,
+        "s1",
+        cron_or_interval=b"600",
+        last_scheduled_ts=str(now - late).encode(),
+        run_job_id=b"last",
+    )
+    redis = _EnqueueRecordingRedis(fake_redis)
+
+    await _driver(redis, held=held)
+
+    assert len(redis.targets) == int(made)
+    next_run = float(fake_redis._store[key][b"last_scheduled_ts"])
+    assert next_run == pytest.approx(now - late + 600 if made else now + 600, abs=2)
+
+
+async def test_a_crontab_s_run_due_while_the_last_one_goes_on_is_passed_over(fake_redis, monkeypatch) -> None:
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:last": JobStatus.queued})))
+    key = _seed(fake_redis, "s1", cron_or_interval=b"0 9 * * 1", run_job_id=b"last")
+    fake_redis._kv[job_key_prefix + "last"] = "definition"
+    redis = _EnqueueRecordingRedis(fake_redis)
+
+    await _driver(redis)
+
+    assert redis.targets == []
+    assert float(fake_redis._store[key][b"last_scheduled_ts"]) > datetime.now(UTC).timestamp()
+    assert fake_redis.enqueued_opts[0]["held"] is False
+
+
+@pytest.mark.parametrize(
+    ("status", "kept"), [(JobStatus.in_progress, b"pending-1-run"), (JobStatus.not_found, b"last")]
+)
+async def test_a_later_pickup_keeps_the_run_that_is_going_on(fake_redis, monkeypatch, status, kept) -> None:
+    """The cut pickup may have started its run before it was cut, and the next run follows that one then."""
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:pending-1-run": status})))
+    key = _seed(fake_redis, "s1", run_job_id=b"last")
+    redis = _EnqueueRecordingRedis(fake_redis)
+
+    await _driver(redis, job_try=2)
+
+    assert redis.targets == []
+    assert fake_redis._store[key][b"run_job_id"] == kept
+    assert fake_redis._store[key][b"job_id"] != b"pending-1"
+
+
+async def test_task_scheduler_moves_on_when_arq_does_not_confirm_its_run(fake_redis, monkeypatch) -> None:
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
+    key = _seed(fake_redis, "s1")
+
+    with pytest.raises(RuntimeError, match="arq did not confirm that its run pending-1-run was queued"):
+        await _driver(_EnqueueRecordingRedis(fake_redis, confirms=False))
+
+    assert fake_redis._store[key][b"job_id"] != b"pending-1"
+
+
+# arq's own ``Worker.close`` closes its pool through redis-py's deprecated ``close``.
+_WORKS = pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+
+
+@pytest.fixture
+def worked_queue(queue, bind_pool, monkeypatch) -> Any:
+    """The queue a real worker consumes, the schedule locks left out (the fake server runs no Lua)."""
+    bind_pool(queue)
+    monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
+    monkeypatch.setattr(schedule_store, "schedule_lock", unlocked_schedule)
+    return queue
+
+
+async def _store_due(name: str, every: float) -> None:
+    """A stored interval schedule of the tool ``name``, due now."""
+    store = ArqScheduleStore()
+    await store.write(
+        ScheduleRecord(
+            name=name,
+            target_kind="tool",
+            target_name=name,
+            cadence=IntervalCadence(every=every),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+        )
+    )
+    assert await store.update(name, cadence=None, next_run_at_ts=datetime.now(UTC).timestamp())
+
+
+async def _work_until(done: asyncio.Event, *options: str) -> None:
+    """Run a worker started with ``options`` until ``done``, then let it finish its jobs."""
+    async with built_worker("--poll-delay", "0.05", *options) as runtime:
+        run = asyncio.ensure_future(runtime.run_on_loop())
+        try:
+            await asyncio.wait_for(done.wait(), 15)
+        finally:
+            runtime.request_drain()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+
+
+@_WORKS
+@pytest.mark.parametrize(
+    ("schedules", "options"),
+    [(10, ()), (1, ("--max-jobs", "1")), (3, ("--max-jobs", "1")), (1, ("--keep-result", "0"))],
+    ids=["ten-due-together", "one-slot", "three-on-one-slot", "no-result-kept"],
+)
+async def test_schedules_due_together_run_without_waiting_for_a_slot_of_their_own(
+    stub_app, worked_queue, schedules: int, options: tuple[str, ...]
+) -> None:
+    ran: list[str] = []
+    all_ran = asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        ran.append(key)
+        if len(ran) == schedules:
+            all_ran.set()
+
+    stub_app.tools.reply.side_effect = body
+    names = [f"s{n}" for n in range(schedules)]
+    for name in names:
+        await _store_due(name, 3600)
+
+    await _work_until(all_ran, *options)
+
+    assert sorted(ran) == names
+    assert await backend_tools().backend_list_failed_tasks() == []
+
+
+@_WORKS
+@pytest.mark.parametrize("options", [(), ("--max-jobs", "1"), ("--keep-result", "0")], ids=["default", "one-slot", "0"])
+async def test_a_long_run_holds_back_its_own_schedule_s_next_one_and_no_other(
+    stub_app, worked_queue, options: tuple[str, ...]
+) -> None:
+    runs: dict[str, list[list[float]]] = {"long": [], "short": []}
+    twice = asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        run = [asyncio.get_running_loop().time()]
+        runs[key].append(run)
+        if len(runs["long"]) == 2:
+            twice.set()
+        await asyncio.sleep(2.5 if key == "long" else 0)
+        run.append(asyncio.get_running_loop().time())
+
+    stub_app.tools.reply.side_effect = body
+    await _store_due("long", 1)
+    await _store_due("short", 1)
+
+    await _work_until(twice, *options)
+
+    first, second = runs["long"][:2]
+    assert second[0] >= first[1]
+    if "--max-jobs" not in options:
+        assert [run for run in runs["short"] if first[0] < run[0] < first[1]]
+
+
+@_WORKS
+async def test_a_schedule_runs_after_a_cancel_of_its_own_job(stub_app, worked_queue) -> None:
+    ran = asyncio.Event()
+    stub_app.tools.reply.side_effect = lambda key, arguments: ran.set()
+    await _store_due("s1", 3600)
+    own_job = (await worked_queue.hget("arq:schedule:s1", "job_id")).decode()
+
+    assert await backend_tools().backend_cancel_task(own_job) == f"Task {own_job} not found"
+    await _work_until(ran)
+
+    next_run = (await worked_queue.hget("arq:schedule:s1", "job_id")).decode()
+    assert next_run != own_job
+    assert await worked_queue.zscore(SETTINGS_QUEUE, next_run) is not None
 
 
 @pytest.mark.parametrize(
@@ -569,7 +732,7 @@ async def test_task_scheduler_defers_the_next_run_from_the_end_of_a_long_run(fak
         "crontab-late",
     ],
 )
-def test_the_next_slot_of_a_run_that_has_ended(cadence: int | str, slot_ago: float, next_in: tuple[int, int]) -> None:
+def test_the_next_slot_after_a_run(cadence: int | str, slot_ago: float, next_in: tuple[int, int]) -> None:
     now = datetime.now(UTC)
 
     slot = scheduler._next_slot(cadence, now - timedelta(seconds=slot_ago))

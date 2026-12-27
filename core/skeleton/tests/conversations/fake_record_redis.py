@@ -171,6 +171,10 @@ class FakeRecordRedis:
         for address in person.addresses:
             self._hashes.setdefault(index_key, {})[_address_key_of(address)] = person.person_id
 
+    def seed_absorbed(self, person_id: str, survivor_id: str) -> None:
+        """Plant what a merge of ``person_id`` into ``survivor_id`` leaves of it: the pointer at its survivor."""
+        self._strings[ConversationsSettings().keyspace.person_absorbed_into_key(person_id)] = survivor_id
+
     def seed_target_config(self, config: TargetConversationConfig) -> None:
         """Plant a per-target config row the way the config store's upsert writes it: the
         row, its name-index member and a fresh write token for the map (the fake carries no
@@ -442,8 +446,8 @@ class FakeRecordRedis:
         self.ttl_ms[key] = seconds * 1000
         return True
 
-    async def delete(self, key: str) -> int:
-        return self._drop(key)
+    async def delete(self, *keys: str) -> int:
+        return sum(self._drop(key) for key in keys)
 
     # -- set commands (the config name index) -------------------------------
     async def sadd(self, key: str, member: str) -> int:
@@ -566,17 +570,18 @@ class FakeRecordRedis:
 
     # -- the record and person scripts that stamp and read a route-keyed thread's writers -----
     def _create_script(self, keys: list[str], argv: list[str]) -> list:
-        # The shared layout with the routing row, then the optional dedupe key, mode key, person
+        # The shared layout with the routing row, then the optional dedupe key, mode and locale keys, person
         # group and inbound ref key with its conversation's newest-inbound key, each announced by
         # its ARGV flag.
         record_key, message_id, thread_id = keys[0], argv[7], argv[9]
         thread_key, route_threads_key, route_row_key = keys[_N + 2], keys[_N + 3], keys[_N + 4]
         slot = _N + 5
-        claim_key = mode_key = person_row = person_mark = person_routes = ref_key = None
+        claim_key = mode_key = locale_key = person_row = person_mark = person_routes = ref_key = None
         if argv[11] != "":
             claim_key, slot = keys[slot], slot + 1
         if argv[12] != "":
-            mode_key, slot = keys[slot], slot + 1
+            mode_key, locale_key = keys[slot : slot + 2]
+            slot += 2
         if argv[13] != "":
             person_row, person_mark, person_routes = keys[slot : slot + 3]
             slot += 3
@@ -621,8 +626,9 @@ class FakeRecordRedis:
         if claim_key is not None and claimed is None:
             self._strings[claim_key] = message_id
         # As the script's EXPIRE: lands only on a live key, never recreates a missing one.
-        if mode_key is not None and mode_key in self._strings:
-            self.ttl_ms[mode_key] = int(argv[12]) * 1000
+        for refreshed in (mode_key, locale_key):
+            if refreshed is not None and refreshed in self._strings:
+                self.ttl_ms[refreshed] = int(argv[12]) * 1000
         if argv[16] != "":
             _Writers(self, argv[17]).stamp(thread_id, argv[16], record_key)
         return self._landed(record_key, indexed, message_id)
@@ -989,6 +995,23 @@ class FakeRecordRedis:
     def _outside_writer_script(self, _keys: list[str], argv: list[str]) -> str:
         return self._kept(_Writers(self, argv[1]), argv[0], set(argv[5:]), (argv[2], argv[3], argv[4]))
 
+    def _get_by_id_or_survivor_script(self, keys: list[str], argv: list[str]) -> list:
+        row_key, mark_key, pointer_key = keys
+        person_prefix, erasing_prefix = argv
+        row = self._strings.get(row_key)
+        if row is not None:
+            return [row, int(self._exists(mark_key))]
+        survivor = self._strings.get(pointer_key)
+        if survivor is None:
+            return ["", 0]
+        survivor_row = self._strings.get(person_prefix + survivor)
+        if survivor_row is None:
+            raise RuntimeError(
+                f"conversations: person {row_key.removeprefix(person_prefix)} points at the survivor "
+                f"{survivor}, whose row is gone"
+            )
+        return [survivor_row, int(self._exists(erasing_prefix + survivor))]
+
     def _read_for_erase_script(self, keys: list[str], argv: list[str]) -> list:
         row_key, absorbed_record, routes_key, pointer_key = keys[:4]
         routes_prefix, person_prefix, threads_prefix, person_id = argv[:4]
@@ -1042,6 +1065,8 @@ class FakeRecordRedis:
             return 1
         if marker == "conversations:person:get_by_id":
             return [self._strings.get(keys[0]) or "", int(self._exists(keys[1]))]
+        if marker == "conversations:person:get_by_id_or_survivor":
+            return self._get_by_id_or_survivor_script(keys, argv)
         key = keys[0]
         indexes = keys[1:]
         # A script that touches the thread indexes carries them as the LAST two keys, after

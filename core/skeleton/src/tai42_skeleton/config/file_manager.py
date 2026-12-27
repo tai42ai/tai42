@@ -13,18 +13,20 @@ import os
 import re
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
 
 from dotenv import dotenv_values
-from pyaml_env import parse_config
+from dotenv.parser import parse_stream
 from ruamel.yaml.comments import CommentedMap
 from tai42_contract.config.manager import FILE_STORED_ENV_NAME, ConfigManager, file_config_dir
 from tai42_kit.utils.data import (
     ManifestParseCache,
     load_manifest,
     merge_and_dump_manifest,
+    parse_manifest_expanded,
 )
 
 from tai42_skeleton.settings.settings import CoreSettings
@@ -100,19 +102,23 @@ def _dotenv_serialize_value(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _read_text_if_present(path: str) -> str | None:
-    """The text of the file at ``path``, or ``None`` where there is none; a file there that cannot be read raises."""
+def _read_text_if_present(path: str, *, newline: str | None = None) -> str | None:
+    """The text of the file at ``path``, or ``None`` where there is none; a file there that cannot be read raises.
+
+    ``newline`` is :func:`open`'s: ``""`` keeps the file's own line ends.
+    """
     try:
-        with open(path, encoding=_STORE_ENCODING) as fh:
+        with open(path, encoding=_STORE_ENCODING, newline=newline) as fh:
             return fh.read()
     except FileNotFoundError:
         return None
 
 
 def _parse_env_text(text: str) -> dict[str, str]:
-    """The ``{key: value}`` map of ``.env`` text; a valueless key (``KEY=`` with nothing after) is dropped."""
-    parsed = dotenv_values(stream=io.StringIO(text), interpolate=False)
-    return {k: v for k, v in parsed.items() if v is not None}
+    """The ``{key: value}`` map of ``.env`` text; a key with a blank value or none is not set, so it is dropped."""
+    # Every line end is read as ``\n``, inside a quoted value too.
+    parsed = dotenv_values(stream=io.StringIO(text, newline=None), interpolate=False)
+    return {k: v for k, v in parsed.items() if v}
 
 
 def _refuse_invalid_env_keys(config: dict[str, str]) -> None:
@@ -122,25 +128,94 @@ def _refuse_invalid_env_keys(config: dict[str, str]) -> None:
             raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
 
 
-def _serialize_env(config: dict[str, str]) -> str:
-    """The ``.env`` text of *config*, empty and ``None`` values dropped, proven to parse back to every written value.
+def _env_line(key: str, value: str, line_end: str = "\n") -> str:
+    return f"{key}={_dotenv_serialize_value(value)}{line_end}"
+
+
+def _swallowing_line(stored: str, written: str) -> int | None:
+    """The number of the line of *stored* whose open quote closes in *written*, so that it takes in the lines between.
+
+    The parser skips a line it cannot read; the first one skipped in *stored* and not in *written* is that line.
+    """
+    skipped = Counter(b.original.string.strip() for b in parse_stream(io.StringIO(written)) if b.error)
+    end = 0
+    for binding in parse_stream(io.StringIO(stored)):
+        source = binding.original.string
+        end += len(source)
+        if not binding.error:
+            continue
+        if skipped[source.strip()]:
+            skipped[source.strip()] -= 1
+            continue
+        # The parser's own line number is the first of the blank lines before the text.
+        return stored.count("\n", 0, end - len(source.lstrip())) + 1
+    return None
+
+
+def _refuse_env_text_not_holding(content: str, expected: dict[str, str], *, stored: str = "") -> None:
+    """Raise :class:`ValueError` naming each key of *expected* that the ``.env`` text *content* does not parse back to.
 
     The text is re-parsed by :func:`_parse_env_text` with a trailing sentinel binding appended, so a value serialized
     last is also proven in a non-final position. A value that does not parse back would drop that key and every key
-    after it on the next read, so it raises :class:`ValueError` naming the key. The sentinel key is grown with ``_``
-    until no written key is named so, since the parse is last-wins.
+    after it on the next read. Where an open quote of the *stored* text the content is made from is the cause, the
+    refusal names that line instead. The sentinel key is grown with ``_`` until no expected key is named so, since the
+    parse is last-wins.
     """
-    written = {k: v for k, v in config.items() if v is not None and v != ""}
-    lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
-    content = "\n".join(lines) + ("\n" if lines else "")
     probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
-    while probe_key in written:
+    while probe_key in expected:
         probe_key += "_"
-    reparsed = _parse_env_text(f'{content}{probe_key}="0"\n')
-    corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
+    ended = content if content.endswith("\n") or not content else f"{content}\n"
+    probed = f'{ended}{probe_key}="0"\n'
+    reparsed = _parse_env_text(probed)
+    corrupted = [key for key, value in expected.items() if reparsed.get(key) != value]
     if corrupted:
+        line = _swallowing_line(stored, probed)
+        if line is not None:
+            raise ValueError(
+                f"line {line} of the stored .env opens a quote it never closes, which would take in the lines after "
+                "it: close the quote or remove the line, then save again"
+            )
         names = ", ".join(repr(key) for key in corrupted)
         raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+
+
+def _serialize_env(config: dict[str, str]) -> str:
+    """The ``.env`` text of *config*, empty and ``None`` values dropped, proven to parse back to every written value."""
+    written = {k: v for k, v in config.items() if v}
+    content = "".join(_env_line(key, value) for key, value in written.items())
+    _refuse_env_text_not_holding(content, written)
+    return content
+
+
+def _merge_env_text(text: str, config: dict[str, str]) -> str:
+    """The ``.env`` *text* with *config* written into it, proven to parse back to every value the result holds.
+
+    Only the lines of a key whose value *config* changes are touched: the first is replaced in place and the
+    others dropped, all are dropped for an empty or ``None`` value, and a key the text does not hold is added at
+    the end. Every other line, comments and blank lines included, stays as it is, and a written line ends as the
+    text's own lines do.
+    """
+    line_end = "\r\n" if "\r\n" in text else "\n"
+    stored = _parse_env_text(text)
+    changed = {key: value or "" for key, value in config.items() if (value or "") != stored.get(key, "")}
+    pending = {key: value for key, value in changed.items() if value}
+    parts: list[str] = []
+    for binding in parse_stream(io.StringIO(text)):
+        source = binding.original.string
+        if binding.key not in changed:
+            parts.append(source)
+            continue
+        # The parser counts the blank lines before a key as part of its binding.
+        blank = source[: len(source) - len(source.lstrip())]
+        parts.append(blank[: blank.rfind("\n") + 1])
+        if binding.key in pending:
+            parts.append(_env_line(binding.key, pending.pop(binding.key), line_end))
+    content = "".join(parts)
+    if pending and content and not content.endswith("\n"):
+        content += line_end
+    content += "".join(_env_line(key, value, line_end) for key, value in pending.items())
+    expected = {key: value for key, value in {**stored, **changed}.items() if value}
+    _refuse_env_text_not_holding(content, expected, stored=text)
     return content
 
 
@@ -267,7 +342,7 @@ class FileConfigManager(ConfigManager):
     def _read_env_text_if_present(self) -> str | None:
         path = self.env_path
         try:
-            return _read_text_if_present(path)
+            return _read_text_if_present(path, newline="")
         except OSError:
             logger.error("Failed to read env file: %s", path, exc_info=True)
             raise
@@ -279,14 +354,15 @@ class FileConfigManager(ConfigManager):
         (raising :class:`ValueError` otherwise), and every value is serialized as
         a double-quoted literal so a write followed by :meth:`read_env` is an exact
         round-trip — a newline, ``#``, quote, or leading/trailing space survives
-        instead of injecting a key or being silently truncated. Existing keys not
-        present in *config* are preserved; empty / ``None`` values are dropped.
+        instead of injecting a key or being silently truncated. Only the lines of the keys
+        whose value *config* changes are touched, so comments, blank lines and every other
+        line stay as they are; a key given an empty / ``None`` value is removed.
 
-        Before the file is written, the serialized content is re-parsed with the
-        same parser as :meth:`read_env` and every written value is compared to its parsed result; a
+        Before the file is written, the merged content is re-parsed with the
+        same parser as :meth:`read_env` and every value is compared to its parsed result; a
         value the parser cannot round-trip (which would silently drop that key and
         every key after it on the next reload) raises :class:`ValueError` naming the
-        offending key, and no write happens.
+        offending key, or the stored line whose open quote is the cause, and no write happens.
         """
         _refuse_invalid_env_keys(config)
         path = self.env_path
@@ -294,9 +370,7 @@ class FileConfigManager(ConfigManager):
         # under the env sidecar lock so a concurrent worker's write cannot merge
         # against a stale base and drop this write's keys.
         with self._file_lock(path):
-            text = self._read_env_text_if_present()
-            existing = {} if text is None else _parse_env_text(text)
-            content = _serialize_env({**existing, **config})
+            content = _merge_env_text(self._read_env_text_if_present() or "", config)
             try:
                 self._atomic_write(path, content)
             except OSError:
@@ -306,11 +380,10 @@ class FileConfigManager(ConfigManager):
     def replace_env(self, config: dict[str, str]) -> None:
         """Replace the whole ``.env`` file with *config* (whole-map, NOT a merge).
 
-        Identical to :meth:`write_env` — same charset validation, round-trip probe,
-        env-file format, sidecar lock, and atomic write — except *config* becomes the
-        ENTIRE stored env: a key absent from *config* is DELETED (no existing key is
-        preserved), so nothing survives uninvited. Empty / ``None`` values are still
-        dropped.
+        Same charset validation, round-trip probe, value format, sidecar lock, and atomic
+        write as :meth:`write_env`, except *config* becomes the ENTIRE file: a key absent
+        from *config* is DELETED and no line of the old file survives. Empty / ``None``
+        values are dropped.
         """
         _refuse_invalid_env_keys(config)
         path = self.env_path
@@ -331,11 +404,6 @@ class FileConfigManager(ConfigManager):
     # Two YAML views of the manifest: the runtime expands ``!ENV`` tags to their
     # env values; the write-merge preserves them as tags so the operator-authored
     # placeholder survives a round-trip (instead of baking the secret to disk).
-
-    @staticmethod
-    def _parse_yaml_expanded(text: str) -> dict:
-        """``!ENV`` tags expanded to their resolved values — runtime view."""
-        return parse_config(data=text) or {}
 
     def _load_yaml_preserved(self, path: str) -> CommentedMap:
         """Load ``path`` with ``!ENV`` tags preserved as ``"!ENV <expr>"`` marker strings (round-trip view).
@@ -365,7 +433,7 @@ class FileConfigManager(ConfigManager):
         validation (:class:`~tai42_skeleton.config.service.ConfigService`) and by the
         offline CLI ``validate`` — closing the silent WRITE path, never the boot read.
         """
-        return self._parse_yaml_expanded(self._read_manifest_text())
+        return parse_manifest_expanded(self._read_manifest_text())
 
     def read_manifest_preserved(self) -> dict:
         """Read ``manifest.yml`` with ``!ENV`` tags PRESERVED as ``"!ENV <expr>"`` marker strings (round-trip view).
@@ -388,7 +456,7 @@ class FileConfigManager(ConfigManager):
         the offline CLI ``validate``, never here.
         """
         text = _read_text_if_present(self._defaults_manifest_path)
-        return {} if text is None else self._parse_yaml_expanded(text)
+        return {} if text is None else parse_manifest_expanded(text)
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Atomically read-modify-write the manifest under the transaction lock.

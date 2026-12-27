@@ -90,7 +90,7 @@ class _Store:
     async def keys(self, scope: str) -> list[str]:
         """The ledger's keys under ``scope``."""
         if self.memory is not None:
-            return [key for key in self.memory.applied_ops if scope in key]
+            return [key[-1] for key in self.memory.applied_ops if scope in key[-1]]
         return [
             row[0] for row in await execute("SELECT op_id FROM state_applied_ops WHERE op_id LIKE %s", (f"%{scope}%",))
         ]

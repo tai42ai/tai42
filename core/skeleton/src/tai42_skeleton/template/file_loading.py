@@ -6,8 +6,9 @@ then matched against a registry keyed by Magika label -> mime substring ->
 extension. :func:`classify` is the one rule that decides whether bytes are text, a document
 (text extracted from a non-text format) or binary, for every door this module
 serves: the stored-entry reader (:func:`classify` on its sample, then
-:func:`load_classified` on the whole bytes, with no second detection), and every
-load through :func:`load_content` (the resources door, the ``file_loader`` tool). An
+:func:`load_classified` on the whole bytes, with no second detection), which shows a
+text object's stored text and a document's extracted one, and every load through
+:func:`load_content` (the resources door, the ``file_loader`` tool), which extracts both. An
 empty object is empty text; every type Magika reports as text loads through the
 strict UTF-8 decode unless an extracting handler claims it. A media handler passes
 the bytes through as a :data:`~tai42_kit.media.MediaBlock`. Path-based extractors (PDF, DOCX,
@@ -27,7 +28,7 @@ import codecs
 import mimetypes
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -44,14 +45,20 @@ try:
     import ebooklib
     import pandas as pd
     from bs4 import BeautifulSoup
+    from bs4.builder import HTMLTreeBuilder
+    from bs4.element import CData, NavigableString, PageElement, Tag
     from ebooklib import epub
     from fastmcp.utilities.types import Audio, Image
     from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader
     from magika import Magika
     from odf import teletype
+    from odf.element import Element as OdfElement
     from odf.opendocument import load as odf_load
+    from odf.text import H as OdfHeading
     from odf.text import P as OdfParagraph
     from pptx import Presentation
+    from pptx.shapes.base import BaseShape
+    from pptx.shapes.group import GroupShape
     from striprtf.striprtf import rtf_to_text
 except ImportError as exc:
     raise files_not_configured() from exc
@@ -150,46 +157,137 @@ def _load_docx(data: bytes, mime: str | None, source: str | None) -> str:
         return "\n".join(doc.page_content for doc in Docx2txtLoader(path).load())
 
 
+def _markdown_table(rows: Sequence[Sequence[str]]) -> str:
+    """``rows``, the header first, as a markdown table of their own texts: no cell is read as a number."""
+    header, *body = rows
+    return pd.DataFrame(body, columns=list(header)).to_markdown(index=False, disable_numparse=True)
+
+
+def _cell_text(value: object) -> str:
+    """The text of a workbook's typed cell: a whole number without the ``.0`` of its float."""
+    if value is None:
+        return ""
+    return str(value).removesuffix(".0") if isinstance(value, float) else str(value)
+
+
+def _sheet_rows(rows: Iterable[Sequence[object]]) -> list[list[str]]:
+    """A sheet's rows of one width, without the blank rows and columns after its last value."""
+    texts = [[_cell_text(value) for value in row] for row in rows]
+    while texts and not any(texts[-1]):
+        texts.pop()
+    width = max((index for row in texts for index, text in enumerate(row, start=1) if text), default=0)
+    return [[*row[:width], *[""] * (width - len(row))] for row in texts]
+
+
 def _load_xlsx(data: bytes, mime: str | None, source: str | None) -> str:
-    with _temp_file(data, ".xlsx") as path:
-        return pd.read_excel(path).to_markdown(index=False)
+    sections: list[str] = []
+    with _temp_file(data, ".xlsx") as path, pd.ExcelFile(path, engine="openpyxl") as workbook:
+        for sheet in workbook.book.worksheets:
+            sheet.reset_dimensions()  # a file may state fewer cells than it holds
+            sections.append(f"## {sheet.title}")
+            rows = _sheet_rows(sheet.iter_rows(values_only=True))
+            if rows:
+                sections.append(_markdown_table(rows))
+    return "\n\n".join(sections)
+
+
+def _csv_rows(path: str, width: int) -> pd.DataFrame:
+    """The rows of the CSV at ``path``, header included, as texts of ``width`` columns; a longer row raises."""
+    return pd.read_csv(path, header=None, names=range(width), index_col=False, dtype=str, na_filter=False)
 
 
 def _load_csv(data: bytes, mime: str | None, source: str | None) -> str:
     with _temp_file(data, ".csv") as path:
-        return pd.read_csv(path).to_markdown(index=False)
+        width = pd.read_csv(path, header=None, index_col=False, dtype=str, na_filter=False, nrows=1).shape[1]
+        try:
+            rows = _csv_rows(path, width)
+        except pd.errors.ParserError as ragged:
+            # A row may end in one empty field past the header's; a value there is a ragged row.
+            try:
+                wider = _csv_rows(path, width + 1)
+            except pd.errors.ParserError:
+                raise ragged from None
+            if any(wider[width]):
+                raise
+            rows = wider.drop(columns=width)
+        return _markdown_table(rows.to_numpy().tolist())
+
+
+def _shape_texts(shapes: Iterable[BaseShape]) -> Iterator[str]:
+    """The text of each of ``shapes`` that holds one, in order: a text frame's, a table's, a group's shapes'."""
+    for shape in shapes:
+        if isinstance(shape, GroupShape):
+            yield from _shape_texts(shape.shapes)
+        elif shape.has_table:
+            table = shape.table  # pyright: ignore[reportAttributeAccessIssue]
+            yield _markdown_table([[cell.text for cell in row.cells] for row in table.rows])
+        elif shape.has_text_frame:
+            yield shape.text_frame.text  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _load_pptx(data: bytes, mime: str | None, source: str | None) -> str:
     with _temp_file(data, ".pptx") as path:
-        lines: list[str] = []
-        for slide in Presentation(path).slides:
-            lines.extend(
-                shape.text_frame.text  # pyright: ignore[reportAttributeAccessIssue]
-                for shape in slide.shapes
-                if shape.has_text_frame
-            )
-        return "\n".join(lines)
+        return "\n".join(text for slide in Presentation(path).slides for text in _shape_texts(slide.shapes))
+
+
+def _odf_text_blocks(root: OdfElement) -> Iterator[OdfElement]:
+    """Every heading and paragraph under ``root``, in document order."""
+    kinds = {kind(check_grammar=False).qname for kind in (OdfHeading, OdfParagraph)}
+    pending = [root]
+    while pending:
+        element = pending.pop()
+        if element.nodeType != element.ELEMENT_NODE:
+            continue
+        if element.qname in kinds:
+            yield element
+        pending.extend(reversed(element.childNodes))
 
 
 def _load_odt(data: bytes, mime: str | None, source: str | None) -> str:
     with _temp_file(data, ".odt") as path:
-        document = odf_load(path)
-        return "\n".join(teletype.extractText(p) for p in document.getElementsByType(OdfParagraph))
+        return "\n".join(teletype.extractText(block) for block in _odf_text_blocks(odf_load(path).topnode))
+
+
+_CELL_TAGS = frozenset({"td", "th"})
+_BLOCK_TAGS = HTMLTreeBuilder.DEFAULT_BLOCK_ELEMENTS.union(
+    ("html", "head", "title", "body", "br", "center", "hgroup", "menu", "dir", "search", "dialog"),
+    ("details", "summary", "legend", "select", "optgroup", "option", "caption", "thead", "tbody", "tr"),
+)
+
+
+def _markup_text(markup: bytes) -> str:
+    """The text of an HTML document, that of neighbouring blocks apart.
+
+    Where the document itself leaves no white space between them, a tab parts two cells of a row and a line feed any
+    other two blocks; inline markup parts nothing.
+    """
+    parts: list[str] = []
+    gap = ""
+    pending: list[PageElement | str] = [BeautifulSoup(markup, "html.parser")]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Tag):
+            edge = "\t" if node.name in _CELL_TAGS else "\n" if node.name in _BLOCK_TAGS else ""
+            pending.extend((edge, *reversed(node.contents), edge))
+        elif type(node) is str:
+            gap = "\n" if "\n" in (gap, node) else gap or node
+        elif type(node) in (NavigableString, CData) and node:  # a comment, a script or a style is another type
+            text = str(node)
+            if gap and parts and not (parts[-1][-1].isspace() or text[0].isspace()):
+                parts.append(gap)
+            parts.append(text)
+            gap = ""
+    return "".join(parts)
 
 
 def _load_epub(data: bytes, mime: str | None, source: str | None) -> str:
     with _temp_file(data, ".epub") as path:
         book = epub.read_epub(path)
-        parts = [
-            BeautifulSoup(item.get_content(), "html.parser").get_text()
-            for item in book.get_items_of_type(ebooklib.ITEM_DOCUMENT)
-        ]
-        return "\n".join(parts)
+        return "\n".join(_markup_text(item.get_content()) for item in book.get_items_of_type(ebooklib.ITEM_DOCUMENT))
 
 
 def _load_html(data: bytes, mime: str | None, source: str | None) -> str:
-    return BeautifulSoup(data, "html.parser").get_text()
+    return _markup_text(data)
 
 
 def _decode_utf8(data: bytes, source: str | None) -> str:
@@ -232,21 +330,23 @@ class Handler:
     kind: Literal["text", "extracted", "media"]
 
 
+# No mime with "xml" in it is named here: Magika gives office archives such a mime, and reports as text what is XML.
 _TEXT_HANDLER = Handler(
     ("txt", "markdown", "json", "xml", "yaml"),
-    ("text/", "json", "xml", "yaml"),
+    ("text/", "json", "yaml"),
     (".txt", ".md", ".json", ".xml", ".yaml", ".yml"),
     _load_text,
     "text",
 )
 
-# Order matters for the mime/extension fallback passes: an earlier entry wins.
+# Order matters for the mime/extension fallback passes: an earlier entry wins. XLSX matches no mime: Magika gives the
+# binary workbook (XLSB), which no reader here reads, the same one.
 _REGISTRY: tuple[Handler, ...] = (
     Handler(("pdf",), ("pdf",), (".pdf",), _load_pdf, "extracted"),
-    Handler(("docx",), ("wordprocessingml.document",), (".docx", ".doc"), _load_docx, "extracted"),
-    Handler(("xlsx",), ("spreadsheetml.sheet", "ms-excel"), (".xlsx", ".xls"), _load_xlsx, "extracted"),
+    Handler(("docx",), ("wordprocessingml.document",), (".docx",), _load_docx, "extracted"),
+    Handler(("xlsx",), (), (".xlsx",), _load_xlsx, "extracted"),
     Handler(("csv",), ("csv",), (".csv",), _load_csv, "extracted"),
-    Handler(("pptx",), ("presentationml.presentation", "ms-powerpoint"), (".pptx", ".ppt"), _load_pptx, "extracted"),
+    Handler(("pptx",), ("presentationml.presentation",), (".pptx",), _load_pptx, "extracted"),
     Handler(("odt",), ("opendocument.text",), (".odt",), _load_odt, "extracted"),
     Handler(("epub",), ("epub",), (".epub",), _load_epub, "extracted"),
     Handler(("html", "xhtml"), ("html",), (".html", ".htm"), _load_html, "extracted"),
@@ -383,11 +483,14 @@ def load_content(data: bytes, source: str | None) -> str | MediaBlock:
 
 
 def load_classified(data: bytes, classified: Classified, source: str | None) -> str | MediaBlock:
-    """Load ``data`` through ``classified``, the decision :func:`classify` made on its sample.
+    """What a stored entry shows of ``data``, by ``classified``, the decision :func:`classify` made on its sample.
 
+    A text object's content is its stored text, markup and all; any other is loaded as :func:`load_content` loads it.
     Raises as :func:`load_content` does; the cap is checked before the handler runs.
     """
     check_within_cap(len(data))
+    if classified.kind == "text":
+        return _decode_utf8(data, source)
     return _load(data, classified, source)
 
 

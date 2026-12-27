@@ -54,6 +54,7 @@ def question_format(
     check_format_arguments(
         fmt,
         options=arguments["options"],
+        schema=arguments["schema"],
         data=arguments["data"],
         pages=arguments["pages"],
         reactions=arguments["reactions"],

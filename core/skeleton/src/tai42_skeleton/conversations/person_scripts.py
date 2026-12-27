@@ -424,6 +424,24 @@ _GET_BY_ID_LUA = """
 return {redis.call('GET', KEYS[1]) or '', redis.call('EXISTS', KEYS[2])}
 """
 
+# The row of the person an id stands for now, with that person's erase mark, in one step. KEYS[1]=the id's
+# person row key, KEYS[2]=its erase-mark key, KEYS[3]=its absorbed-into key. ARGV[1]=person_key_prefix,
+# ARGV[2]=person_erasing_key_prefix. An id with a row is itself; an id a link absorbed is its survivor; an
+# id with neither answers an empty row. A pointer whose survivor row is gone is torn and fails the step.
+_GET_BY_ID_OR_SURVIVOR_LUA = """
+-- conversations:person:get_by_id_or_survivor
+local raw = redis.call('GET', KEYS[1])
+if raw then return {raw, redis.call('EXISTS', KEYS[2])} end
+local survivor = redis.call('GET', KEYS[3])
+if not survivor then return {'', 0} end
+local survivor_raw = redis.call('GET', ARGV[1] .. survivor)
+if not survivor_raw then
+  error('conversations: person ' .. string.sub(KEYS[1], #ARGV[1] + 1) .. ' points at the survivor ' .. survivor
+    .. ', whose row is gone')
+end
+return {survivor_raw, redis.call('EXISTS', ARGV[2] .. survivor)}
+"""
+
 # Set (or clear) a person's stored locale in place. KEYS[1]=person row key, KEYS[2]=its erase-mark
 # key. ARGV[1]=mode ("set"/"clear"), ARGV[2]=the canonical locale when mode is "set".
 # Read-modify-write of the one JSON row in a single script so a concurrent read never sees a

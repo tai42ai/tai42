@@ -17,10 +17,9 @@ import pytest
 from starlette.authentication import AuthenticationError
 from starlette.requests import Request
 from tai42_contract.access_control.context import get_request_resource
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.backend import AccessControlAuthBackend
+from tai42_skeleton.access_control.backend import AccessControlAuthBackend, AuthorizationError
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app.http import record_sub_mcp_mount
 from tai42_skeleton.app.route_registry import route_registry
@@ -28,7 +27,8 @@ from tai42_skeleton.app.serving_core import record_sse_surface
 from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 
 from .._identity_provider import install_sole_identity_provider
-from ..access_control.conftest import _FakeApp
+from .._process_app import record_active_auth_provider
+from ..access_control.conftest import fake_app_bound
 from ._door_fixtures import (
     PROVIDER_NAME,
     PUBLIC_BASE_URL,
@@ -51,13 +51,14 @@ def _surfaces(monkeypatch: pytest.MonkeyPatch, streamable_http_mounted) -> None:
 def _stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     access = install_access_control(monkeypatch)
     access.pg.add_policy(STATIC_USER, scopes=["*"])
-    with tai42_app.bound(_FakeApp()):
+    with fake_app_bound():
         yield
 
 
 def _backend(provider: DeclaringTokenProvider, monkeypatch: pytest.MonkeyPatch) -> AccessControlAuthBackend:
     # The backend's chain is ``provider`` alone, so a second backend in one test replaces the first's provider.
     install_sole_identity_provider(provider, PROVIDER_NAME)
+    record_active_auth_provider(PROVIDER_NAME, provider)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", json.dumps([PROVIDER_NAME]))
     settings = access_control_settings()
     return AccessControlAuthBackend(AuthAdapter(settings)._internal_verifier, settings)
@@ -129,7 +130,6 @@ async def test_nothing_advertised_reads_none(monkeypatch: pytest.MonkeyPatch) ->
 _DOT_SPELLINGS = [
     "/api/storage/dirs/../../../mcp",
     "/api/storage/dirs/%2e%2e/%2e%2e/%2e%2e/mcp",
-    "/api/storage/dirs/..%2F..%2F..%2Fmcp",
     "//mcp",
     "/mcp//",
     "/api/storage/dirs/../../../sse",
@@ -140,16 +140,24 @@ _DOT_SPELLINGS = [
 
 
 @pytest.mark.parametrize("target", _DOT_SPELLINGS)
-async def test_a_path_not_sent_canonically_reads_none_and_a_door_bound_token_is_refused(
+async def test_a_path_with_a_dot_or_empty_segment_reads_none_and_every_token_is_refused(
     monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
     recording = DeclaringTokenProvider()
     door_bound = DeclaringTokenProvider(accepted_resource=f"{PUBLIC_BASE_URL}/mcp")
     with public_base_url(monkeypatch, PUBLIC_BASE_URL):
-        await _backend(recording, monkeypatch).authenticate(_conn(target))
-        with pytest.raises(AuthenticationError):
+        with pytest.raises(AuthorizationError):
+            await _backend(recording, monkeypatch).authenticate(_conn(target))
+        with pytest.raises(AuthenticationError, match="Invalid API key"):
             await _backend(door_bound, monkeypatch).authenticate(_conn(target))
     assert recording.seen_resources == [None]
+
+
+async def test_an_encoded_traversal_to_an_endpoint_reads_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = DeclaringTokenProvider()
+    with public_base_url(monkeypatch, PUBLIC_BASE_URL):
+        await _backend(provider, monkeypatch).authenticate(_conn("/api/storage/dirs/..%2F..%2F..%2Fmcp"))
+    assert provider.seen_resources == [None]
 
 
 async def test_a_door_bound_token_is_accepted_at_its_own_endpoint_only(monkeypatch: pytest.MonkeyPatch) -> None:

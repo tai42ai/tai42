@@ -405,6 +405,12 @@ def apply_op(doc: dict[str, Any], op: dict[str, Any]) -> dict[str, Any]:
     return root
 
 
+def validate_ops(ops: list[dict[str, Any]]) -> None:
+    """Refuse a batch holding an op that is not well formed, naming the op by its place."""
+    for i, op in enumerate(ops):
+        validate_op(op, where=f"ops[{i}]")
+
+
 def apply_ops(doc: dict[str, Any], ops: list[dict[str, Any]]) -> dict[str, Any]:
     """Apply every op in order to ``doc``, returning the NEW document.
 
@@ -413,8 +419,7 @@ def apply_ops(doc: dict[str, Any], ops: list[dict[str, Any]]) -> dict[str, Any]:
     """
     if len(ops) > MAX_OPS_PER_BATCH:
         raise InvalidPathError(f"ops batch has {len(ops)} operations — the cap is {MAX_OPS_PER_BATCH}")
-    for i, op in enumerate(ops):
-        validate_op(op, where=f"ops[{i}]")
+    validate_ops(ops)
     out = doc
     for op in ops:
         out = apply_op(out, op)

@@ -142,8 +142,10 @@ class SandboxSessionSpec(BaseModel):
     its runtime or REJECTS with :class:`~tai42_contract.sandbox.SandboxSpecRejectedError`
     what it cannot honor — it never silently downgrades a request. A spec names its image
     or its prepared environment, one of the two, and a persistent spec names its
-    ``workspace_key``.
+    ``workspace_key``. A field the spec does not have is refused by its name.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     # The exact runnable image reference; the consumer pins it (a digest, never a
     # bare tag, is the consumer's rule).
