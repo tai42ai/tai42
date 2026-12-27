@@ -2,9 +2,11 @@
 
 A role is an operator-authored, versioned permission set under two layers. Layer 1 is a
 KEPT base-tier jq security ceiling carried on ``condition``; Layer 2 is the editable
-per-tag ACCESS LEVEL map ``grants`` (feature-group tag → ``none``/``read``/``write``).
+per-tag ACCESS LEVEL map ``grants`` (feature-group tag → ``none``/``read``/``write``). A
+stored role (:class:`StoredRole`) may hold no map of its own: it then serves every grantable
+tag of the served surface at its base tier's level.
 Enforcement INTERSECTS the two with the route action-class fence, fail-closed. The
-ceilings and the grantable tags come from the served route surface
+ceilings are constants and the grantable tags come from the served route surface
 (:mod:`~tai42_skeleton.access_control.role_surface`).
 
 Roles are LIVE: a user's enforced policy carries a role-name POINTER
@@ -20,9 +22,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import ValidationError
+from pydantic import ValidationError, field_validator
 from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
@@ -66,10 +68,26 @@ EDITOR_ROLE = "editor"
 ROLE_POINTER_KEY = "role"
 
 
+class StoredRole(RoleDefinition):
+    """A role as the store holds it.
+
+    ``grants`` ``None`` is a role with no map of its own: it serves every grantable feature tag of
+    the served surface at its base tier's level
+    (:func:`~tai42_skeleton.access_control.role_surface.served_grants`).
+    """
+
+    grants: dict[str, Literal["none", "read", "write"]] | None
+
+    @field_validator("grants")
+    @classmethod
+    def _check_grants(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        return None if value is None else super()._check_grants(value)
+
+
 class RoleStoreView:
     """Typed role view delegating to a generic :class:`VersionedStore` under ``kind="role"``.
 
-    The body is a :class:`RoleDefinition` dump.
+    The body is a :class:`StoredRole` dump, written and read as stored.
     """
 
     def __init__(self, store: VersionedStore) -> None:
@@ -154,10 +172,9 @@ class RoleStoreView:
         return await self._store.get_active_body(_KIND, name, tx=tx, for_update=for_update)
 
     async def list_roles(self) -> list[dict[str, Any]]:
-        """Every role's active body as a full ``RoleDefinition``-shaped dict.
+        """Every role's active body as stored, a full ``StoredRole``-shaped dict.
 
-        Each dict is ``{name, description, scopes, condition, base_tier, allow_all,
-        grants}`` — the listing shape the roles route returns.
+        Each dict is ``{name, description, scopes, condition, base_tier, allow_all, grants}``.
         """
         records = await self._store.list(_KIND)
         roles: list[dict[str, Any]] = []
@@ -240,9 +257,9 @@ async def _active_role_body(role_name: str) -> dict[str, Any]:
         raise KeyError(f"unknown role: {role_name!r}") from exc
 
 
-def _assignable_role(role_name: str, body: Mapping[str, Any]) -> RoleDefinition:
+def _assignable_role(role_name: str, body: Mapping[str, Any]) -> StoredRole:
     """``body`` as the role an assignment copies; a non-``allow_all`` role with no condition raises ``ValueError``."""
-    role = RoleDefinition(**body)
+    role = StoredRole(**body)
     # Fail-closed guard on the admin discriminator: a non-allow_all role MUST carry a
     # base-tier condition. A role carrying ``condition=None`` would assign a
     # condition-free ["*"] policy that ``is_admin_policy`` reads as FULL ADMIN — the role

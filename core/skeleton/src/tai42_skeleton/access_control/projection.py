@@ -70,8 +70,8 @@ from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition, policy_enforcer, render_condition
 from tai42_skeleton.access_control.projection_pattern_sampling import _sample_path_for_pattern, pattern_open_prefix
-from tai42_skeleton.access_control.role_gate import declares_any_authenticated, route_template_regex
-from tai42_skeleton.access_control.role_grants import role_level_decision
+from tai42_skeleton.access_control.role_gate import declares_any_authenticated, resolve_route_meta, route_template_regex
+from tai42_skeleton.access_control.role_grants import role_level_decision_for_route
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.standing import JqPass, Standing, StandingDenied, jq_passes, resolve_standing
 from tai42_skeleton.access_control.store import access_control_store
@@ -283,6 +283,7 @@ async def _jq_admits(
     passes: list[tuple[JqPass, RenderedCondition]],
     path: str,
     method: str,
+    route: RouteMetadata | None,
 ) -> bool:
     """Whether every condition pass (the key's, then the owner's for an owned key) admits the canonical probe.
 
@@ -293,7 +294,7 @@ async def _jq_admits(
     """
     try:
         for jq_pass, rendered in passes:
-            await enforcer.enforce(jq_pass.context_for(method, path), rendered)
+            await enforcer.enforce(jq_pass.context_for(method, path, route), rendered)
     except AuthenticationError:
         return False
     return True
@@ -453,14 +454,21 @@ async def _build_admits(
     async def admits(path: str, method: str) -> bool:
         if standing.is_admin:
             return True
-        if not await _jq_admits(enforcer, passes, path, method):
+        # Resolved once, so the two terms read one route.
+        route = resolve_route_meta(path, method)
+        if not await _jq_admits(enforcer, passes, path, method, route):
             return False
+        # No level governs a path that names no registered route.
+        if route is None:
+            return True
         # The per-tag LEVEL term — the SAME shared decision the request gate runs, so a
         # fenced route, or an ungranted tag on a route not declared self-service, is
         # omitted here exactly as it is denied at the edge (projection ⊆ gate). A
         # missing-role pointer denies; an infra fault propagates per the projection's
         # failure doctrine.
-        allowed, _cause = await role_level_decision(standing.policy, standing.owner_policy, path, method, version)
+        allowed, _cause = await role_level_decision_for_route(
+            standing.policy, standing.owner_policy, route, method, version
+        )
         return allowed
 
     return admits

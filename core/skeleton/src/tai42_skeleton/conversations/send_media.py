@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.channels import ChannelAddress
 from tai42_contract.interactions import MediaItem
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.settings import conversations_settings
 

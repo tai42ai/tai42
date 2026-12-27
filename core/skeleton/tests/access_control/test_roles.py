@@ -31,7 +31,7 @@ from tai42_skeleton.access_control.principal_lifecycle import (
     create_principal,
     revoke_owned_keys,
 )
-from tai42_skeleton.access_control.role_surface import editor_jq, grantable_feature_tags, seed_default_roles, viewer_jq
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ, grantable_feature_tags, seed_default_roles
 from tai42_skeleton.access_control.roles import apply_role, role_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import ConflictError
@@ -48,25 +48,8 @@ from .._fakes.stored_file_ownership import (
     recorded_holds,
 )
 from ..versioning._backup_pg import FakeVersioningBackupConn, FakeVersioningBackupPg
+from ._level_decision import level_decision
 from .conftest import FakeAccessControlPg, FakeRedis
-
-# A NEUTRAL self-service route — NOT any one provider's path. It proves the
-# editor/viewer carve-in is built from whatever route DECLARES ``self_service=True``,
-# so the platform never names an implementation's route.
-_NEUTRAL_SELF_SERVICE_PATH = "/api/auth/widgets/me/rotate"
-
-
-@pytest.fixture
-def neutral_self_service_route(monkeypatch):
-    """Make the jq builders see one more neutral declared self-service route beside the registered ones."""
-    import tai42_skeleton.access_control.role_surface as role_surface_module
-
-    registered = role_surface_module.self_service_routes()
-    monkeypatch.setattr(
-        role_surface_module,
-        "self_service_routes",
-        lambda: [*registered, (_NEUTRAL_SELF_SERVICE_PATH, frozenset({"PUT"}))],
-    )
 
 
 @pytest.fixture
@@ -83,127 +66,83 @@ def _wire_versioned_store(monkeypatch, mem: MemoryVersionedStore) -> None:
 # -- seeded jq through the REAL enforcer -------------------------------------
 
 
-async def _allows(jq: str, path: str, method: str) -> bool:
-    ctx = {"request": {"path": path, "method": method}}
-    return (await run_jq_first(jq, ctx)) is True
+# What the gate hands a condition for a request: ``None`` leaves the declaration out.
+_NOT_DECLARED = (False, None)
 
 
-# The base-tier jq carries ONLY the control-plane ceiling (the /api/auth gate + its
-# self-service carve-outs + the viewer read-only ceiling): the admin-only mutation fence
-# is the route action-class and is enforced in code, so it is NOT in these strings. These
+async def _allows(jq: str, path: str, method: str, self_service: bool | None) -> bool:
+    request: dict[str, Any] = {"path": path, "method": method}
+    if self_service is not None:
+        request["self_service"] = self_service
+    return (await run_jq_first(jq, {"request": request})) is True
+
+
+# The base-tier jq carries ONLY the control-plane ceiling (the /api/auth gate, opened by the
+# request's self-service declaration, + the viewer read-only ceiling): the admin-only mutation
+# fence is the route action-class and is enforced in code, so it is NOT in these strings. These
 # matrices pin the base-tier ceiling; the fence + per-tag level are pinned separately
 # through the shared per-tag decision below.
 @pytest.mark.parametrize(
-    ("path", "method", "allowed"),
+    ("path", "method", "undeclared"),
     [
-        ("/api/tools/run", "POST", True),  # outside /api/auth → allowed by the base tier
+        ("/api/tools/run", "POST", True),  # outside /api/auth
         ("/api/config/env", "GET", True),  # a non-/api/auth read — base tier allows (fence is code)
-        ("/api/fleet/workers", "GET", True),
-        ("/api/mcp-status/failed", "GET", True),
-        ("/api/mcp-status/gh/reload", "POST", True),  # a non-/api/auth write — base tier allows
-        ("/api/auth/api-keys", "POST", True),  # own keys carve-out
-        ("/api/auth/api-keys/x", "DELETE", True),  # own keys carve-out
-        ("/api/auth/claim-links", "POST", True),  # one-time claim-link creation carve-in
-        ("/api/auth/tokens-payload", "GET", True),
-        ("/api/auth/capabilities", "GET", True),
-        ("/api/auth/me", "GET", True),  # capability projection carve-in
-        ("/api/auth/scopes", "GET", True),  # read-only scopes listing
-        ("/api/auth/scopes", "POST", False),  # scope ADMINISTRATION stays admin-only
-        ("/api/auth/public-routes", "POST", False),  # admin area gated
-        ("/api/auth/roles", "GET", False),  # the roles management surface is admin-only
-        ("/api/auth/logout", "POST", True),
-        (_NEUTRAL_SELF_SERVICE_PATH, "PUT", True),  # a registered provider's self-service route
-        (_NEUTRAL_SELF_SERVICE_PATH, "POST", False),  # only the methods the route serves are carved in
+        ("/api/authors", "POST", True),  # an address that only begins like the control plane
+        ("/api/auth", "GET", False),
+        ("/api/auth/widgets/me/rotate", "PUT", False),
+        ("/api/auth/roles", "GET", False),
     ],
 )
-async def test_editor_jq_matrix(neutral_self_service_route, path, method, allowed):
-    assert await _allows(editor_jq(), path, method) is allowed
+async def test_editor_ceiling_matrix(path: str, method: str, undeclared: bool) -> None:
+    assert await _allows(EDITOR_JQ, path, method, True) is True
+    for declaration in _NOT_DECLARED:
+        assert await _allows(EDITOR_JQ, path, method, declaration) is undeclared
 
 
 @pytest.mark.parametrize(
-    ("path", "method", "allowed"),
+    ("path", "method", "undeclared"),
     [
         ("/api/tools/run", "GET", True),  # read-only outside /api/auth
+        ("/api/tools/run", "HEAD", True),
+        ("/api/tools/run", "OPTIONS", True),
         ("/api/tools/run", "POST", False),  # state-changing outside self-service → read ceiling denies
         ("/api/config/env", "GET", True),  # a non-/api/auth read — base tier allows (fence is code)
-        ("/api/fleet/workers", "GET", True),
-        ("/api/mcp-status/failed", "GET", True),
-        ("/api/mcp-status/gh/reload", "GET", True),  # a read is allowed by the viewer read ceiling
-        ("/api/auth/api-keys", "POST", True),  # own keys carve-out
-        # A POST claim-link fails conjunct 1's read-only test, so it passes ONLY because
-        # the leg is in BOTH conjuncts — the both-conjuncts pin.
-        ("/api/auth/claim-links", "POST", True),
-        ("/api/auth/logout", "POST", True),
-        (_NEUTRAL_SELF_SERVICE_PATH, "PUT", True),  # a registered provider's self-service route
-        ("/api/auth/me", "GET", True),  # capability projection carve-in (read-only)
-        ("/api/auth/me", "POST", False),  # only the read-only leg admits /me for a viewer
-        ("/api/auth/scopes", "GET", True),
-        ("/api/auth/scopes", "POST", False),
-        ("/api/auth/public-routes", "GET", False),  # admin area gated even for reads
+        ("/api/auth/widgets/me/rotate", "PUT", False),
+        ("/api/auth/roles", "GET", False),  # admin area gated even for reads
     ],
 )
-async def test_viewer_jq_matrix(neutral_self_service_route, path, method, allowed):
-    assert await _allows(viewer_jq(), path, method) is allowed
+async def test_viewer_ceiling_matrix(path: str, method: str, undeclared: bool) -> None:
+    assert await _allows(VIEWER_JQ, path, method, True) is True
+    for declaration in _NOT_DECLARED:
+        assert await _allows(VIEWER_JQ, path, method, declaration) is undeclared
 
 
-async def test_self_service_carve_in_is_route_declared(neutral_self_service_route):
-    # A declared self-service route is carved into both ceilings...
-    assert _NEUTRAL_SELF_SERVICE_PATH in editor_jq()
-    assert _NEUTRAL_SELF_SERVICE_PATH in viewer_jq()
-    assert await _allows(editor_jq(), _NEUTRAL_SELF_SERVICE_PATH, "PUT") is True
+@pytest.mark.parametrize("jq", [EDITOR_JQ, VIEWER_JQ])
+async def test_only_a_true_declaration_opens_the_control_plane(jq: str) -> None:
+    for value in ("true", 1, {}, []):
+        request = {"path": "/api/auth/x", "method": "GET", "self_service": value}
+        assert (await run_jq_first(jq, {"request": request})) is False
 
 
-def test_self_service_routes_reads_the_registry_flag(route_registry_restored):
-    # ``self_service_routes`` derives the set from the route registry's ``self_service`` flag
-    # exactly as ``grantable_feature_tags`` derives the grant map — a route declaring the flag
-    # is in, with the methods it serves (GET implies HEAD); one that does not is not.
-    import tai42_skeleton.access_control.role_surface as role_surface_module
-    from tai42_skeleton.app.route_registry import route_registry
-
-    commit_generation(
-        route_registry,
-        ProbeRoute(_NEUTRAL_SELF_SERVICE_PATH, methods=("PUT",), action="write", self_service=True),
-        ProbeRoute("/api/auth/widgets/{id}", self_service=True),
-        ProbeRoute("/api/auth/admin/thing", methods=("POST",), action="write"),
-        ProbeRoute("/api/tools/run", methods=("POST",), action="write"),
-    )
-    assert role_surface_module.self_service_routes() == (
-        ("/api/auth/widgets/me/rotate", frozenset({"PUT"})),
-        ("/api/auth/widgets/{id}", frozenset({"GET", "HEAD"})),
-    )
-
-
-def test_the_grantable_tags_and_self_service_routes_follow_the_committed_generation(route_registry_restored):
-    # A route a committed generation serves feeds the grant map and the ceilings; one a later
-    # generation leaves out stops feeding them though the dedup map keeps it, and one recorded
-    # in a generation still being built feeds them only once that generation commits.
-    import tai42_skeleton.access_control.role_surface as role_surface_module
+def test_the_grantable_tags_follow_the_committed_generation(route_registry_restored):
+    # A route a committed generation serves feeds the grant map; one a later generation leaves
+    # out stops feeding it though the dedup map keeps it, and one recorded in a generation still
+    # being built feeds it only once that generation commits.
     from tai42_skeleton.app.route_registry import route_registry
 
     graded = ProbeRoute("/probe-graded", tags=("probe-graded",))
-    own = ProbeRoute("/api/auth/probe-own", methods=("PUT",), action="write", self_service=True)
-    commit_generation(route_registry, graded, own)
+    commit_generation(route_registry, graded)
     assert "probe-graded" in grantable_feature_tags()
-    assert ("/api/auth/probe-own", frozenset({"PUT"})) in role_surface_module.self_service_routes()
 
     commit_generation(route_registry)
-    assert {"/probe-graded", "/api/auth/probe-own"} <= {meta.path for meta in route_registry.routes()}
+    assert "/probe-graded" in {meta.path for meta in route_registry.routes()}
     assert "probe-graded" not in grantable_feature_tags()
-    assert ("/api/auth/probe-own", frozenset({"PUT"})) not in role_surface_module.self_service_routes()
 
-    stage_generation(route_registry, graded, own)
+    stage_generation(route_registry, graded)
     try:
         assert "probe-graded" not in grantable_feature_tags()
-        assert "/api/auth/probe-own" not in editor_jq()
     finally:
         route_registry.abort_staging()
-
-
-async def test_no_self_service_route_without_a_declaring_route():
-    # A route that declares nothing is carved in for no one: the control plane stays
-    # admin-only but for the routes that declare themselves self-service.
-    assert _NEUTRAL_SELF_SERVICE_PATH not in editor_jq()
-    assert await _allows(editor_jq(), _NEUTRAL_SELF_SERVICE_PATH, "PUT") is False
 
 
 # -- the admin-only fence is the route action-class, enforced in code --------
@@ -236,13 +175,11 @@ _PRIVILEGED_MUTATIONS = [
 async def _level_allows(role_name: str, path: str, method: str) -> tuple[bool, object]:
     from tai42_contract.access_control.models import AccessPolicy
 
-    from tai42_skeleton.access_control.role_grants import role_level_decision
-
     # A non-admin policy carries its base-tier condition, so ``is_admin_policy`` is False
     # (a scopes-only ["*"] with no condition would read as admin and skip the pass).
-    base = {"editor": editor_jq(), "viewer": viewer_jq()}[role_name]
+    base = {"editor": EDITOR_JQ, "viewer": VIEWER_JQ}[role_name]
     policy = AccessPolicy(scopes=["*"], condition=TemplatedText(content=base), policy_data={"role": role_name})
-    return await role_level_decision(policy, None, path, method, 0)
+    return await level_decision(policy, None, path, method, 0)
 
 
 @pytest.mark.parametrize(("path", "method"), _PRIVILEGED_MUTATIONS)
@@ -261,13 +198,11 @@ async def test_admin_skips_the_per_tag_pass_and_reaches_fenced(
 ):
     from tai42_contract.access_control.models import AccessPolicy
 
-    from tai42_skeleton.access_control.role_grants import role_level_decision
-
     await seed_default_roles()
     # An admin governing policy (allow_all → condition None, no role pointer) skips the
     # per-tag pass, so a fenced route is reached.
     admin = AccessPolicy(scopes=["*"], policy_data={})
-    allowed, cause = await role_level_decision(admin, None, "/api/marketplace/install", "POST", 0)
+    allowed, cause = await level_decision(admin, None, "/api/marketplace/install", "POST", 0)
     assert allowed is True
     assert cause is None
 
@@ -507,7 +442,7 @@ async def test_apply_role_upserts_when_no_prior_policy(mem, pg: FakeAccessContro
 async def test_apply_role_copies_and_does_not_retroapply(mem, pg: FakeAccessControlPg, redis):
     await seed_default_roles()
     await apply_role("bob", "editor")
-    assert pg.policy_body("bob")["condition"] == TemplatedText(content=editor_jq()).model_dump()
+    assert pg.policy_body("bob")["condition"] == TemplatedText(content=EDITOR_JQ).model_dump()
     # Editing the template afterwards does NOT change bob's already-applied policy.
     await mem.save_version(
         "role",
@@ -519,7 +454,7 @@ async def test_apply_role_copies_and_does_not_retroapply(mem, pg: FakeAccessCont
             "description": "x",
         },
     )
-    assert pg.policy_body("bob")["condition"] == TemplatedText(content=editor_jq()).model_dump()
+    assert pg.policy_body("bob")["condition"] == TemplatedText(content=EDITOR_JQ).model_dump()
 
 
 async def test_apply_role_preserves_disabled_marker(mem, pg: FakeAccessControlPg, redis):
@@ -533,7 +468,7 @@ async def test_apply_role_preserves_disabled_marker(mem, pg: FakeAccessControlPg
     body = pg.policy_body("bob")
     assert body["policy_data"]["disabled"] is True  # the marker survived the re-role
     assert body["scopes"] == ["*"]  # scopes WERE updated
-    assert body["condition"] == TemplatedText(content=editor_jq()).model_dump()  # condition WAS updated
+    assert body["condition"] == TemplatedText(content=EDITOR_JQ).model_dump()  # condition WAS updated
 
 
 async def test_apply_role_unknown_raises_keyerror(mem, pg: FakeAccessControlPg, redis):
@@ -546,7 +481,7 @@ async def test_apply_role_normalizes_condition_dimension(mem, pg: FakeAccessCont
     await seed_default_roles()
     # A prior role leaves a condition; re-assigning admin (no condition) clears it.
     await apply_role("bob", "editor")
-    assert pg.policy_body("bob")["condition"] == {"content": editor_jq()}
+    assert pg.policy_body("bob")["condition"] == {"content": EDITOR_JQ}
     await apply_role("bob", "admin")
     body = pg.policy_body("bob")
     assert body["condition"] is None
@@ -563,7 +498,7 @@ async def test_services_apply_role_bumps_version(mem, pg: FakeAccessControlPg, r
     await seed_default_roles()
     services = SkeletonAccountsAdminServices()
     await services.apply_role("bob", "viewer")
-    assert pg.policy_body("bob")["condition"] == TemplatedText(content=viewer_jq()).model_dump()
+    assert pg.policy_body("bob")["condition"] == TemplatedText(content=VIEWER_JQ).model_dump()
     assert redis.policy_version() >= 1
 
 
@@ -1211,7 +1146,7 @@ async def test_an_assignment_of_a_role_naming_no_file_holds_nothing_and_reads_th
 
     assert holds == []
     assert reads.reads == 1
-    assert pg.policy_body("bob")["condition"] == {"content": editor_jq()}
+    assert pg.policy_body("bob")["condition"] == {"content": EDITOR_JQ}
 
 
 async def test_an_assignment_whose_hold_fails_on_entry_writes_nothing(

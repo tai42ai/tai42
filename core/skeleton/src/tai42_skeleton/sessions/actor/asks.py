@@ -48,10 +48,10 @@ from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_a
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, turn_bind
-from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import LoggedEvent, ask_ended
 from tai42_skeleton.sessions.settings import sessions_settings
+from tai42_skeleton.sessions.turn_rows import turn_run_id
 
 if TYPE_CHECKING:
     from tai42_contract.sessions import SessionRecord

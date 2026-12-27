@@ -439,6 +439,7 @@ async def test_list_roles_returns_seeded_roles(wired, monkeypatch):
         # The full RoleDefinition-shaped body: name/description/scopes + the base-tier jq
         # dimension + the editable per-tag grant map + allow_all.
         assert {"name", "description", "scopes", "condition", "grants", "allow_all", "base_tier"} <= set(role)
+        assert isinstance(role["grants"], dict)
     admin = next(r for r in data if r["name"] == "admin")
     assert admin["allow_all"] is True
     assert admin["grants"] == {}
@@ -457,8 +458,8 @@ async def test_list_roles_empty_when_no_role_documents(wired, monkeypatch):
 
 # -- policy-administration routes are admin-only -----------------------------
 #
-# ``editor_jq()``/``viewer_jq()`` admit the whole ``/api/auth/api-keys`` subtree for own-key
-# CRUD, but the policy version-history + rollback routes beneath it are enforced
+# ``EDITOR_JQ``/``VIEWER_JQ`` admit every self-service route of the ``/api/auth/api-keys``
+# subtree, but the policy version-history + rollback routes beneath it are enforced
 # ADMIN-ONLY at the route level: a non-admin editor/viewer must never read another
 # user's policy history (which leaks raw jq conditions) nor roll an enforced policy back.
 

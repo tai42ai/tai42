@@ -18,7 +18,8 @@ from tai42_skeleton.access_control import middleware as middleware_module
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
-from tai42_skeleton.access_control.role_surface import editor_jq
+from tai42_skeleton.access_control.role_gate import resolve_route_meta
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
@@ -535,8 +536,12 @@ async def test_any_authenticated_reach_matches_the_jq_fence_on_the_canonical_pat
 
     # jq parity: the editor fence admits the canonical path every spelling reduces to.
     enforcer = PolicyEnforcer(AccessControlSettings())
-    rendered = RenderedCondition(editor_jq(), configured=True)
-    await enforcer.enforce({"request": {"path": canonicalize_path("/api/auth/me/"), "method": "GET"}}, rendered)
+    rendered = RenderedCondition(EDITOR_JQ, configured=True)
+    canonical = canonicalize_path("/api/auth/me/")
+    route = resolve_route_meta(canonical, "GET")
+    assert route is not None
+    request = {"path": canonical, "method": "GET", "self_service": route.self_service}
+    await enforcer.enforce({"request": request}, rendered)
 
 
 async def test_any_authenticated_reach_is_root_path_stripped():

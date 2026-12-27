@@ -21,6 +21,7 @@ import logging
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.states import StateContext, SubjectCandidates
 
@@ -86,7 +87,7 @@ def live_door_scope(door: str, subject: StateSubject | None, *, attribute: bool)
     """
     from tai42_contract.monitoring import RunAttribution
 
-    from tai42_skeleton.access_control.user import acting_principal, request_identity
+    from tai42_skeleton.access_control.user import request_identity
     from tai42_skeleton.tools.attribution import run_attribution
 
     caller_key, _restricted = request_identity()

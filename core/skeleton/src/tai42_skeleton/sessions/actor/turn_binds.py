@@ -33,14 +33,6 @@ async def bound_session_identity(record: SessionRecord) -> Any:
     return await rebuild_door_identity(record.key or record.owner, door=ENGINE_DOOR.name)
 
 
-async def session_identity(record: SessionRecord) -> Any:
-    """The session's own identity, as :func:`bound_session_identity` rebuilds it; ``None`` where it cannot be."""
-    try:
-        return await bound_session_identity(record)
-    except IdentityBindError:
-        return None
-
-
 @contextmanager
 def refused_where_unbound() -> Iterator[None]:
     """An :class:`IdentityBindError` of the body raised as the act's refusal, an :class:`ActRefusedError`."""
@@ -81,6 +73,5 @@ __all__ = [
     "bind_turn",
     "bound_session_identity",
     "refused_where_unbound",
-    "session_identity",
     "turn_bind",
 ]

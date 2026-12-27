@@ -6,6 +6,7 @@ from typing import Any
 
 import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
+from tai42_skeleton.access_control.role_surface import served_role_body
 from tai42_skeleton.access_control.roles import role_store
 from tai42_skeleton.operations import ForbiddenError, operation
 from tai42_skeleton.operations._authority import require_admin
@@ -49,4 +50,4 @@ async def list_roles() -> list[dict[str, Any]]:
 
     if not component_store_configured(SKELETON_COMPONENT):
         return []
-    return await role_store().list_roles()
+    return [served_role_body(body) for body in await role_store().list_roles()]

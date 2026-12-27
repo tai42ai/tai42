@@ -9,7 +9,7 @@ import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.requests import HTTPConnection
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import acting_identity, caller_may_read_secrets
+from tai42_contract.access_control.context import acting_identity, acting_principal, caller_may_read_secrets
 
 from tai42_skeleton.access_control.request_binding import (
     carried_call_scope,
@@ -47,6 +47,7 @@ def test_a_call_runs_under_the_whole_bind_of_the_request_that_carries_it(opener:
     request, identity = _request("new@site.example", is_admin=False)
     with carried_call_scope(request):
         assert get_execution_identity() == identity
+        assert acting_principal() == "owner"
         assert caller_may_read_secrets() is False
         caller = resolve_caller_identity()
         assert (caller.claims, caller.effective_scopes, caller.is_admin) == (

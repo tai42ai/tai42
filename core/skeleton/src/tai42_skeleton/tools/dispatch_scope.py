@@ -18,6 +18,7 @@ from contextlib import AbstractContextManager, asynccontextmanager, contextmanag
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.interactions import RunEnd
 from tai42_contract.tools import (
     ToolInvocation,
@@ -28,7 +29,7 @@ from tai42_contract.tools import (
     tool_call_frame,
 )
 
-from tai42_skeleton.access_control.user import acting_key, acting_principal
+from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.monitoring.registry import backend_held_for_run
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections

@@ -39,7 +39,8 @@ class OutboxItem(BaseModel):
     """One staged write: a batch item (``write``) or a whole-document replace, with its stage record.
 
     ``ledger``, ``row`` and ``provisional`` are the stage record; a write held for a reply's outcome
-    was never staged and carries none of them.
+    was never staged and carries none of them. ``current_user`` is what ``$current_user`` read where the
+    write was made: its program reads the same whenever the save runs it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -51,6 +52,7 @@ class OutboxItem(BaseModel):
     data: dict[str, Any] | None = None
     origin: WriteOrigin | None = None
     completed_origin: CompletedOrigin
+    current_user: str | None
     batch: int
     applied_ops: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     paths: list[list[Any]] = Field(default_factory=list[list[Any]])

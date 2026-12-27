@@ -14,6 +14,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import (
     acting_identity,
+    acting_principal,
     caller_may_read_secrets,
     get_current_user_id,
     reset_request_secret_capability,
@@ -336,6 +337,52 @@ def test_a_nested_scope_restores_the_outer_acting_value() -> None:
     assert acting_identity() is None
 
 
+# -- the acting principal a plugin reads: the account the run acts as -----------
+
+
+@pytest.mark.parametrize(
+    ("identity", "expected"),
+    [
+        pytest.param(CallerIdentity(user_id="k", principal="alice", key_fingerprint="fp"), "alice", id="owned-key"),
+        pytest.param(_ALICE, "alice", id="account"),
+        pytest.param(DEPLOYMENT_IDENTITY, "deployment", id="deployment"),
+        pytest.param(INTERNAL_PRINCIPAL, None, id="platform-for-itself"),
+        pytest.param(None, None, id="none-bound"),
+    ],
+)
+def test_the_scope_binds_the_account_the_identity_acts_as(
+    identity: CallerIdentity | None, expected: str | None
+) -> None:
+    with execution_identity_scope(identity):
+        assert acting_principal() == expected
+    assert acting_principal() is None
+
+
+def test_a_built_owned_key_s_run_acts_as_its_owner(ac_env, bound_app) -> None:
+    ac_env.add_policy(
+        "k-fire", scopes=["hooks"], policy_data={OWNER_USER_ID_CLAIM: "alice", KEY_FINGERPRINT_CLAIM: "fp-k-fire"}
+    )
+    ac_env.add_policy("alice", scopes=["hooks"])
+
+    async def run() -> None:
+        async with bind_execution_identity("k-fire", bound_fingerprint="fp-k-fire", door="schedule", owner=None):
+            assert acting_principal() == "alice"
+        assert acting_principal() is None
+
+    asyncio.run(run())
+
+
+def test_a_nested_scope_restores_the_outer_acting_principal() -> None:
+    with execution_identity_scope(_ALICE):
+        with execution_identity_scope(None):
+            assert acting_principal() is None
+        assert acting_principal() == "alice"
+        with pytest.raises(RuntimeError, match="boom"), execution_identity_scope(DEPLOYMENT_IDENTITY):
+            raise RuntimeError("boom")
+        assert acting_principal() == "alice"
+    assert acting_principal() is None
+
+
 # -- the secret-read capability follows the firing KEY, never the triggerer -----
 
 
@@ -481,6 +528,7 @@ def test_the_execution_identity_is_not_a_request_caller(ac_env, bound_app) -> No
     async def run() -> None:
         async with bind_execution_identity("k-fire", bound_fingerprint="fp-k-fire", door="schedule", owner=None):
             assert get_execution_identity() is not None
+            assert acting_principal() == "alice"
             assert get_current_user_id() is None
             assert get_request_effective_scopes() is None
             assert get_request_identity_claims() is None
@@ -586,6 +634,7 @@ def test_a_gate_off_bind_binds_the_deployment_identity_whatever_it_names(monkeyp
                 assert identity is DEPLOYMENT_IDENTITY
                 assert get_execution_identity() is DEPLOYMENT_IDENTITY
                 assert acting_identity() == _acting_value(DEPLOYMENT_IDENTITY)
+                assert acting_principal() == "deployment"
         assert get_execution_identity() is None
         assert acting_identity() is None
 
@@ -599,8 +648,6 @@ def test_a_gate_off_bind_binds_the_deployment_identity_whatever_it_names(monkeyp
 def test_the_internal_bind_binds_the_internal_principal_under_either_gate(
     monkeypatch: pytest.MonkeyPatch, enable: bool
 ) -> None:
-    from tai42_skeleton.access_control.user import acting_principal
-
     set_execution_gate(monkeypatch, enable=enable)
 
     async def run() -> None:

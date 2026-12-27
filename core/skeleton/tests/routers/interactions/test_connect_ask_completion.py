@@ -8,10 +8,10 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from tai42_contract.access_control import acting_principal
 from tai42_contract.connectors import ConnectAsk, ConnectAskHold, ConnectionRecord
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.service.connection_service import connect_ask as completion

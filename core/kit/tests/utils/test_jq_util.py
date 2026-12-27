@@ -4,11 +4,13 @@ import pickle
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.access_control import acting_principal, reset_acting_principal, set_acting_principal
 from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
 
 from tai42_kit.compute import ComputePool
 from tai42_kit.compute.errors import ComputeWorkerLostError
 from tai42_kit.settings.cache_registry import reset_all_settings
+from tai42_kit.utils import data
 from tai42_kit.utils.data import jq_util, jq_worker
 from tai42_kit.utils.data.jq_errors import (
     JqBudgetExceededError,
@@ -20,8 +22,11 @@ from tai42_kit.utils.data.jq_errors import (
 )
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_util import (
+    CURRENT_USER_VARIABLE,
     _digest,
     compile_check,
+    current_user,
+    current_user_of_record,
     run_jq_bounded,
     run_jq_first,
 )
@@ -176,6 +181,102 @@ class TestNamedVariables:
             await run_jq_first(".", {}, variables={"__in": 1})
 
 
+@pytest.fixture
+def acting_as_alice():
+    token = set_acting_principal("alice")
+    yield
+    reset_acting_principal(token)
+
+
+class TestCurrentUser:
+    # Every program reads ``$current_user``, the account the run acts as, which no caller hands it.
+
+    async def test_reads_the_account_the_run_acts_as(self, acting_as_alice):
+        assert await run_jq_first("$current_user", {}) == "alice"
+        assert await run_jq_bounded(".[] | [$current_user, .]", [1, 2], 5) == [["alice", 1], ["alice", 2]]
+
+    async def test_is_null_where_no_account_is_bound(self):
+        assert await run_jq_first("[$current_user]", {}) == [None]
+
+    async def test_reads_beside_a_caller_s_own_variables_and_in_a_prelude(self, acting_as_alice):
+        program = "[mine, $extra]"
+        assert await run_jq_first(program, {}, prelude="def mine: $current_user;", variables={"extra": 1}) == [
+            "alice",
+            1,
+        ]
+
+    async def test_compiles_with_no_caller_declaring_it(self):
+        await compile_check(". + {by: $current_user}")
+
+    async def test_a_caller_passing_it_is_refused(self):
+        refusal = r"^jq: \$current_user is bound by the platform and cannot be passed as a variable$"
+        with pytest.raises(ValueError, match=refusal):
+            await run_jq_first(".", {}, variables={CURRENT_USER_VARIABLE: "bob"})
+        with pytest.raises(ValueError, match=refusal):
+            await run_jq_bounded(".", {}, 1, variables={CURRENT_USER_VARIABLE: "bob"})
+        with pytest.raises(ValueError, match=refusal):
+            await compile_check(".", variables=(CURRENT_USER_VARIABLE,))
+
+    async def test_two_accounts_share_one_compiled_program(self, in_process_pool):
+        for account in ("alice", "bob"):
+            token = set_acting_principal(account)
+            try:
+                assert await run_jq_first('$current_user + "-shared"', {}) == f"{account}-shared"
+            finally:
+                reset_acting_principal(token)
+        assert sum(1 for name, args in in_process_pool.calls if jq_worker.compile_and_evaluate_job in args) == 1
+
+    async def test_a_checked_program_is_not_compiled_again_by_its_run(self, in_process_pool, acting_as_alice):
+        await compile_check("[$current_user, .checked]")
+        assert await run_jq_first("[$current_user, .checked]", {"checked": 1}) == ["alice", 1]
+        assert all(jq_worker.compile_and_evaluate_job not in args for _, args in in_process_pool.calls)
+
+
+class TestCurrentUserOfRecord:
+    # A finished run's program rendered again reads the member its record stored, whoever reads.
+
+    async def test_reads_the_record_s_member_while_another_account_acts(self, acting_as_alice):
+        with current_user_of_record("bob"):
+            assert await run_jq_first("$current_user", {}) == "bob"
+            assert await run_jq_bounded("$current_user, .", 1, 5) == ["bob", 1]
+            assert acting_principal() == "alice"
+        assert await run_jq_first("$current_user", {}) == "alice"
+
+    async def test_a_record_with_no_member_reads_null_while_an_account_acts(self, acting_as_alice):
+        with current_user_of_record(None):
+            assert await run_jq_first("[$current_user]", {}) == [None]
+
+    async def test_a_nested_record_restores_the_outer_one_and_a_raise_ends_the_scope(self, acting_as_alice):
+        with current_user_of_record("bob"):
+            with current_user_of_record("carol"):
+                assert await run_jq_first("$current_user", {}) == "carol"
+            with pytest.raises(RuntimeError, match="boom"), current_user_of_record("carol"):
+                raise RuntimeError("boom")
+            assert await run_jq_first("$current_user", {}) == "bob"
+        assert await run_jq_first("$current_user", {}) == "alice"
+
+    async def test_a_caller_passing_the_variable_is_refused_inside_the_scope_too(self):
+        with current_user_of_record("bob"), pytest.raises(ValueError, match="is bound by the platform"):
+            await run_jq_first(".", {}, variables={CURRENT_USER_VARIABLE: "carol"})
+
+    async def test_a_program_reading_it_compiles_inside_the_scope(self):
+        with current_user_of_record("bob"):
+            await compile_check("{by: $current_user}")
+
+    async def test_current_user_is_what_a_jq_reads_there(self, acting_as_alice):
+        assert current_user() == await run_jq_first("$current_user", {}) == "alice"
+        with current_user_of_record("bob"):
+            assert current_user() == await run_jq_first("$current_user", {}) == "bob"
+        with current_user_of_record(None):
+            assert current_user() is None
+
+    def test_is_exported_from_the_package(self):
+        assert data.current_user is current_user
+        assert "current_user" in data.__all__
+        assert data.current_user_of_record is current_user_of_record
+        assert "current_user_of_record" in data.__all__
+
+
 class TestCompileCheck:
     async def test_compile_check_declares_variables(self):
         await compile_check(".a <= $limit", variables=("limit",))
@@ -235,7 +336,8 @@ class TestDigestFirstProtocol:
         [(name, args)] = in_process_pool.calls
         assert name == "evaluate_cached_job"
         assert not any(isinstance(arg, jq_worker.JqProgram) for arg in args)
-        assert args[0] == _digest(NO_LIBRARY.digest, jq_worker.JqProgram(".a + $bump", "def f: 1;", ("bump",)))
+        program = jq_worker.JqProgram(".a + $bump", "def f: 1;", ("bump", CURRENT_USER_VARIABLE))
+        assert args[0] == _digest(NO_LIBRARY.digest, program)
 
     async def test_a_compile_check_leaves_the_program_warm_for_its_evaluation(self, in_process_pool):
         await compile_check(".a + $n", variables=("n",))

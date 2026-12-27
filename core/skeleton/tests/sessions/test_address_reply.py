@@ -137,7 +137,7 @@ async def test_a_turn_s_final_is_sent_as_the_session_s_own_words(
 
     monkeypatch.setattr(address_reply, "_sender", sender)
     held = cast("HeldSession", SimpleNamespace(session_id="s1"))
-    turn = cast("RunningTurn", SimpleNamespace(address=address, answered=False))
+    turn = cast("RunningTurn", SimpleNamespace(address=address, answered=False, principal="usr-alice"))
 
     await send_turn_final(held, turn, _final("woke up"))
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ConnectAsk
 from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord
@@ -16,7 +17,7 @@ from tai42_contract.connectors.service import CompleteConnectResult, ConnectionC
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import BindListedMcps
 from tai42_skeleton.authz.execution import execution_identity_scope

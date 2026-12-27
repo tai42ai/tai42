@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     NO_RUN_RESULT,
@@ -35,7 +36,7 @@ from tai42_contract.tools import RunDelivery, run_delivery
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError, bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity

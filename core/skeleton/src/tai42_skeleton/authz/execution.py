@@ -40,8 +40,10 @@ from tai42_contract.access_control import (
     KEY_FINGERPRINT_CLAIM,
     OWNER_USER_ID_CLAIM,
     reset_acting_identity,
+    reset_acting_principal,
     reset_request_secret_capability,
     set_acting_identity,
+    set_acting_principal,
     set_request_secret_capability,
 )
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
@@ -247,9 +249,9 @@ def execution_identity_scope[Identity: CallerIdentity | None](identity: Identity
     The secret-read capability (the ``action=secret`` admin fence) is rebound with it, NEVER
     carried across the switch: it is the bound identity's own admin verdict, so a non-admin
     key's run is refused a host-secret-exposing primitive even when an admin triggered it.
-    The value a plugin reads through ``acting_identity`` is rebound with it too. ``None`` closes the
-    capability and leaves that value ``None``. All are restored in a ``finally``, so the binding
-    never outlives the body.
+    The values a plugin reads through ``acting_identity`` and ``acting_principal`` are rebound with it
+    too. ``None`` closes the capability and leaves both values ``None``. All are restored in a
+    ``finally``, so the binding never outlives the body.
 
     Contextvar semantics matter here: opening this block INSIDE each concurrently-run task
     gives every task its own identity with no cross-talk, and a task DETACHED inside the body
@@ -259,9 +261,11 @@ def execution_identity_scope[Identity: CallerIdentity | None](identity: Identity
     token = set_execution_identity(identity)
     secret_capability_token = set_request_secret_capability(identity is not None and identity.is_admin)
     acting_token = set_acting_identity(None if identity is None else identity.acting_value)
+    principal_token = set_acting_principal(None if identity is None else identity.principal)
     try:
         yield identity
     finally:
+        reset_acting_principal(principal_token)
         reset_acting_identity(acting_token)
         reset_request_secret_capability(secret_capability_token)
         reset_execution_identity(token)

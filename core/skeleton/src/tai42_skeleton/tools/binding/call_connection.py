@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
+from tai42_contract.access_control import acting_principal
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.connectors.providers.registry import get_connector, get_connector_staged
 from tai42_skeleton.connectors.runtime.resolver import resolve_connection
 

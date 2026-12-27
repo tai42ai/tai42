@@ -106,6 +106,7 @@ from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
 from tai42_skeleton.sessions.streams import publish_delta
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
+from tai42_skeleton.sessions.turn_rows import turn_account, turn_run_id
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -385,11 +386,6 @@ async def next_turn_number(write: SessionWrite, session_id: str) -> int:
     return int(number)
 
 
-def turn_run_id(session_id: str, number: int) -> str:
-    """The id of turn ``number``'s row in the runs index."""
-    return f"turn-{session_id}-{number}"
-
-
 async def open_turn_row(write: SessionWrite, session_id: str, turn: RunningTurn) -> None:
     """Open the turn's row on the runs index in ``write``, under the turn's door and principal."""
     await get_run_index_store().insert_start_in(
@@ -591,7 +587,7 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
         command_id=command_id,
         input_id=row.input_id,
         door=row.door,
-        principal=held.record.owner,
+        principal=await turn_account(held.session_id, number),
         key=row.key,
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),
@@ -748,7 +744,6 @@ __all__ = [
     "open_turn_row",
     "ready_for_turn",
     "turn_ended_data",
-    "turn_run_id",
     "write_kind_event",
     "write_turn_failure",
 ]

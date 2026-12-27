@@ -10,10 +10,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.sessions import SessionRecord
 
-from tai42_skeleton.access_control.user import acting_principal, restricted_identity
+from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.compute import ledger_info

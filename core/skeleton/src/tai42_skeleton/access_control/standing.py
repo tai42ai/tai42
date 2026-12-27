@@ -14,7 +14,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.access_control import DISABLED_CLAIM, KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, JqAuthContext
@@ -22,6 +22,9 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_is_empty
 from tai42_skeleton.access_control.user import effective_scopes, is_admin_policy
+
+if TYPE_CHECKING:
+    from tai42_skeleton.app.route_registry import RouteMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -167,9 +170,15 @@ class JqPass:
     condition: TemplatedText | None
     base: dict[str, Any]
 
-    def context_for(self, method: str | None, canonical_path: str) -> dict[str, Any]:
-        """The full jq context for one request: the base with ``.request`` set to ``method`` and ``canonical_path``."""
-        return {**self.base, "request": {"method": method, "path": canonical_path}}
+    def context_for(self, method: str | None, canonical_path: str, route: RouteMetadata | None) -> dict[str, Any]:
+        """The full jq context for one request: the base with its ``.request``.
+
+        ``.request`` carries ``method``, ``path`` (``canonical_path``) and ``self_service``: whether
+        ``route``, the registered route the request resolves to, declares itself self-service —
+        ``False`` for a request that resolves to none.
+        """
+        self_service = route is not None and route.self_service
+        return {**self.base, "request": {"method": method, "path": canonical_path, "self_service": self_service}}
 
 
 def jq_passes(

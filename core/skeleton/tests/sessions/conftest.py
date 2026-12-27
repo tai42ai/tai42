@@ -85,6 +85,7 @@ from tai42_skeleton.sessions.reaper import walk_session
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
+from tai42_skeleton.sessions.turn_rows import turn_run_id
 from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
@@ -829,7 +830,7 @@ async def asks_stored(world: SessionWorld, session_id: str, *, count: int = 1) -
 
 async def turn_row(session_id: str, number: int) -> RunRow:
     """Turn ``number``'s row of ``session_id`` in the runs index; the row is written."""
-    row = await get_run_index_store().get(turns.turn_run_id(session_id, number))
+    row = await get_run_index_store().get(turn_run_id(session_id, number))
     assert row is not None
     return row
 

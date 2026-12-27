@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states import OUTCOME_STATUS_KEY, outcome_input_params, outcome_program_refusal
 from tai42_contract.states.errors import OutcomeWriteRefusedError
+from tai42_kit.utils.data import current_user
 
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
@@ -126,6 +127,7 @@ class OutcomeHold:
                 kind="batch",
                 write=write,
                 completed_origin=self._service._complete_origin(write.origin),
+                current_user=current_user(),
                 batch=self._holds,
             )
             for write in writes

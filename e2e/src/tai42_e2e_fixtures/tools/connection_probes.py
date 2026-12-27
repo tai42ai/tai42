@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_resolve_connection(connector_id: str = "e2e_idp") -> dict:
     """Resolve the acting principal's connection of ``connector_id`` in this process."""
-    from tai42_skeleton.access_control.user import acting_principal
+    from tai42_contract.access_control import acting_principal
     from tai42_skeleton.connectors.runtime.resolver import resolve_connection
 
     resolved = await resolve_connection(connector_id, acting_principal())

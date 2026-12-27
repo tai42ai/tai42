@@ -34,6 +34,7 @@ from .._fakes.access_control_gate import set_access_control
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.webhook_verifier import RecordingVerifier
 from .._http_responses import response_data, response_error, response_json
+from ..access_control._level_decision import level_decision
 from ..hooks._multipart_bodies import MULTIPART_CONTENT_TYPE, MULTIPART_WITH_FILE
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -1080,11 +1081,9 @@ async def test_an_unowned_role_less_key_is_not_level_governed_on_this_door() -> 
     # pointer; an unowned scoped key holds none, so it is admitted at both methods.
     from tai42_contract.access_control.models import AccessPolicy
 
-    from tai42_skeleton.access_control.role_grants import role_level_decision
-
     scoped_only = AccessPolicy(scopes=["storage"])
     for method in ("GET", "POST"):
-        assert await role_level_decision(scoped_only, None, "/trigger/some-token", method, 0) == (True, None)
+        assert await level_decision(scoped_only, None, "/trigger/some-token", method, 0) == (True, None)
 
 
 async def test_an_owned_role_less_key_is_governed_by_its_OWNERS_role_on_this_door(monkeypatch) -> None:
@@ -1095,7 +1094,6 @@ async def test_an_owned_role_less_key_is_governed_by_its_OWNERS_role_on_this_doo
 
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index
-    from tai42_skeleton.access_control.role_grants import role_level_decision
     from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     async def _grants(role_name: str, version: int) -> dict[str, str]:
@@ -1107,8 +1105,8 @@ async def test_an_owned_role_less_key_is_governed_by_its_OWNERS_role_on_this_doo
     owned = AccessPolicy(scopes=["storage"], policy_data={OWNER_USER_ID_CLAIM: "viewer-user"})
     owner = AccessPolicy(scopes=["storage"], policy_data={ROLE_POINTER_KEY: "viewer"})
 
-    assert await role_level_decision(owned, owner, "/trigger/some-token", "GET", 0) == (True, None)
-    assert await role_level_decision(owned, owner, "/trigger/some-token", "POST", 0) == (
+    assert await level_decision(owned, owner, "/trigger/some-token", "GET", 0) == (True, None)
+    assert await level_decision(owned, owner, "/trigger/some-token", "POST", 0) == (
         False,
         DenialCause.LEVEL_MISS,
     )

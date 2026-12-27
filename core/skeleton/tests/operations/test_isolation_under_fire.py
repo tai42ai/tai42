@@ -26,7 +26,6 @@ from tai42_skeleton.access_control.request_scopes import (
     set_request_identity_claims,
 )
 from tai42_skeleton.access_control.write_audience import Addressee
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
@@ -40,6 +39,7 @@ from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.states.context import state_context
 
+from .._fakes.caller_identity import executing_as
 from .._fakes.principal_rows import principal_rows
 from .._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
 from .._interactions_store import configure_interactions_store
@@ -68,14 +68,14 @@ def _fire(*, owned: bool) -> Iterator[None]:
     claims = {OWNER_USER_ID_CLAIM: OWNER} if owned else {}
     ringer_claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "bob"})
     ringer_uid_token = set_request_user_id(RINGER)
-    fire_token = set_execution_identity(
-        CallerIdentity(user_id=KEY, principal=OWNER if owned else KEY, effective_scopes=("*",), claims=claims)
-    )
+    identity = CallerIdentity(user_id=KEY, principal=OWNER if owned else KEY, effective_scopes=("*",), claims=claims)
     try:
-        with state_context(StateContext(door=HOOK_DOOR.name, candidates=None, thread=None, actor=KEY)):
+        with (
+            executing_as(identity),
+            state_context(StateContext(door=HOOK_DOOR.name, candidates=None, thread=None, actor=KEY)),
+        ):
             yield
     finally:
-        reset_execution_identity(fire_token)
         reset_request_user_id(ringer_uid_token)
         reset_request_identity_claims(ringer_claims_token)
 

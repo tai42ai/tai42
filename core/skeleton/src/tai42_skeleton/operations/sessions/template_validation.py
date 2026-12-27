@@ -17,11 +17,11 @@ is resolved and pinned.
 from __future__ import annotations
 
 from pydantic import ValidationError
+from tai42_contract.access_control import acting_principal
 from tai42_contract.sessions import AgentTemplateBody, TemplateEnvironment, is_tool_pattern, tools_entry_refusal
 from tai42_contract.storage import is_name_segment
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, effective_limits

@@ -333,7 +333,8 @@ class _IdentityProbeProvider(_FakeProvider):
         self.seen: list[tuple[object, str | None]] = []
 
     async def delete(self, path: str) -> None:
-        from tai42_skeleton.access_control.user import acting_principal
+        from tai42_contract.access_control import acting_principal
+
         from tai42_skeleton.authz.execution import authorize_execution_tool_call
         from tai42_skeleton.authz.execution_identity import get_execution_identity
 

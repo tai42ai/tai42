@@ -21,7 +21,7 @@ from tai42_skeleton.access_control.advertised import advertised_authorization_se
 from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path, sent_path_is_canonical
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer, render_condition
 from tai42_skeleton.access_control.role_gate import DenialCause, resolve_route_meta
-from tai42_skeleton.access_control.role_grants import role_level_decision
+from tai42_skeleton.access_control.role_grants import role_level_decision_for_route
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.standing import (
     Standing,
@@ -34,6 +34,7 @@ from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
+from tai42_skeleton.app.route_registry import RouteMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -339,10 +340,23 @@ class AccessControlAuthBackend:
         """
         token = caller.user.token
         method = conn.scope.get("method")
-        await self._enforce_conditions(caller.canonical_path, method, token.client_id, token, caller.authorized)
-        await self._enforce_tag_level(
-            caller.authorized.standing, caller.canonical_path, method, token.client_id, caller.authorized.version
-        )
+        path = caller.canonical_path
+        # Resolved once, so both passes read one route.
+        try:
+            route = resolve_route_meta(path, method)
+        except Exception as e:
+            logger.exception("access_control: route resolution failed for user %s", token.client_id)
+            raise AuthorizationError("Access Denied", principal=token.client_id) from e
+        await self._enforce_conditions(path, method, route, token.client_id, token, caller.authorized)
+        # A request with no registered route behind it — a method-less scope (websocket), or a path
+        # registered nowhere (SPA shell, probe, unmapped) — is governed by the scope layer and the
+        # conditions alone. Not an allow-by-omission: every registered ``fenced``/``secret`` route
+        # is an HTTP route served on concrete methods, and the boot audit refuses to start unless
+        # each resolves back to itself here.
+        if method is not None and route is not None:
+            await self._enforce_tag_level(
+                caller.authorized.standing, path, method, route, token.client_id, caller.authorized.version
+            )
 
     async def _resolve_authorized_policy(self, access_token: AccessToken, user_id: str) -> _AuthorizedPolicy:
         # 2 & 3. The policy version (read ONCE for the whole decision), the principal's standing
@@ -371,6 +385,7 @@ class AccessControlAuthBackend:
         self,
         canonical_path: str,
         method: str | None,
+        route: RouteMetadata | None,
         user_id: str,
         access_token,
         authorized: _AuthorizedPolicy,
@@ -391,7 +406,7 @@ class AccessControlAuthBackend:
         try:
             for jq_pass in passes:
                 rendered = await render_condition(jq_pass.condition)
-                await self.enforcer.enforce(jq_pass.context_for(method, canonical_path), rendered)
+                await self.enforcer.enforce(jq_pass.context_for(method, canonical_path, route), rendered)
         except Exception as e:
             # Log the underlying failure (jq internals, render errors) server-side,
             # but deny the caller with a generic message that leaks no internal detail.
@@ -402,7 +417,8 @@ class AccessControlAuthBackend:
         self,
         standing: Standing,
         canonical_path: str,
-        method: str | None,
+        method: str,
+        route: RouteMetadata,
         user_id: str,
         version: int,
     ) -> None:
@@ -410,11 +426,11 @@ class AccessControlAuthBackend:
         # INTERSECTED with the base-tier jq above (fail-closed AND). Skipped for an admin
         # governing role; a fenced/secret route is admin-only; a self-service route needs
         # no level; any other grantable route needs the governing role's per-tag level
-        # (the OWNER's role for an owned key — keys inherit the owner). A
-        # resolution/infra fault fails closed as a clean deny.
+        # (the OWNER's role for an owned key — keys inherit the owner). An
+        # infra fault fails closed as a clean deny.
         try:
-            allowed, cause = await role_level_decision(
-                standing.policy, standing.owner_policy, canonical_path, method, version
+            allowed, cause = await role_level_decision_for_route(
+                standing.policy, standing.owner_policy, route, method, version
             )
         except Exception as e:
             logger.exception("access_control: per-tag level resolution failed for user %s", user_id)

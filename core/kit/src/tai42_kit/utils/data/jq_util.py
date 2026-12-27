@@ -12,14 +12,21 @@ required — raises a :class:`~tai42_kit.utils.data.jq_errors.JqProgramError` (`
 ``JqEvaluationError``, ``JqBudgetExceededError``, ``JqCacheBoundError``, ``JqNoOutputError``): bad input, never a
 transport failure. A failure of the pool to run it raises the pool's own error and is never reworded here. A caller
 catches ``JqProgramError``, never ``ValueError`` or ``TimeoutError``.
+
+Every program reads ``$current_user`` (:data:`CURRENT_USER_VARIABLE`), the id of the account the run acts as, or null
+where none is bound: bound here alone (:func:`_current_user`), never handed over by a caller. Within
+:func:`current_user_of_record` it is the account a record stored of the run it belongs to.
 """
 
 import asyncio
 import enum
 import uuid
-from collections.abc import Callable, Iterable, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Final
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.jq_library import FunctionText
 
 from tai42_kit.compute import compute_pool
@@ -48,8 +55,11 @@ from tai42_kit.utils.data.jq_worker import (
 from tai42_kit.utils.json_bytes import json_bytes
 
 __all__ = [
+    "CURRENT_USER_VARIABLE",
     "JqSettings",
     "compile_check",
+    "current_user",
+    "current_user_of_record",
     "jq_settings",
     "library_refusals",
     "run_jq_bounded",
@@ -57,6 +67,44 @@ __all__ = [
     "run_with_library",
     "undefined_calls",
 ]
+
+
+# The variable every program reads the account the run acts as from.
+CURRENT_USER_VARIABLE: Final = "current_user"
+
+
+class _NoRecord(enum.Enum):
+    """No record's scope is open: another state than an open record that stored no account."""
+
+    NO_RECORD = enum.auto()
+
+
+_record_member: ContextVar[str | _NoRecord | None] = ContextVar("tai42_jq_record_member", default=_NoRecord.NO_RECORD)
+
+
+@contextmanager
+def current_user_of_record(member: str | None) -> Iterator[None]:
+    """Within the block every jq reads ``$current_user`` as ``member``, in place of the acting principal.
+
+    ``member`` is the id a record stored of the account its run acted as, ``None`` read as null. For a consumer that
+    runs a run's programs from its record, later or again, so they read what the run read. Binds nothing else: who
+    acts stays as bound.
+    """
+    token = _record_member.set(member)
+    try:
+        yield
+    finally:
+        _record_member.reset(token)
+
+
+def current_user() -> str | None:
+    """What ``$current_user`` reads here: the open record's member, else the acting principal.
+
+    For a consumer whose record keeps a program to run later: what it stores is what :func:`current_user_of_record`
+    is given then.
+    """
+    member = _record_member.get()
+    return acting_principal() if isinstance(member, _NoRecord) else member
 
 
 def _to_json_base(o: Any) -> Any:
@@ -82,6 +130,14 @@ def _digest(library_digest: str, program: JqProgram) -> str:
     """The digest a worker caches ``program`` under, with its functions and the library ``library_digest`` names."""
     library = joined_digest(library_digest, program.functions)
     return sources_digest([(library, program.expression, program.prelude, *program.variables)])
+
+
+def _bound_names(variables: Iterable[str]) -> tuple[str, ...]:
+    """The names a program is compiled with: a caller's ``variables`` and ``$current_user``, refused among them."""
+    names = set(variables)
+    if CURRENT_USER_VARIABLE in names:
+        raise ValueError(f"jq: ${CURRENT_USER_VARIABLE} is bound by the platform and cannot be passed as a variable")
+    return tuple(sorted({*names, CURRENT_USER_VARIABLE}))
 
 
 def _budget_exceeded(stage: str, timeout: float, expression: str) -> JqBudgetExceededError:
@@ -181,13 +237,15 @@ async def compile_check(
     other; one the library or ``functions`` has already raises
     :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming both owners. Raises
     :class:`~tai42_kit.utils.data.jq_errors.JqCompileError` on a syntax error, a reference to a
-    variable outside ``variables``, or a reserved name. The compile runs in a compute worker under
+    variable outside ``variables`` and ``$current_user``, or a reserved name. ``$current_user``, the id of the account
+    the run acts as or null, is declared for every program; ``variables`` naming it raises a plain ``ValueError``.
+    The compile runs in a compute worker under
     ``JQ_TIMEOUT_SECONDS`` (:class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` past it)
     and leaves the program in that worker's cache. A program larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``
     raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
     library = await current_library()
-    program = JqProgram(expression, prelude, tuple(sorted(set(variables))), tuple(functions))
+    program = JqProgram(expression, prelude, _bound_names(variables), tuple(functions))
     key = _digest(library.digest, program)
     timeout = jq_settings().timeout_seconds
     try:
@@ -214,9 +272,9 @@ async def _evaluate(
     than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
     library = await current_library()
-    program = JqProgram(expression, prelude, tuple(sorted(variables)), tuple(functions))
+    program = JqProgram(expression, prelude, _bound_names(variables), tuple(functions))
     key = _digest(library.digest, program)
-    input_text = _envelope_text(envelope(payload, variables, count))
+    input_text = _envelope_text(envelope(payload, {**variables, CURRENT_USER_VARIABLE: current_user()}, count))
     timeout = jq_settings().timeout_seconds
     try:
         outcome = await compute_pool().run(evaluate_cached_job, key, input_text, timeout=timeout)
@@ -255,7 +313,8 @@ async def run_jq_first(
     (:class:`~tai42_kit.utils.data.jq_errors.JqCompileError`, jq: not defined), so a caller that omits a variable the
     expression needs never silently degrades. The compile is cached on the variable NAMES,
     so repeated calls with the same names and different VALUES reuse the one compiled
-    program.
+    program. Every program also reads ``$current_user``, the id of the account the run acts as or null; a caller never
+    passes it (a plain ``ValueError``).
 
     On an empty pipeline: returns ``default`` when one was supplied, else raises
     :class:`~tai42_kit.utils.data.jq_errors.JqNoOutputError` — never silently ``None`` (an

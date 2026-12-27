@@ -980,11 +980,11 @@ async def seeded_role_store(monkeypatch: pytest.MonkeyPatch, bound_app):
 @pytest.fixture
 def role_holders(seeded_role_store, pg: FakeAccessControlPg) -> FakeAccessControlPg:
     """The seeded roles with one policy holding each: ``ed`` the ``editor`` role, ``vw`` the ``viewer`` role."""
-    from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
+    from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
     from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
-    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={ROLE_POINTER_KEY: "editor"})
-    pg.add_policy("vw", scopes=["*"], condition={"content": viewer_jq()}, policy_data={ROLE_POINTER_KEY: "viewer"})
+    pg.add_policy("ed", scopes=["*"], condition={"content": EDITOR_JQ}, policy_data={ROLE_POINTER_KEY: "editor"})
+    pg.add_policy("vw", scopes=["*"], condition={"content": VIEWER_JQ}, policy_data={ROLE_POINTER_KEY: "viewer"})
     return pg
 
 

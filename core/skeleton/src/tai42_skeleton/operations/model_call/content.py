@@ -23,6 +23,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage
 from langchain_core.messages.content import create_file_block, create_image_block
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import OperationError
 from tai42_contract.interactions import MediaNotFoundError, PrincipalMediaOrigin, served_media_id
@@ -31,7 +32,6 @@ from tai42_kit.data_uri import data_uri_type
 from tai42_kit.llm.image_blocks import ImageLinkRefusedError, check_image_links
 from tai42_kit.utils.state_context import current_state_context
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.interactions.media_claims import media_refusal, read_settled_media
 from tai42_skeleton.interactions.served_media import load_own_pending_upload, load_served_media
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError

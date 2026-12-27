@@ -99,7 +99,7 @@ def role_reach(meta: RouteMetadata) -> RoleReach:
 
     ``public`` when the route is not authenticated (it answers everyone without a login);
     ``level`` when a role's per-tag level opens it; ``self_service`` when every non-admin
-    role keeps it without a level (the base-tier jq carves it in from the same
+    role keeps it without a level (the base-tier jq admits it on the same
     declaration); ``admin_only`` when a ``fenced``/``secret`` action class reserves it, or
     when it is a control-plane route the base-tier ceiling reserves (a path under the
     ``/api/auth`` prefix the base-tier jq refuses every non-self-service request on).

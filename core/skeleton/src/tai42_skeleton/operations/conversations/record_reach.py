@@ -8,10 +8,10 @@ readers of its routes, each reading the addresses on the routes it reads.
 
 from __future__ import annotations
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.conversations import ConversationRoute, Person, conversation_door_kind
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import person_routes

@@ -49,6 +49,7 @@ from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailed
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import guard_skip_rows, partition_guarded, validate_ops
 from tai42_kit.states.record_validation import validate_document
+from tai42_kit.utils.data import current_user
 
 from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
@@ -281,6 +282,7 @@ class _StateUnit:
                 op_id=item.op_id,
                 batch=batch,
                 completed_origin=completed,
+                current_user=current_user(),
                 canonical=base["canonical_subject"],
                 ledger=ledger,
                 row=bool(applied_ops),
@@ -345,6 +347,7 @@ class _StateUnit:
             op_id=None,
             batch=batch,
             completed_origin=self._service._complete_origin(item.origin),
+            current_user=current_user(),
             canonical=base["canonical_subject"],
             ledger=False,
             row=True,

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.access_control import (
+    acting_principal,
     caller_may_read_secrets,
     reset_request_secret_capability,
     set_request_secret_capability,
@@ -32,7 +33,7 @@ from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 import tai42_skeleton.operations.tool_runs as _pkg
-from tai42_skeleton.access_control.user import acting_key, acting_principal
+from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import get_execution_identity

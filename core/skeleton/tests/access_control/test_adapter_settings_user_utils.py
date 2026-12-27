@@ -12,6 +12,7 @@ from fastmcp.server.auth import AccessToken
 from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
+from tai42_contract.access_control import acting_principal
 from tai42_contract.access_control.context import (
     get_current_user_id,
     reset_request_user_id,
@@ -35,13 +36,7 @@ from tai42_skeleton.access_control.settings import (
     AccessControlSettings,
     access_control_settings,
 )
-from tai42_skeleton.access_control.user import (
-    TaiUser,
-    acting_principal,
-    is_admin_policy,
-    request_identity,
-    restricted_identity,
-)
+from tai42_skeleton.access_control.user import TaiUser, is_admin_policy, request_identity, restricted_identity
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 

@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 from typing import Any, Literal
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_GET_TOOL, SCHEDULE_INPUT_WRITE_TOOL, SCHEDULE_KIND, ScheduleCadence
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
@@ -32,7 +33,6 @@ from tai42_kit.utils.schedule_subject import (
     platform_schedule_write,
 )
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import resolve_caller

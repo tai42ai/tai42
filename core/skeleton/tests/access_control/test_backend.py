@@ -13,7 +13,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.backend import AuthorizationError, CredentialCheckUnavailableError
-from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser, effective_scopes
 
@@ -352,12 +352,12 @@ async def test_owned_key_both_conditions_pass_allows(monkeypatch, bound_app, pg)
 
 
 async def test_owned_key_owner_editor_role_reaches_me(monkeypatch, bound_app, pg):
-    # An owned key whose OWNER carries the seeded editor_jq() passes GET /api/auth/me: the
-    # owner-condition second pass admits the capability-projection route via its carve-in,
+    # An owned key whose OWNER carries the seeded EDITOR_JQ passes GET /api/auth/me: the
+    # owner-condition second pass admits the capability-projection route by its self-service declaration,
     # so a scoped delegated key can still introspect its own capabilities.
     settings = AccessControlSettings()
     pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
-    pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("owner1", scopes=["*"], condition={"content": EDITOR_JQ})
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     _creds, user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/api/auth/me"))
@@ -365,11 +365,11 @@ async def test_owned_key_owner_editor_role_reaches_me(monkeypatch, bound_app, pg
 
 
 async def test_owned_key_owner_editor_role_denied_on_admin_area(monkeypatch, bound_app, pg):
-    # The mirror: the same owner editor_jq() still fences the access-control admin area, so
+    # The mirror: the same owner EDITOR_JQ still fences the access-control admin area, so
     # the owned key is denied a non-carved /api/auth route (the owner second pass denies).
     settings = AccessControlSettings()
     pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("owner1", scopes=["*"], condition={"content": EDITOR_JQ})
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
@@ -380,7 +380,7 @@ async def test_editor_key_denied_on_public_routes_baseline(monkeypatch, bound_ap
     # Baseline (no mount prefix): the editor ceiling fences the access-control admin area,
     # so an editor key is denied POST /api/auth/public-routes (it cannot pin routes public).
     settings = AccessControlSettings()
-    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("ed", scopes=["*"], condition={"content": EDITOR_JQ})
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(TokenTableVerifier({"tok": "ed"}), settings)
     with pytest.raises(AuthorizationError):
@@ -396,7 +396,7 @@ async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, b
     # ``/mnt/api/auth/public-routes``, admits the editor, and the pin route (which carries no
     # admin check of its own) lets an editor key pin routes public.
     settings = AccessControlSettings()
-    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("ed", scopes=["*"], condition={"content": EDITOR_JQ})
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(TokenTableVerifier({"tok": "ed"}), settings)
     with pytest.raises(AuthorizationError):
@@ -418,7 +418,7 @@ async def test_role_read_fence_holds_under_root_path(monkeypatch, bound_app, pg)
     # root-stripped path. (The viewer's write-carve already blocks writes regardless; this
     # guards the read side both roles share.)
     settings = AccessControlSettings()
-    for role, jq in (("ed", editor_jq()), ("vw", viewer_jq())):
+    for role, jq in (("ed", EDITOR_JQ), ("vw", VIEWER_JQ)):
         pg.add_policy(role, scopes=["*"], condition={"content": jq})
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     for role in ("ed", "vw"):
@@ -563,7 +563,7 @@ async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bou
 async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, seeded_role_store, pg):
     # Drive authenticate() end-to-end for a non-admin: a grantable route the governing role
     # holds no level for is a LEVEL_MISS 403, and an admin-only fenced route is a HARD_FENCE
-    # 403 — confirming step 5b actually invokes role_level_decision and sets the internal
+    # 403 — confirming step 5b actually runs the level decision and sets the internal
     # DenialCause (the external response is a generic AuthorizationError either way).
     from tai42_skeleton.access_control.role_gate import DenialCause
 
@@ -578,13 +578,13 @@ async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, see
             "scopes": ["*"],
             "base_tier": "editor",
             "grants": {},
-            "condition": {"content": editor_jq()},
+            "condition": {"content": EDITOR_JQ},
             "allow_all": False,
         },
     )
 
     settings = AccessControlSettings()
-    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={"role": "narrow"})
+    pg.add_policy("ed", scopes=["*"], condition={"content": EDITOR_JQ}, policy_data={"role": "narrow"})
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(TokenTableVerifier({"tok": "ed"}), settings)
 
@@ -601,3 +601,20 @@ async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, see
             backend, http_connection({"Authorization": "Bearer tok"}, path="/api/run-tool", method="POST")
         )
     assert fence.value.cause is DenialCause.HARD_FENCE
+
+
+async def test_a_scope_without_a_method_is_decided_by_the_ceiling_alone(role_holders_auth_backend):
+    # A websocket scope carries no method, and every registered route is served on named ones, so it
+    # resolves to no route: the level pass, its fence included, has nothing to act on, and the
+    # request is no self-service one.
+    async def decide(token: str, path: str, method: str | None):
+        conn = http_connection({"Authorization": f"Bearer {token}"}, path=path, method=method)
+        return await authenticate_and_decide(role_holders_auth_backend, conn)
+
+    with pytest.raises(AuthorizationError):
+        await decide("ed", "/api/marketplace/install", "POST")
+    await decide("ed", "/api/marketplace/install", None)
+    with pytest.raises(AuthorizationError):
+        await decide("ed", "/api/auth/me", None)
+    with pytest.raises(AuthorizationError):
+        await decide("vw", "/api/marketplace/install", None)

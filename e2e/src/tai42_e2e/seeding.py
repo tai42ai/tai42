@@ -114,8 +114,7 @@ def seed_editor_key(infra: Infra, resources: StackResources, *, owner_id: str, k
     the stack seeds at boot, so this runs once the stack has booted; a stack holding no active
     ``editor`` role raises. Returns the raw ``sk-...`` token.
     """
-    from tai42_contract.access_control.models import RoleDefinition
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole
 
     raw = seed_owner_and_key(infra, resources, owner_id=owner_id, key_id=key_id, scopes=["*"])
     with connect_stack_postgres(resources) as conn:
@@ -131,7 +130,7 @@ def seed_editor_key(infra: Infra, resources: StackResources, *, owner_id: str, k
                 raise RuntimeError(
                     "the stack holds no active 'editor' role: seed an editor key once the stack has booted"
                 )
-            role = RoleDefinition(**row[0])
+            role = StoredRole(**row[0])
             if role.condition is None:
                 raise RuntimeError("the stack's 'editor' role carries no condition: apply_role refuses to assign it")
             cur.execute(

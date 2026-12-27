@@ -9,9 +9,8 @@ from typing import Any, cast
 
 import pytest
 from psycopg.types.json import Json
-from tai42_contract.access_control.models import RoleDefinition
 from tai42_contract.template import TemplatedText
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole
 
 from tai42_e2e import seeding
 from tai42_e2e.topology import Infra, StackResources
@@ -19,12 +18,12 @@ from tai42_e2e.topology import Infra, StackResources
 # Pure harness self-test: it drives an in-memory stand-in for the stack's Postgres, never a stack.
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
-# The editor role as the server seeds it: a ceiling carrying a self-service carve-in.
-_STORED_EDITOR = RoleDefinition(
+# The editor role as the server seeds it: no grant map of its own, a ceiling carrying a self-service carve-in.
+_STORED_EDITOR = StoredRole(
     name="editor",
     description="d",
     base_tier="editor",
-    grants={"t": "write"},
+    grants=None,
     condition=TemplatedText(content='((.request.path | startswith("/api/auth")) | not) or (.request.path == "/me")'),
 ).model_dump()
 
@@ -88,7 +87,7 @@ def test_the_owner_holds_what_apply_role_writes_from_the_stored_editor_role(monk
     updates = [params for sql, params in statements if sql.lstrip().startswith("UPDATE access_control_policies")]
     assert len(updates) == 1
     written = [_json(value) for value in updates[0]]
-    role = RoleDefinition(**_STORED_EDITOR)
+    role = StoredRole(**_STORED_EDITOR)
     assert role.condition is not None
     assert written == [list(role.scopes), role.condition.model_dump(), {ROLE_POINTER_KEY: "editor"}, "o"]
 

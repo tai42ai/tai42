@@ -12,6 +12,7 @@ from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict
+from tai42_contract.access_control import acting_principal
 from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, current_caller_ask_landing
 from tai42_contract.presets import PresetSpec
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
@@ -34,7 +35,6 @@ from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware, struct
 from tai42_kit.llm.tools_on_demand import CALL_TOOL_NAME, TOOL_SEARCH_NAME
 from tai42_kit.utils.render import SchemaBodyError, render_templated_text, resolve_schema_body
 
-from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.model_call.content import (
     CheckedInput,

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
+from tai42_contract.access_control import acting_principal
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
 
@@ -57,7 +58,7 @@ def test_acting_principal_is_absent_and_unrestricted_when_unbound() -> None:
     # The isolation seam's reads: with no execution identity bound there is no acting
     # principal and nothing to confine to — never a fabricated one.
     assert get_execution_identity() is None
-    assert user_module.acting_principal() is None
+    assert acting_principal() is None
     assert user_module.restricted_identity() is None
 
 
