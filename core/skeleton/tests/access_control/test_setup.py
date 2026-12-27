@@ -11,10 +11,12 @@ compensates a failure past the owner-create) and the gate lifecycle.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 
 import pytest
+from fakeredis import FakeAsyncRedis
 from pydantic import BaseModel, SecretStr
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import AuthIdentity
@@ -37,6 +39,7 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import management, policy_version, principal_lifecycle, role_surface
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
+from tai42_skeleton.access_control.policy_store import AcPolicyStore, ac_policy_store
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -130,17 +133,17 @@ class _RaisingLoginAttaching(LoginAttachingProvider):
 
 
 @pytest.fixture
-def setup_redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
-    """The AC Redis the gate's throttle counters and mint mutex live on, configured.
+def setup_redis(monkeypatch: pytest.MonkeyPatch) -> FakeAsyncRedis:
+    """The AC Redis the gate's throttle counters and mint mutex live on, configured, its scripts run as Lua.
 
     A configured deployment has ``redis_url`` set (the door's serviceability requires it);
     the transport itself is faked through ``client_ctx``.
     """
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(setup_gate_mod, "client_ctx", client_ctx_yielding(fake))
-    install_access_control_redis(monkeypatch, fake)
+    gate = FakeAsyncRedis(decode_responses=True)
+    monkeypatch.setattr(setup_gate_mod, "client_ctx", client_ctx_yielding(gate))
+    install_access_control_redis(monkeypatch, FakeRedis(strings={}))
     monkeypatch.setattr(access_control_settings().redis, "redis_url", "redis://ac-redis")
-    return fake
+    return gate
 
 
 @pytest.fixture
@@ -182,7 +185,7 @@ def _no_login_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_setup_creates_owner_principal_key_and_role(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     assert await access_control_store().any_added_principal_exists() is False
     result = await setup_deployment(
@@ -207,8 +210,36 @@ async def test_setup_creates_owner_principal_key_and_role(
     assert await access_control_store().any_added_principal_exists() is True
 
 
+async def test_setup_records_the_first_key_as_version_1_of_its_history(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
+) -> None:
+    await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", key_user_id="owner-key")
+    (version,) = await ac_policy_store().list_versions("owner-key")
+    assert version.version == 1
+    assert version.body == pg.policy_body("owner-key")
+
+
+async def test_setup_whose_key_history_write_fails_is_undone(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeAsyncRedis,
+    operator_token: None,
+    role_spy,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def down(store: AcPolicyStore, user_id: str, body: dict) -> bool:
+        raise ConnectionError("history down")
+
+    monkeypatch.setattr(AcPolicyStore, "write", down)
+    with pytest.raises(ConnectionError, match="history down"):
+        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", key_user_id="owner-key")
+    assert pg.principal("owner") is None
+    assert pg.policy("owner-key") is None
+    assert provider.identities == {}
+
+
 async def test_setup_initializes_a_deployment_holding_its_own_principal(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     await role_surface.seed_default_roles()
     await principal_lifecycle.seed_deployment_principal(roles_module.EDITOR_ROLE)
@@ -221,7 +252,7 @@ async def test_setup_initializes_a_deployment_holding_its_own_principal(
 
 
 async def test_setup_mints_ids_when_absent(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     result = await setup_deployment(setup_token=SETUP_TOKEN, owner_display_name="Owner")
     assert result["owner_user_id"].startswith("usr-")
@@ -230,7 +261,7 @@ async def test_setup_mints_ids_when_absent(
 
 
 async def test_setup_with_the_deployment_id_as_owner_is_refused(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     with pytest.raises(ConflictError) as exc:
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="deployment", owner_display_name="Owner")
@@ -241,7 +272,7 @@ async def test_setup_with_the_deployment_id_as_owner_is_refused(
 
 
 async def test_setup_with_an_owner_in_the_platform_s_provenance_namespace_is_refused(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     with pytest.raises(ConflictError) as exc:
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="system:cancel", owner_display_name="Owner")
@@ -252,7 +283,7 @@ async def test_setup_with_an_owner_in_the_platform_s_provenance_namespace_is_ref
 
 
 async def test_setup_with_a_key_in_the_platform_s_provenance_namespace_is_refused_and_compensated(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     with pytest.raises(ConflictError) as exc:
         await setup_deployment(
@@ -265,7 +296,7 @@ async def test_setup_with_a_key_in_the_platform_s_provenance_namespace_is_refuse
 
 
 async def test_setup_409_once_a_principal_exists(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     pg.add_principal("someone", kind="human", display_name="Someone")
     with pytest.raises(ConflictError, match="Already initialized"):
@@ -276,7 +307,7 @@ async def test_setup_409_once_a_principal_exists(
 
 
 async def test_setup_wrong_token_is_403(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     with pytest.raises(ForbiddenError, match="Forbidden"):
         await setup_deployment(setup_token="nope", owner_user_id="owner", owner_display_name="Owner")
@@ -285,7 +316,7 @@ async def test_setup_wrong_token_is_403(
 
 
 async def test_setup_absent_token_is_403(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     with pytest.raises(ForbiddenError, match="Forbidden"):
         await setup_deployment(setup_token="", owner_user_id="owner", owner_display_name="Owner")
@@ -295,7 +326,7 @@ async def test_setup_absent_token_is_403(
 async def test_setup_wrong_token_flood_backs_off_per_ip(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
@@ -315,10 +346,56 @@ async def test_setup_wrong_token_flood_backs_off_per_ip(
     assert result["api_key"].startswith("sk-")
 
 
+async def test_wrong_tokens_arriving_together_each_count_and_lock_the_address(
+    setup_redis: FakeAsyncRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = access_control_settings()
+    monkeypatch.setattr(settings, "setup_throttle_threshold", 3)
+    ip = "203.0.113.7"
+    await asyncio.gather(*(setup_gate_mod.record_setup_failure(ip) for _ in range(8)))
+    assert await setup_redis.get(f"{settings.setup_throttle_fail_prefix}{ip}") == "8"
+    assert await setup_redis.ttl(f"{settings.setup_throttle_fail_prefix}{ip}") == settings.setup_throttle_cap_seconds
+    assert await setup_gate_mod.setup_throttle_locked(ip) is True
+    # The lock is the eighth failure's: four doublings of one second.
+    assert await setup_redis.ttl(f"{settings.setup_throttle_lock_prefix}{ip}") == 16
+
+
+async def test_the_lockout_grows_no_longer_than_its_cap(
+    setup_redis: FakeAsyncRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = access_control_settings()
+    ip = "203.0.113.7"
+    await setup_redis.set(f"{settings.setup_throttle_fail_prefix}{ip}", "5000")
+    await setup_gate_mod.record_setup_failure(ip)
+    lock_ttl = await setup_redis.ttl(f"{settings.setup_throttle_lock_prefix}{ip}")
+    assert lock_ttl == settings.setup_throttle_cap_seconds
+
+
+@pytest.mark.parametrize("presented", ["jeton-\u00e9", "\ud800"])
+async def test_a_wrong_token_of_any_character_is_403(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeAsyncRedis,
+    operator_token: None,
+    presented: str,
+) -> None:
+    with pytest.raises(ForbiddenError, match="Forbidden"):
+        await setup_deployment(setup_token=presented, owner_user_id="owner", owner_display_name="Owner")
+    assert pg.principal("owner") is None
+
+
+async def test_a_token_with_a_non_ascii_letter_opens_the_gate(
+    setup_redis: FakeAsyncRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(setup_settings(), "token", SecretStr("jeton-\u00e9"))
+    assert await setup_gate_mod.verify_setup_token("jeton-\u00e9") is True
+    assert await setup_gate_mod.verify_setup_token("jeton-e") is False
+
+
 async def test_setup_open_bypasses_the_token(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -363,7 +440,7 @@ async def test_an_open_setup_door_whose_initialised_read_fails_logs_the_fault_an
 
 
 async def test_setup_refused_when_gate_is_off(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(access_control_settings(), "enable", False)
     monkeypatch.setattr(setup_settings(), "token", SecretStr(SETUP_TOKEN))
@@ -373,7 +450,11 @@ async def test_setup_refused_when_gate_is_off(
 
 
 async def test_setup_refused_without_a_mint_provider(
-    pg: FakeAccessControlPg, setup_redis: FakeRedis, operator_token: None, role_spy, monkeypatch: pytest.MonkeyPatch
+    pg: FakeAccessControlPg,
+    setup_redis: FakeAsyncRedis,
+    operator_token: None,
+    role_spy,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tai42_kit.settings import reset_all_settings
 
@@ -405,7 +486,7 @@ async def test_setup_refused_when_the_access_control_redis_is_unset(
 async def test_setup_attaches_a_login_when_a_provider_is_present(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
@@ -427,7 +508,7 @@ async def test_setup_attaches_a_login_when_a_provider_is_present(
 async def test_setup_bad_login_credential_is_400_and_compensated(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
@@ -446,7 +527,7 @@ async def test_setup_bad_login_credential_is_400_and_compensated(
 async def test_setup_login_conflict_is_409_and_compensated(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
@@ -464,7 +545,7 @@ async def test_setup_login_conflict_is_409_and_compensated(
 async def test_setup_compensates_a_failure_past_the_owner_create(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -482,7 +563,7 @@ async def test_setup_compensates_a_failure_past_the_owner_create(
 async def test_setup_whose_bump_fails_after_the_role_is_written_tears_the_owner_down_and_claims_nothing_landed(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,7 +590,7 @@ async def test_setup_whose_bump_fails_after_the_role_is_written_tears_the_owner_
 async def test_setup_whose_bump_fails_from_the_mint_on_is_undone_and_the_same_setup_again_succeeds(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     failing_bumps: _FailingBumps,
@@ -525,7 +606,9 @@ async def test_setup_whose_bump_fails_from_the_mint_on_is_undone_and_the_same_se
         await initialize()
     assert pg.principal("owner") is None
     assert pg.policy("owner") is None
-    assert pg.policy("owner-key") is None
+    # The key's row may stand until a revoke is repeated to its end; it grants nothing.
+    left = pg.policy("owner-key")
+    assert left is None or (not left["scopes"] and not left["condition"])
 
     failing_bumps.left = 0
     result = await initialize()
@@ -536,7 +619,7 @@ async def test_setup_whose_bump_fails_from_the_mint_on_is_undone_and_the_same_se
 async def test_setup_clears_the_key_an_undo_could_not_revoke_and_mints_it_for_its_own_owner(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
@@ -569,7 +652,7 @@ async def test_setup_clears_the_key_an_undo_could_not_revoke_and_mints_it_for_it
 
 
 async def test_setup_naming_a_key_of_the_deployment_s_own_principal_is_refused_and_the_key_stands(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     pg.add_policy(
         "ops-key",
@@ -587,34 +670,26 @@ async def test_setup_naming_a_key_of_the_deployment_s_own_principal_is_refused_a
     assert pg.principal("owner") is None
 
 
-async def test_setup_naming_one_id_for_owner_and_key_is_refused_with_an_old_identity_of_that_id_left(
-    pg: FakeAccessControlPg,
-    provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
-    operator_token: None,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_setup_naming_one_id_for_owner_and_key_is_refused_with_nothing_written(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
-    async def write_role(user_id: str, role: str) -> None:
-        pg.add_policy(user_id, scopes=["*"])
-
-    monkeypatch.setattr(roles_module, "apply_role", write_role)
     provider.identities["root"] = "an earlier deployment's key"
 
-    with pytest.raises(ValueError, match="'root' is already in use"):
+    with pytest.raises(ConflictError) as exc:
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="root", key_user_id="root")
-    assert provider.identities == {}
+    assert exc.value.message == "the owner id and the key id are both 'root'; they must differ, choose another key id"
+    assert provider.identities == {"root": "an earlier deployment's key"}
     assert pg.principal("root") is None
     assert pg.policy_body("root") is None
+    assert role_spy == []
 
 
-@pytest.mark.parametrize("key_user_id", ["ops-key", "owner-key"])
 async def test_setup_naming_a_key_of_the_deployment_s_own_principal_as_owner_is_refused_and_the_key_stands(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     monkeypatch: pytest.MonkeyPatch,
-    key_user_id: str,
 ) -> None:
     async def refuse_a_key(user_id: str, role: str) -> None:
         raise ValueError(f"user id {user_id!r} is an api key's id")
@@ -628,7 +703,7 @@ async def test_setup_naming_a_key_of_the_deployment_s_own_principal_as_owner_is_
     provider.identities["ops-key"] = "the deployment's own"
 
     with pytest.raises(ValueError, match="'ops-key' is an api key's id"):
-        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="ops-key", key_user_id=key_user_id)
+        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="ops-key", key_user_id="owner-key")
     assert pg.policy_body("ops-key")["policy_data"][KEY_FINGERPRINT_CLAIM] == "fp-1"
     assert provider.identities == {"ops-key": "the deployment's own"}
     assert pg.principal("ops-key") is None
@@ -637,7 +712,7 @@ async def test_setup_naming_a_key_of_the_deployment_s_own_principal_as_owner_is_
 async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and_leaves_no_owner(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     failing_bumps: _FailingBumps,
@@ -679,7 +754,7 @@ async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and
 async def test_setup_whose_gate_cannot_be_cleaned_up_returns_the_key_and_warns(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     role_spy,
     monkeypatch: pytest.MonkeyPatch,
@@ -705,7 +780,7 @@ async def test_setup_whose_gate_cannot_be_cleaned_up_returns_the_key_and_warns(
     assert "it ends at its lifetime" in warned.getMessage()
 
 
-async def test_setup_lock_is_mutually_exclusive(setup_redis: FakeRedis) -> None:
+async def test_setup_lock_is_mutually_exclusive(setup_redis: FakeAsyncRedis) -> None:
     async with setup_gate_mod.setup_lock():
         with pytest.raises(setup_gate_mod.SetupContendedError):
             async with setup_gate_mod.setup_lock():
@@ -715,7 +790,7 @@ async def test_setup_lock_is_mutually_exclusive(setup_redis: FakeRedis) -> None:
 
 
 async def test_contended_setup_is_refused_without_initializing(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None, role_spy
 ) -> None:
     async with setup_gate_mod.setup_lock():
         with pytest.raises(ConflictError, match="Already initialized"):

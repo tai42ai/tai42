@@ -10,14 +10,13 @@ from collections.abc import AsyncIterator
 
 import pytest
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 
 from ..._env_gated_tiers import require_real_pg
+from ..._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -26,7 +25,7 @@ pytestmark = pytest.mark.integration
 async def store() -> AsyncIterator[tuple[AgentTemplateStore, str]]:
     require_real_pg("the template store's table")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     token = uuid.uuid4().hex[:12]
     yield agent_template_store(), token
     await execute_store_sql(

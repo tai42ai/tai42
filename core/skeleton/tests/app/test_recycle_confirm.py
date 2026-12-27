@@ -61,7 +61,8 @@ class _Fleet:
     """A scripted fleet: a ``reload_config`` ask answers from ``answers`` (in order, per worker); a recycle respawns.
 
     ``after_ask`` maps a worker to the census rows that replace its row once it answered an ask
-    (a life that ends during the ask).
+    (a life that ends during the ask). ``back_on_read`` puts a row back on the census at that
+    read; ``never_replaced`` names a worker whose replacement never starts.
     """
 
     heartbeat_ttl = 15.0
@@ -73,14 +74,22 @@ class _Fleet:
         *,
         after_ask: dict[str, WorkerRow] | None = None,
         reachable: bool = True,
+        back_on_read: tuple[int, WorkerRow] | None = None,
+        never_replaced: str | None = None,
     ) -> None:
         self.rows = list(rows)
+        self.back_on_read = back_on_read
+        self.never_replaced = never_replaced
+        self.reads = 0
         self.answers = {name: list(replies) for name, replies in (answers or {}).items()}
         self.after_ask = dict(after_ask or {})
         self.reachable = reachable
         self.published: list[tuple[str, str]] = []
 
     async def census(self) -> list[WorkerRow]:
+        self.reads += 1
+        if self.back_on_read is not None and self.reads == self.back_on_read[0]:
+            self.rows.append(self.back_on_read[1])
         return list(self.rows)
 
     async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
@@ -95,7 +104,9 @@ class _Fleet:
                 self.rows = [row for row in self.rows if row.name != name] + [self.after_ask.pop(name)]
             return FleetResult(op=op.op, results=[reply])
         old = next(row for row in self.rows if row.name == name)
-        self.rows = [row for row in self.rows if row.name != name] + [_census_row(name, generation=old.generation + 1)]
+        self.rows = [row for row in self.rows if row.name != name]
+        if name != self.never_replaced:
+            self.rows.append(_census_row(name, generation=old.generation + 1))
         return FleetResult(op=op.op, results=[WorkerResult(name=name, outcome=OpOutcome.applied)])
 
 
@@ -356,7 +367,7 @@ async def test_the_successor_of_a_sibling_mid_recycle_is_asked_not_recycled_agai
     assert outcome.recycle.converged
 
 
-async def test_a_life_that_ends_during_the_ask_has_its_next_life_asked() -> None:
+async def test_a_life_that_ends_during_the_ask_has_its_next_life_asked_and_named_as_a_new_one() -> None:
     fleet = _Fleet(
         [_census_row("serve-1", generation=5), _census_row("serve-2")],
         {"serve-2": [_reply("serve-2", OpOutcome.departed), _reply("serve-2")]},
@@ -368,6 +379,7 @@ async def test_a_life_that_ends_during_the_ask_has_its_next_life_asked() -> None
     assert fleet.published == [("reload_config", "serve-2"), ("reload_config", "serve-2")]
     assert outcome.recycle is not None
     assert outcome.recycle.confirmed_clean == ["serve-2"]
+    assert [(life.name, life.generation) for life in outcome.recycle.fresh] == [("serve-2", 2)]
 
 
 async def test_an_ask_the_bus_cannot_carry_stops_the_roll_at_that_worker() -> None:
@@ -416,3 +428,29 @@ async def test_an_unreachable_report_still_counts_the_row_it_carries() -> None:
     assert outcome.decision.writer_reason is None
     assert fleet.published == [("reload_config", "serve-2")]
     assert not outcome.self_exit_armed
+
+
+@pytest.mark.parametrize("reported_clean", [False, True], ids=["asked-once-back", "clean-at-the-report"])
+async def test_a_worker_that_came_back_clean_never_covers_a_restarted_one_that_did_not_return(
+    monkeypatch: pytest.MonkeyPatch, reported_clean: bool
+) -> None:
+    # serve-2 is off the census as the roll starts and comes back as a new life, needing no
+    # restart; serve-3 is restarted and its replacement never starts.
+    monkeypatch.setattr(recycle_roll, "recycle_step_timeout", lambda: 0.5)
+    fleet = _Fleet(
+        [_census_row("serve-1", generation=5), _census_row("serve-3")],
+        {"serve-2": [_reply("serve-2")]},
+        # Two reads for the backend roll, one as the serve roll starts, one as it waits for its first target.
+        back_on_read=(5, _census_row("serve-2", generation=2)),
+        never_replaced="serve-3",
+    )
+    first = _reply("serve-2") if reported_clean else _reply("serve-2", OpOutcome.timed_out)
+
+    outcome = await _roll(fleet, [first, _reply("serve-3", keys=[_KEY])], {"serve-2": 1, "serve-3": 1})
+
+    assert outcome.recycle is not None
+    assert outcome.recycle.confirmed_clean == ([] if reported_clean else ["serve-2"])
+    assert outcome.recycle.stopped is not None
+    assert outcome.recycle.stopped.name == "serve-3"
+    assert outcome.recycle.stopped.detail == "fresh READY capacity short (0/1)"
+    assert [worker.name for worker in outcome.awaiting_respawn] == ["serve-3"]

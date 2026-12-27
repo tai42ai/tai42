@@ -1,15 +1,39 @@
 """Adapt a LangChain ``BaseTool`` into a plain callable with a synthesized typed signature."""
 
 from collections.abc import Callable
+from contextlib import suppress
 from inspect import Parameter, Signature
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from langchain_core.tools import BaseTool
 from makefun import create_function
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, Strict
+from pydantic.fields import FieldInfo
+from pydantic_core import PydanticSerializationError, to_jsonable_python
 from tai42_kit.utils.data.string_util import makefun_func_name
+from tai42_kit.utils.unset import UNSET, without_unset
 
 from tai42_skeleton.tools.adapters.input_root import extra_parameter, input_root
+
+
+def _parameter_annotation(field: FieldInfo) -> Any:
+    """``field``'s type with its description, its constraints and, where it is authored, its default.
+
+    What changes how a value is read (a validator's own core schema, strictness) stays with the tool's schema, which
+    reads the call again. A default with no JSON form is not shown.
+    """
+    constraints = [
+        item
+        for item in field.metadata
+        if not isinstance(item, Strict) and not hasattr(item, "__get_pydantic_core_schema__")
+    ]
+    advertised: dict[str, Any] = {}
+    if field.description is not None:
+        advertised["description"] = field.description
+    if not field.is_required() and field.default_factory is None:
+        with suppress(PydanticSerializationError):
+            advertised["json_schema_extra"] = {"default": to_jsonable_python(field.default)}
+    return Annotated[field.annotation, *constraints, Field(**advertised)]
 
 
 def build_signature(
@@ -18,7 +42,10 @@ def build_signature(
 ) -> Signature:
     """Synthesize a function signature from ``input_model``'s fields (or a lone ``input: str`` when None).
 
-    A model that allows extra keys adds a trailing ``**extra`` typed as its extra values.
+    A parameter carries its field's description and constraints. An optional one defaults to
+    :data:`~tai42_kit.utils.unset.UNSET`, its authored default on its schema: what the caller leaves out is the
+    tool's to fill, so a generated default is made on each call. A model that allows extra keys adds a trailing
+    ``**extra`` typed as its extra values.
     """
     if input_model is None:
         return Signature(
@@ -34,12 +61,8 @@ def build_signature(
         Parameter(
             name=field_name,
             kind=Parameter.KEYWORD_ONLY,
-            # call_default_factory so a ``default_factory`` field (e.g.
-            # ``tool_names: list = Field(default_factory=list)``) synthesizes
-            # with its real default ([]), not None — passing None back into
-            # the model would fail validation for a non-Optional field.
-            default=Parameter.empty if field.is_required() else field.get_default(call_default_factory=True),
-            annotation=field.annotation,
+            default=Parameter.empty if field.is_required() else UNSET,
+            annotation=_parameter_annotation(field),
         )
         for field_name, field in shape.fields.items()
     ]
@@ -87,13 +110,17 @@ def lc_tool_to_func(
             return kwargs["input"]
         # Map each supplied FIELD-name kwarg to its ALIAS before validating, so a
         # ``Field(alias=...)`` field constructs correctly (validate-by-name is not
-        # assumed). Dump by alias, excluding only fields still at their default —
-        # NOT ``exclude_none``, which would drop an explicitly-passed ``None``
-        # indistinguishably from an unset field, silently rewriting the call.
-        # Every other key is an open model's extra and keeps its own name.
+        # assumed). Every other key is an open model's extra and keeps its own name.
+        # Hand on each argument the caller gave as the value it validated to, whole:
+        # a dump would leave out what tells a nested value's shape, or bring in
+        # nested defaults the tool's schema refuses.
         fields = input_model.model_fields
-        data = {(fields[key].alias or key) if key in fields else key: value for key, value in kwargs.items()}
-        return input_model.model_validate(data).model_dump(by_alias=True, exclude_defaults=True)
+
+        def wire_name(name: str) -> str:
+            return (fields[name].alias or name) if name in fields else name
+
+        validated = input_model.model_validate({wire_name(k): value for k, value in without_unset(kwargs).items()})
+        return {wire_name(name): getattr(validated, name) for name in validated.model_fields_set}
 
     async def _impl_async(**kwargs: Any) -> Any:
         return await lc_tool.arun(_tool_input(kwargs))

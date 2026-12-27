@@ -16,10 +16,10 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import ReplyTexts
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import MediaItem, MediaKind
 from tai42_contract.sessions import SessionInput
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import redrive as redrive_module
@@ -146,7 +146,9 @@ async def test_a_delivery_refused_answers_from_the_catalogue_and_records_its_cau
 )
 async def test_a_first_message_whose_open_is_refused_answers_unavailable(monkeypatch, refusal):
     channel = FakeChannel()
-    route = _channel_route(target_kind="agent", reply_texts=ReplyTexts(unavailable="Closed for now."))
+    route = _channel_route(
+        target_kind="agent", reply_texts=reply_texts_in("es", unavailable="Closed for now."), locale="es"
+    )
     _wire(monkeypatch, FakeManager(route), channel)
     sessions = serve_sessions(monkeypatch, FakeSessions(opened=[refusal]))
 

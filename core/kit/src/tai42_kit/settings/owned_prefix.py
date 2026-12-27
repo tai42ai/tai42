@@ -3,7 +3,7 @@
 The settings layer reads only declared fields, so an env name nothing declares is
 otherwise ignored without a word. A settings group that sets
 ``TaiBaseSettings.env_prefix_owned`` claims its ``env_prefix``: any env name under it
-that no registered group accepts is refused, which makes a mistyped, renamed or
+that sets no field of a registered group is refused, which makes a mistyped, renamed or
 removed setting loud.
 """
 
@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Final
 
+from tai42_kit.settings.env_names import settings_fields_set_by
 from tai42_kit.settings.registry import _registered_infos
 
 
@@ -74,8 +75,9 @@ def unknown_owned_env_keys(
 ) -> list[tuple[str, str]]:
     """``(key, prefix)`` for each key under an owned prefix that no registered group accepts, sorted by key.
 
-    Comparison is upper-cased; the accepted set is the union of ``accepted_env_vars`` of every
-    registered group (any prefix), so an alias declared elsewhere is accepted. A key under
+    Comparison is upper-cased; a key is accepted when it is one of the ``accepted_env_vars`` of a
+    registered group (any prefix, so an alias declared elsewhere is accepted) or sets a field of
+    one through its nested delimiter (:func:`~tai42_kit.settings.settings_fields_set_by`). A key under
     several owned prefixes is reported with the longest. With ``service_link_env`` (the
     process environment), an unaccepted key for which
     ``is_kubernetes_service_link(key, kubernetes_service_link_names(service_link_env))`` holds
@@ -93,7 +95,7 @@ def unknown_owned_env_keys(
     for key in keys:
         upper = key.upper()
         prefix = next((p for p in prefixes if upper.startswith(p)), None)
-        if prefix is None or upper in accepted:
+        if prefix is None or upper in accepted or settings_fields_set_by(key):
             continue
         if link_names and is_kubernetes_service_link(upper, link_names):
             continue

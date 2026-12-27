@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.ownership.registry import OwnershipRegistry
+    from tai42_skeleton.presets.activation_cascades import PresetActivationCascadeRegistry
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
     from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -252,6 +253,10 @@ class ServingCoreAccessMixin(LifecycleState):
     @property
     def _write_validator_registry(self) -> "PresetWriteValidatorRegistry":
         return self._serving_core._write_validator_registry
+
+    @property
+    def _activation_cascade_registry(self) -> "PresetActivationCascadeRegistry":
+        return self._serving_core._activation_cascade_registry
 
     @property
     def _target_validator_registry(self) -> "TargetBindValidatorRegistry":

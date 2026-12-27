@@ -113,8 +113,8 @@ def create_celery_app() -> HostedCelery:
         redbeat_key_prefix=settings.redbeat_key_prefix,
         beat_max_loop_interval=settings.beat_max_loop_interval,
         timezone="UTC",
-        # A task sent with no queue (a beat-fired schedule, an unlabelled dispatch) goes to the
-        # settings queue, which a worker started without a label consumes.
+        # A task sent with no queue goes to the settings queue, which a worker started without a
+        # label consumes.
         task_default_queue=settings.queue_name,
         worker_pool_restarts=True,
         worker_concurrency=settings.worker_concurrency,

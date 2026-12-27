@@ -17,9 +17,12 @@ The page's own chrome carries the caller's words where set, off the per-send ``w
 reads its ``button_label`` (a page-less form's submit button reads ``wording.form.submit``, else
 "Next"/"Submit"), and ``wording.form.back`` labels the Back button (else "Back"). The form page's
 own validation/error sentences (``wording.answer_page.form.*``), the could-not-update sentence
-(``wording.form.update_failed``), the refusal sentence (``wording.answer.rejected``) and the
-submitted-state copy (``wording.answer_page.submitted``) ride escaped ``data-*`` attributes the
-constant submit script reads; absent, each shows its own word.
+(``wording.form.update_failed``), the step progress and empty-review lines
+(``wording.form.step_progress`` / ``wording.form.review_empty``), the refusal sentences
+(``wording.answer.rejected``, and ``wording.answer.rejected_final`` for a question that is closed)
+and the submitted and already-answered copy (``wording.answer_page.submitted`` /
+``wording.answer_page.done``) ride escaped ``data-*`` attributes the constant submit script reads;
+absent, each shows its own word, and the step progress and empty-review lines are not drawn.
 """
 
 from __future__ import annotations
@@ -224,32 +227,29 @@ def _render_steps_body(
 
 def _wording_text_attrs(wording: dict[str, Any]) -> str:
     # The caller's form-page sentences as escaped ``data-*`` attributes the constant submit script
-    # reads — the refusal sentence (``wording.answer.rejected``), the could-not-update sentence
-    # (``wording.form.update_failed``), the page's own validation/error sentences
-    # (``wording.answer_page.form.*``) and the submitted-state copy
-    # (``wording.answer_page.submitted``). Each is written ONLY when set, so an absent member leaves
-    # the script on its own default word. No caller string is interpolated into markup — only into a
+    # reads. Each is written ONLY when set: for an absent member the script shows its own default word,
+    # or draws nothing where it has none. No caller string is interpolated into markup — only into a
     # single escaped attribute value the script copies to ``textContent``.
     answer = wording.get("answer") or {}
     form = wording.get("form") or {}
     answer_page = wording.get("answer_page") or {}
     form_page = answer_page.get("form") or {}
     submitted = answer_page.get("submitted") or {}
-    parts: list[str] = []
-    if answer.get("rejected"):
-        parts.append(f' data-text-rejected="{attr_value(answer["rejected"])}"')
-    if form.get("update_failed"):
-        parts.append(f' data-text-update_failed="{attr_value(form["update_failed"])}"')
-    parts.extend(
-        f' data-text-{member}="{attr_value(form_page[member])}"'
-        for member in ("failed", "network_error", "choose_one", "date_unavailable")
-        if form_page.get(member)
-    )
-    if submitted.get("heading"):
-        parts.append(f' data-submitted-heading="{attr_value(submitted["heading"])}"')
-    if submitted.get("text"):
-        parts.append(f' data-submitted-text="{attr_value(submitted["text"])}"')
-    return "".join(parts)
+    done = answer_page.get("done") or {}
+    sentences = {
+        "text-rejected": answer.get("rejected"),
+        "text-closed": answer.get("rejected_final"),
+        **{f"text-{member}": form.get(member) for member in ("update_failed", "step_progress", "review_empty")},
+        **{
+            f"text-{member}": form_page.get(member)
+            for member in ("failed", "network_error", "choose_one", "date_unavailable")
+        },
+        "submitted-heading": submitted.get("heading"),
+        "submitted-text": submitted.get("text"),
+        "done-heading": done.get("heading"),
+        "done-text": done.get("text"),
+    }
+    return "".join(f' data-{name}="{attr_value(sentence)}"' for name, sentence in sentences.items() if sentence)
 
 
 def _render_form_page(format_payload: dict[str, Any] | None) -> str:

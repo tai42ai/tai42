@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from pydantic import BaseModel, Field
 from tai42_contract.conversations import Person
 from tai42_contract.errors import UnavailableError
 from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
@@ -29,6 +30,12 @@ from .record_reach import person_in_reach
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
+class PersonLocaleRequest(BaseModel):
+    """A person's stored ``locale``."""
+
+    locale: str | None = Field(default=None, description="A BCP 47 tag; `null` clears the stored locale.")
+
+
 @operation(
     summary="Read a conversation person",
     tags=["conversations"],
@@ -38,10 +45,10 @@ _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 async def get_conversation_person(person_id: str) -> dict[str, Any]:
     """The person row named by ``person_id`` — its identity, folded addresses and stored ``locale``.
 
-    ``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when
-    none is known. The subject read that serves a person's locale. The person is read by the
-    readers of its routes, each reading the addresses on the routes it reads, an address's
-    ``routes`` cut to those. A blank ``person_id`` is a 400; an unknown one, or one none of whose
+    ``locale`` is the person's stored BCP 47 tag, or ``null`` when none is known; the language a
+    conversation's run stated is tried before it, the message's own hint after it. The subject read that serves a
+    person's locale. The person is read by the readers of its routes, each reading the addresses on the routes it
+    reads, an address's ``routes`` cut to those. A blank ``person_id`` is a 400; an unknown one, or one none of whose
     routes the caller reads, the one 404; no backend a loud 501.
     """
     if not person_id.strip():
@@ -63,12 +70,12 @@ async def get_conversation_person(person_id: str) -> dict[str, Any]:
 async def set_conversation_person_locale(person_id: str, locale: str | None) -> dict[str, Any]:
     """Set (or clear) a person's stored ``locale``.
 
-    The operator override the rendering layer resolves text against, winning over the
-    channel-seeded value on every later turn. ``locale`` is a BCP 47 tag (canonicalized here —
-    ``he-il`` stores as ``he-IL``); ``null`` clears it back to no-locale-known. A blank
-    ``person_id`` or a malformed ``locale`` is a 400; an unknown person a 404; a person being
-    erased a 503 with nothing changed; no backend a loud 501. Returns ``{"person_id", "locale"}``,
-    the locale the person now holds.
+    The language an operator set for the person, replacing the channel-seeded value. A
+    conversation of the person tries it after the language its run last stated, before the message's own
+    hint and the route's ``locale``. ``locale`` is a BCP 47 tag (canonicalized here — ``he-il`` stores as
+    ``he-IL``); ``null`` clears it back to no-locale-known. A blank ``person_id`` or a malformed
+    ``locale`` is a 400; an unknown person a 404; a person being erased a 503 with nothing changed; no backend
+    a loud 501. Returns ``{"person_id", "locale"}``, the locale the person now holds.
     """
     if not person_id.strip():
         raise BadRequestError("person_id must be a non-blank person identifier")

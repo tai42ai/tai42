@@ -322,12 +322,13 @@ async def test_a_fork_of_a_session_with_no_turn_copies_nothing(
     await close(api, source)
 
 
+@pytest.mark.parametrize("turn", [None, 1], ids=["whole", "before the turn"])
 async def test_a_fork_of_a_session_whose_turns_sent_nothing_copies_nothing(
-    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], turn: int | None
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq)
     await sent_nothing(claude_agent_stack, api, source)
-    fork = await forked(api, source)
+    fork = await forked(api, source, turn=turn)
     assert copied(claude_agent_stack, fork) == []
     await _begins_a_conversation(claude_agent_stack, api, llm_stub, fork)
     await close(api, fork)
@@ -344,15 +345,6 @@ async def test_a_fork_of_a_stored_conversation_with_no_transcript_copies_nothing
     fork = await forked(api, source)
     assert copied(claude_agent_stack, fork) == []
     await close(api, fork)
-    await close(api, source)
-
-
-async def test_a_fork_before_a_turn_never_sent_is_refused_with_the_no_point_text(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, source = await conversing(claude_agent_stack, uniq)
-    await sent_nothing(claude_agent_stack, api, source)
-    assert await fork_refused(api, source, 1) == NO_POINT.format(1)
     await close(api, source)
 
 

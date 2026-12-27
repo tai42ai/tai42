@@ -7,9 +7,11 @@ import pytest
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.conversations import target_config as store_module
+from tai42_skeleton.conversations import target_config_backup as backup_module
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
+from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, restore_target_config
 from tai42_skeleton.conversations.target_config_backup import export_target_configs, import_target_configs
 
 from .._fakes.binding_save_seam import patch_saved_binding
@@ -82,6 +84,22 @@ async def test_a_duplicate_pair_in_one_payload_under_skip_is_created_once(store)
     stored = await store.get("agent", "assistant")
     assert stored is not None
     assert stored.multichannel is True
+
+
+async def test_a_restore_that_fails_part_way_answers_the_configs_it_wrote(store, monkeypatch):
+    async def _restore(config, *, store):
+        if config.target_name == "second":
+            raise ConnectionError("the store is down")
+        await restore_target_config(config, store=store)
+
+    monkeypatch.setattr(backup_module, "restore_target_config", _restore)
+    registry = BackupRegistry()
+    registry.register_section("configs", export_target_configs, import_target_configs)
+    rows = [{"target_kind": "agent", "target_name": name} for name in ("first", "second", "third")]
+    report = await registry.import_section("configs", {"target_configs": rows})
+    assert (report.created, report.errors) == (1, ["the store is down"])
+    assert await store.get("agent", "first") is not None
+    assert await store.get("agent", "third") is None
 
 
 async def test_a_malformed_row_is_rejected_per_row(store):

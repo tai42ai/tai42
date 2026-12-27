@@ -1,17 +1,20 @@
 """A wait on the task holding a session: a fork-opened session's holder is held by its source's task until it runs in
-its own, and a call waiting on it follows that task, answered or told the holder ended first."""
+its own, and a call waiting on it follows that task, answered or told the holder ended first. The drain's own wait is
+cut short for credentials that are due only where no turn runs."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.sessions.actor.held import Hold
 from tai42_skeleton.sessions.actor.holder import Holder
 
-from .conftest import held_session, holding_until
+from .conftest import held_session, holding_until, running_turn
 
 
 async def _a_fork_opened_holder_waited_on(
@@ -68,3 +71,17 @@ async def test_a_call_waiting_on_a_fork_opened_holder_answered_while_it_follows_
     assert not source_task.done()
     source_ends.set()
     await asyncio.wait_for(source_task, WAIT_TIMEOUT_S)
+
+
+@pytest.mark.parametrize("turn_runs", [True, False], ids=["a turn runs", "no turn runs"])
+async def test_credentials_that_are_due_shorten_the_drain_s_wait_only_where_no_turn_runs(
+    monkeypatch: pytest.MonkeyPatch, turn_runs: bool
+) -> None:
+    monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "5")
+    reset_all_settings()
+    held = held_session(Hold("t-1"))
+    held.engine_up = True
+    held.credentials_due = datetime.now(UTC) - timedelta(seconds=1)
+    held.turn = running_turn(input_id=None, door="engine") if turn_runs else None
+
+    assert Holder(held)._wait_seconds() == (5 if turn_runs else 0)

@@ -4,11 +4,19 @@ Verify the caching contract: equal (provider, kwargs) returns the same built
 instance (regardless of kwarg order), distinct kwargs build distinct instances,
 and the builder is invoked exactly once per distinct key. ``_build_llm`` /
 ``_build_embedding`` are monkeypatched so no provider package or network is hit.
+A built client belongs to the event loop that asked for it and to the settings it was
+built under.
 """
 
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
 from pydantic import SecretStr
 
 from tai42_kit.llm import classifier, embedding, models
+from tai42_kit.settings import reset_all_settings
 
 
 def test_get_llm_same_kwargs_builds_once(monkeypatch):
@@ -118,3 +126,89 @@ def test_get_classifier_same_secret_hits_cache(monkeypatch):
     assert a is b  # equal secrets key the same cache entry
     assert c is not a  # a different secret splits the key
     assert len(calls) == 2
+
+
+# (the factory module, its builder, its call, its async call, a provider it builds)
+_FACTORIES: list[Any] = [
+    pytest.param(models, "_build_llm", models.get_llm, models.get_llm_async, id="chat"),
+    pytest.param(embedding, "_build_embedding", embedding.get_embedding, embedding.get_embedding_async, id="embedding"),
+    pytest.param(
+        classifier, "_build_classifier", classifier.get_classifier, classifier.get_classifier_async, id="classifier"
+    ),
+]
+
+
+@pytest.mark.parametrize(("module", "builder", "get", "get_async"), _FACTORIES)
+def test_each_event_loop_gets_its_own_client(
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    builder: str,
+    get: Callable[..., Any],
+    get_async: Callable[..., Awaitable[Any]],
+) -> None:
+    monkeypatch.setattr(module, builder, lambda provider, **kw: object())
+
+    async def on_a_loop() -> list[Any]:
+        return [await get_async("p", model="m"), get("p", model="m"), await get_async("p", model="m")]
+
+    first, second, off_loop = asyncio.run(on_a_loop()), asyncio.run(on_a_loop()), get("p", model="m")
+
+    assert first[0] is first[1] is first[2]
+    assert second[0] is second[1] is second[2]
+    assert first[0] is not second[0]
+    assert off_loop is get("p", model="m")
+    assert off_loop is not first[0]
+    assert off_loop is not second[0]
+
+
+@pytest.mark.parametrize(("module", "builder", "get", "get_async"), _FACTORIES)
+async def test_a_client_is_built_again_once_the_settings_are_reloaded(
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    builder: str,
+    get: Callable[..., Any],
+    get_async: Callable[..., Awaitable[Any]],
+) -> None:
+    monkeypatch.setattr(module, builder, lambda provider, **kw: object())
+    before = await get_async("p", model="m"), await asyncio.to_thread(get, "p", model="m")
+
+    reset_all_settings()
+
+    after = await get_async("p", model="m"), await asyncio.to_thread(get, "p", model="m")
+    assert before[0] is not after[0]
+    assert before[1] is not after[1]
+
+
+async def test_a_key_rotated_in_the_environment_is_used_after_a_reload(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "key-1")
+    first: Any = await models.get_llm_async("openai", model="m")
+    monkeypatch.setenv("OPENAI_API_KEY", "key-2")
+
+    reset_all_settings()
+
+    second: Any = await models.get_llm_async("openai", model="m")
+    assert first.openai_api_key.get_secret_value() == "key-1"
+    assert second.openai_api_key.get_secret_value() == "key-2"
+
+
+async def test_a_client_still_being_built_at_a_reload_is_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[object] = []
+
+    def build(provider: str, **kw: Any) -> object:
+        built.append(object())
+        if len(built) == 1:
+            reset_all_settings()
+        return built[-1]
+
+    monkeypatch.setattr(models, "_build_llm", build)
+    assert await models.get_llm_async("p", model="m") is built[0]
+    assert await models.get_llm_async("p", model="m") is built[1]
+
+
+@pytest.mark.parametrize("settings", [{}, {"timeout": 5}], ids=["no timeout", "a timeout"])
+def test_two_openai_clients_share_no_async_http_client(settings: dict[str, Any]) -> None:
+    async def http_client() -> Any:
+        llm: Any = await models.get_llm_async("openai", model="m", api_key="k", **settings)
+        return llm.root_async_client._client
+
+    assert asyncio.run(http_client()) is not asyncio.run(http_client())

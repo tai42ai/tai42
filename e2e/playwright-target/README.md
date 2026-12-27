@@ -30,6 +30,15 @@ export const TARGETS_DIR = fileURLToPath(new URL('../targets/', import.meta.url)
 export const TARGET = resolveTarget(TARGETS_DIR);
 ```
 
+This is for a project whose `package.json` has `"type": "module"`. In a project without it,
+`import.meta` cannot be loaded; there `TARGETS_DIR` is built from `__dirname`:
+
+```ts
+import path from 'node:path';
+
+export const TARGETS_DIR = path.join(__dirname, '../targets/');
+```
+
 `TARGET` is `undefined` when `TAI_E2E_TARGET` is unset or empty. Otherwise it holds the
 stack's `url`, its login `key`, the variable the key came from (`keyEnv`) and the facts the
 target `provides`. `TAI_E2E_TARGET` is one of:
@@ -89,6 +98,10 @@ test.describe('', { tag: needs('kind:storage') }, () => {
 
 A test that needs nothing more than the page and the login key declares `needs()`. A test
 that declares nothing is left out against a target. An unknown need throws.
+
+Playwright always runs setup and teardown projects in full, so their tests cannot be left
+out. Declare `needs()` on each of them: against a target, a setup or teardown test that
+declares nothing, or a need the target does not meet, stops the run with an error.
 
 `needs` returns the tag `@needs` and one `@need:<need>` per need, so a project can select
 tests by them with `grep`.

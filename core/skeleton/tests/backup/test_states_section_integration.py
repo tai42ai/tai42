@@ -24,18 +24,18 @@ from tai42_contract.states.models import (
     StateTemplateDocument,
     WriteOrigin,
 )
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states.backup import export_states, import_states
-from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT
 
 from .._boot_read_bus import bus_built_as_the_boot_read
 from .._env_gated_tiers import require_real_pg
 from .._fakes.access_control_gate import set_execution_gate
+from .._platform_chains import apply_platform_chains
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
@@ -78,7 +78,7 @@ async def _wipe(token: str) -> None:
 async def run_token() -> AsyncIterator[str]:
     require_real_pg("the facet + jsonb")
     reset_all_settings()
-    await apply_migrations([states_entry()])
+    await apply_platform_chains()
     token = uuid.uuid4().hex[:12]
     await _wipe(token)
     # The section's import writes through the ``tai42_app.states`` facet doors, so a real
@@ -357,3 +357,36 @@ async def test_a_skip_import_restores_new_records_beside_a_stored_one_the_schema
     added = await tai42_app.states.read(state, _SUBJECT.model_copy(update={"key": "t2"}))
     assert added is not None
     assert added.data == {"b": 2}
+
+
+async def test_a_restore_after_a_merge_and_an_erase_keeps_one_live_record_per_subject(run_token: str) -> None:
+    states, state = tai42_app.states, _state(run_token)
+    await states.put_declaration(
+        StateDeclaration(name=state, schema=_BASE_SCHEMA, subject_kinds=["thread"], default_subject_kind="thread")
+    )
+
+    def _named(key: str) -> StateSubject:
+        return _SUBJECT.model_copy(update={"key": key})
+
+    for key, n in (("a", 1), ("b", 2), ("live", 3)):
+        await states.replace(state, _named(key), {"n": n}, origin=_ORIGIN)
+    await states.fold(state, _named("a"), _named("b"), "switch", origin=_ORIGIN)
+    payload = _scope_payload(await export_states(), run_token)
+    # After the backup the survivor is itself merged; the archive also merges a subject that holds its own record.
+    await states.fold(state, _named("b"), _named("c"), "merge", origin=_ORIGIN)
+    [link] = payload["aliases"]
+    payload["aliases"].append({**link, "alias_key": "live", "canonical_key": "c"})
+
+    with import_mode("overwrite"):
+        report = await import_states(payload)
+
+    assert report.details["aliases"] == {"restored": 1, "skipped_existing": 0, "failed": 1}
+    assert report.details["records"] == {"restored": 1, "skipped_existing": 0, "failed": 1}
+    assert len(report.errors) == 2
+    found = {key: await states.read(state, _named(key)) for key in ("a", "b", "c", "live")}
+    assert {key: None if view is None else view.data for key, view in found.items()} == {
+        "a": {"n": 2},
+        "b": {"n": 2},
+        "c": {"n": 2},
+        "live": {"n": 3},
+    }

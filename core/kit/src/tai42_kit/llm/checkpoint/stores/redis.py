@@ -10,11 +10,13 @@ TTL, and the store-format marker is one key.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from urllib.parse import parse_qs, urlsplit
 
 from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.llm.checkpoint.ledger import as_utc
@@ -66,6 +68,8 @@ REDIS_FINISHED_THREADS_KEY: Final = "tai42:checkpoint:finished"
 
 REDIS_VALUE_KEY_PREFIX: Final = "tai42:checkpoint:value:"
 REDIS_VALUE_INDEX_PREFIX: Final = "tai42:checkpoint:values:"
+# Written, never kept: a write of a thread touches it, and a delete of the thread that watches it begins again.
+REDIS_THREAD_WRITTEN_PREFIX: Final = "tai42:checkpoint:written:"
 
 # Digests per command or pipeline over a thread's values.
 _DIGEST_BATCH: Final = 500
@@ -179,32 +183,48 @@ class RedisCheckpointValueStore:
         """The set listing the digests ``thread_id`` holds."""
         return f"{REDIS_VALUE_INDEX_PREFIX}{self._tag(thread_id)}"
 
+    def written_key(self, thread_id: str) -> str:
+        """The key a write of ``thread_id`` touches."""
+        return f"{REDIS_THREAD_WRITTEN_PREFIX}{self._tag(thread_id)}"
+
     async def touch(self, thread_id: str, digests: Collection[str]) -> set[str]:
-        """Re-arm each held digest's TTL and the index's; one round trip."""
+        """Re-arm each held digest's TTL and the index's, shortening none; one round trip.
+
+        It is one act, and a delete of the thread at work meanwhile begins again.
+        """
         ordered = list(digests)
-        pipeline = self._client.pipeline(transaction=False)
+        pipeline = self._client.pipeline(transaction=True)
         for digest in ordered:
-            key = self.value_key(thread_id, digest)
-            if self._ttl is None:
-                pipeline.exists(key)
-            else:
-                pipeline.expire(key, self._ttl)
+            pipeline.exists(self.value_key(thread_id, digest))
+        written = self.written_key(thread_id)
+        pipeline.set(written, b"")
+        pipeline.delete(written)
         if self._ttl is not None:
-            pipeline.expire(self.index_key(thread_id), self._ttl)
+            for digest in ordered:
+                pipeline.expire(self.value_key(thread_id, digest), self._ttl, gt=True)
+            pipeline.expire(self.index_key(thread_id), self._ttl, gt=True)
         results = await pipeline.execute()
         return {digest for digest, held in zip(ordered, results, strict=False) if not held}
 
     async def put(self, thread_id: str, blobs: Mapping[str, StoredBlob]) -> None:
-        """Store every blob with the TTL and add its digest to the index; one round trip."""
+        """Store every blob with the TTL and add its digest to the index, shortening no life; one round trip."""
         if not blobs:
             return
         index = self.index_key(thread_id)
         pipeline = self._client.pipeline(transaction=False)
         for digest, blob in blobs.items():
-            pipeline.set(self.value_key(thread_id, digest), _record(blob), ex=self._ttl)
+            key = self.value_key(thread_id, digest)
+            if self._ttl is None:
+                pipeline.set(key, _record(blob))
+            else:
+                # A digest names its bytes, so a value held already needs only its life.
+                pipeline.set(key, _record(blob), ex=self._ttl, nx=True)
+                pipeline.expire(key, self._ttl, gt=True)
         pipeline.sadd(index, *blobs)
         if self._ttl is not None:
-            pipeline.expire(index, self._ttl)
+            # NX gives a new index its life, GT lengthens a held one's.
+            pipeline.expire(index, self._ttl, nx=True)
+            pipeline.expire(index, self._ttl, gt=True)
         await pipeline.execute()
 
     async def get(self, thread_id: str, digests: Collection[str]) -> dict[str, StoredBlob]:
@@ -231,13 +251,30 @@ class RedisCheckpointValueStore:
             yield [self.value_key(thread_id, digest) for digest in digests[start : start + _DIGEST_BATCH]]
 
     async def delete_thread(self, thread_id: str) -> None:
-        """Delete every value the index lists, then the index."""
+        """Delete every value the index lists, then the index, the thread's checkpoints apart."""
         index = self.index_key(thread_id)
         digests = sorted(await self.held_digests(thread_id))
         for start in range(0, len(digests), _DIGEST_BATCH):
             batch = digests[start : start + _DIGEST_BATCH]
             await self._client.delete(*(self.value_key(thread_id, digest) for digest in batch))
         await self._client.delete(index)
+
+
+def _refuse_contradicting_options(url: str, setting: str) -> None:
+    """Refuse an address, ``setting``'s, with an option the store cannot work under; the message names the option.
+
+    An option of the address goes over what the store asks its client for. The store searches over RESP3 and reads
+    bytes, and any ``decode_responses`` an address gives, being text, turns decoding on.
+    """
+    given = parse_qs(urlsplit(url).query)
+    contradicting = ["decode_responses"] if "decode_responses" in given else []
+    if given.get("protocol", ["3"])[0] != "3":
+        contradicting.append("protocol")
+    if contradicting:
+        raise ValueError(
+            f"the redis checkpoint store's address ({setting}) carries the option {contradicting[0]!r}, which "
+            "contradicts what the store needs of its connection; remove the option from the address"
+        )
 
 
 def _ttl_config(waiting_minutes: int) -> dict[str, Any]:
@@ -278,6 +315,7 @@ class RedisCheckpointProvider(CheckpointProvider):
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
         """Build the clients, the saver stamping the platform's waiting retention, and set up its indexes.
 
+        An address whose options ask for a protocol or a decoding the store cannot use is refused, the option named.
         ``None`` opens the base Redis namespace (its retry and timeouts included); with none
         configured it raises :data:`REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE`. A set conn string is
         the whole identity, with the retry and timeouts of ``LLM_PROVIDER_CHECKPOINT_*``.
@@ -298,6 +336,7 @@ class RedisCheckpointProvider(CheckpointProvider):
             label = "LLM_PROVIDER_CHECKPOINT_CONN_STRING"
         if kwargs["url"] is None:
             raise NotConfiguredError(REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE)
+        _refuse_contradicting_options(kwargs["url"], label or "the base Redis URL")
 
         from tai42_kit.clients.impl.redis import async_redis_from_url, redis_from_url_kwargs
         from tai42_kit.llm.checkpoint import redis_saver
@@ -412,6 +451,39 @@ class RedisCheckpointProvider(CheckpointProvider):
         from tai42_kit.llm.checkpoint import redis_values
 
         return await redis_values.prepare_writes(write, writes)
+
+    async def save[T](self, write: CheckpointWrite, land: Callable[[BaseCheckpointSaver], Awaitable[T]]) -> T:
+        """The saver's write, then its values looked at again.
+
+        The preparation stored the values. A delete that read the thread before the write landed took them without
+        the checkpoint, so those taken are stored again; one still at work begins again and takes both.
+        """
+        try:
+            landed = await land(write.saver)
+        except asyncio.CancelledError:
+            # The saver leaves a checkpoint of a cancelled write. The caller is told of the cancellation alone.
+            try:
+                await self._hold(write)
+            except Exception as error:
+                logger.warning(
+                    "the save of checkpoint thread %r was cancelled, and looking at its values again failed: %r",
+                    write.thread_id,
+                    error,
+                )
+            raise
+        await self._hold(write)
+        return landed
+
+    async def _hold(self, write: CheckpointWrite) -> None:
+        while await write.put_missing():
+            # Another delete may have run since the look.
+            pass
+
+    async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
+        """Every key of the thread, its values' among them, in one Redis transaction."""
+        await cast("GuardedAsyncRedisSaver", saver).delete_thread_keys(
+            thread_id, cast("RedisCheckpointValueStore", values)
+        )
 
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         """The generation the marker key holds; a marker that is not a number raises."""

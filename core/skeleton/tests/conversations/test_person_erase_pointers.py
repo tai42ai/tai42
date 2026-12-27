@@ -94,6 +94,7 @@ async def test_every_id_of_a_chain_points_at_its_last_survivor_until_its_erase(w
     assert (await world.link(R, Q)).person_id == Q
     assert (await world.link(Q, P)).person_id == P
     assert (await absorbed_into_pointer(world, R), await absorbed_into_pointer(world, Q)) == (P, P)
+    assert {(await world.persons.get_by_id_or_survivor(each)).person_id for each in (R, Q, P)} == {P}
     for absorbed_id in (R, Q):
         with pytest.raises(ConflictError) as refused:
             await ops.delete_conversation_person(absorbed_id)
@@ -106,6 +107,7 @@ async def test_every_id_of_a_chain_points_at_its_last_survivor_until_its_erase(w
 
     assert (result["erased"], result["absorbed_person_ids"]) == (True, [Q, R])
     assert (await absorbed_into_pointer(world, R), await absorbed_into_pointer(world, Q)) == (None, None)
+    assert [await world.persons.get_by_id_or_survivor(each) for each in (R, Q, P)] == [None, None, None]
     assert await ops.delete_conversation_person(R) == _gone(R)
     await assert_clean(
         world,

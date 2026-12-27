@@ -116,13 +116,16 @@ def serve_workers_on_port(stack: TaiStack) -> int:
 
 
 def expected_backend_processes(stack: TaiStack) -> list[str]:
-    """The backend processes the stack runs: the backend worker, one worker per queue label and,
-    on a stack with ``green_pool_workers``, one worker per green pool of the backend variant."""
+    """The backend processes the stack runs: the backend worker, the variant's extra processes (its
+    beat), one worker per queue label and, on a stack with ``green_pool_workers``, one worker per
+    green pool of the backend variant."""
     if not stack.config.run_backend:
         return []
-    green_pools = stack.infra.variants.backend.green_pool_workers() if stack.config.green_pool_workers else {}
+    backend = stack.infra.variants.backend
+    green_pools = backend.green_pool_workers() if stack.config.green_pool_workers else {}
     return [
         "backend",
+        *(f"backend-{args[0]}" for args in backend.extra_backend_processes()),
         *(f"backend-queue-{label}" for label in stack.config.queue_workers),
         *(f"backend-{pool}" for pool in green_pools),
     ]

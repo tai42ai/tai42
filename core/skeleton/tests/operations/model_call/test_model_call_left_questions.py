@@ -273,3 +273,27 @@ async def test_a_call_that_pauses_withdraws_nothing(platform: AskingPlatform) ->
     assert isinstance(paused, SuspendedInteraction)
     assert sorted(await platform.standing()) == sorted(paused.interaction_ids)
     assert len(paused.interaction_ids) == 2
+
+
+async def test_an_answer_given_beside_an_ask_leaves_no_open_question(platform: AskingPlatform) -> None:
+    schema = {
+        "title": "Colour",
+        "type": "object",
+        "properties": {"value": {"type": "string"}},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+    platform.stores.script(step(ask_call("c1"), tool_call("Colour", "c2", value="blue")))
+
+    ended = await platform.run(
+        input={"text": "go"},
+        thread="t",
+        checkpoint_provider=DURABLE,
+        tools=["ask"],
+        response_format=schema,
+        llm_provider="anthropic",
+    )
+
+    assert ended == {"value": "blue"}
+    [question] = await platform.questions()
+    await _assert_withdrawn(platform, question)

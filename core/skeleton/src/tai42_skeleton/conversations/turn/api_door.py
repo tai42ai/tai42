@@ -28,7 +28,7 @@ from tai42_skeleton.conversations.turn.inbound_checks import (
 from tai42_skeleton.conversations.turn.keys import _api_bucket_key, _api_client_address
 from tai42_skeleton.conversations.turn.message_media import claimed_message_media, message_media_ids
 from tai42_skeleton.conversations.turn.record import _new_record
-from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
+from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn
 
 
@@ -114,7 +114,7 @@ async def submit_api_message(
     media_ids = message_media_ids(route, checked_attachments)
     client_address = _api_client_address(caller_principal, address)
     multichannel = await _multichannel_context(route, address=client_address, accountable=caller_principal)
-    thread_id = await _resolve_thread_id(route, multichannel, client_address)
+    thread_id = (await _resolve_thread(route, multichannel, client_address)).thread_id
     store = cache.get_conversations_manager().records
     inbound_reply_to = (
         None

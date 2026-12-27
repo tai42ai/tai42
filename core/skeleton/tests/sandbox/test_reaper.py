@@ -279,7 +279,7 @@ async def test_a_tick_builds_the_reach_while_an_entry_of_it_did_not_build_and_ap
         while not ticking.applied_reaches:
             await asyncio.sleep(0.01)
     await cancel_and_wait(loop_task)
-    assert reach_in_force().unbuilt == ()
+    assert reach_in_force().unread_kinds == ()
     assert ticking.applied_reaches == [reach_in_force()]
 
 

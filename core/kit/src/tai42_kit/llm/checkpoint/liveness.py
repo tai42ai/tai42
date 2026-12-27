@@ -20,11 +20,21 @@ _OWNER_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_-]*$")
 _filters: dict[str, LiveThreadFilter] = {}
 
 
+def _import_path(fn: LiveThreadFilter) -> tuple[str, str] | None:
+    module, name = getattr(fn, "__module__", None), getattr(fn, "__qualname__", None)
+    return None if module is None or name is None else (module, name)
+
+
 def register_live_thread_filter(owner: str, fn: LiveThreadFilter) -> None:
-    """Register ``fn`` as ``owner``'s live-thread filter; an owner registers once."""
+    """Register ``fn`` as ``owner``'s live-thread filter; an owner has one.
+
+    The same function registered again, by its module imported again, replaces the one held; another function
+    under the owner's name raises ``ValueError``.
+    """
     if not _OWNER_PATTERN.fullmatch(owner):
         raise ValueError(f"live-thread filter owner {owner!r} must match {_OWNER_PATTERN.pattern}")
-    if owner in _filters:
+    held = _filters.get(owner)
+    if held is not None and held is not fn and (_import_path(fn) is None or _import_path(held) != _import_path(fn)):
         raise ValueError(f"live-thread filter {owner!r} is already registered")
     _filters[owner] = fn
 

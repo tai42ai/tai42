@@ -4,6 +4,7 @@ Its final, its turn's or its work's end, or the session's end, matched by ``turn
 
 A delta carries the ``seq`` of the newest logged event when it was sent, so its message's final has a greater one.
 A delta of the reasoning is skipped as a delta of the message is, and neither's frame carries an ``id`` line.
+A close logged while a quiet read replays the log is sent before the attach ends.
 """
 
 from __future__ import annotations
@@ -179,3 +180,40 @@ async def test_a_delta_of_a_turn_the_replay_sent_stopped_inside_its_message_is_s
 
     assert await _live_delta(attach, delta, 1, 1) == []
     assert len(await _live_delta(attach, delta, 2, 2)) == 1
+
+
+async def test_a_close_logged_during_the_replay_of_a_quiet_read_is_sent_before_the_attach_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log: list[LoggedEvent] = []
+    record = SimpleNamespace(id="s1", state="idle")
+
+    async def not_moved_past(key: str, position: str) -> bool:
+        return False
+
+    async def quiet(key: str, position: str, block_seconds: float) -> list[Any]:
+        return []
+
+    async def closed_after_the_read(session_id: str, after: int) -> list[LoggedEvent]:
+        events = log[after:]
+        if record.state != "closed":
+            log.append(LoggedEvent("s1", 1, 0, datetime.now(UTC), "session.closed", {}))
+            record.state = "closed"
+        return events
+
+    async def read_record(session_id: str) -> Any:
+        return SimpleNamespace(id="s1", state=record.state)
+
+    monkeypatch.setattr(attach_module, "stream_moved_past", not_moved_past)
+    monkeypatch.setattr(attach_module, "read_stream", quiet)
+    monkeypatch.setattr(attach_module, "read_events_after", closed_after_the_read)
+    monkeypatch.setattr(attach_module, "read_record", read_record)
+    attach = _Attach(cast(Any, record), 0)
+
+    frames: list[str] = []
+    ended = False
+    while not ended:
+        sent, ended = await attach.live(0.01)
+        frames += sent
+
+    assert [frame for frame in frames if "event: session.closed" in frame] != []

@@ -84,12 +84,11 @@ reload rebuilds on, and a sync tool a job runs off the loop goes on running
 while that loop is busy, so each job that runs manifest code (`tool_execution`,
 `callback_job`) holds the fork gate for its whole run, as the in-process pools
 of the other backends do. The schedule driver `task_scheduler` runs platform
-code only and holds none, so a reload never waits on a schedule that is waiting
-for its target. A reload that re-imports the manifest modules waits for the
-running jobs first, up to 30s, and past that logs an error and goes ahead. A
-job that arrives while a reload is pending starts after it, waiting up to 120s
-without holding up the loop. A job waiting on a config reload's lock does not
-hold that reload up.
+code only and holds none, so a reload never waits on it. A reload that re-imports the
+manifest modules waits for the running jobs first, up to 30s, and past that logs an
+error and goes ahead. A job that arrives while a reload is pending starts after it,
+waiting up to 120s without holding up the loop. A job waiting on a config reload's lock
+does not hold that reload up.
 
 Code a job runs may still fork: a tool that starts a `multiprocessing` child, or
 a `subprocess` with a `preexec_fn`. The worker installs the kit's fork guard
@@ -173,9 +172,10 @@ worker it waits in does not cut it.
 
 ## A schedule's long run
 
-A schedule waits for the run it started. An interval's runs that come meanwhile start one
-after another when it ends; once the next of them is more than a minute late they are
-passed over, as a crontab's are.
+A schedule's runs follow one another. An interval's runs that come while its last run goes
+on start one after another when it ends; once the next of them is more than a minute late
+they are passed over, as a crontab's are. The schedule holds no worker slot meanwhile, so a
+long run holds back its own schedule alone.
 
 ## Schedule recovery
 
@@ -202,11 +202,10 @@ binds; the row carries the later of the two failures.
   finds its predecessor failed or unfinished raises). `sync_task` and
   `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
-- `ARQ_MANIFEST_KEY`, `ARQ_TASK_TIMEOUT`, and `ARQ_TOOL_NAME_ARG` mirror the
-  host's own `BACKEND_` group. Change them in lockstep or the worker and the
-  server stop agreeing. `ARQ_MANIFEST_KEY` and `ARQ_TOOL_NAME_ARG` pin wiring
-  built at boot, so a change to either converges through a process recycle
-  rather than in place.
+- `ARQ_MANIFEST_KEY` is the one value the host holds too, as its own
+  `BACKEND_MANIFEST_KEY`: change the two together. `ARQ_MANIFEST_KEY` and
+  `ARQ_TOOL_NAME_ARG` pin wiring built at boot, so a change to either converges through
+  a process recycle rather than in place.
 - A running worker keeps the Redis connection it built at boot, so a change to
   `ARQ_REDIS_URL` converges through a process recycle too.
 - arq cannot honour a relative interval: a schedule with `relative: true` is

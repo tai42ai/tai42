@@ -3,9 +3,8 @@
 An end before the question's deadline that is not the channel's own forwarded reply owes the channel
 that delivered it one settle, written in the store's write that ended the question.
 :func:`complete_owed_settle` completes it once the delivery has reported its exit, so the settle
-never precedes the reservation it releases; it is called by the door that ended the question, by the
-delivery's own exit and by the reaper's settle leg. The skeleton knows no channel's keys: it hands
-over only the interaction id, the address and sending identity the delivery carried and the end.
+never precedes the reservation it releases. The skeleton knows no channel's keys: it hands over only
+the interaction id, the address and sending identity the delivery carried and the end.
 """
 
 from __future__ import annotations

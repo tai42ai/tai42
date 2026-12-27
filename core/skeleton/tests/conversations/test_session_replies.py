@@ -5,22 +5,40 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_contract.conversations import Person, PersonAddress, ReplyTexts, channel_door
 from tai42_contract.template import TemplatedText
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.persons import PairingTarget
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, send_session_reply
+from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.sessions.actor import asks as asks_module
 from tai42_skeleton.sessions.address_reply import SessionReply
+from tai42_skeleton.tools.builtin.conversation_language import state_conversation_language
 
 from .._fakes.hooks_manager import RecordingHooksManager
-from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, create_record
+from .conftest import (
+    FakeChannel,
+    FakeManager,
+    _api_route,
+    _channel_route,
+    _settle,
+    _store,
+    _wire,
+    create_record,
+    standing_person,
+)
+from .pairing_harness import person_store, seed_linked_person, seed_target_config
 from .thread_records import (
     ADDRESS,
     IDENTITY,
@@ -32,6 +50,9 @@ from .thread_records import (
     send_record,
     started_record,
 )
+
+if TYPE_CHECKING:
+    from tai42_skeleton.sessions.actor.holder import Holder
 
 pytestmark = pytest.mark.usefixtures("conversations_env")
 
@@ -99,14 +120,14 @@ async def test_a_reply_sent_again_finds_its_record_and_sends_nothing_more(monkey
     ("line", "texts", "sent"),
     [
         ("unavailable", None, "This line is not available right now."),
-        ("unavailable", ReplyTexts(unavailable="Not now."), "Not now."),
+        ("unavailable", reply_texts_in("es", unavailable="Not now."), "Not now."),
         ("error", None, "Sorry, something went wrong handling your message. Please try again."),
-        ("error", ReplyTexts(error="Oops."), "Oops."),
+        ("error", reply_texts_in("es", error="Oops."), "Oops."),
     ],
 )
 async def test_a_line_sends_the_route_s_catalogue_text(monkeypatch, line, texts, sent):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=texts)), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=texts, locale="es")), channel)
 
     await send_session_reply(_reply("session-s1-input-i1", text=None, line=line))
 
@@ -177,6 +198,7 @@ async def test_a_reply_to_a_linked_person_who_wrote_nothing_on_the_route_sends_n
     conversations_env, monkeypatch, caplog
 ):
     conversations_env.seed_route("line")
+    conversations_env.seed_person(standing_person("p-1", "line"))
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
 
@@ -286,6 +308,33 @@ async def test_a_reply_program_reads_the_turn_rebuilt_from_the_route_s_record_of
     await _settle()
 
     assert [sent.message for sent in channel.sends] == ["the answer on m-1", "the answer on no turn"]
+
+
+async def test_a_reply_after_its_participant_s_person_was_merged_reads_the_thread_it_is_delivered_on(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("line")
+    target = PairingTarget(target_kind="session", target_name="s1")
+    seed_target_config(conversations_env, target_kind="session", target_name="s1")
+    seed_linked_person(conversations_env, target, "p-new", ADDRESS, "+15550008888")
+    seed_linked_person(conversations_env, target, "p-old", "+15550009999", age_days=1)
+    channel = FakeChannel()
+    reply_expr = '"\\(.text) on \\($turn.subject.thread) after \\([$turn.unseen.entries[].id] | join(","))"'
+    _wire(monkeypatch, _programmed(reply_expr), channel)
+    old, new = person_thread_id("p-old"), person_thread_id("p-new")
+    await create_record(_store(), started_record("m-1", THREAD_BASE_EPOCH, session="s1", thread_id=new))
+    await person_store().merge("p-new", "p-old")
+    await create_record(
+        _store(), operator_record("op", THREAD_BASE_EPOCH + 1, operator_send=True).model_copy(update={"thread_id": old})
+    )
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+    await _settle()
+
+    assert [(sent.recipient, sent.message) for sent in channel.sends] == [(ADDRESS, f"the answer on {old} after op")]
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert (record.thread_id, record.answer_status) == (old, "answered")
 
 
 async def test_a_reply_program_reads_the_session_s_own_read_of_the_thread_as_of_the_reply(
@@ -423,3 +472,36 @@ async def test_a_reply_reads_the_message_s_record_once_and_a_reply_program_is_on
 def test_a_line_carries_no_structured_output() -> None:
     with pytest.raises(ValueError, match="carries no structured output"):
         _reply(text=None, line="error", structured={"n": 1})
+
+
+async def test_an_agent_behind_an_api_route_states_the_language_its_next_line_is_sent_in(monkeypatch):
+    texts = ReplyTexts.model_validate({"unavailable": {"es": "No disponible.", "de": "Nicht verfügbar."}})
+    route = _api_route(target_kind="agent", reply_texts=texts, locale="es")
+    manager = FakeManager(route.model_copy(update={"callback_url": None, "callback_secret": None}))
+    _wire(monkeypatch, manager, FakeChannel())
+    monkeypatch.setattr(asks_module, "get_conversations_manager", lambda: manager)
+
+    async def input_of_turn(session_id: str, turn: int) -> Any:
+        reply_to = {"route": "chat", "address": "svc:alice", "message_id": "m-1", "inbound_kind": "message"}
+        return SimpleNamespace(input_id="i-1", reply_to=reply_to)
+
+    monkeypatch.setattr(asks_module, "input_of_turn", input_of_turn)
+    held = SimpleNamespace(session_id="s1", record=SimpleNamespace(origin=None, owner="svc"))
+    asker = asks_module.CallAsker(cast("Holder", SimpleNamespace(held=held)), turn=1, work_id=None, call_id="c-1")
+
+    with session_asker(asker):
+        await state_conversation_language("de")
+    await send_session_reply(
+        SessionReply(
+            reply_id="r-1",
+            route_name="chat",
+            address="svc:alice",
+            text=None,
+            inbound_kind="message",
+            line="unavailable",
+        )
+    )
+
+    record = await _store().get_record("r-1")
+    assert record is not None
+    assert (record.thread_id, record.answer) == ("bridge:chat:svc:alice", "Nicht verfügbar.")

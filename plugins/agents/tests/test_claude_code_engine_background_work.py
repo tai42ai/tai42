@@ -145,22 +145,21 @@ def test_an_awaited_resume_is_no_work(tasks: EngineTasks) -> None:
 
 
 @pytest.mark.parametrize(
-    ("members", "result"),
-    [({"summary_is_report": True}, "the report"), ({}, "the report\nthe output")],
-    ids=["agent", "command"],
+    ("task_type", "result"), [("local_agent", "the report"), ("local_bash", "the report\nthe output")]
 )
 def test_a_work_finishes_at_its_notification_and_not_at_its_terminal_update(
-    tasks: EngineTasks, lineage: TaskLineage, tmp_path: Path, members: dict[str, Any], result: str
+    tasks: EngineTasks, lineage: TaskLineage, tmp_path: Path, task_type: str, result: str
 ) -> None:
     output = tmp_path / "t.output"
     output.write_text("the output")
 
     async def go() -> None:
-        assert await read_start(tasks, lineage, started("t"), 1) == [start_event("t-run", "does t", Binding(turn=1))]
+        start = started("t", task_type=task_type)
+        assert await read_start(tasks, lineage, start, 1) == [start_event("t-run", "does t", Binding(turn=1))]
         assert await tasks.read(updated("t", status="completed", end_time=5), None) == []
         assert tasks.open_works() == {"t-run"}
         assert await tasks.work_of("t") == Binding(turn=1, work_id="t-run")
-        assert await tasks.read(notified("t", output_file=str(output), **members), None) == [
+        assert await tasks.read(notified("t", output_file=str(output)), None) == [
             finish_event("t-run", 1, ok=True, result=result)
         ]
         assert tasks.open_works() == set()
@@ -177,6 +176,21 @@ def test_a_notification_of_another_status_is_not_ok(tasks: EngineTasks, status: 
         assert await tasks.read(notified("t", status=status), 1) == [
             finish_event("t-run", 1, ok=False, result="the report")
         ]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("status", ["failed", "stopped"])
+def test_an_agent_that_left_no_report_ends_with_its_summary_and_not_its_transcript(
+    tasks: EngineTasks, tmp_path: Path, status: str
+) -> None:
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text('{"type": "user"}')
+
+    async def go() -> None:
+        await tasks.read(started("t", task_type="local_agent"), 1)
+        end = notified("t", status=status, summary="the agent ended early", output_file=str(transcript))
+        assert await tasks.read(end, 1) == [finish_event("t-run", 1, ok=False, result="the agent ended early")]
 
     asyncio.run(go())
 
@@ -303,7 +317,7 @@ def test_the_end_of_a_task_no_run_is_named_of_and_no_work_is_open_of_makes_no_ev
 
 def test_an_output_file_that_cannot_be_read_raises(tasks: EngineTasks, tmp_path: Path) -> None:
     async def go() -> None:
-        await tasks.read(started("t"), 1)
+        await tasks.read(started("t", task_type="local_bash"), 1)
         with pytest.raises(FileNotFoundError):
             await tasks.read(notified("t", output_file=str(tmp_path / "gone")), 1)
 
@@ -658,23 +672,26 @@ def test_an_agents_act_raises_what_ended_the_wait_for_what_was_received(outbox: 
 # --- The result -----------------------------------------------------------------------------
 
 
-def _notification(output_file: Path | str, summary: str = "done", **members: Any) -> dict[str, Any]:
-    return {"summary": summary, "output_file": str(output_file), **members}
+def _notification(output_file: Path | str, summary: str = "done") -> dict[str, Any]:
+    return {"summary": summary, "output_file": str(output_file)}
 
 
 def test_a_report_is_the_result_and_the_transcript_is_not_read(outbox: Path) -> None:
-    data = _notification("/no/such/transcript", summary_is_report=True)
-    assert finished_result(data, BOUND, outbox, 1, "w") == ("done", None)
+    data = _notification("/no/such/transcript")
+    assert finished_result(data, BOUND, outbox, 1, "w", is_command=False) == ("done", None)
 
 
 def test_no_output_file_gives_the_summary(outbox: Path) -> None:
-    assert finished_result(_notification(""), BOUND, outbox, 1, "w") == ("done", None)
+    assert finished_result(_notification(""), BOUND, outbox, 1, "w", is_command=True) == ("done", None)
 
 
 def test_the_output_follows_the_summary(outbox: Path, tmp_path: Path) -> None:
     output = tmp_path / "t.output"
     output.write_bytes(b"caf\xc3\xa9 \xff\n")
-    assert finished_result(_notification(output), BOUND, outbox, 1, "w") == ("done\ncaf\u00e9 \\xff\n", None)
+    assert finished_result(_notification(output), BOUND, outbox, 1, "w", is_command=True) == (
+        "done\ncaf\u00e9 \\xff\n",
+        None,
+    )
     assert not outbox.exists()
 
 
@@ -682,14 +699,17 @@ def test_the_output_follows_the_summary(outbox: Path, tmp_path: Path) -> None:
 def test_an_output_past_the_bound_is_kept_whole_beside_its_head(outbox: Path, tmp_path: Path, size: int) -> None:
     output = tmp_path / "t.output"
     output.write_bytes(b"x" * size)
-    result, path = finished_result(_notification(output), BOUND, outbox, 7, "w")
+    result, path = finished_result(_notification(output), BOUND, outbox, 7, "w", is_command=True)
     assert result == "done\n" + "x" * (BOUND - len("done\n"))
     assert path == ".outbox/7/w"
     assert (tmp_path / path).read_bytes() == b"x" * size
 
 
 def test_a_result_of_the_bound_is_whole(outbox: Path) -> None:
-    assert finished_result(_notification("", "x" * BOUND), BOUND, outbox, 1, "w") == ("x" * BOUND, None)
+    assert finished_result(_notification("", "x" * BOUND), BOUND, outbox, 1, "w", is_command=True) == (
+        "x" * BOUND,
+        None,
+    )
 
 
 @pytest.mark.parametrize("character", ["\u00e9", "\u20ac", "\ud83d"])
@@ -697,7 +717,7 @@ def test_a_report_past_the_bound_is_kept_whole_and_cut_between_characters(
     outbox: Path, tmp_path: Path, character: str
 ) -> None:
     report = "x" * (BOUND - 1) + character
-    result, path = finished_result(_notification("", report), BOUND, outbox, 7, "w")
+    result, path = finished_result(_notification("", report), BOUND, outbox, 7, "w", is_command=False)
     assert result == "x" * (BOUND - 1)
     assert path == ".outbox/7/w"
     assert (tmp_path / path).read_bytes().decode(errors="surrogatepass") == report

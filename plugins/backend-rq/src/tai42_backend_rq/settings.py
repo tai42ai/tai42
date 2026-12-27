@@ -3,22 +3,27 @@
 A ``TaiBaseSettings`` subclass reading the ``RQ_`` env group, exposed through the
 cached ``rq_settings`` accessor. Its Redis connection is :class:`RqRedisSettings`, the
 kit's connection settings under ``RQ_``, and :func:`rq_client_kwargs` is the one set of
-client kwargs every Redis connection of this backend is built from. The dispatch surface the host and this backend
-must agree on (``manifest_key`` / ``task_timeout`` / ``tool_name_arg``) is
-INHERITED from ``BackendDispatchSettings`` rather than mirrored here, so its
-names, defaults and reload classes are declared once for both sides while this
-group keeps its own ``RQ_`` prefix.
+client kwargs every Redis connection of this backend is built from. The fields every
+execution backend dispatches tools by (``manifest_key`` / ``task_timeout`` /
+``tool_name_arg``) are INHERITED from ``BackendDispatchSettings`` rather than mirrored
+here, under this group's own ``RQ_`` prefix; the host shares ``manifest_key`` alone.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import os
+from typing import Any, ClassVar
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.clients import RedisConnectionSettingsBase
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+
+# Holds the address a worker was given on its command line, for its whole process: the process env
+# outlives a config reload's re-import of this module, and every work-horse inherits it. RQ_REDIS_URL is
+# left alone: the host reads a change of it as a value this process is yet to be respawned for.
+_WORKER_REDIS_URL_ENV = "TAI42_RQ_WORKER_REDIS_URL"
 
 
 class RqRedisSettings(RedisConnectionSettingsBase):
@@ -50,14 +55,18 @@ class RqSettings(BackendDispatchSettings, TaiBaseSettings):
 
     # The Redis connection every side uses, composed from the kit (a field, not a base).
     redis: RqRedisSettings = Field(default_factory=RqRedisSettings)
-    rq_prefix: str = Field(default="rq:", description="Prefix of every Redis key RQ writes.")
+    # The prefix rq writes in its own code; rq takes no other.
+    rq_prefix: ClassVar[str] = "rq:"
+    # A running worker serves the queue it was built on.
     queue_name: str = Field(
         default="default",
         description=(
             "RQ queue the host sends tasks to, schedules run on and a worker started without a label serves; a "
-            "labelled queue is <queue_name>.<label>, stored at <rq_prefix>queue:<queue_name>. Deployments sharing one "
-            "Redis database set distinct values, none another's value followed by .<label>."
+            "labelled queue is <queue_name>.<label>, stored at rq:queue:<queue_name>. Each RQ deployment takes its own "
+            "Redis database (RQ_REDIS_URL): its schedules, its list of workers and the beat's lock are not kept "
+            "apart by the queue name."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
 
     @property
@@ -102,10 +111,20 @@ def rq_settings() -> RqSettings:
     return RqSettings()
 
 
+def serve_worker_redis_url(redis_url: str) -> None:
+    """Make ``redis_url`` the address of every connection of this worker process, across its config reloads."""
+    os.environ[_WORKER_REDIS_URL_ENV] = redis_url
+
+
 def rq_client_kwargs() -> dict[str, Any]:
     """The kit Redis client kwargs for this backend's connection settings, read as bytes.
 
     The URL, the connection cap, the socket timeouts and the connection retry, all from
-    :class:`RqRedisSettings`. Responses stay bytes, the shape RQ reads.
+    :class:`RqRedisSettings`, but the URL of a worker given its own (:func:`serve_worker_redis_url`).
+    Responses stay bytes, the shape RQ reads.
     """
-    return {**rq_settings().redis.client_kwargs(), "decode_responses": False}
+    kwargs = {**rq_settings().redis.client_kwargs(), "decode_responses": False}
+    worker_url = os.environ.get(_WORKER_REDIS_URL_ENV)
+    if worker_url:
+        kwargs["url"] = worker_url
+    return kwargs

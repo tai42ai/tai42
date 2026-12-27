@@ -458,6 +458,20 @@ def test_a_value_that_holds_another_is_replaced_whole(tmp_path: Path) -> None:
     assert path.read_text() == "[REDACTED] [REDACTED]"
 
 
+def test_the_file_beside_claude_codes_directory_is_redacted_with_what_a_killed_rewrite_left_of_it(
+    engine_home: Path, home: Path
+) -> None:
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
+    beside, left = home / ".claude.json", home / ".claude.json.redacting"
+    for path in (beside, left):
+        path.write_text(json.dumps({"env": {"A_TOKEN": SECRET}}))
+
+    redact_owed(engine_home, home)
+
+    assert json.loads(beside.read_text()) == {"env": {"A_TOKEN": "[REDACTED]"}}
+    assert not [path for path in home.rglob("*") if path.is_file() and SECRET in path.read_text()]
+
+
 def test_a_rewrite_keeps_the_files_mode(home: Path) -> None:
     path = stored(home, "projects/1.jsonl", SECRET)
     path.chmod(0o440)

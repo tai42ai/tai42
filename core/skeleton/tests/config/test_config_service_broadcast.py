@@ -630,6 +630,35 @@ async def test_broadcast_raise_with_local_reload_failure_is_single_fleet_broadca
     assert "local reload also failed" in (exc.value.report.error or "")
 
 
+async def test_a_non_member_that_cannot_read_the_stored_env_back_still_broadcasts_then_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    bus = _ForkedChildBus(FleetResult(op="carry_roll"), remotes=["serve-test"])
+    service, _admin, _bus = _service(store, bus=bus)
+    read = service._read_stored_env
+
+    def unreadable_once_persisted() -> dict[str, str]:
+        if store.persisted:
+            raise OSError("stored env unreadable")
+        return read()
+
+    monkeypatch.setattr(service, "_read_stored_env", unreadable_once_persisted)
+
+    def add_server(document: dict[str, Any]) -> None:
+        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
+
+    with pytest.raises(FleetBroadcastError, match="stored env unreadable") as exc:
+        await service.apply_change(add_server)
+
+    assert isinstance(exc.value.__cause__, OSError)
+    assert exc.value.local is None
+    assert store.persisted == [{"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}]
+    op, targets, _local = bus.publish_calls[0]
+    assert (op["op"], targets) == ("reload_config", None)
+
+
 async def test_unconfirmed_origin_logs_error_but_returns_success(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

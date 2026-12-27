@@ -24,7 +24,7 @@ from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations.overlap import OverlapPolicy
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, ParkableDoorMixin
 from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN, ReplyText
-from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.locale import canonical_locale, normalize_optional_locale
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.record_target import refuse_another_targets_members
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
@@ -171,6 +171,26 @@ def _check_pairing_code_template(template: str) -> str:
     return template
 
 
+class LocalizedReplyText(RootModel[Annotated[dict[str, ReplyText], Field(min_length=1)]]):
+    """One fixed reply in each language it is written in: BCP 47 tag to text, at least one. Frozen.
+
+    A tag is stored in its canonical spelling; two spellings of one tag are refused.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    @field_validator("root")
+    @classmethod
+    def _canonical_tags(cls, value: dict[str, str]) -> dict[str, str]:
+        texts: dict[str, str] = {}
+        for tag, text in value.items():
+            canonical = canonical_locale(tag)
+            if canonical in texts:
+                raise ValueError(f"two texts are given for the language {canonical!r}")
+            texts[canonical] = text
+        return texts
+
+
 class ReplyTexts(BaseModel):
     """The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.
 
@@ -191,39 +211,53 @@ class ReplyTexts(BaseModel):
     file the channel could not fetch, an inbound message whose body the channel could not read,
     and a tap on a choice the channel can no longer read. Every member but
     ``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a
-    :data:`~tai42_contract.interactions.ReplyText` in the line's language; absent, the built-in
-    English reply is sent. An empty catalogue names nothing and is refused; an unknown key is
-    refused.
+    :class:`LocalizedReplyText`, one text per language. A participant reads the text of the
+    conversation's language, falling back as the platform orders its languages; where the member is
+    absent or holds none of them, the built-in English reply is sent. An empty catalogue names
+    nothing and is refused; an unknown key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    error: ReplyText | None = None
-    unavailable: ReplyText | None = None
-    slow_down: ReplyText | None = None
-    pairing_linked: ReplyText | None = None
-    pairing_unlinked: ReplyText | None = None
-    pairing_not_linked: ReplyText | None = None
-    pairing_code_invalid: ReplyText | None = None
-    pairing_code: ReplyText | None = None
-    pairing_link_unavailable: ReplyText | None = None
-    pairing_unlink_unavailable: ReplyText | None = None
-    rejected_unsupported_type: ReplyText | None = None
-    rejected_too_large: ReplyText | None = None
-    rejected_could_not_receive: ReplyText | None = None
-    rejected_unreadable: ReplyText | None = None
-    rejected_choice_unavailable: ReplyText | None = None
+    error: LocalizedReplyText | None = None
+    unavailable: LocalizedReplyText | None = None
+    slow_down: LocalizedReplyText | None = None
+    pairing_linked: LocalizedReplyText | None = None
+    pairing_unlinked: LocalizedReplyText | None = None
+    pairing_not_linked: LocalizedReplyText | None = None
+    pairing_code_invalid: LocalizedReplyText | None = None
+    pairing_code: LocalizedReplyText | None = None
+    pairing_link_unavailable: LocalizedReplyText | None = None
+    pairing_unlink_unavailable: LocalizedReplyText | None = None
+    rejected_unsupported_type: LocalizedReplyText | None = None
+    rejected_too_large: LocalizedReplyText | None = None
+    rejected_could_not_receive: LocalizedReplyText | None = None
+    rejected_unreadable: LocalizedReplyText | None = None
+    rejected_choice_unavailable: LocalizedReplyText | None = None
 
     @field_validator("pairing_code")
     @classmethod
-    def _pairing_code_template(cls, value: str | None) -> str | None:
-        return None if value is None else _check_pairing_code_template(value)
+    def _pairing_code_template(cls, value: LocalizedReplyText | None) -> LocalizedReplyText | None:
+        if value is not None:
+            for template in value.root.values():
+                _check_pairing_code_template(template)
+        return value
 
     @model_validator(mode="after")
     def _at_least_one_set(self) -> ReplyTexts:
         if all(getattr(self, name) is None for name in type(self).model_fields):
             raise ValueError("reply_texts must set at least one member")
         return self
+
+    def text(self, member: str, locales: tuple[str, ...]) -> str | None:
+        """The text of ``member`` in the first of ``locales`` it holds, ``None`` when it holds none of them.
+
+        A name that is no member raises :class:`KeyError`.
+        """
+        texts: LocalizedReplyText | None = dict(self)[member]
+        if texts is None:
+            return None
+        return next((texts.root[locale] for locale in locales if locale in texts.root), None)
 
 
 RouteStartExpr = Annotated[
@@ -446,15 +480,15 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # per-hour turn rate this route's per-address buckets run at, or ``None`` to run at the
     # global rate.
     turns_per_hour_override: int | None = Field(default=None, gt=0)
-    # The catalogue of the platform's fixed participant replies on this line, in the line's
+    # The catalogue of the platform's fixed participant replies on this line, a text per
     # language; ``None`` or an unset member draws the built-in English. A member whose moment
     # never comes on this line (a pairing member on a route whose target does not pair) is never
     # drawn.
     reply_texts: ReplyTexts | None = None
-    # The operator-declared default locale for templated reply parts when the turn states none;
-    # the last fallback under a per-turn or stored-contact locale, canonicalized through the one
-    # locale seam (a malformed tag is rejected loudly, never guessed). ``None`` declares no
-    # route default.
+    # The conversation's language of last resort, tried after the one its run stated, the person's
+    # stored one and the message's own hint; canonicalized through the one locale seam (a malformed
+    # tag is rejected loudly, never guessed). A route with none leaves a participant of unknown
+    # language the built-in English replies, even where ``reply_texts`` holds an English text.
     locale: str | None = None
     # How this route treats a running turn and the newer participant messages that overlap it
     # (learn/cancel/carry). The default policy (continue/one/no window) runs one turn per

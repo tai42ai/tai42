@@ -85,8 +85,10 @@ def _play(directory: Path, arguments: list[str]) -> None:
                 record["read"].append(sys.stdin.readline())
                 save()
             case "serve_until":
+                # The answer to the question which settings it runs on, too.
+                granted = {"sources": [{"source": "flagSettings", "settings": {}}]}
                 while (message := json.loads(sys.stdin.readline()))["request"]["subtype"] != values[0]:
-                    response = {"subtype": "success", "request_id": message["request_id"], "response": {}}
+                    response = {"subtype": "success", "request_id": message["request_id"], "response": granted}
                     print(json.dumps({"type": "control_response", "response": response}), flush=True)
                 record["read"].append(message["request"])
                 save()

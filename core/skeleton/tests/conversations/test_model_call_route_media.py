@@ -2,7 +2,8 @@
 
 A message's media the platform serves is read by its id and an image elsewhere is handed on by its URL, in the order
 the message carries them; any other file or a link the platform does not hold fails the turn. A pending upload the
-start program adds is bound to the call's run and read.
+start program adds is bound to the call's run and read. A message whose file is refused fails alone: the messages after
+it are answered.
 
 The api door, the model call and the media store run as they do live, every store in process.
 """
@@ -61,14 +62,16 @@ class _Line:
         """Give the route the start program ``start_expr``."""
         await self.manager.put_route(_route(start_expr))
 
-    async def turn(self, attachments: list[MediaItem] | None = None) -> tuple[ConversationRecord, ScriptedChatModel]:
+    async def turn(
+        self, attachments: list[MediaItem] | None = None, *, text: str = "what is it?"
+    ) -> tuple[ConversationRecord, ScriptedChatModel]:
         """One message through the api door, its turn run to its end: its record, and the model it was served."""
         model = self.platform.stores.script(answer("seen"))
         with held_door(API_CONVERSATIONS_MESSAGES_DOOR):
             sent = await turn_module.submit_api_message(
                 "line",
                 "user-7",
-                "what is it?",
+                text,
                 "alice",
                 WAIT_TIMEOUT_S,
                 attachments=attachments,
@@ -132,6 +135,31 @@ async def test_a_file_elsewhere_that_is_no_image_fails_the_turn_before_any_model
     )
     assert (record.answer_status, record.target_action) == ("error", "none")
     assert model.sent == []
+
+
+@pytest.mark.parametrize("case", ["a file that is not UTF-8", "an image link that holds no picture"])
+async def test_the_messages_after_one_whose_file_is_refused_are_answered(line: _Line, case: str) -> None:
+    if case == "a file that is not UTF-8":
+        named = media_id("c")
+        await line.uploads.upload_document(named, "alice", "Ada;Köln".encode("latin-1"))
+        refused = MediaItem(kind=MediaKind.DOCUMENT, url=f"{MEDIA_ROUTE_PREFIX}{named}")
+        refusal = f"a text/csv attachment {named} is not UTF-8 text"
+        kept = f"the rows\nAttached file: {named} ({refusal})"
+    else:
+        refused, refusal, kept = image("data:image/png;base64,"), "a data: URI attachment holds no picture", "the rows"
+
+    record, model = await line.turn([refused], text="the rows")
+    assert (record.answer_status, len(model.sent)) == ("error", 0)
+    assert refusal in (record.error or "")
+    line.platform.stores.models.clear()
+
+    record, model = await line.turn(text="hello?")
+    assert (record.answer_status, len(model.sent)) == ("answered", 1)
+    said = [message.text for message in model.sent[0] if isinstance(message, HumanMessage)]
+    assert said == [kept, "hello?"]
+
+    record, model = await line.turn(text="are you there?")
+    assert (record.answer_status, len(model.sent)) == ("answered", 1)
 
 
 async def test_a_pending_upload_the_start_program_adds_is_bound_to_the_call_s_run_and_read(line: _Line) -> None:

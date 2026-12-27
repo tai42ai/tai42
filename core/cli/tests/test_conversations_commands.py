@@ -336,22 +336,52 @@ def test_conversations_create_sets_one_reply_text(monkeypatch: pytest.MonkeyPatc
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert body["reply_texts"] == {member: text}
+        assert body["reply_texts"] == {member: {"es": text}}
         return data_response({"created": True})
 
-    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, flag, text])
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, flag, f"es={text}"])
     assert result.exit_code == 0, result.output
 
 
 def test_conversations_create_packs_every_reply_text(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert body["reply_texts"] == {member: f"text for {member}" for _, member in _REPLY_FLAGS}
+        assert body["reply_texts"] == {member: {"en": f"text for {member}"} for _, member in _REPLY_FLAGS}
         return data_response({"created": True})
 
-    args = [part for flag, member in _REPLY_FLAGS for part in (flag, f"text for {member}")]
+    args = [part for flag, member in _REPLY_FLAGS for part in (flag, f"en=text for {member}")]
     result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *args])
     assert result.exit_code == 0, result.output
+
+
+def test_conversations_create_takes_one_reply_text_per_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["reply_texts"] == {"error": {"es": "Lo sentimos.", "pt-BR": "a = b"}}
+        return data_response({"created": True})
+
+    args = ["--reply-error", "es=Lo sentimos.", "--reply-error", "pt-BR=a = b"]
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *args])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    ("given", "refusal"),
+    [
+        (["Lo sentimos."], "expected LOCALE=TEXT, got 'Lo sentimos.'"),
+        (["es=Lo sentimos.", "es=Perdón."], "key 'es' was given more than once (via --reply-error)"),
+    ],
+)
+def test_conversations_create_refuses_a_reply_text_without_its_language_and_a_language_twice(
+    monkeypatch: pytest.MonkeyPatch, given: list[str], refusal: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - refused before any call
+        raise AssertionError("a refused option must not reach the server")
+
+    args = [part for text in given for part in ("--reply-error", text)]
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *args])
+    assert result.exit_code == 2
+    assert refusal in visible(result.output)
 
 
 def test_conversations_create_omits_reply_texts_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -367,12 +397,12 @@ def test_conversations_create_omits_reply_texts_when_unset(monkeypatch: pytest.M
 def test_conversations_create_surfaces_a_refused_reply_text(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert body["reply_texts"] == {"error": " "}
-        return error_response("reply_texts.error: must not be blank", 422)
+        assert body["reply_texts"] == {"error": {"en": " "}}
+        return error_response("reply_texts.error.en: must not be blank", 422)
 
-    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, "--reply-error", " "])
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, "--reply-error", "en= "])
     assert result.exit_code != 0
-    assert "reply_texts.error: must not be blank" in visible(result.output)
+    assert "reply_texts.error.en: must not be blank" in visible(result.output)
 
 
 def test_conversations_create_sets_locale(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -594,7 +624,7 @@ def test_conversations_create_help_says_the_error_reply_yields_to_the_targets_ow
     assert result.exit_code == 0, result.output
     assert (
         "Reply sent when a turn the participant sent fails and the target gave no reply of its own. "
-        "Unset sends the built-in English text."
+        "Repeatable, one text per language; none in the conversation's languages sends the built-in English text."
     ) in visible(result.output)
 
 
@@ -786,6 +816,17 @@ def test_conversations_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert result.exit_code == 0, result.output
     assert "t1" in result.output
+    assert result.output.rstrip().endswith("Next page: --cursor bmV4dA")
+
+
+def test_a_filtered_thread_search_that_stopped_early_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["address"] == "+1555"
+        return data_response({"items": [], "next_cursor": "bmV4dA", "truncated": True})
+
+    result = run_cli(monkeypatch, handler, ["conversations", "threads", "chat", "--address", "+1555"])
+    assert result.exit_code == 0, result.output
+    assert "The search stopped early: more matches may exist." in result.output
     assert result.output.rstrip().endswith("Next page: --cursor bmV4dA")
 
 

@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import contextlib
 import faulthandler
 import logging
 import os
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 import click
 import uvicorn
 from tai42_kit.logging import install_record_redaction, logging_settings, setup_logging
+from uvicorn.config import STARTUP_FAILURE
 
 from tai42_skeleton import asgi
 from tai42_skeleton.app import instance
@@ -164,8 +166,47 @@ async def serve_stdio(app: "TaiMCP", manifest: "Manifest") -> None:
         await app.run_async(transport="stdio")
 
 
-async def run_debug(config_kwargs: dict[str, Any]) -> int:
-    """Serve a single in-process worker through the SAME factory + epoch machinery as the multi-worker path.
+class BoundSockets:
+    """The sockets a run serves on, with the path they are bound to where it is a Unix one."""
+
+    def __init__(self, socks: list[socket.socket], uds: str | None) -> None:
+        """Hold ``socks``, bound to the path ``uds`` or to the addresses of a host."""
+        self.socks = socks
+        self._path = uds
+
+    def remove_path(self) -> None:
+        """Remove the Unix path, once: a later start may have bound the same path since."""
+        path, self._path = self._path, None
+        if path:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+
+    def close(self) -> None:
+        """Remove the Unix path and close the sockets."""
+        self.remove_path()
+        for sock in self.socks:
+            sock.close()
+
+
+class InProcessServer(uvicorn.Server):
+    """A server in the process that bound its sockets, removing their Unix path as it stops.
+
+    uvicorn raises a stop signal again once the server has stopped, which ends the process there.
+    """
+
+    def __init__(self, config: uvicorn.Config, bound: BoundSockets) -> None:
+        """Serve ``config`` on ``bound``."""
+        super().__init__(config)
+        self._bound = bound
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        """Remove the Unix path while its socket still listens, then stop as uvicorn does."""
+        self._bound.remove_path()
+        await super().shutdown(sockets)
+
+
+async def run_debug(config_kwargs: dict[str, Any], bound: BoundSockets) -> int:
+    """Serve one in-process worker on ``bound`` through the SAME factory + epoch machinery as the multi-worker path.
 
     :func:`create_app` builds the shim app (boot-epoch install + swap slot), so a debug run gets
     the fresh-FastMCP-per-epoch serving surface and a profile apply swaps a fresh epoch in place
@@ -176,8 +217,21 @@ async def run_debug(config_kwargs: dict[str, Any]) -> int:
     """
     config_kwargs["app"] = create_app
     config_kwargs["factory"] = True
-    await uvicorn.Server(uvicorn.Config(**config_kwargs)).serve()
+    await InProcessServer(uvicorn.Config(**config_kwargs), bound).serve(sockets=bound.socks)
     return 0
+
+
+def _run_one_process(config_kwargs: dict[str, Any], bound: BoundSockets) -> None:
+    """Serve :func:`create_app` in this process on ``bound``, ending as ``uvicorn.run`` ends a single worker.
+
+    A Ctrl-C ends the run normally; a server that never started exits with uvicorn's ``STARTUP_FAILURE``.
+    """
+    config = uvicorn.Config("tai42_skeleton.cli.mcp_app:create_app", workers=1, factory=True, **config_kwargs)
+    server = InProcessServer(config, bound)
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run(sockets=bound.socks)
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
 
 
 def _prepare_uds_path(uds: str) -> None:
@@ -306,11 +360,11 @@ def _stamp_serve_env(manifest_path: str, transport: str, stateless_http: bool, w
 
 
 def _build_serve_config(uds: str | None, host: str, port: int, uvicorn_kwargs: dict[str, Any]) -> dict[str, Any]:
-    """The uvicorn ``config_kwargs`` for the served (``uvicorn.run``, :func:`run_workers`) and debug paths.
+    """The uvicorn ``config_kwargs`` for the served (:func:`_run_one_process`, :func:`run_workers`) and debug paths.
 
     Carries the transport defaults plus a settings-backed graceful-shutdown timeout (inserted
     BEFORE the extra-arg update so a shipped ``--timeout-graceful-shutdown`` still wins), then the
-    uds-vs-tcp binding branch.
+    uds-vs-tcp binding branch, which refuses a Unix path a running server holds.
     """
     config_kwargs: dict[str, Any] = {
         "ws": "wsproto",
@@ -328,6 +382,85 @@ def _build_serve_config(uds: str | None, host: str, port: int, uvicorn_kwargs: d
         config_kwargs["host"] = host
         config_kwargs["port"] = port
     return config_kwargs
+
+
+async def _no_app(scope: Any, receive: Any, send: Any) -> None:
+    """The app of the configuration :func:`_refuse_unservable_config` reads, which no request reaches."""
+
+
+async def _bind_every_address(config: uvicorn.Config) -> list[socket.socket]:
+    """A socket on each address ``config.host`` names, bound by the call a server handed no socket makes itself.
+
+    ``Config.bind_socket`` is not that call: it takes one address, a name's IPv4 one, and drops the
+    interface of a scoped IPv6 address.
+    """
+    server = await asyncio.get_running_loop().create_server(
+        asyncio.Protocol, host=config.host, port=config.port, backlog=config.backlog, start_serving=False
+    )
+    # The server's own sockets close with this loop.
+    socks = [socket.socket(fileno=os.dup(sock.fileno())) for sock in server.sockets]
+    server.close()
+    return socks
+
+
+def _bind_in_process(config: uvicorn.Config) -> list[socket.socket]:
+    """The sockets a server in this process is to serve on, refused and announced as ``Config.bind_socket`` does."""
+    try:
+        socks = asyncio.run(_bind_every_address(config), loop_factory=config.get_loop_factory())
+    except OSError as exc:
+        logger.error(exc)  # noqa: TRY400 a refusal with its reason, not an unexpected error — no traceback
+        sys.exit(STARTUP_FAILURE)
+    host = f"[{config.host}]" if ":" in config.host else config.host
+    port = socks[0].getsockname()[1]
+    logger.info(
+        "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)", "https" if config.is_ssl else "http", host, port
+    )
+    return socks
+
+
+def _refuse_unservable_config(
+    config_kwargs: dict[str, Any], processes: int, *, in_process: bool
+) -> list[socket.socket]:
+    """Refuse the start the server itself would refuse for ``config_kwargs``; return the sockets it is to serve on.
+
+    The refusals are the server's own, made before the metrics wipe: uvicorn checks the log options
+    as it builds its config, the certificate files and the protocol and lifespan names as it loads
+    it, the loop as it asks for its factory and the address as it binds. Only the app is not the real
+    one, whose build belongs to the serving process. The sockets listen from here on, so a second start
+    on the address is refused by its own bind, however long this server's boot takes.
+
+    A server ``in_process`` listens on every address the host names; a supervisor hands its workers the
+    one socket uvicorn's ``bind_socket`` makes.
+    """
+    config = uvicorn.Config(app="tai42_skeleton.cli.mcp_app:_no_app", workers=processes, **config_kwargs)
+    config.load()
+    config.get_loop_factory()
+    one_socket = not in_process or config.uds is not None or config.fd is not None
+    socks = [config.bind_socket()] if one_socket else _bind_in_process(config)
+    for sock in socks:
+        sock.listen(config.backlog)
+    return socks
+
+
+def _begin_run(manifest_path: str, transport: str, stateless_http: bool, processes: int) -> None:
+    """Publish the run to its workers by env, and clear the metrics files of the run before."""
+    _stamp_serve_env(manifest_path, transport, stateless_http, processes)
+
+    # Publish the multiproc dir to the environment BEFORE importing anything that
+    # pulls in ``prometheus_client``: the library freezes its value backend (mmap
+    # vs in-process mutex) at first import from this env var. Spawned uvicorn
+    # workers and the in-process stdio/debug writers inherit it. Import order is
+    # load-bearing — set the env first, then import the wipe (its module imports
+    # ``prometheus_client``), then launch.
+    from tai42_skeleton.routers.metrics_settings import activate_multiproc_env
+
+    activate_multiproc_env()
+
+    # The master owns the once-per-run wipe of stale db files; every worker/reader
+    # path only ensures the dir exists. Wipe here, before workers are spawned.
+    from tai42_skeleton.routers.prometheus import wipe_prometheus_multiproc_dir
+
+    wipe_prometheus_multiproc_dir()
 
 
 def run_mcp_app(
@@ -349,62 +482,56 @@ def run_mcp_app(
     setup_logging(logging_settings())
     _enable_fault_handler()
 
-    if uvicorn_kwargs is None:
-        uvicorn_kwargs = {}
+    uvicorn_kwargs = dict(uvicorn_kwargs or {})
 
     _validate_serve_args(transport, host, port, workers, uds, stateless_http, app_args_settings())
     run_mode = (os.environ.get("TAI_RUN_MODE") or "").strip()
     debug = run_mode.lower() == "debug"
-    # The debug run mode serves one in-process server whatever --workers asked for, and
-    # uvicorn's reload supervisor, which takes precedence over workers, serves one process.
-    served = 1 if debug or uvicorn_kwargs.get("reload") else workers
-    _stamp_serve_env(manifest_path, transport, stateless_http, served)
-
-    # Publish the multiproc dir to the environment BEFORE importing anything that
-    # pulls in ``prometheus_client``: the library freezes its value backend (mmap
-    # vs in-process mutex) at first import from this env var. Spawned uvicorn
-    # workers and the in-process stdio/debug writers inherit it. Import order is
-    # load-bearing — set the env first, then import the wipe (its module imports
-    # ``prometheus_client``), then launch.
-    from tai42_skeleton.routers.metrics_settings import activate_multiproc_env
-
-    activate_multiproc_env()
-
-    # The master owns the once-per-run wipe of stale db files; every worker/reader
-    # path only ensures the dir exists. Wipe here, before workers are spawned.
-    from tai42_skeleton.routers.prometheus import wipe_prometheus_multiproc_dir
-
-    wipe_prometheus_multiproc_dir()
-
-    if transport == "stdio":
-        return asyncio.run(run_stdio())
-
-    config_kwargs = _build_serve_config(uds, host, port, uvicorn_kwargs)
-
-    if debug:
-        if workers > 1:
-            logger.info(
-                "TAI_RUN_MODE=debug: running a single in-process server; the requested --workers=%d is ignored.",
-                workers,
-            )
-        else:
-            logger.info("TAI_RUN_MODE=debug: running a single in-process server; --workers is ignored.")
-        return asyncio.run(run_debug(config_kwargs))
-
     # An unrecognized run mode fails loudly rather than silently falling through to
     # the normal path — a bad value never silently selects a mode.
-    if run_mode:
+    if run_mode and not debug and transport != "stdio":
         raise click.ClickException(
             f"TAI_RUN_MODE={run_mode!r} is not a recognized run mode; accepted values are "
             "unset/empty (multi-worker server) or 'debug' (single in-process server)."
         )
+    # The debug run mode serves one in-process server whatever --workers asked for, and
+    # uvicorn's reload supervisor, which takes precedence over workers, serves one process.
+    reload = bool(uvicorn_kwargs.get("reload"))
+    served = 1 if debug or reload else workers
+    if transport == "stdio":
+        _begin_run(manifest_path, transport, stateless_http, served)
+        return asyncio.run(run_stdio())
 
-    logger.info("Starting Tai MCP Server with %d worker(s).", workers)
-    if workers > 1:
-        # The worker supervisor logs why each dead worker is replaced (see worker_supervisor).
-        run_workers("tai42_skeleton.cli.mcp_app:create_app", workers=workers, factory=True, **config_kwargs)
-    else:
-        uvicorn.run("tai42_skeleton.cli.mcp_app:create_app", workers=workers, factory=True, **config_kwargs)
+    app_dir = uvicorn_kwargs.pop("app_dir", None)
+    if app_dir is not None:
+        sys.path.insert(0, app_dir)
+    config_kwargs = _build_serve_config(uds, host, port, uvicorn_kwargs)
+    # Before the run begins, which wipes the metrics: a start refused here leaves a running server's files alone.
+    supervised = not debug and (workers > 1 or reload)
+    bound = BoundSockets(_refuse_unservable_config(config_kwargs, served, in_process=not supervised), uds)
+    try:
+        _begin_run(manifest_path, transport, stateless_http, served)
+        if debug:
+            if workers > 1:
+                logger.info(
+                    "TAI_RUN_MODE=debug: running a single in-process server; the requested --workers=%d is ignored.",
+                    workers,
+                )
+            else:
+                logger.info("TAI_RUN_MODE=debug: running a single in-process server; --workers is ignored.")
+            return asyncio.run(run_debug(config_kwargs, bound))
+
+        logger.info("Starting Tai MCP Server with %d worker(s).", workers)
+        if supervised:
+            # The worker supervisor logs why each dead worker is replaced (see worker_supervisor).
+            (sock,) = bound.socks
+            run_workers(
+                "tai42_skeleton.cli.mcp_app:create_app", workers=workers, factory=True, sock=sock, **config_kwargs
+            )
+        else:
+            _run_one_process(config_kwargs, bound)
+    finally:
+        bound.close()
 
     logger.info("Tai MCP Server shutdown.")
     return 0

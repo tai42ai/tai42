@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.presets import PresetBody
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from tai42_skeleton.app.root_task import spawn_root_task
@@ -62,6 +63,27 @@ async def test_a_kill_delivered_again_ends_the_step_and_writes_no_thread(platfor
     model = platform.stores.script(answer("a new conversation"))
     await platform.run(input={"text": "hello"}, thread="t")
     assert [message.type for message in model.sent[0]] == ["human"]
+
+
+@pytest.mark.parametrize("baked", ["!ENV ${THREAD_STORE}", "!ENV ${UNSET_THREAD_STORE:memory}"], ids=["set", "default"])
+async def test_a_delete_finds_the_store_a_saved_call_names_by_a_variable(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch, baked: str
+) -> None:
+    monkeypatch.setenv("THREAD_STORE", "memory")
+    await platform.saved_call("saved", checkpoint_provider=baked)
+
+    async def _saved_body(_kind: str, _name: str) -> PresetBody:
+        return PresetBody(base_tool="model_call", description="d", fixed_kwargs={"checkpoint_provider": baked})
+
+    monkeypatch.setattr(thread_store, "active_target_candidate_body", _saved_body)
+    platform.stores.script(answer("hello"))
+    await platform.run("saved", input={"text": "hi"}, thread="t")
+    assert list(platform.stores.savers["memory"].list(None)) != []
+
+    thread = await target_thread("saved", "alice", "t")
+    assert thread.provider == "memory"
+    await delete_call_thread(thread)
+    assert list(platform.stores.savers["memory"].list(None)) == []
 
 
 async def _resume_held_in_its_tool(platform: AskingPlatform) -> tuple[HeldTool, asyncio.Task[None]]:

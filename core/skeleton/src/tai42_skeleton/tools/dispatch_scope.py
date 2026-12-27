@@ -29,6 +29,7 @@ from tai42_contract.tools import (
 )
 
 from tai42_skeleton.access_control.user import acting_key, acting_principal
+from tai42_skeleton.monitoring.registry import backend_held_for_run
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
 from tai42_skeleton.states.context import state_context
@@ -139,7 +140,7 @@ async def dispatch_scope(
     door's context for the dispatch, so every write staged inside it names its run; nothing
     inside re-deposits it. The row's ``connections`` are every connection the resolver hands out
     inside the dispatch, nested dispatches and their managed requests included: only the outermost
-    dispatch notes them. A registered preset also layers its version stamp, nested or not.
+    dispatch notes them. The run's first registered preset also layers its version stamp.
     Retry and bound-identity authorization live in the caller's dispatch, not here.
 
     ``continues_chain`` (the in-process seam keyword forwarded from ``run_tool``) SETS the
@@ -173,40 +174,43 @@ async def dispatch_scope(
         noting_connections(scope.note_connection) if outermost else nullcontext()
     )
     try:
-        # The run entry waits for the outstanding pending saves of the door's subjects first,
-        # outside the turn budget (the wait is an earlier save's, not this turn's work); a held
-        # subject refuses before the call frame, the budget and the binding are entered.
-        async with run_entry_drain():
-            # The call frame owns the ambient call chain, extras, and — at an outermost run
-            # start — the run-delivery identity and address (read off the completion the door
-            # bound before this dispatch). ``continues_chain`` SETS the chain (a continuation
-            # dispatch); otherwise the frame PUSHES ``key``.
-            with (
-                tool_call_frame(name=key, extras=extras, continues_chain=continues_chain),
-                stamp_run_attribution(),
-                connection_notes,
-            ):
-                async with turn_budget():
-                    manager = app.preset_manager
-                    is_preset = manager.is_registered(key)
-                    version = manager.active_version(key) if is_preset else None
-                    preset_stamp = stamp_preset_attribution(key, version) if version is not None else nullcontext()
-                    # The runs-index row encloses the door run, so a failed update is the row's
-                    # failure as it is the door's.
-                    async with (
-                        _outermost_run(admitted, key, version, arguments, scope),
-                        _outermost_door_run(
-                            app,
-                            key,
-                            arguments,
-                            door_binding,
-                            scope,
-                            outermost=outermost,
-                            run_delivery_id=None if continues_chain is not None else get_run_delivery_id(),
-                        ),
-                    ):
-                        with preset_stamp:
-                            yield scope
+        # Around everything that writes to the trace: a dispatch no door and no root task holds a
+        # backend for (a session turn's) writes its whole trace to one all the same.
+        with backend_held_for_run():
+            # The run entry waits for the outstanding pending saves of the door's subjects first,
+            # outside the turn budget (the wait is an earlier save's, not this turn's work); a held
+            # subject refuses before the call frame, the budget and the binding are entered.
+            async with run_entry_drain():
+                # The call frame owns the ambient call chain, extras, and — at an outermost run
+                # start — the run-delivery identity and address (read off the completion the door
+                # bound before this dispatch). ``continues_chain`` SETS the chain (a continuation
+                # dispatch); otherwise the frame PUSHES ``key``.
+                with (
+                    tool_call_frame(name=key, extras=extras, continues_chain=continues_chain),
+                    stamp_run_attribution(),
+                    connection_notes,
+                ):
+                    async with turn_budget():
+                        manager = app.preset_manager
+                        is_preset = manager.is_registered(key)
+                        version = manager.active_version(key) if is_preset else None
+                        preset_stamp = stamp_preset_attribution(key, version) if version is not None else nullcontext()
+                        # The runs-index row encloses the door run, so a failed update is the row's
+                        # failure as it is the door's.
+                        async with (
+                            _outermost_run(admitted, key, version, arguments, scope),
+                            _outermost_door_run(
+                                app,
+                                key,
+                                arguments,
+                                door_binding,
+                                scope,
+                                outermost=outermost,
+                                run_delivery_id=None if continues_chain is not None else get_run_delivery_id(),
+                            ),
+                        ):
+                            with preset_stamp:
+                                yield scope
     finally:
         _call_attempts.reset(attempts_token)
         reset_current_tool_invocation(invocation_token)

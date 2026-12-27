@@ -33,11 +33,10 @@ from tai42_e2e_fixtures.media_results import (
 
 from ._model_call_support import (
     called,
-    last_tool_message,
     refused,
     registered_preset,
     text_input,
-    tool_blocks,
+    tool_result_blocks,
 )
 
 pytestmark = pytest.mark.needs("helper:llm", "probe-tools", "setting:checkpoint:redis")
@@ -108,9 +107,9 @@ async def _called_name(api: ApiClient, uniq: Callable[[str], str], form: str, th
     return _TOOL, {"form": form}
 
 
-async def _tool_message_of(
+async def _result_of(
     stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
-) -> dict[str, Any]:
+) -> list[Any]:
     api = stack.api()
     name, arguments = await _called_name(api, uniq, form, through_preset)
     llm_stub.reset()
@@ -120,7 +119,7 @@ async def _tool_message_of(
 
     assert body["answer"] == "read it"
     assert len(llm_stub.requests) == 2
-    return last_tool_message(llm_stub)
+    return tool_result_blocks(llm_stub)
 
 
 @pytest.mark.parametrize("through_preset", [False, True], ids=["tool", "preset"])
@@ -128,9 +127,9 @@ async def _tool_message_of(
 async def test_a_media_result_reaches_the_model_as_the_library_s_blocks(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
+    blocks = await _result_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    assert tool_blocks(message) == _BLOCKS[form]
+    assert blocks == _BLOCKS[form]
 
 
 @pytest.mark.parametrize("through_preset", [False, True], ids=["tool", "preset"])
@@ -159,9 +158,9 @@ async def test_a_result_marked_an_error_reaches_the_model_as_its_whole_json(
     kind: str,
     through_preset: bool,
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
+    blocks = await _result_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    (whole,) = tool_blocks(message)
+    (whole,) = blocks
     assert whole["isError"] is True, whole
     assert [block["type"] for block in whole["content"]] == [kind]
 
@@ -171,9 +170,9 @@ async def test_a_result_marked_an_error_reaches_the_model_as_its_whole_json(
 async def test_a_model_and_a_lone_resource_link_reach_the_model_as_their_json(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
+    blocks = await _result_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    assert tool_blocks(message) == [_JSON[form]]
+    assert blocks == [_JSON[form]]
 
 
 @pytest.mark.parametrize("through_preset", [False, True], ids=["tool", "preset"])
@@ -181,6 +180,6 @@ async def test_a_model_and_a_lone_resource_link_reach_the_model_as_their_json(
 async def test_a_media_nested_in_a_value_reaches_the_model_as_its_json_in_the_value(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
+    blocks = await _result_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    assert tool_blocks(message) == _NESTED[form]
+    assert blocks == _NESTED[form]

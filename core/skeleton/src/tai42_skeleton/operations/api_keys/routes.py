@@ -2,33 +2,45 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
+from starlette.applications import Starlette
 from starlette.routing import Mount, Route
 
 import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.role_gate import role_reach
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, OperationFailedError, operation
 from tai42_skeleton.operations.response_models.api_keys import RouteMappingList, UrlAck
 from tai42_skeleton.operations.response_models.shared import StringList
 
 from .models import _DISABLED_CODE, _DISABLED_MESSAGE, PublicRoutePin, PublicRouteUnpin
 
 
+def _served_routes() -> list[Any]:
+    """The route table of the app the live generation serves its requests from."""
+    from tai42_skeleton.app.epoch import current_epoch_or_none
+
+    epoch = current_epoch_or_none()
+    surface = epoch.serving_surface() if epoch is not None else None
+    if surface is None:
+        raise OperationFailedError("this process serves no HTTP routes, so it has none to list")
+    return list(cast(Starlette, surface).routes)
+
+
 @operation(
     summary="List the app's HTTP routes and their scope mappings",
     tags=["access-control"],
+    errors=[OperationFailedError],
     response_model=RouteMappingList,
 )
-async def list_routes(routes: list[Any]) -> list[dict[str, Any]]:
+async def list_routes() -> list[dict[str, Any]]:
     """Enumerate the app's own HTTP routes with each route's current scope mapping.
 
     Covers the mapper's route picker and its "unassigned routes" bucket (the ``mapped: null``
     entries).
 
-    ``routes`` is the app's live route table (the route-adapter extractor hands the
-    operation ``request.app.routes`` so it stays request-free). One entry per
+    Read from the route table of the app this process serves. One entry per
     :class:`starlette.routing.Route`, sorted by ``path``. ``Mount`` entries (the sub-MCP
     mount, the MCP mount) are EXCLUDED — a mount is not a bindable url and the sub-MCP
     surface has its own door. The exclusion is an explicit ``isinstance`` filter: any
@@ -70,7 +82,7 @@ async def list_routes(routes: list[Any]) -> list[dict[str, Any]]:
     meta_by_key = {(meta.path, frozenset(m for m in meta.methods if m != "HEAD")): meta for meta in all_meta}
     registered_paths = {meta.path for meta in all_meta}
     entries: list[dict[str, Any]] = []
-    for route in routes:
+    for route in _served_routes():
         if isinstance(route, Mount):
             continue
         if not isinstance(route, Route):

@@ -14,12 +14,12 @@ import pytest
 from langgraph.checkpoint.redis.jsonplus_redis import JsonPlusRedisSerializer
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
-from langgraph.types import Interrupt, Send
+from langgraph.types import Interrupt, Send, TimeoutPolicy
 
 from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
 from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef, ValueChunker
 from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, RedisFaithfulCodec
-from tai42_kit.llm.checkpoint.envelope import BlobCompressCodec, envelope_reference
+from tai42_kit.llm.checkpoint.envelope import BlobCompressCodec, envelope_reference, reference_envelope
 from tai42_kit.llm.checkpoint.redis_values import RedisCheckpointEncoder, RedisJsonValueEncoding
 from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
 
@@ -42,8 +42,8 @@ ENCODINGS = {"redis": _redis_encoding, "postgres": _postgres_encoding}
 
 
 def _ref(value: Any) -> CheckpointValueRef | None:
-    # Both encodings write the same ref envelope; the chunker's output is the stored form.
-    return envelope_reference(value)
+    # On Redis a reference is the ref envelope, on a msgpack store a type of its own.
+    return value if isinstance(value, CheckpointValueRef) else envelope_reference(value)
 
 
 def _doc(index: int, size: int = 1500) -> dict[str, Any]:
@@ -148,6 +148,26 @@ def test_the_library_markers_are_descended_never_replaced():
     assert _ref(rewritten["send"].arg["doc"]) is not None
     assert isinstance(rewritten["snapshot"], RedisSnapshot)
     assert _ref(rewritten["snapshot"].value[0]) is not None
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+def test_a_task_rebuilt_around_a_reference_keeps_its_timeout(store):
+    task = Send("node", {"doc": _doc(2)}, timeout=TimeoutPolicy(run_timeout=7.0))
+    rewritten, _ = _chunker(store).chunk({"send": task})
+    assert _ref(rewritten["send"].arg["doc"]) is not None
+    assert rewritten["send"].timeout == task.timeout
+
+
+def test_on_a_msgpack_store_data_shaped_as_a_reference_is_data():
+    encoding = _postgres_encoding()
+    shaped = reference_envelope(CheckpointValueRef("a" * 64, 9))
+    type_, stored = encoding.encode(
+        {"v": shaped, "ref": encoding.reference(CheckpointValueRef("b" * 64, 9, ("c" * 64,)))}
+    )
+    back = encoding._serde.loads_typed((type_, stored))
+    assert back["v"] == shaped
+    assert encoding.as_reference(back["v"]) is None
+    assert encoding.as_reference(back["ref"]) == CheckpointValueRef("b" * 64, 9, ("c" * 64,))
 
 
 def test_the_library_markers_are_descended_on_postgres():

@@ -41,6 +41,9 @@ class FakeSessions:
             raise answer
         return answer
 
+    async def serving_session(self, claim: RecordKeyClaim, *, owner: str, agent: str) -> str | None:
+        return "s-1"
+
     async def deliver_input(
         self,
         session_id: str,
@@ -69,6 +72,8 @@ class FakeSessions:
 
 def serve_sessions(monkeypatch: pytest.MonkeyPatch, sessions: FakeSessions) -> FakeSessions:
     monkeypatch.setattr(hand_over_module, "record_key_session_opened", sessions.record_key_session_opened)
+    monkeypatch.setattr(hand_over_module, "caller", lambda: "alice")
+    monkeypatch.setattr(hand_over_module, "serving_session", sessions.serving_session)
     monkeypatch.setattr(hand_over_module, "deliver_input", sessions.deliver_input)
     monkeypatch.setattr(hand_over_module, "find_input", sessions.find_input)
     monkeypatch.setattr(session_turn_module, "input_session", sessions.input_session)

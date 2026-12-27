@@ -34,7 +34,13 @@ from tai42_skeleton.conversations import media_meta as meta_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import media_ingest
-from tai42_skeleton.interactions.media_ingest import _sniff_isobmff, bind_media, ingest_media
+from tai42_skeleton.interactions.media_ingest import (
+    MediaTypeDisagreesError,
+    MediaTypeRefusedError,
+    _sniff_isobmff,
+    bind_media,
+    ingest_media,
+)
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
@@ -64,6 +70,7 @@ def _isobmff(major: bytes, compatible: bytes = b"") -> bytes:
 
 
 _MP4 = _isobmff(b"isom", b"isomiso2avc1mp41")
+_MP42 = _isobmff(b"mp42", b"mp42isom")
 _QT = _isobmff(b"qt  ", b"qt  ")
 _M4A = _isobmff(b"M4A ", b"M4A mp42isom")
 _3GP = _isobmff(b"3gp5", b"3gp5")
@@ -263,6 +270,18 @@ async def test_blank_or_absent_filename_gets_generic_kind_name(provider):
         origin=_origin(),
     )
     assert txt.item.filename == "document.txt"
+
+
+async def test_a_filename_blank_once_its_invisible_characters_are_gone_gets_the_generic_name(provider):
+    doc = await ingest_media(
+        source=_gen(_PDF),
+        kind_hint="document",
+        declared_mime="application/pdf",
+        filename="\u200b \u200b",
+        declared_size=None,
+        origin=_origin(),
+    )
+    assert doc.item.filename == "document.pdf"
 
 
 async def test_parity_media_filename_equals_sanitised(provider):
@@ -525,6 +544,71 @@ async def test_every_allowlisted_binary_type_accepts_synthetic_sample(provider, 
     )
     assert result.item.kind is kind
     assert result.mime == declared
+
+
+@pytest.mark.parametrize(
+    ("stated", "hint", "kind", "mime"),
+    [
+        ("audio/mp4", None, MediaKind.AUDIO, "audio/mp4"),
+        ("audio/x-m4a", "video", MediaKind.AUDIO, "audio/mp4"),
+        ("video/mp4", "audio", MediaKind.VIDEO, "video/mp4"),
+        (None, "audio", MediaKind.AUDIO, "audio/mp4"),
+        (None, "video", MediaKind.VIDEO, "video/mp4"),
+        (None, None, MediaKind.VIDEO, "video/mp4"),
+        ("application/octet-stream", "audio", MediaKind.AUDIO, "audio/mp4"),
+    ],
+)
+async def test_an_mp4_of_a_general_brand_is_what_its_type_or_its_sender_says(provider, stated, hint, kind, mime):
+    result = await ingest_media(
+        source=_gen(_MP42),
+        kind_hint=hint,
+        declared_mime=stated,
+        filename=None,
+        declared_size=None,
+        origin=_origin(),
+    )
+    assert (result.item.kind, result.mime) == (kind, mime)
+
+
+@pytest.mark.parametrize(
+    ("body", "stated", "found"),
+    [(_MP42, "image/png", "video/mp4"), (_MP4, "audio/mp4", "video/mp4"), (_PNG, "audio/ogg", "image/png")],
+    ids=["a-general-mp4-as-a-picture", "a-video-brand-as-sound", "a-picture-as-sound"],
+)
+async def test_a_stated_type_the_content_contradicts_is_refused_naming_both(provider, body, stated, found):
+    with pytest.raises(MediaTypeDisagreesError) as refused:
+        await ingest_media(
+            source=_gen(body),
+            kind_hint=None,
+            declared_mime=stated,
+            filename=None,
+            declared_size=None,
+            origin=_origin(),
+        )
+    assert (refused.value.declared, refused.value.mime) == (stated, found)
+
+
+async def test_the_general_type_states_nothing_so_the_type_found_decides(provider):
+    result = await ingest_media(
+        source=_gen(_PNG),
+        kind_hint=None,
+        declared_mime="application/octet-stream",
+        filename=None,
+        declared_size=None,
+        origin=_origin(),
+    )
+    assert (result.item.kind, result.mime) == (MediaKind.IMAGE, "image/png")
+
+    with pytest.raises(MediaTypeRefusedError) as refused:
+        await ingest_media(
+            source=_gen(_TXT),
+            kind_hint=None,
+            declared_mime="application/octet-stream",
+            filename=None,
+            declared_size=None,
+            origin=_origin(),
+        )
+    assert refused.value.mime == "application/octet-stream"
 
 
 async def test_plain_3gp_accepts_via_isobmff_matcher(provider):

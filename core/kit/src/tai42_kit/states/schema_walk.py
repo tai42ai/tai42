@@ -1,12 +1,13 @@
 """The schema-node walk of a state's JSON-Schema.
 
 The walk locates every subschema and every node a ``#/…`` pointer reaches (:func:`schema_nodes`,
-:func:`subschemas`, :func:`iter_refs`); :mod:`tai42_kit.states.schema_rules` holds the rules a
+:func:`subschemas`, :func:`iter_refs`, :func:`pointer_places`); :mod:`tai42_kit.states.schema_rules` holds the rules a
 schema document must meet.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote
 
@@ -39,7 +40,7 @@ def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
         seen[id(node)] = node
         ref = node.get("$ref")
         if isinstance(ref, str) and ref.startswith("#/"):
-            target = _resolve_pointer(root, ref)
+            target = pointer_places(root, ref)[-1]
             if id(target) not in seen and id(target) not in checked:
                 _check_pointer_target(ref, target)
                 checked.update(id(sub) for sub in subschemas(target))
@@ -51,18 +52,26 @@ def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
     return list(seen.values())
 
 
-def _resolve_pointer(root: dict[str, Any], ref: str) -> Any:
-    """The node the ``#/…`` pointer ``ref`` names in ``root``.
+def pointer_key(segment: str) -> str:
+    """The object key the percent-decoded JSON pointer ``segment`` names."""
+    return segment.replace("~1", "/").replace("~0", "~")
 
-    An array is indexed only by an RFC 6901 index (``0`` or digits without a leading zero), as the
-    JSON Schema rules check reads it. A segment that is no such index, or a missing node, raises
-    :class:`SchemaValidationError`.
+
+def pointer_places(root: Any, ref: str, *, ends_at: Callable[[Any], bool] | None = None) -> list[Any]:
+    """The values the ``#`` / ``#/…`` pointer ``ref`` passes in ``root``, ``root`` first and its target last.
+
+    A value ``ends_at`` holds for ends the walk: it stands for the rest. An array is indexed only by
+    an RFC 6901 index (``0`` or digits without a leading zero), as the JSON Schema rules check reads
+    it. A segment that is no such index, or a missing node, raises :class:`SchemaValidationError`.
     """
-    node: Any = root
-    for raw in unquote(ref[2:]).split("/"):
-        token = raw.replace("~1", "/").replace("~0", "~")
+    places = [root]
+    for raw in unquote(ref[2:]).split("/") if ref != "#" else []:
+        node = places[-1]
+        if ends_at is not None and ends_at(node):
+            break
+        token = pointer_key(raw)
         if isinstance(node, dict) and token in node:
-            node = node[token]
+            places.append(node[token])
             continue
         if isinstance(node, list):
             try:
@@ -70,10 +79,10 @@ def _resolve_pointer(root: dict[str, Any], ref: str) -> Any:
             except ValueError as exc:
                 raise SchemaValidationError(str(exc)) from exc
             if index < len(node):
-                node = node[index]
+                places.append(node[index])
                 continue
         raise SchemaValidationError(f"$ref {ref!r} does not resolve — {token!r} is missing")
-    return node
+    return places
 
 
 def _check_pointer_target(ref: str, target: Any) -> None:
@@ -111,4 +120,4 @@ def iter_refs(node: Any):
             yield ref
 
 
-__all__ = ["iter_refs", "schema_nodes", "subschemas"]
+__all__ = ["iter_refs", "pointer_key", "pointer_places", "schema_nodes", "subschemas"]

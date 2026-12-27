@@ -7,8 +7,11 @@ from __future__ import annotations
 import types
 from datetime import UTC, datetime
 
+import psycopg
 import pytest
+from tai42_contract.backup import BackupSectionReport
 from tai42_kit.backup.payload import BackupPayloadVersionError
+from tai42_kit.backup.report import keeping_report
 from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.clients.testing import client_ctx_yielding
 
@@ -89,6 +92,42 @@ async def test_restore_email_collision_is_a_per_user_error(monkeypatch):
     assert report.created == 0
     assert report.details["skipped_existing"] == 0
     assert report.errors == ["user 'usr-a': accounts_users_email_unique"]
+
+
+@pytest.mark.parametrize("error", [psycopg.errors.NotNullViolation, psycopg.errors.CheckViolation])
+async def test_restore_reports_a_record_the_database_refuses_by_user_and_kind_and_restores_the_rest(monkeypatch, error):
+    refused = error("null value in column\nDETAIL:  Failing row contains (usr-b, null, argon2$hash).")
+    pg = ScriptedPg(errors=[None, refused, None], fetches=[{"user_id": "usr-a"}, {"user_id": "usr-c"}])
+    _pg(monkeypatch, pg)
+    report = await _BackupUserStore(_settings()).restore_users(
+        [_payload_user("usr-a", "a@x.io"), _payload_user("usr-b", "b@x.io"), _payload_user("usr-c", "c@x.io")]
+    )
+    assert (report.created, report.skipped) == (2, 1)
+    assert report.errors == [f"user 'usr-b': {error.__name__}"]
+
+
+async def test_a_connection_lost_part_way_keeps_the_count_of_the_users_created_before_it(monkeypatch):
+    pg = ScriptedPg(
+        errors=[None, None, psycopg.OperationalError("the connection is closed")], fetches=[{"user_id": "usr-a"}, None]
+    )
+    _pg(monkeypatch, pg)
+    users = [_payload_user("usr-a", "a@x.io"), _payload_user("usr-b", "b@x.io"), _payload_user("usr-c", "c@x.io")]
+    with keeping_report() as kept:
+        with pytest.raises(psycopg.OperationalError, match="the connection is closed"):
+            await _BackupUserStore(_settings()).restore_users(users)
+        assert kept.report == BackupSectionReport(created=1, details={"skipped_existing": 1})
+
+
+async def test_restore_never_reports_the_database_s_text_or_a_record_that_is_no_mapping(monkeypatch):
+    refused = psycopg.DataError("invalid input: argon2$hash")
+    pg = ScriptedPg(errors=[refused])
+    _pg(monkeypatch, pg)
+    users: list = [_payload_user("usr-a", "a@x.io"), ["usr-b", "b@x.io", "argon2$hash"]]
+    report = await _BackupUserStore(_settings()).restore_users(users)
+    assert report.skipped == 2
+    assert report.errors[0] == "malformed user record 'usr-a': DataError"
+    assert report.errors[1].startswith("malformed user record '<missing user_id>': TypeError")
+    assert not [error for error in report.errors if "argon2" in error]
 
 
 async def test_import_refuses_a_newer_version():
@@ -175,9 +214,7 @@ async def test_restore_contains_psycopg_adaptation_errors_per_user(monkeypatch):
     # psycopg ProgrammingError ("cannot adapt type 'dict'") — before the fix that
     # escaped the catch and rolled back the whole restore. The report names the
     # user_id only, never the record repr (it carries the password hash).
-    import psycopg as _psycopg
-
-    class FakeAdaptError(_psycopg.ProgrammingError):
+    class FakeAdaptError(psycopg.ProgrammingError):
         pass
 
     pg = ScriptedPg(errors=[FakeAdaptError("cannot adapt type 'dict'")], fetches=[{"user_id": "usr-b"}])

@@ -10,9 +10,11 @@ only input to the guard.
 
 from __future__ import annotations
 
+import gzip
 import http.server
 import json
-from collections.abc import Callable, Iterator
+import tracemalloc
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack
 from typing import Any
 
@@ -72,6 +74,55 @@ def redirect_target() -> Iterator[ConfiguredReplyServer]:
     """A second loopback server, so a redirect chain has a distinct hop to land on."""
     with configured_reply_server() as server:
         yield server
+
+
+class _EncodedHandler(http.server.BaseHTTPRequestHandler):
+    """Serve the server's one body under its ``Content-Encoding``, whatever the request accepts."""
+
+    def do_GET(self) -> None:  # http.server dispatch name
+        server: Any = self.server
+        server.accepted.append(self.headers.get("Accept-Encoding"))
+        self.send_response(200)
+        self.send_header("Content-Encoding", server.encoding)
+        self.send_header("Content-Length", str(len(server.body)))
+        self.end_headers()
+        self.wfile.write(server.body)
+
+    def log_message(self, *args: Any) -> None:  # silence per-request logging
+        pass
+
+
+class EncodedServer(LoopbackServer):
+    """A loopback server answering every request with one encoded body."""
+
+    @property
+    def accepted(self) -> list[str | None]:
+        """Each request's ``Accept-Encoding``, in arrival order."""
+        return self._server.accepted
+
+
+#: The size a compressed body of :func:`unpacking_server` unpacks to; it travels as a few tens of kilobytes.
+UNPACKED_BYTES = 32 * 1024 * 1024
+
+
+@pytest.fixture
+def unpacking_server() -> Iterator[EncodedServer]:
+    """A server whose small gzip body unpacks to ``UNPACKED_BYTES``."""
+    body = gzip.compress(bytes(UNPACKED_BYTES))
+    with loopback_http_server(_EncodedHandler, body=body, encoding="gzip", accepted=[]) as server:
+        yield EncodedServer(server)
+
+
+async def peak_memory_of(call: Callable[[], Awaitable[None]]) -> int:
+    """The most bytes Python held at once while ``call`` ran, over what it held before."""
+    tracemalloc.start()
+    try:
+        before, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        await call()
+        return tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
 
 
 class _OidcHandler(http.server.BaseHTTPRequestHandler):

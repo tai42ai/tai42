@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, Field, RootModel
 from tai42_contract.app.responses import FanoutSummary
 from tai42_contract.presets import PresetInputMap, PresetOutputMap, PresetOwnership
 from tai42_contract.template import TemplatedText
@@ -57,17 +57,25 @@ class PresetCreateResult(PresetRecordView):
 
 
 class PresetVersionSaveResult(DocumentVersion):
-    """A newly saved preset version row with the per-worker rebind fan-out report (fields merged, not nested)."""
+    """A newly saved preset version row with the per-worker rebind fan-out report (fields merged, not nested).
+
+    ``notes`` is the lines the base tool's activation cascades returned about what they did.
+    """
 
     fanout: FanoutSummary
+    notes: list[str] = Field(default_factory=list)
 
 
 class PresetRollbackResult(BaseModel):
-    """The version a preset was rolled back to, with the rebind fan-out report."""
+    """The version a preset was rolled back to, with the rebind fan-out report.
+
+    ``notes`` is the lines the base tool's activation cascades returned about what they did.
+    """
 
     name: str
     active_version: int
     fanout: FanoutSummary
+    notes: list[str] = Field(default_factory=list)
 
 
 class PresetRenameResult(BaseModel):

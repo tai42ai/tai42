@@ -6,14 +6,21 @@ from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import pytest
-from langgraph.checkpoint.base import BaseCheckpointSaver, empty_checkpoint
+from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple, empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from tai42_kit.llm.checkpoint import (
     CheckpointDeleteNotSupportedError,
+    CheckpointSerializationError,
     CheckpointThreadNotClearedError,
+    MsgpackValueEncoding,
+    checkpoint_provider,
     delete_checkpoint_thread,
 )
+from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef
+from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
+from tai42_kit.llm.checkpoint.shared_values import SharedValuesSaver
 
 
 class _RefillingSaver:
@@ -123,3 +130,34 @@ async def test_the_in_memory_saver_loses_the_thread_and_keeps_the_others() -> No
 
     assert [tup async for tup in saver.alist({"configurable": {"thread_id": "gone"}})] == []
     assert len([tup async for tup in saver.alist({"configurable": {"thread_id": "kept"}})]) == 1
+
+
+async def test_the_read_after_a_round_resolves_no_shared_value() -> None:
+    """A thread listed again after a round, its value deleted with it, is deleted again, never read."""
+    fetched: list[object] = []
+
+    class _Values:
+        async def get(self, thread_id: str, digests: Any) -> dict[str, Any]:
+            fetched.append(digests)
+            return {}
+
+        async def delete_thread(self, thread_id: str) -> None:
+            return None
+
+    class _Listed(_RefillingSaver):
+        async def alist(self, config: Any, **options: Any) -> AsyncIterator[Any]:
+            async for _ in super().alist(config, limit=options.get("limit")):
+                record_reference("msgpack")
+                record_failure(CheckpointSerializationError("undecodable"))
+                checkpoint = empty_checkpoint()
+                checkpoint["channel_values"] = {"doc": CheckpointValueRef("0" * 64, 1)}
+                yield CheckpointTuple(config, checkpoint, {})
+
+    inner = _Listed(rounds_to_clear=2)
+    encoding = MsgpackValueEncoding(JsonPlusSerializer(), None)
+    saver = SharedValuesSaver(_saver(inner), checkpoint_provider("memory"), cast("Any", _Values()), None, encoding)
+
+    await delete_checkpoint_thread(saver, "t1", provider="memory")
+
+    assert inner.deletes == ["t1", "t1"]
+    assert fetched == []

@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 
 import pytest
-from tai42_contract.conversations import (
-    ReplyTexts,
-)
 from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import render as door_contract_module
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -189,6 +187,7 @@ async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(conversat
         "bridge:tool-line:+15550002222",
         "+15550002222",
         record=record,
+        locales=(),
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
@@ -220,6 +219,7 @@ async def test_a_tool_caller_ask_with_reply_and_resume_lands(conversations_env, 
         "bridge:tool-line:+15550002222",
         "+15550002222",
         record=record,
+        locales=(),
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
@@ -535,7 +535,11 @@ async def test_a_channel_tool_error_uses_the_route_reply_texts_error_when_set(co
     # while the record's internal ``error`` detail keeps the diagnosable wording unchanged.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=spanish))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=spanish), locale="es")),
+        channel,
+    )
 
     def _boom(kw):
         raise RuntimeError("tool blew up")
@@ -719,7 +723,7 @@ async def test_tool_target_denied_bind_is_an_error_answered_unavailable(conversa
     assert record.answer_status == "error"
     assert record.error is not None
     assert "denied" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module.owed_line_text(None, "unavailable")]
+    assert [n.message for n in channel.sends] == [outcome_module.owed_line_text(None, "unavailable", ())]
 
 
 async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(conversations_env, monkeypatch):
@@ -931,6 +935,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
         "bridge:tool-line:+15550002222",
         "+15550002222",
         record=record,
+        locales=(),
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,

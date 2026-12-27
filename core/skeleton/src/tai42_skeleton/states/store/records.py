@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from typing import Any, Final
 
 from psycopg import AsyncConnection
@@ -71,74 +71,94 @@ class _RecordReadStore(_StoreBase):
             return subject.kind, subject.key
         return row["canonical_kind"], row["canonical_key"]
 
-    async def read_record(self, state: str, subject: StateSubject) -> tuple[dict[str, Any] | None, float | None]:
-        """``(data, seq)`` for ``subject``, resolved through the alias table; ``(None, None)`` when absent.
-
-        A folded key lands on the surviving record.
-        """
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
-            kind, key = await self._resolve_subject(cur, state, subject, check_outbox=True)
-            await cur.execute(
-                "SELECT data, extract(epoch FROM updated_at)::float8 AS seq FROM state_records "
-                "WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s",
-                (state, subject.target_kind, subject.target_name, kind, key),
+    @staticmethod
+    async def _survivors_of(
+        cur: Any, names: Sequence[tuple[str, StateSubject]]
+    ) -> dict[tuple[str, StateSubject], StateSubject]:
+        """The surviving subject of each ``(state, subject)`` in ``names`` that is merged into another, in one read."""
+        await cur.execute(
+            "SELECT n.place, a.canonical_kind, a.canonical_key FROM unnest(%s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text[]) WITH ORDINALITY "
+            "AS n(state, target_kind, target_name, alias_kind, alias_key, place) "
+            "JOIN state_subject_aliases a USING (state, target_kind, target_name, alias_kind, alias_key)",
+            (
+                [state for state, _subject in names],
+                [subject.target_kind for _state, subject in names],
+                [subject.target_name for _state, subject in names],
+                [subject.kind for _state, subject in names],
+                [subject.key for _state, subject in names],
+            ),
+        )
+        survivors: dict[tuple[str, StateSubject], StateSubject] = {}
+        for row in await cur.fetchall():
+            state, subject = names[row["place"] - 1]
+            survivors[(state, subject)] = StateSubject(
+                target_kind=subject.target_kind,
+                target_name=subject.target_name,
+                kind=row["canonical_kind"],
+                key=row["canonical_key"],
             )
-            row = await cur.fetchone()
-            return (None, None) if row is None else (row["data"], row["seq"])
+        return survivors
 
     async def read_record_view(
-        self,
-        state: str,
-        subject: StateSubject,
-        *,
-        conn: AsyncConnection[Any] | None = None,
-        check_outbox: bool = True,
-    ) -> dict[str, Any] | None:
-        """The read door's view: ``{data, seq, canonical_subject, folded_from}``, or ``None`` when absent.
+        self, state: str, subject: StateSubject, *, conn: AsyncConnection[Any] | None = None
+    ) -> dict[str, Any]:
+        """The read door's view: ``{data, seq, canonical_subject, folded_from}``.
 
-        ``folded_from`` is every alias pointing at the canonical. With ``conn`` the read joins the caller's
-        transaction (an attach reconciler reading its own in-flight merges). A read on its own pooled
-        connection raises :class:`OutboxPending` when the subject has an unapplied pending save, unless
-        ``check_outbox`` is ``False`` (a read-back of a write that just landed).
+        ``data`` and ``seq`` are ``None`` when there is no record; the canonical the subject resolves to and
+        ``folded_from`` (every alias of it) are answered either way. ONE statement reads the alias, the
+        record and the aliases, so a fold or an erase that commits meanwhile is seen whole or not at all.
+        With ``conn`` the read joins the caller's transaction (an attach reconciler reading its own
+        in-flight merges). A read on its own pooled connection raises :class:`OutboxPending` when the
+        subject has an unapplied pending save.
         """
+        keys = [record_key(state, subject)]
+        pending = (
+            ", EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %(keys)s::text[] "  # noqa: S608 constant status predicates, no input
+            f"AND {unapplied_for('%(turn)s::text')}) AS outbox_pending "
+            if conn is None
+            else " "
+        )
         async with self._read_cursor(conn) as cur:
-            kind, key = await self._resolve_subject(cur, state, subject, check_outbox=check_outbox and conn is None)
             await cur.execute(
-                "SELECT data, extract(epoch FROM updated_at)::float8 AS seq FROM state_records "
-                "WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s",
-                (state, subject.target_kind, subject.target_name, kind, key),
+                "WITH canonical AS (SELECT COALESCE(a.canonical_kind, %(kind)s) AS kind, "  # noqa: S608 constant status predicates, no input
+                "COALESCE(a.canonical_key, %(key)s) AS key FROM (SELECT 1) AS one LEFT JOIN state_subject_aliases a "
+                "ON a.state = %(state)s AND a.target_kind = %(tk)s AND a.target_name = %(tn)s "
+                "AND a.alias_kind = %(kind)s AND a.alias_key = %(key)s) "
+                "SELECT c.kind, c.key, r.data, extract(epoch FROM r.updated_at)::float8 AS seq, "
+                "COALESCE((SELECT json_agg(json_build_array(f.alias_kind, f.alias_key) "
+                "ORDER BY f.alias_kind, f.alias_key) FROM state_subject_aliases f "
+                "WHERE f.state = %(state)s AND f.target_kind = %(tk)s AND f.target_name = %(tn)s "
+                "AND f.canonical_kind = c.kind AND f.canonical_key = c.key), '[]'::json) AS folded_from"
+                + pending
+                + "FROM canonical c LEFT JOIN state_records r "
+                "ON r.state = %(state)s AND r.target_kind = %(tk)s AND r.target_name = %(tn)s "
+                "AND r.subject_kind = c.kind AND r.subject_key = c.key",
+                {
+                    "keys": keys,
+                    "turn": own_turn(),
+                    "state": state,
+                    "tk": subject.target_kind,
+                    "tn": subject.target_name,
+                    "kind": subject.kind,
+                    "key": subject.key,
+                },
             )
             row = await cur.fetchone()
-            if row is None:
-                return None
-            await cur.execute(
-                "SELECT alias_kind, alias_key FROM state_subject_aliases "
-                "WHERE state = %s AND target_kind = %s AND target_name = %s "
-                "AND canonical_kind = %s AND canonical_key = %s ORDER BY alias_kind, alias_key",
-                (state, subject.target_kind, subject.target_name, kind, key),
-            )
-            folded = [
-                StateSubject(
-                    target_kind=subject.target_kind,
-                    target_name=subject.target_name,
-                    kind=r["alias_kind"],
-                    key=r["alias_key"],
-                )
-                for r in await cur.fetchall()
-            ]
-            canonical = StateSubject(
-                target_kind=subject.target_kind, target_name=subject.target_name, kind=kind, key=key
-            )
-            return {
-                "data": row["data"],
-                "seq": row["seq"],
-                "canonical_subject": canonical,
-                "folded_from": folded,
-            }
+        if row is None:
+            raise AssertionError("the record-view statement returns one row")
+        if row.get("outbox_pending"):
+            raise OutboxPending(keys)
+
+        def named(kind: str, key: str) -> StateSubject:
+            return StateSubject(target_kind=subject.target_kind, target_name=subject.target_name, kind=kind, key=key)
+
+        return {
+            "data": row["data"],
+            "seq": row["seq"],
+            "canonical_subject": named(row["kind"], row["key"]),
+            "folded_from": [named(kind, key) for kind, key in row["folded_from"]],
+        }
 
     async def subjects_cleared_with(self, subject: StateSubject) -> list[StateSubject]:
         """``subject`` and every subject whose record or alias :meth:`clear_subject` erases with it, by kind and key.

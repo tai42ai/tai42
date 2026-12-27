@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from tai42_monitoring_langfuse.settings import LangfuseSettings, langfuse_settings
 
@@ -69,3 +70,18 @@ def test_to_project_config_incomplete_raises(monkeypatch, missing):
 def test_cached_accessor_returns_singleton(monkeypatch):
     _clear_env(monkeypatch)
     assert langfuse_settings() is langfuse_settings()
+
+
+@pytest.mark.parametrize("name", ["Production", "prod.eu", "langfuse-x", "a" * 41])
+def test_an_environment_name_langfuse_would_store_in_another_form_is_refused(monkeypatch, name):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", name)
+    with pytest.raises(ValidationError, match="1 to 40 characters of a-z, 0-9, - and _, not beginning with langfuse"):
+        LangfuseSettings()
+
+
+@pytest.mark.parametrize("name", ["a", "prod-eu_2", "a" * 40, "my-langfuse"])
+def test_an_environment_name_langfuse_stores_as_it_is_is_taken(monkeypatch, name):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", name)
+    assert LangfuseSettings().tracing_environment == name

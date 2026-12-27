@@ -126,7 +126,7 @@ def test_a_persistent_home_at_the_workspace_is_rejected() -> None:
         _config(durability="persistent", home_path="/workspace")
 
 
-def test_the_container_is_hardened_and_idles_under_an_init() -> None:
+def test_the_container_is_hardened_and_idles_under_an_init_whatever_the_image_s_entrypoint() -> None:
     config = _config()
     host = config["HostConfig"]
     assert host["SecurityOpt"] == ["no-new-privileges"]
@@ -136,7 +136,7 @@ def test_the_container_is_hardened_and_idles_under_an_init() -> None:
     assert host["Init"] is True
     assert "Binds" not in host
     assert config["WorkingDir"] == "/workspace"
-    assert config["Cmd"] == ["sleep", "infinity"]
+    assert (config["Entrypoint"], config["Cmd"]) == (["sleep", "infinity"], [])
     assert config["Image"] == "img:1"
 
 

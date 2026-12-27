@@ -19,7 +19,7 @@ import json
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 from urllib.parse import quote
 
 import typer
@@ -63,6 +63,10 @@ def compact(pairs: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in pairs.items() if value is not None}
 
 
+# The path segments the HTTP transport removes from an address before it sends it.
+_TRANSPORT_REMOVED_SEGMENTS = (".", "..")
+
+
 def seg(value: Any) -> str:
     """A user-supplied value percent-encoded as ONE path segment (``safe=""`` encodes ``/`` too).
 
@@ -71,8 +75,16 @@ def seg(value: Any) -> str:
     rather than splitting or truncating. A value with no reserved character is unchanged. Every
     ``/api/...`` path built by interpolating user input into a single-segment ``{name}``
     parameter wraps it in this.
+
+    The HTTP transport removes a ``.`` or ``..`` segment from a request path, so such a value
+    would address another route: it is refused here, before any request.
     """
-    return quote(str(value), safe="")
+    text = str(value)
+    if text in _TRANSPORT_REMOVED_SEGMENTS:
+        raise typer.BadParameter(
+            f"{text!r} cannot be sent as a name: a '.' or '..' segment is removed from the request's address"
+        )
+    return quote(text, safe="")
 
 
 def subpath(value: Any) -> str:
@@ -85,11 +97,13 @@ def subpath(value: Any) -> str:
 
     The HTTP transport removes ``.`` and ``..`` segments from a request path, so a key with one
     would silently reach another key: it is refused here, before any request, in the server's
-    words. Every other spelling (``a//b``, ``x/``, ``/a``) is sent as typed and the server
-    refuses a non-canonical one with its ``400``.
+    words. Every other spelling is sent as typed. A key with an empty segment (``a//b``, ``/a``)
+    is refused by the access-control guard with its ``403`` for a signed-in caller, by the store
+    with its ``400`` where access control is off; one with a slash at its end (``x/``) by the
+    store with its ``400``.
     """
     text = str(value)
-    if any(segment in (".", "..") for segment in text.split("/")):
+    if any(segment in _TRANSPORT_REMOVED_SEGMENTS for segment in text.split("/")):
         raise typer.BadParameter(
             f"non-canonical store key {text!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
         )
@@ -112,11 +126,20 @@ def parse_json_object(value: str, *, param_hint: str) -> dict[str, Any]:
     return parsed
 
 
+def _refuse_constant(word: str) -> NoReturn:
+    raise ValueError(f"{word} is not JSON")
+
+
+def _load_json(text: str) -> Any:
+    """Parse ``text`` as JSON, raising ``ValueError`` otherwise; ``NaN`` and ``Infinity`` are no JSON."""
+    return json.loads(text, parse_constant=_refuse_constant)
+
+
 def parse_json_value(value: str, *, param_hint: str) -> Any:
     """Parse ``value`` as any JSON value, raising a usage error otherwise."""
     try:
-        return json.loads(value)
-    except json.JSONDecodeError as exc:
+        return _load_json(value)
+    except ValueError as exc:
         raise typer.BadParameter(f"must be valid JSON: {exc}", param_hint=param_hint) from exc
 
 
@@ -165,8 +188,8 @@ def _apply_kw_pairs(result: dict[str, Any], kw: Sequence[str] | None, *, param_h
         if not sep or not key:
             raise typer.BadParameter(f"expected key=value, got {pair!r}", param_hint=param_hint)
         try:
-            result[key] = json.loads(raw)
-        except json.JSONDecodeError:
+            result[key] = _load_json(raw)
+        except ValueError:
             result[key] = raw
 
 
@@ -421,8 +444,16 @@ PageCursor = Annotated[str | None, typer.Option("--cursor", help="The next_curso
 
 
 def print_next_page(data: Any) -> None:
-    """Print the flag that reads the next page when the answered page names one."""
-    next_cursor = data.get("next_cursor") if isinstance(data, Mapping) else None
+    """Print what the answered page leaves unread.
+
+    A line saying more matches may exist when the page's search stopped early, then the flag
+    that reads the next page when the page names one.
+    """
+    if not isinstance(data, Mapping) or "next_cursor" not in data:
+        return
+    if data.get("truncated"):
+        write_text("The search stopped early: more matches may exist.")
+    next_cursor = data["next_cursor"]
     if next_cursor is not None:
         write_text(f"Next page: --cursor {one_line(str(next_cursor))}")
 
@@ -449,7 +480,8 @@ def emit_records(
     ``items_key`` pulls the row list out of an ``{items, total}``-style envelope for
     the table while the ``--json`` form still emits the whole payload. A row that is
     a bare scalar (a list of names) is wrapped under the first column. An envelope whose
-    ``next_cursor`` is set prints, after the table, the flag that reads the next page.
+    ``next_cursor`` is set prints, after the table, the flag that reads the next page; one whose
+    search stopped early says so.
     """
     if route is not None:
         if columns is not None or items_key is not None:
@@ -480,6 +512,16 @@ def emit_result(ctx_obj: AppContext, data: Any) -> None:
     print_result(data, json_output=ctx_obj.json_output)
     if not ctx_obj.json_output:
         print_next_page(data)
+
+
+def emit_result_then_notes(ctx_obj: AppContext, data: Mapping[str, Any]) -> None:
+    """Render a result that carries ``notes``, honoring ``--json``: its table, then each note on its own line."""
+    if ctx_obj.json_output:
+        emit_result(ctx_obj, data)
+        return
+    emit_result(ctx_obj, {key: value for key, value in data.items() if key != "notes"})
+    for note in data.get("notes", ()):
+        write_text(note)
 
 
 def stream_frames(

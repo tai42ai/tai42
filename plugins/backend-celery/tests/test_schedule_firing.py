@@ -10,9 +10,11 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.backend import CrontabCadence, IntervalCadence
+from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRowError
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
+from tai42_backend_celery.core.tasks import tool_execution
 
 from ._beat_clock import HOUR, HOURLY, ON_THE_HOUR, TO_THE_HOUR, Beat, next_run, record
 
@@ -237,6 +239,22 @@ async def test_an_interval_under_one_second_keeps_its_pace(store: CelerySchedule
     assert beat.sent == [("job", 0.5), ("job", 1.0), ("job", 1.5), ("job", 2.0)]
 
 
+async def test_a_fire_goes_to_the_queue_the_settings_name_when_it_is_sent(
+    store: CeleryScheduleStore, beat: Beat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await store.write(record("job", IntervalCadence(every=30)))
+    try:
+        for name, until in (("before", 31), ("after", 61)):
+            monkeypatch.setenv("CELERY_QUEUE_NAME", name)
+            reset_all_settings()
+            beat.run_until(until)
+    finally:
+        monkeypatch.undo()
+        reset_all_settings()
+
+    assert beat.queues == ["before", "after"]
+
+
 async def test_the_list_shows_the_next_run_to_come_after_every_change(store: CeleryScheduleStore, beat: Beat) -> None:
     await store.write(record("job", HOURLY))
     assert await next_run(store, beat, "job") == HOUR
@@ -282,3 +300,131 @@ async def test_a_crontab_is_listed_at_its_exact_second_after_a_create_an_update_
 
     assert beat.sent == [("created", TO_THE_HOUR), ("updated", TO_THE_HOUR)]
     assert await next_run(store, beat, "created") == TO_THE_HOUR + HOUR
+
+
+# --- a send that fails -------------------------------------------------------
+
+
+@pytest.fixture
+def broker(monkeypatch: pytest.MonkeyPatch, beat: Beat) -> dict[str, Any]:
+    """The broker the beat sends to: while ``down`` every send raises; ``at_send`` lands an act during a send."""
+    state: dict[str, Any] = {"down": True, "attempts": 0}
+    send = tool_execution.apply_async
+
+    def apply_async(*args: Any, **kwargs: Any) -> Any:
+        state["attempts"] += 1
+        if state["down"]:
+            if "at_send" in state:
+                state.pop("at_send")()
+            raise ConnectionError("the broker is away")
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(tool_execution, "apply_async", apply_async)
+    return state
+
+
+@pytest.mark.parametrize("next_run_set", [False, True], ids=["on-the-cadence", "next-run-set"])
+@pytest.mark.parametrize(
+    ("cadence", "due", "after"),
+    [(HOURLY, HOUR, None), (ON_THE_HOUR, TO_THE_HOUR, TO_THE_HOUR + HOUR)],
+    ids=["interval", "crontab"],
+)
+async def test_a_run_whose_send_fails_stays_due_and_is_sent_once_when_the_broker_is_back(
+    store: CeleryScheduleStore,
+    beat: Beat,
+    broker: dict[str, Any],
+    cadence: IntervalCadence | CrontabCadence,
+    due: float,
+    after: float | None,
+    next_run_set: bool,
+) -> None:
+    await store.write(record("job", cadence))
+    if next_run_set:
+        due = 100.0
+        await store.update("job", cadence=None, next_run_at_ts=beat.at(due))
+
+    beat.run_until(due + 150)
+
+    row = await store.read("job")
+    assert row is not None
+    assert beat.sent == []
+    assert broker["attempts"] > 1
+    assert row.error is not None
+    assert "the broker is away" in row.error.message
+    assert row.error.at_iso is not None
+    assert await next_run(store, beat, "job") == due
+
+    broker["down"] = False
+    back = beat.elapsed
+    beat.run_until(back + 61)
+
+    row = await store.read("job")
+    assert row is not None
+    assert len(beat.sent) == 1
+    assert back <= beat.sent[0][1] <= back + 60
+    assert row.error is None
+    if after is not None:
+        expected = TO_THE_HOUR if next_run_set else after
+        assert await next_run(store, beat, "job") == expected
+
+
+async def test_a_failed_send_counts_no_run(
+    stub_app: Any, store: CeleryScheduleStore, beat: Beat, broker: dict[str, Any]
+) -> None:
+    await store.write(record("job", HOURLY))
+    beat.sleep_until(HOUR)
+    stored = await stub_app.clients.client.hget("redbeat:job", "meta")
+
+    beat.tick()
+
+    assert json.loads(await stub_app.clients.client.hget("redbeat:job", "meta")) == json.loads(stored)
+
+
+async def test_an_act_that_lands_during_a_failing_send_wins(
+    store: CeleryScheduleStore, beat: Beat, broker: dict[str, Any]
+) -> None:
+    await store.write(record("moved", HOURLY))
+    beat.place_at_send("moved", lambda: store.update("moved", cadence=None, next_run_at_ts=beat.at(HOUR + 100)))
+    broker["at_send"] = lambda: beat.record([1], {"n": "moved"})
+
+    await beat.run(HOUR)
+
+    # The stand-in's own record of the failed send, through which the act landed.
+    beat.sent.clear()
+    row = await store.read("moved")
+    assert row is not None
+    assert row.error is None
+    assert await next_run(store, beat, "moved") == HOUR + 100
+    broker["down"] = False
+    await beat.run(HOUR + 101)
+    assert beat.sent == [("moved", HOUR + 100)]
+
+
+async def test_a_schedule_deleted_during_a_failing_send_stays_deleted(
+    stub_app: Any, store: CeleryScheduleStore, beat: Beat, broker: dict[str, Any]
+) -> None:
+    await store.write(record("job", HOURLY))
+    beat.place_at_send("job", lambda: store.delete("job"))
+    broker["at_send"] = lambda: beat.record([1], {"n": "job"})
+
+    await beat.run(HOUR)
+
+    assert await stub_app.clients.client.keys("*") == []
+
+
+async def test_a_send_that_succeeds_keeps_an_error_its_own_run_has_written_meanwhile(
+    store: CeleryScheduleStore, beat: Beat, broker: dict[str, Any]
+) -> None:
+    await store.write(record("job", HOURLY))
+    beat.sleep_until(HOUR)
+    beat.tick()
+    broker["down"] = False
+    refusal = ScheduleRowError(message="refused", at_iso="2031-05-01T13:21:00+00:00")
+    beat.place_at_send("job", lambda: store.set_fire_error("job", refusal))
+
+    await beat.run(HOUR + 60)
+
+    row = await store.read("job")
+    assert row is not None
+    assert len(beat.sent) == 1
+    assert row.error == refusal

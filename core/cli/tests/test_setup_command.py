@@ -281,7 +281,7 @@ def test_setup_server_409_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_setup_token_prompt_on_a_tty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(setup_cmd, "_stdin_is_interactive", lambda: True)
-    monkeypatch.setattr(setup_cmd.typer, "prompt", lambda *a, **k: "prompted-tok")
+    monkeypatch.setattr(setup_cmd.click, "prompt", lambda *a, **k: "prompted-tok")
     seen: dict = {}
     result = run_cli(
         monkeypatch,
@@ -294,9 +294,9 @@ def test_setup_token_prompt_on_a_tty(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_setup_interactive_login_confirm_yes_sets_password(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(setup_cmd, "_stdin_is_interactive", lambda: True)
-    monkeypatch.setattr(setup_cmd.typer, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(setup_cmd.click, "confirm", lambda *a, **k: True)
     prompts = iter(["o@example.com", "typed-pw"])
-    monkeypatch.setattr(setup_cmd.typer, "prompt", lambda *a, **k: next(prompts))
+    monkeypatch.setattr(setup_cmd.click, "prompt", lambda *a, **k: next(prompts))
     seen: dict = {}
     result = run_cli(
         monkeypatch,
@@ -309,7 +309,7 @@ def test_setup_interactive_login_confirm_yes_sets_password(monkeypatch: pytest.M
 
 def test_setup_interactive_login_confirm_no_is_keys_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(setup_cmd, "_stdin_is_interactive", lambda: True)
-    monkeypatch.setattr(setup_cmd.typer, "confirm", lambda *a, **k: False)
+    monkeypatch.setattr(setup_cmd.click, "confirm", lambda *a, **k: False)
     seen: dict = {}
     result = run_cli(
         monkeypatch,
@@ -485,3 +485,23 @@ def test_recover_token_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(monkeypatch, _no_http, ["setup", "--recover", "--manifest-path", "/m.yaml"])
     assert result.exit_code == 0, result.output
     assert seen["called"]["setup_token"] == "env-tok"
+
+
+def test_setup_writes_every_question_to_stderr_and_the_answer_alone_to_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_SETUP_TOKEN", raising=False)
+    monkeypatch.setattr(setup_cmd, "_stdin_is_interactive", lambda: True)
+    seen: dict = {}
+    result = run_cli(
+        monkeypatch,
+        _server(needs_setup=True, setup_login={"kinds": ["password"]}, seen=seen),
+        ["setup", "--display-name", "Owner"],
+        json_output=True,
+        stdin="typed-tok\ny\no@example.com\ntyped-pw\ntyped-pw\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["body"]["setup_token"] == "typed-tok"
+    assert seen["body"]["login"] == {"kind": "password", "email": "o@example.com", "password": "typed-pw"}
+    assert result.stdout.startswith("{")
+    assert json.loads(result.stdout) == _RESULT
+    for question in ("Setup token", "Attach the owner's login now?", "Email", "Password", "Repeat for confirmation"):
+        assert question in result.stderr

@@ -309,7 +309,7 @@ def test_the_service_account_key_is_the_one_file_valued_field():
 @pytest.mark.parametrize("name", sorted(_SECRET))
 def test_a_credential_variable_is_refused(name: str):
     assert engine_settings_refusals({"env": {name: "v"}}) == [
-        f"env.{name}: a model credential variable; a turn runs under one model credential"
+        f"env.{name}: a variable that decides the model credential; a turn runs under one model credential"
     ]
 
 
@@ -361,6 +361,56 @@ def test_a_command_setting_is_refused(setting: str):
     assert setting in COMMAND_SETTINGS
     assert engine_settings_refusals({setting: "/bin/key"}) == [
         f"{setting}: {setting} is a second model credential; a turn runs under one"
+    ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+        "ANTHROPIC_PROFILE",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        "AWS_LOGIN_CACHE_DIRECTORY",
+        "AWS_PROFILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AZURE_CLIENT_SECRET",
+        "AZURE_POD_IDENTITY_AUTHORITY_HOST",
+        "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_FEDERATION_CACHE_DIR",
+        "CLAUDE_CODE_HOST_CREDS_FILE",
+        "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+        "CLAUDE_CODE_SIMPLE",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+        "CLAUDE_SESSION_INGRESS_TOKEN_FILE",
+        "GCE_METADATA_HOST",
+    ],
+)
+def test_a_credential_variable_of_no_way_is_refused(name: str):
+    assert engine_settings_refusals({"env": {name: "v"}}) == [
+        f"env.{name}: a variable that decides the model credential; a turn runs under one model credential"
+    ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_FOUNDRY_NEXT",
+        "ANTHROPIC_UNIX_SOCKET",
+        "AWS_DEFAULT_REGION",
+        "AWS_ENDPOINT_URL",
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        "CLAUDE_CODE_API_BASE_URL",
+        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+        "CLAUDE_CODE_USE_GATEWAY",
+        "GOOGLE_CLOUD_PROJECT",
+        "VERTEX_REGION_CLAUDE_NEXT",
+    ],
+)
+def test_a_provider_variable_of_no_way_is_refused(name: str):
+    assert engine_settings_refusals({"env": {name: "v"}}) == [
+        f"env.{name}: a variable of the model's provider; the provider is the credential's way"
     ]
 
 

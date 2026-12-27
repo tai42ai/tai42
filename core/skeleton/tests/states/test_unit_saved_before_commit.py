@@ -326,3 +326,22 @@ async def test_a_program_staged_through_the_facet_counts_from_a_write_that_lande
 
     assert served.data == {"n": 1}
     assert _stored(states_pg) == {"n": 2}
+
+
+async def test_a_program_with_no_unit_counts_from_a_write_that_landed_just_before_its_own(
+    counting: StatesService, states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = counting._store
+    write = store.apply_ops
+
+    async def _overtaken(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(store, "apply_ops", write)
+        await counting.apply(
+            "notes", _subject(), [{"op": "set", "path": ["n"], "value": 5}], op_id=None, origin=_ORIGIN
+        )
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "apply_ops", _overtaken)
+    applied = await counting.apply_template_jq("notes", _subject(), "add", None, op_id=None, origin=_ORIGIN)
+    assert applied.data == {"n": 6}
+    assert _stored(states_pg) == {"n": 6}

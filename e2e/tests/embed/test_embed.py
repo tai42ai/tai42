@@ -15,6 +15,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.manifests import PROBE_TOOLS_TITLE
+from tai42_e2e.readiness import expected_fleet_present
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("topology:embed", "setting:embed-host")
@@ -76,23 +77,22 @@ async def test_in_process_metrics_render_the_tool_counter(embed_stack: TaiStack)
 async def test_reload_fans_out_from_embedded_worker(embed_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     """Fleet config-reload fan-out works from an embedded worker: the config-reload
     door broadcasts on the worker bus, and the confirmed-worker set covers the bus
-    presence census (the embed worker + its backend-worker sibling)."""
+    presence census (the embed worker + its backend siblings)."""
     marker = uniq("E2E_MARKER").upper()
     api = embed_stack.api()
 
-    # Wait for the FULL fleet in the census first (embed worker + backend-worker
-    # sibling): presence keys are TTL-heartbeat-kept and re-homed across reloads,
-    # so an instantaneous read can under-count; and without both members pinned,
-    # the subset assertion below could pass while proving nothing about the
-    # backend sibling.
+    # Wait for the FULL fleet in the census first (embed worker + backend siblings):
+    # presence keys are TTL-heartbeat-kept and re-homed across reloads, so an
+    # instantaneous read can under-count; and without every member pinned, the
+    # subset assertion below could pass while proving nothing about a sibling.
     async def full_fleet_census() -> set[str]:
-        members = {worker.name for worker in embed_stack.census()}
-        return members if len(members) >= 2 else set()
+        workers = embed_stack.census()
+        return {worker.name for worker in workers} if expected_fleet_present(embed_stack, workers) else set()
 
     census = await wait_for_async(
         full_fleet_census,
         deadline=8.0,
-        message="census never reached full fleet strength (embed worker + backend worker)",
+        message="census never reached full fleet strength (embed worker + backend siblings)",
     )
 
     # (a) The config-reload door published on the worker bus — the mode-wrapped fleet
@@ -119,7 +119,7 @@ async def test_reload_fans_out_from_embedded_worker(embed_stack: TaiStack, uniq:
     assert isinstance(result_data, dict), f"reload_config returned no result map: {result!r}"
     assert result_data["reachable"] is True, f"the bus was unreachable: {result_data}"
     outcomes = {r["name"]: r["outcome"] for r in result_data["results"]}
-    # The pre-op full-fleet census snapshot (embed worker + backend worker) must be
-    # covered and applied — this is what proves the backend sibling applied the reload.
+    # The pre-op full-fleet census snapshot (embed worker + backend siblings) must be
+    # covered and applied — this is what proves each backend sibling applied the reload.
     assert census <= outcomes.keys(), f"not every census worker confirmed: census={census} report={outcomes}"
     assert all(outcomes[name] == "applied" for name in census), f"a worker did not apply: {result_data}"

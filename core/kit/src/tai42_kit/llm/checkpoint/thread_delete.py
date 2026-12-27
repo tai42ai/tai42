@@ -1,13 +1,16 @@
 """The one delete of a checkpoint thread: its every checkpoint and pending write, on the saver its caller names.
 
 A checkpoint written while ``adelete_thread`` runs survives that call, so the delete repeats until the saver
-lists none of the thread, at most ``_MAX_DELETE_ROUNDS`` rounds.
+lists none of the thread, at most ``_MAX_DELETE_ROUNDS`` rounds. That listing asks only whether a checkpoint
+is there, so a thread that lacks a shared value is deleted like any other.
 """
 
 from __future__ import annotations
 
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, Final, cast
+
+from tai42_kit.llm.checkpoint.reads import presence_read
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -41,8 +44,9 @@ async def delete_checkpoint_thread(saver: BaseCheckpointSaver, thread_id: str, *
                 "thread's memory cannot be forgotten on it"
             ) from exc
         listed = cast("AsyncGenerator[Any]", saver.alist(config, limit=1))
-        async with aclosing(listed) as tuples:
-            remaining = await anext(tuples, None) is not None
+        with presence_read():
+            async with aclosing(listed) as tuples:
+                remaining = await anext(tuples, None) is not None
         if not remaining:
             return
     raise CheckpointThreadNotClearedError(

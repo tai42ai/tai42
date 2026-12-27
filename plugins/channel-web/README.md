@@ -54,17 +54,16 @@ uv add --editable ../tai42/plugins/channel-web
 The runtime discovers the channel through the manifest's `channel_modules` key:
 
 ```yaml
-channel_modules: ["tai42_channel_web"]
+channel_modules: ["tai42_channel_web.register"]
 ```
 
-At app load the runtime imports every module under the package, and `register.py`
-fires the registrations as its import side-effect: the `"web"` channel on
-`tai42_app.channels`, and — via the `routes` import — the public
-`/api/channels/web` routes on `tai42_app.http`. A bare `import tai42_channel_web`
-registers **nothing** — the package is library-safe; only the register module
-carries the side-effect. The plugin contributes the entry-gate panel to a web route's
-drill-in in the Studio (studio-plugin item `web`); its visitor surface is the public chat
-page it serves itself.
+At app load the runtime imports `register.py`, which fires the registrations as its
+import side-effect: the `"web"` channel on `tai42_app.channels`, and — via the
+`routes` import — the public `/api/channels/web` routes on `tai42_app.http`. A bare
+`import tai42_channel_web` registers **nothing** — the package is library-safe; only
+the register module carries the side-effect. The plugin contributes the entry-gate
+panel to a web route's drill-in in the Studio (studio-plugin item `web`); its
+visitor surface is the public chat page it serves itself.
 
 ## The chat page
 
@@ -264,7 +263,9 @@ route's drill-in drives them):
 
 The words are part of the platform backup as the `channel_web_words` section
 (`{"version": 1, "words": {identity: words}}`). An import validates the whole section
-before it writes anything, then replaces each listed identity's words.
+before it writes anything, then stores each listed identity's words. Words already set
+are left as they are under the import mode `skip`, the default, and replaced under
+`overwrite`.
 
 ## Configuration
 

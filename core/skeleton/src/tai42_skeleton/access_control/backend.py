@@ -124,30 +124,42 @@ class AuthorizationError(AuthenticationError):
     ``on_error`` like any refusal, but the distinct type lets the error handler render it as
     403 (authenticated but forbidden) rather than 401.
 
+    ``principal`` is the caller refused, named on the refusal's audit line.
+
     ``cause`` is the INTERNAL denial cause (a ``DenialCause``) for debugging/logging —
     it never reaches the client body (the external response stays a generic 403 that
     leaks nothing), so a fenced-route denial and a per-tag level-miss are internally
     distinguishable while the wire response is unchanged.
     """
 
-    def __init__(self, *args: object, cause: DenialCause | None = None) -> None:
-        """Store the internal ``cause`` (a :class:`DenialCause`) alongside the base error args."""
+    def __init__(self, *args: object, principal: str, cause: DenialCause | None = None) -> None:
+        """Store the refused ``principal`` and the internal ``cause`` (a :class:`DenialCause`) with the error args."""
         super().__init__(*args)
+        self.principal = principal
         self.cause = cause
 
 
+class CredentialCheckUnavailableError(AuthenticationError):
+    """No presented credential could be verified, and an identity provider failed on one of them.
+
+    Whether that credential is valid is unknown. It subclasses ``AuthenticationError``, so access
+    stays closed and the decision middleware routes it through ``on_error``, where it is
+    answered 503 rather than the 401 of an invalid credential.
+    """
+
+
 class IdentityProviderUnavailableError(Exception):
-    """No identity-provider factory resolved for a configured provider name — the registry held none.
+    """The live serving core holds no identity provider, or none under a configured provider name.
 
     Distinct from an invalid credential (a resolved provider returning no identity): only THIS class is
     treated as a reload-window transient while a reload body holds the reload gate; a bad key stays a 401 in every case.
+    Outside a reload it is a provider failure like any other.
     """
 
 
 class ReloadInProgressError(AuthenticationError):
     """Authentication could not resolve its providers because a reload holds the gate.
 
-    The reload cleared the identity registry (its reset->reimport window).
     Subclasses ``AuthenticationError`` so the decision middleware routes it through
     ``on_error``, where the handler renders the shared retriable ``reloading``
     envelope (HTTP 503) instead of a spurious 401 — the run surface's contract, now
@@ -173,10 +185,9 @@ def _request_resource(scope: Mapping[str, Any], canonical_path: str | None) -> s
     """The public URL of the MCP endpoint the request addresses, for the identity providers to bind a token to.
 
     Set only when the deployment advertises an authorization server, the canonical path
-    addresses an MCP endpoint, AND the path as sent is that canonical path (one trailing
-    slash apart at most): the router serves the path as sent, so a spelling such as
-    ``/api/…/../../mcp`` — which the gate reads as ``/mcp`` but an ``/api`` handler serves —
-    carries no MCP endpoint's resource. ``None`` otherwise.
+    addresses an MCP endpoint, AND the path as sent is that canonical path (at most one trailing
+    slash apart): the router serves the path as sent, so a spelling the canonical form
+    decodes carries no MCP endpoint's resource. ``None`` otherwise.
     """
     if canonical_path is None:
         return None
@@ -207,42 +218,41 @@ class AccessControlAuthBackend:
             return None
 
         # Case B: Credentials provided -> Try to verify them in order
+        failure: Exception | None = None
         for token in candidates:
             try:
                 access_token = await self.verifier.verify_token(token)
                 if access_token:
                     return access_token
             except IdentityProviderUnavailableError as e:
-                # Provider resolution found no provider in the registry. A reload
-                # clears that registry before re-importing the plugin that
-                # re-registers, so a request whose FIRST verify lands in that
-                # reset->reimport window gets the retriable "reloading" answer the run
-                # surface already gives — never a spurious 401. Only THIS precise class
-                # gets the gate check; outside a reload a missing provider is a real
-                # fault and fails closed exactly like any verification error below.
+                # The live serving core holds no provider to verify with. While a reload
+                # holds the gate, the answer is the retriable "reloading" one the run
+                # surface gives. Only THIS precise class gets the gate check; outside a
+                # reload a missing provider is a real fault and fails closed exactly
+                # like any verification error below.
                 if reload_gate.reloading:
                     raise ReloadInProgressError(REJECT_MESSAGE) from e
-                logger.exception(
-                    "access_control: identity provider unavailable with no reload in progress; "
-                    "treating candidate as invalid"
-                )
-                continue
-            except Exception:
-                # Fail-closed: a verification error never grants access. Treat
-                # this candidate as invalid and try the next; if every candidate
-                # is exhausted the loop falls through to the raise below (deny),
-                # so an error here can only ever lead to denial, never to allow.
-                logger.exception("access_control: token verification errored; treating candidate as invalid")
-                continue
+                logger.exception("access_control: identity provider unavailable with no reload in progress")
+                failure = e
+            except Exception as e:
+                # Fail-closed: a verification error never grants access. Try the next
+                # candidate; if every candidate is exhausted the loop falls through to
+                # a raise below (deny), so an error here can only ever lead to denial,
+                # never to allow.
+                logger.exception("access_control: token verification errored")
+                failure = e
 
-        # Case C: Credentials were provided, but NONE were valid -> deny loudly.
+        # Case C: Credentials were provided, but NONE were verified -> deny loudly. One a
+        # provider failed on may be valid, so it is not answered as an invalid key.
+        if failure is not None:
+            raise CredentialCheckUnavailableError("a presented credential could not be checked") from failure
         raise AuthenticationError("Invalid API key")
 
     def _is_pre_auth_surface(self, canonical: str | None, method: str | None) -> bool:
         """Whether the request ``(canonical, method)`` is a pre-authentication surface.
 
-        A registered public route declaring ``pre_auth=True`` (the login doors of every owner),
-        or a path under an operator's always-public prefix — asked over the SAME canonical form
+        A registered public route declaring ``pre_auth=True``, or a path under an operator's
+        always-public prefix — asked over the SAME canonical form
         the resource guard resolves on. A malformed path (``canonical is None``) is NOT this
         surface: it falls through to the credential path and is denied downstream, never
         admitted unauthenticated on a shape the guard itself refuses to reason about.
@@ -254,7 +264,8 @@ class AccessControlAuthBackend:
     async def authenticate(self, conn: HTTPConnection) -> AuthenticatedCaller | None:
         """Resolve the connection's credential to its caller and standing, ``None`` for an unauthenticated request.
 
-        A bad credential raises ``AuthenticationError``, a caller with no standing
+        A bad credential raises ``AuthenticationError``, one no provider could check
+        :class:`CredentialCheckUnavailableError`, a caller with no standing
         :class:`AuthorizationError`. The caller's policy is not decided here: :meth:`decide_policy`
         does, under the caller's bound identity.
         """
@@ -266,7 +277,8 @@ class AccessControlAuthBackend:
             canonical_path = request_canonical_path(conn.scope)
         except MalformedPathError:
             logger.warning(
-                "access_control: request path is malformed (NUL/control/backslash or non-ASCII) — "
+                "access_control: request path is malformed (NUL/control/backslash, non-ASCII, or an empty or "
+                "dot segment) — "
                 "not admitting it as the pre-auth login surface"
             )
             canonical_path = None
@@ -298,7 +310,7 @@ class AccessControlAuthBackend:
         # so a shape the guard refuses to canonicalize can never be authorized.
         if canonical_path is None:
             logger.warning("access_control: denied principal %s — malformed request path", user_id)
-            raise AuthorizationError("Access Denied")
+            raise AuthorizationError("Access Denied", principal=user_id)
 
         authorized = await self._resolve_authorized_policy(access_token, user_id)
         standing = authorized.standing
@@ -347,12 +359,12 @@ class AccessControlAuthBackend:
             dynamic_context = await enforcer.get_live_context(user_id)
         except StandingDenied as denied:
             _log_standing_denial(denied)
-            raise AuthorizationError("Access Denied") from denied
+            raise AuthorizationError("Access Denied", principal=user_id) from denied
         except Exception as e:
             # Log the underlying failure (redis host:port, etc.) server-side, but
             # deny the caller with a generic message that leaks no internal detail.
             logger.exception("access_control: policy/context fetch failed for user %s", user_id)
-            raise AuthorizationError("Access Denied") from e
+            raise AuthorizationError("Access Denied", principal=user_id) from e
         return _AuthorizedPolicy(standing=standing, dynamic_context=dynamic_context, version=version)
 
     async def _enforce_conditions(
@@ -384,7 +396,7 @@ class AccessControlAuthBackend:
             # Log the underlying failure (jq internals, render errors) server-side,
             # but deny the caller with a generic message that leaks no internal detail.
             logger.exception("access_control: policy enforcement failed for user %s", user_id)
-            raise AuthorizationError("Access Denied") from e
+            raise AuthorizationError("Access Denied", principal=user_id) from e
 
     async def _enforce_tag_level(
         self,
@@ -406,7 +418,7 @@ class AccessControlAuthBackend:
             )
         except Exception as e:
             logger.exception("access_control: per-tag level resolution failed for user %s", user_id)
-            raise AuthorizationError("Access Denied") from e
+            raise AuthorizationError("Access Denied", principal=user_id) from e
         if not allowed:
             logger.warning(
                 "access_control: per-tag level denied user %s on %s %s (%s)",
@@ -415,4 +427,4 @@ class AccessControlAuthBackend:
                 canonical_path,
                 cause.value if cause else "deny",
             )
-            raise AuthorizationError("Access Denied", cause=cause)
+            raise AuthorizationError("Access Denied", principal=user_id, cause=cause)

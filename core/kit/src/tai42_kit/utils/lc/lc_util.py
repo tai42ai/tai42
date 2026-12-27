@@ -6,6 +6,7 @@ from langchain_core.tools import StructuredTool
 
 from tai42_kit.clients.settings import mcp_client_settings
 from tai42_kit.llm.models import check_tool_name
+from tai42_kit.utils.lc.open_arguments_tool import OpenArgumentsTool
 
 
 async def mcp_tools_to_lc_tools(client: Client, tools_names: list[str] | None = None) -> list[StructuredTool]:
@@ -32,7 +33,10 @@ async def mcp_tools_to_lc_tools(client: Client, tools_names: list[str] | None = 
 
 
 def mcp_tool_to_lc_tool(client: Client, mcp_tool: mcp.types.Tool) -> StructuredTool:
-    """Adapt one MCP tool into a LangChain ``StructuredTool``; an over-long name raises ``ToolNameTooLongError``."""
+    """Adapt one MCP tool into a LangChain ``StructuredTool``; an over-long name raises ``ToolNameTooLongError``.
+
+    A tool without a description gets an empty one.
+    """
     check_tool_name(mcp_tool.name)
 
     def coroutine_impl(tool):
@@ -44,10 +48,9 @@ def mcp_tool_to_lc_tool(client: Client, mcp_tool: mcp.types.Tool) -> StructuredT
 
         return call_tool
 
-    return StructuredTool.from_function(
-        func=None,
+    return OpenArgumentsTool(
         coroutine=coroutine_impl(mcp_tool),
         name=mcp_tool.name,
-        description=mcp_tool.description,
+        description=mcp_tool.description or "",
         args_schema=mcp_tool.inputSchema,
     )

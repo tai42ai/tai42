@@ -61,7 +61,6 @@ from .._fakes.content_fixtures import (
     LOCKED_PDF_MESSAGE,
     NOTES_PDF,
     RAGGED_CSV,
-    RAGGED_CSV_MESSAGE,
     locked_pdf,
     png,
 )
@@ -231,6 +230,24 @@ async def test_get_template_text_entry_carries_the_inferred_schema(entry_store: 
     }
 
 
+async def test_get_template_infers_the_schema_of_a_page_from_its_markup(entry_store: StoredFilesStorage) -> None:
+    page = (
+        b"<!DOCTYPE html><html><head><title>Notes</title></head><body><h1>Notes</h1>"
+        + b"<p>Plain <b>page</b> of notes.</p>" * 40
+        + b'<p>Read <a href="{{ link }}">the page</a>.</p></body></html>\n'
+    )
+    entry_store.stage_stored_file("pages/a.html", page, "text/html")
+    entry = await get_template("pages/a.html")
+    assert entry["content"] == page.decode()
+    assert list(entry["schema"]["properties"]) == ["link"]
+
+
+async def test_get_template_serves_a_csv_with_uneven_rows_as_its_text(entry_store: StoredFilesStorage) -> None:
+    entry_store.stage_stored_file("data/scores.csv", RAGGED_CSV)
+    entry = await get_template("data/scores.csv")
+    assert (entry["kind"], entry["content"]) == ("text", RAGGED_CSV.decode())
+
+
 async def test_get_template_marks_a_schema_the_inference_cannot_type(entry_store: StoredFilesStorage) -> None:
     entry_store.stage_stored_file("d.j2", b"{{ {'a': 1} }}{{ who }}")
     entry = await get_template("d.j2")
@@ -298,13 +315,9 @@ async def test_get_template_without_a_provider_is_the_501(entry_store: StoredFil
 
 async def test_get_template_refuses_an_extractors_failure_with_its_text(entry_store: StoredFilesStorage) -> None:
     entry_store.stage_stored_file("docs/locked.pdf", locked_pdf())
-    entry_store.stage_stored_file("data/scores.csv", RAGGED_CSV)
     with pytest.raises(BadRequestError) as locked:
         await get_template("docs/locked.pdf")
     assert locked.value.message == f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"
-    with pytest.raises(BadRequestError) as ragged:
-        await get_template("data/scores.csv")
-    assert ragged.value.message == f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"
 
 
 @pytest.mark.usefixtures("files_extra_missing")
@@ -762,7 +775,7 @@ async def test_render_template_guards_a_traversing_id(manager: RecordingTemplate
 async def test_render_template_missing_id_is_not_found(
     manager: RecordingTemplateStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _missing(text, locale=None) -> str:
+    async def _missing(text, locales=()) -> str:
         raise TemplateNotFoundError(
             f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
         )

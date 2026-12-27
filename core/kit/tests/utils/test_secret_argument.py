@@ -8,7 +8,10 @@ A refusal of a marked value keeps each error's location and type and never shows
 
 from __future__ import annotations
 
+import json
+import re
 import warnings
+from collections.abc import Callable
 from typing import Annotated, Any
 
 import pytest
@@ -145,3 +148,36 @@ def test_validate_revealed_masks_a_secret_key_in_the_error_location(annotation: 
     errors = excinfo.value.errors()
     assert [(error["type"], error["loc"]) for error in errors] == [(error_type, ("p", "[secret]"))]
     assert "sk-LIVE-KEY" not in _shown(excinfo.value)
+
+
+_ESCAPED = 'line one\nit\'s "q" C:\\new\u00e9\U0001f511 end'
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        pytest.param(str, id="itself"),
+        pytest.param(repr, id="repr"),
+        pytest.param(ascii, id="ascii"),
+        pytest.param(json.dumps, id="json"),
+        pytest.param(lambda value: json.dumps(value, ensure_ascii=False), id="json-text"),
+        pytest.param(lambda value: repr({"k": [value]}), id="repr-of-a-container"),
+        pytest.param(lambda value: repr(json.dumps({"k": value})), id="escaped-twice"),
+        pytest.param(lambda value: repr(value.encode()), id="bytes"),
+    ],
+)
+@pytest.mark.parametrize("secret", [_ESCAPED, "it's\n", "a\\b", "x\ty\rz\x00\u2028"])
+def test_validate_revealed_masks_a_secret_in_every_form_a_message_quotes_it(
+    secret: str, quote: Callable[[str], str]
+) -> None:
+    def refuse(value: str) -> str:
+        raise ValueError(f"cannot use <{quote(value)}> here")
+
+    adapter = TypeAdapter(Annotated[str, AfterValidator(refuse)])
+    with pytest.raises(ValidationError) as excinfo:
+        validate_revealed(adapter.validate_python, SecretValue(secret))
+
+    shown = re.fullmatch(r"Value error, cannot use <(.*)> here", excinfo.value.errors()[0]["msg"], re.DOTALL)
+    assert shown is not None
+    # Only the marks around the secret, and the container's own ``k`` or ``b``, stand beside the placeholder.
+    assert re.sub(r"[^A-Za-z0-9]", "", shown[1]) in {"secret", "ksecret", "bsecret"}

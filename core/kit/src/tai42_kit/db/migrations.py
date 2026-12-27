@@ -18,6 +18,8 @@ Concurrency and identity invariants:
   runner pins ONE connection for the whole run and executes the lock and every
   per-file transaction on that same held connection. A pool-checkout-per-file
   design would make the lock protect nothing.
+- That connection applies without the database's ``statement_timeout``: a runner waiting
+  for the lock waits out the holder's whole run, and a file takes as long as it needs.
 - Entries are grouped by resolved DSN: each database gets its own history table
   and its own lock, so a component pointed at a different Postgres (via its own
   ``*_PG_*`` override) is migrated there, not on the default database.
@@ -32,16 +34,18 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
 from itertools import pairwise
 from typing import Final, LiteralString, cast
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.errors import UndefinedTable
 
-from tai42_kit.clients.impl.postgres import pinned_connection
+from tai42_kit.clients.impl.postgres import _pool_owner, pinned_connection
 from tai42_kit.clients.settings import PostgresConnectionSettings
 
 logger = logging.getLogger(__name__)
@@ -86,11 +90,12 @@ class MigrationDiscoveryError(MigrationError):
 
 
 class ChecksumMismatchError(MigrationError):
-    """An already-applied version no longer matches the file that produced it.
+    """An already-applied version has no matching file in the chain.
 
-    The chain was rewritten (or a recorded file vanished): the applied schema and
-    the source have diverged, so continuing could apply the wrong SQL on top of
-    the wrong state. Recovery is an explicit operator decision, never automatic.
+    Its file changed (the chain was rewritten), or this version of the code has none (the
+    database is ahead of the code): the applied schema and the source have diverged, so
+    continuing could apply the wrong SQL on top of the wrong state. Recovery is an explicit
+    operator decision, never automatic.
     """
 
 
@@ -140,7 +145,8 @@ class AppliedMigration:
 class ChecksumMismatch:
     """A recorded version whose file changed or disappeared.
 
-    ``current_checksum`` differs when the file changed, or is ``None`` when it disappeared.
+    ``current_checksum`` differs when the file changed, or is ``None`` when the running code has
+    no such file: the database is ahead of the code.
     """
 
     component: str
@@ -253,10 +259,14 @@ async def _apply_component(conn: AsyncConnection, entry: MigrationEntry) -> list
     pending, mismatches = _reconcile(entry.component, scripts, applied)
     if mismatches:
         first = mismatches[0]
-        detail = "no longer present" if first.current_checksum is None else f"now {first.current_checksum}"
+        subject = f"component {entry.component!r} version {first.version} ({first.name!r})"
+        if first.current_checksum is None:
+            raise ChecksumMismatchError(
+                f"{subject} is applied but absent from this version; the database is ahead of the code"
+            )
         raise ChecksumMismatchError(
-            f"component {entry.component!r} version {first.version} ({first.name!r}) was applied with checksum "
-            f"{first.recorded_checksum} but is {detail}; the chain has been rewritten"
+            f"{subject} was applied with checksum {first.recorded_checksum} but is now {first.current_checksum}; "
+            "the chain has been rewritten"
         )
 
     if applied and pending:
@@ -277,15 +287,18 @@ async def _apply_component(conn: AsyncConnection, entry: MigrationEntry) -> list
 
     outcomes: list[AppliedMigration] = []
     for script in pending:
-        async with conn.transaction():
-            # ``script.sql`` is packaged, trusted schema text (never user input), so
-            # it is a valid literal query; the cast satisfies psycopg's LiteralString
-            # guard, which exists to catch injected dynamic SQL.
-            await conn.execute(cast(LiteralString, script.sql))
-            await conn.execute(
-                "INSERT INTO tai_schema_history (component, version, name, checksum) VALUES (%s, %s, %s, %s)",
-                (entry.component, script.version, script.name, script.checksum),
-            )
+        try:
+            async with conn.transaction():
+                # ``script.sql`` is packaged, trusted schema text (never user input), so
+                # it is a valid literal query; the cast satisfies psycopg's LiteralString
+                # guard, which exists to catch injected dynamic SQL.
+                await conn.execute(cast(LiteralString, script.sql))
+                await conn.execute(
+                    "INSERT INTO tai_schema_history (component, version, name, checksum) VALUES (%s, %s, %s, %s)",
+                    (entry.component, script.version, script.name, script.checksum),
+                )
+        except psycopg.Error as exc:
+            raise MigrationError(f"component {entry.component!r} migration {script.filename} failed: {exc}") from exc
         outcomes.append(AppliedMigration(entry.component, script.version, script.name, script.checksum))
     return outcomes
 
@@ -299,6 +312,27 @@ def _group_by_dsn(entries: Sequence[MigrationEntry]) -> list[list[MigrationEntry
     for entry in entries:
         groups.setdefault(entry.settings.pg_dsn, []).append(entry)
     return list(groups.values())
+
+
+def _database_text(settings: PostgresConnectionSettings) -> str:
+    """The database ``settings`` connect to, credential-free: its name and its address."""
+    name = _pool_owner(settings.model_config.get("env_prefix"))
+    return f"database {name!r} at {settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
+
+
+@asynccontextmanager
+async def _connection(settings: PostgresConnectionSettings) -> AsyncIterator[AsyncConnection]:
+    """One pinned autocommit connection; a failed connect keeps its error class and names the database it was for."""
+    connected = False
+    try:
+        async with pinned_connection(settings) as conn:
+            connected = True
+            await conn.set_autocommit(True)
+            yield conn
+    except psycopg.OperationalError as exc:
+        if connected:
+            raise
+        raise type(exc)(f"could not connect to Postgres {_database_text(settings)}: {exc}") from exc
 
 
 async def _acquire_lock(conn: AsyncConnection) -> None:
@@ -323,12 +357,14 @@ async def apply_migrations(entries: Sequence[MigrationEntry]) -> list[AppliedMig
     Entries are grouped by database; each group runs under its own session-scoped
     advisory lock on a single pinned connection, creating its ``tai_schema_history``
     table if absent. A checksum mismatch on any component raises
-    :class:`ChecksumMismatchError` before that group applies anything further.
+    :class:`ChecksumMismatchError` before that group applies anything further; a database
+    error of a file raises :class:`MigrationError` naming the component and the file. A
+    failed connect raises the driver's own error class, naming the database.
     """
     results: list[AppliedMigration] = []
     for group in _group_by_dsn(entries):
-        async with pinned_connection(group[0].settings) as conn:
-            await conn.set_autocommit(True)
+        async with _connection(group[0].settings) as conn:
+            await conn.execute("SET statement_timeout = 0")
             await _acquire_lock(conn)
             try:
                 await conn.execute(_HISTORY_DDL)
@@ -349,7 +385,8 @@ async def migration_status(entries: Sequence[MigrationEntry]) -> list[ComponentS
     through the feature's own store connection). A never-migrated database — no
     ``tai_schema_history`` table yet — reports every component fully pending rather
     than trying to create it. Never raises on a mismatch: the verdict is returned as
-    data for ``tai db status`` and boot gates to render.
+    data for ``tai db status`` and boot gates to render. A failed connect raises the
+    driver's own error class, naming the database.
 
     Entries are grouped by resolved DSN for connection efficiency (one connection
     per database), but each entry gets its OWN status mapped back to its input
@@ -362,8 +399,7 @@ async def migration_status(entries: Sequence[MigrationEntry]) -> list[ComponentS
 
     statuses: dict[int, ComponentStatus] = {}
     for indices in by_dsn.values():
-        async with pinned_connection(entries[indices[0]].settings) as conn:
-            await conn.set_autocommit(True)
+        async with _connection(entries[indices[0]].settings) as conn:
             for index in indices:
                 entry = entries[index]
                 scripts = discover_migrations(entry.migrations_dir)
@@ -378,17 +414,26 @@ async def migration_status(entries: Sequence[MigrationEntry]) -> list[ComponentS
     return [statuses[index] for index in range(len(entries))]
 
 
-def _describe(statuses: Sequence[ComponentStatus]) -> str:
-    """Render out-of-date component verdicts into one ``|``-joined refusal detail."""
+def out_of_date_text(statuses: Sequence[ComponentStatus]) -> str:
+    """Each component of ``statuses`` with its causes, ``|``-joined: pending, changed file, database ahead of the code.
+
+    ``statuses`` are out-of-date verdicts. The text names no fix; the caller does.
+    """
     parts: list[str] = []
     for status in statuses:
+        changed = [str(mismatch.version) for mismatch in status.mismatches if mismatch.current_checksum is not None]
+        ahead = [str(mismatch.version) for mismatch in status.mismatches if mismatch.current_checksum is None]
         segments: list[str] = []
         if status.pending:
             pending = ", ".join(script.filename for script in status.pending)
             segments.append(f"{len(status.pending)} pending ({pending})")
-        if status.mismatches:
-            mismatched = ", ".join(str(mismatch.version) for mismatch in status.mismatches)
-            segments.append(f"checksum mismatch on version(s) {mismatched}")
+        if changed:
+            segments.append(f"checksum mismatch on version(s) {', '.join(changed)}")
+        if ahead:
+            segments.append(
+                f"version(s) {', '.join(ahead)} applied but absent from this version, "
+                "so the database is ahead of the code"
+            )
         parts.append(f"{status.component}: {'; '.join(segments)}")
     return " | ".join(parts)
 
@@ -408,4 +453,6 @@ async def assert_chain_applied(entries: Sequence[MigrationEntry], *, remediation
     stale = [status for status in statuses if not status.is_up_to_date]
     if not stale:
         return
-    raise SchemaOutOfDateError(f"database schema is out of date — refusing to start: {_describe(stale)}. {remediation}")
+    raise SchemaOutOfDateError(
+        f"database schema is out of date — refusing to start: {out_of_date_text(stale)}. {remediation}"
+    )

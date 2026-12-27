@@ -1,8 +1,8 @@
 """The channels facet declares each channel's door, ``channel:<name>``, with the one row every channel's door takes.
 
 ``register`` declares it beside the channel; a route module's ``declare_door`` before the leaf's
-``register`` yields the same one declaration. The owner is the plugin the active mount binding names,
-else the top-level package of the declaring module.
+``register`` yields the same one declaration. The owner is the plugin whose packaged spec lies beside
+the declaring module, else that module's top-level package.
 """
 
 from __future__ import annotations
@@ -14,11 +14,11 @@ from typing import Any, cast
 import pytest
 from tai42_contract.channels import ChannelDelivery, SendOutcome
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
 from tai42_kit import doors
 from tai42_kit.doors import registry as door_registry
 
 from tai42_skeleton.app.channels_facet import ChannelsFacet
-from tai42_skeleton.app.mount_map import MountBinding, bind_module
 from tai42_skeleton.channels.registry import ChannelRegistry
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
@@ -30,8 +30,6 @@ class _ProbeChannel(DeliverOnlyChannel):
 
 
 _ProbeChannel.__module__ = "acme_channel_probe.register"
-
-_BINDING = MountBinding(owner_ref="acme/channel-probe", item_name="probe", base="channels/probe", declared_routes=())
 
 
 def _row(owner: str) -> DoorDeclaration:
@@ -72,13 +70,37 @@ def test_declare_door_then_register_hold_one_declaration(facet: ChannelsFacet) -
     assert doors.lookup_door_staged("channel:probe") == _row("acme_channel_probe")
 
 
-def test_the_owner_under_a_mount_binding_is_the_binding_plugin(facet: ChannelsFacet) -> None:
-    with bind_module(_BINDING):
-        facet.declare_door("probe", "acme_channel_probe.inbound")
-        facet.register("probe", _ProbeChannel())
+def test_the_owner_is_the_plugin_packaged_beside_the_channels_module(
+    facet: ChannelsFacet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = PluginSpec(
+        spec_version=1,
+        namespace="acme",
+        name="channel-probe",
+        package="acme-channel-probe",
+        version="1.0.0",
+        description="a channel plugin with no routes",
+        license="MIT",
+        contract=">=2,<3",
+        categories=["utilities"],
+        provides=[
+            PluginItem(
+                kind=PluginItemKind.CHANNEL,
+                name="probe",
+                module="acme_channel_probe.register",
+                description="a route-less channel",
+            )
+        ],
+    )
+    monkeypatch.setattr("tai42_skeleton.app.channels_facet.packaged_spec_for_module", lambda module: spec)
+    facet.declare_door("probe", "acme_channel_probe.inbound")
+    facet.register("probe", _ProbeChannel())
     assert doors.lookup_door_staged("channel:probe") == _row("acme/channel-probe")
 
 
-def test_the_owner_with_no_binding_is_the_declaring_module_top_level_package(facet: ChannelsFacet) -> None:
+def test_the_owner_beside_no_packaged_spec_is_the_declaring_module_top_level_package(
+    facet: ChannelsFacet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tai42_skeleton.app.channels_facet.packaged_spec_for_module", lambda module: None)
     facet.declare_door("probe", "acme_channel_probe.routes.inbound")
     assert doors.lookup_door_staged("channel:probe").owner == "acme_channel_probe"

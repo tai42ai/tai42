@@ -7,12 +7,17 @@ and the active writer records. Exercised against a fake app bound to ``tai42_app
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypedDict, cast
 
 import pytest
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph import START, StateGraph
 from opentelemetry import context as otel_context
-from tai42_contract.monitoring import TraceContext
+from tai42_contract.monitoring import TokenUsage, TraceContext
+from tai42_contract.tools import collect_dispatch_usage
 
 from tai42_kit.llm.model_call_usage import DispatchUsageCallbackHandler
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler
@@ -114,3 +119,43 @@ def test_bind_opens_no_span(writer: _RecordingWriter) -> None:
         assert writer.opened == []
     finally:
         otel_context.detach(token)
+
+
+class _LevelState(TypedDict):
+    x: int
+
+
+@pytest.mark.parametrize("levels", [2, 3])
+async def test_a_request_of_a_nested_loop_reports_its_usage_once(writer: _RecordingWriter, levels: int) -> None:
+    writer.recording = False
+    usage = {"input_tokens": 900, "output_tokens": 100, "total_tokens": 1000}
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=usage)]))  # type: ignore[arg-type]
+
+    async def ask(state: _LevelState) -> dict[str, Any]:
+        await model.ainvoke("hi")
+        return {}
+
+    def loop_around(step: Any) -> Any:
+        graph = StateGraph(_LevelState)
+        graph.add_node("step", step)
+        graph.add_edge(START, "step")
+        compiled = graph.compile()
+
+        async def run(state: _LevelState) -> dict[str, Any]:
+            await compiled.ainvoke({"x": 1}, cast("RunnableConfig", bind_run_trace(None, None)))
+            return {}
+
+        return run
+
+    run: Any = ask
+    for _ in range(levels):
+        run = loop_around(run)
+    with collect_dispatch_usage() as reported:
+        await run({"x": 1})
+
+    assert reported == [TokenUsage(input_tokens=900, output_tokens=100, total_tokens=1000)]
+
+
+def test_bind_over_a_bound_config_reports_usage_once(writer: _RecordingWriter) -> None:
+    config = bind_run_trace(bind_run_trace(None, None), None)
+    assert [type(cb) for cb in config["callbacks"]] == [DispatchUsageCallbackHandler]

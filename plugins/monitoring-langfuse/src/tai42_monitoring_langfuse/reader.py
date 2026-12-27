@@ -58,9 +58,9 @@ class LangfuseReader:
         """List spans in the ``[t0, t1)`` window, optionally filtered and ordered."""
         return await self._spans.list_spans_in_window(t0, t1, run=run, kind=kind, filter_=filter_, order_by=order_by)
 
-    async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Return the full :class:`MonitoringTrace` for ``trace_id``."""
-        return await self._traces.get_trace(trace_id)
+    async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
+        """Return the :class:`MonitoringTrace` for ``trace_id``, its inputs and outputs only ``with_payloads``."""
+        return await self._traces.get_trace(trace_id, with_payloads=with_payloads)
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
         """Return one observation of ``trace_id`` with its full input/output."""

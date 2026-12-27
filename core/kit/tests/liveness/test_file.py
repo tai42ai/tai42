@@ -8,6 +8,9 @@ import os
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from multiprocessing.queues import Queue
 from multiprocessing.sharedctypes import Synchronized
 from multiprocessing.synchronize import Barrier
@@ -118,6 +121,67 @@ def test_a_file_left_by_a_dead_process_is_taken_over(tmp_path: Path) -> None:
     LivenessFile(path, interval=5.0).report(next_within=1.0)
 
     assert path.read_text() == f"{os.getpid()}\n6\n"
+
+
+@contextmanager
+def _file_whose_owner_s_pid_another_process_has(tmp_path: Path) -> Iterator[tuple[Path, int]]:
+    """A liveness file and temp file written before the live process that has their pid now started."""
+    path = tmp_path / "liveness"
+    written_at = time.time()
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        path.write_text(f"{child.pid}\n5\n")
+        # One second is what separates a kill from the restart that reuses the number.
+        os.utime(path, (written_at - 1, written_at - 1))
+        _temp_file(path, child.pid).write_text(f"{child.pid}\n6\n")
+        yield path, child.pid
+    finally:
+        child.communicate(timeout=WAIT_TIMEOUT_S)
+
+
+def test_a_dead_owner_s_file_is_taken_over_when_another_process_has_its_pid(tmp_path: Path) -> None:
+    with _file_whose_owner_s_pid_another_process_has(tmp_path) as (path, _):
+        LivenessFile(path, interval=5.0).report(next_within=1.0)
+
+    assert path.read_text() == f"{os.getpid()}\n6\n"
+    assert [entry.name for entry in tmp_path.iterdir()] == ["liveness"]
+
+
+def test_remove_removes_a_dead_owner_s_file_when_another_process_has_its_pid(tmp_path: Path) -> None:
+    with _file_whose_owner_s_pid_another_process_has(tmp_path) as (path, _):
+        LivenessFile(path, interval=5.0).remove()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_a_live_process_wrote_as_it_started_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "liveness"
+    writes = (
+        "import os, sys; open(sys.argv[1], 'w').write(f'{os.getpid()}\\n5\\n'); print(flush=True); sys.stdin.read()"
+    )
+    child = subprocess.Popen([sys.executable, "-c", writes, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+        with pytest.raises(RuntimeError, match=f"is owned by live process {child.pid}"):
+            LivenessFile(path, interval=5.0).report(next_within=1.0)
+    finally:
+        child.communicate(timeout=WAIT_TIMEOUT_S)
+
+
+def test_a_process_whose_age_the_system_does_not_tell_counts_as_the_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(file_module, "_process_age", lambda pid: None)
+    with (
+        _file_whose_owner_s_pid_another_process_has(tmp_path) as (path, pid),
+        pytest.raises(RuntimeError, match=f"is owned by live process {pid}"),
+    ):
+        LivenessFile(path, interval=5.0).report(next_within=1.0)
+
+
+def test_a_process_the_system_does_not_list_has_no_age() -> None:
+    assert file_module._process_age(_dead_pid()) is None
 
 
 def test_a_file_with_unparsable_content_is_refused(tmp_path: Path) -> None:
@@ -287,7 +351,7 @@ def _claim_in_child(
     """
     read_owner = file_module._owner
 
-    def owner_then_meet(target: Path) -> int | None:
+    def owner_then_meet(target: Path) -> file_module._Owner | None:
         owner = read_owner(target)
         holding, _ = flock_pids(target.parent)
         if os.getpid() in holding:

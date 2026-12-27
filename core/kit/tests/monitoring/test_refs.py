@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
 
 import orjson
@@ -9,6 +10,7 @@ import pytest
 from tai42_contract.monitoring import (
     MonitoringObservation,
     MonitoringReader,
+    MonitoringTrace,
     ObservationNotFoundError,
     PayloadRef,
     PayloadRefUnresolvedError,
@@ -25,6 +27,9 @@ from tai42_kit.monitoring import (
 )
 from tai42_kit.monitoring import (
     resolve_refs as _resolve_refs,
+)
+from tai42_kit.monitoring import (
+    resolve_trace_refs as _resolve_trace_refs,
 )
 
 _TRACE = "a" * 32
@@ -54,6 +59,10 @@ class _FakeReader:
 
 async def resolve_refs(value: Any, reader: _FakeReader, *, trace_id: str) -> Any:
     return await _resolve_refs(value, cast("MonitoringReader", reader), trace_id=trace_id)
+
+
+async def resolve_trace_refs(trace: MonitoringTrace, reader: _FakeReader) -> MonitoringTrace:
+    return await _resolve_trace_refs(trace, cast("MonitoringReader", reader))
 
 
 def _obs(span_id: str, *, trace_id: str = _TRACE, **fields: Any) -> tuple[tuple[str, str], MonitoringObservation]:
@@ -168,6 +177,18 @@ async def test_unrecorded_marker_and_plain_values_are_unchanged(chain_reader: _F
     assert chain_reader.calls == []
 
 
+async def test_only_a_container_that_holds_a_reference_is_built_anew(chain_reader: _FakeReader):
+    plain = {"n": [1, {"two": None}], "s": "text"}
+    assert await resolve_refs(plain, chain_reader, trace_id=_TRACE) is plain
+    value = {"plain": plain, "list": [plain, _decoded(payload_ref("A", "output", "/x"))]}
+    recorded = {"plain": plain, "list": list(value["list"])}
+    resolved = await resolve_refs(value, chain_reader, trace_id=_TRACE)
+    assert resolved == {"plain": plain, "list": [plain, [1, 2]]}
+    assert resolved["plain"] is plain
+    assert resolved["list"][0] is plain
+    assert value == recorded
+
+
 def test_pointer_token_escaping():
     assert escape_pointer_token("a/b~c") == "a~1b~0c"
     assert escape_pointer_token("~1") == "~01"
@@ -208,3 +229,89 @@ def test_payload_ref_value_equality_and_repr():
 
 def test_unrecorded_is_one_shared_instance():
     assert unrecorded() is unrecorded()
+
+
+def _trace_of(reader: _FakeReader) -> MonitoringTrace:
+    """Every record ``reader`` holds of the trace, as one read of it gives them."""
+    held = [o for (trace_id, _), o in reader._observations.items() if trace_id == _TRACE]
+    return MonitoringTrace(id=_TRACE, observations=held)
+
+
+async def test_a_trace_resolves_against_the_records_it_holds(chain_reader: _FakeReader):
+    trace = _trace_of(chain_reader)
+    resolved = await resolve_trace_refs(trace, chain_reader)
+    assert chain_reader.calls == []
+    assert [[o.input, o.output] for o in resolved.observations] == [
+        await resolve_refs([o.input, o.output], chain_reader, trace_id=_TRACE) for o in trace.observations
+    ]
+    assert resolved.observations[2].input == {"z": {"y": 2}}
+
+
+async def test_another_task_runs_between_two_observations():
+    theirs = [_obs(span, trace_id=_OTHER_TRACE, output=span) for span in ("X", "Y")]
+    ours = [
+        _obs("A", input=_decoded(payload_ref("X", "output", trace_id=_OTHER_TRACE))),
+        _obs("B", input=_decoded(payload_ref("Y", "output", trace_id=_OTHER_TRACE))),
+    ]
+    reader = _FakeReader(dict([*theirs, *ours]))
+    resolved_before: list[tuple[str, str]] = []
+
+    async def sibling() -> None:
+        resolved_before.extend(reader.calls)
+
+    task = asyncio.create_task(sibling())
+    await resolve_trace_refs(_trace_of(reader), reader)
+    await task
+    assert resolved_before == [(_OTHER_TRACE, "X")]
+    assert reader.calls == [(_OTHER_TRACE, "X"), (_OTHER_TRACE, "Y")]
+
+
+async def test_a_trace_reads_a_record_of_another_trace_once():
+    foreign = _decoded(payload_ref("O", "output", trace_id=_OTHER_TRACE))
+    reader = _FakeReader(
+        dict(
+            [
+                _obs("O", trace_id=_OTHER_TRACE, output="theirs"),
+                _obs("O", output="ours"),
+                _obs("P", input=foreign, output=[foreign]),
+            ]
+        )
+    )
+    resolved = await resolve_trace_refs(_trace_of(reader), reader)
+    assert (resolved.observations[1].input, resolved.observations[1].output) == ("theirs", ["theirs"])
+    assert reader.calls == [(_OTHER_TRACE, "O")]
+
+
+async def test_a_resolved_trace_changes_nothing_but_its_observations_payloads(chain_reader: _FakeReader):
+    recorded = _decoded(payload_ref("A", "output"))
+    trace = _trace_of(chain_reader).model_copy(
+        update={"input": recorded, "output": recorded, "tags": ["t"], "metadata": {"k": "v"}, "total_cost": 0.5}
+    )
+    before = trace.model_copy(deep=True)
+    resolved = await resolve_trace_refs(trace, chain_reader)
+    assert trace == before
+    assert resolved.model_dump(exclude={"observations"}) == before.model_dump(exclude={"observations"})
+    payloads = {"input", "output"}
+    assert [o.model_dump(exclude=payloads) for o in resolved.observations] == [
+        o.model_dump(exclude=payloads) for o in before.observations
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        payload_ref_decoded("missing", "output"),
+        _decoded(payload_ref("A", "output", trace_id=_OTHER_TRACE)),
+        _decoded(payload_ref("A", "output", "/nope")),
+        payload_ref_decoded("S", "input"),
+        {"$tai42_ref": {"span_id": "A", "field": "usage"}},
+    ],
+    ids=["missing-span", "missing-trace", "missing-pointer", "too-deep", "malformed"],
+)
+async def test_a_trace_refuses_a_reference_as_a_single_value_does(value: Any):
+    reader = _FakeReader(dict([_obs("A", output={"x": 1}), _obs("S", input=value)]))
+    with pytest.raises(PayloadRefUnresolvedError) as alone:
+        await resolve_refs(value, reader, trace_id=_TRACE)
+    with pytest.raises(PayloadRefUnresolvedError) as in_trace:
+        await resolve_trace_refs(_trace_of(reader), reader)
+    assert str(in_trace.value) == str(alone.value)

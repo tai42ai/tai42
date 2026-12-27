@@ -87,7 +87,7 @@ def get_file(
         Path | None,
         typer.Argument(
             help="The local file to write, or the directory a directory's content lands in; the path's name here "
-            "without one."
+            "without one, needed for the whole workspace."
         ),
     ] = None,
 ) -> None:
@@ -96,7 +96,12 @@ def get_file(
     Example: ``tai session files get <id> report.md ./report.md``
     """
     if local is None:
-        local = Path(PurePosixPath(path).name)
+        name = PurePosixPath(path).name
+        if not name:
+            raise typer.BadParameter(
+                "the whole workspace has no name of its own: give the local directory it lands in", param_hint="LOCAL"
+            )
+        local = Path(name)
     ctx_obj = app_context(ctx)
     headers = {"Accept": _GET_TYPES}
     try:

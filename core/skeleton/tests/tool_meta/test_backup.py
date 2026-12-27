@@ -27,8 +27,14 @@ from .._fakes.client_ctx import serve_fake_postgres
 from .conftest import FakeToolMetaPg
 
 
+def _between_the_reads(pg: FakeToolMetaPg) -> None:
+    """Runs right after an export read the folders; a test puts another user's write here."""
+
+
 class _Cursor:
     def __init__(self, pg: FakeToolMetaPg) -> None:
+        # What the reads see: the live tables, or the transaction's snapshot once it asked for one.
+        self._read = pg
         self._pg = pg
         self._one: Any = None
         self._all: list[Any] = []
@@ -45,11 +51,14 @@ class _Cursor:
         self._one = None
         self._all = []
 
-        if norm == "SELECT id, name, parent_id, created_at FROM tool_folders ORDER BY id":
+        if norm == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY":
+            self._read = copy.deepcopy(pg)
+        elif norm == "SELECT id, name, parent_id, created_at FROM tool_folders ORDER BY id":
             self._all = [
                 (f["id"], f["name"], f["parent_id"], f["created_at"])
-                for f in sorted(pg.folders.values(), key=lambda f: f["id"])
+                for f in sorted(self._read.folders.values(), key=lambda f: f["id"])
             ]
+            _between_the_reads(pg)
         elif norm == (
             "SELECT tool_name, display_name, folder_id, tags, hidden, badges, created_at "
             "FROM tool_meta ORDER BY tool_name"
@@ -64,10 +73,10 @@ class _Cursor:
                     list(m["badges"]),
                     m["created_at"],
                 )
-                for m in sorted(pg.meta.values(), key=lambda m: m["tool_name"])
+                for m in sorted(self._read.meta.values(), key=lambda m: m["tool_name"])
             ]
-        elif norm == "SELECT id FROM tool_folders":
-            self._all = [(fid,) for fid in pg.folders]
+        elif norm == "SELECT id, name, parent_id FROM tool_folders":
+            self._all = [(f["id"], f["name"], f["parent_id"]) for f in pg.folders.values()]
         elif norm == "SELECT tool_name FROM tool_meta":
             self._all = [(name,) for name in pg.meta]
         elif norm.startswith("INSERT INTO tool_folders"):
@@ -273,3 +282,87 @@ async def test_skip_vs_overwrite_over_existing_rows(pg: FakeToolMetaPg) -> None:
     assert pg.folders["f1"]["name"] == "Renamed"
     assert pg.meta["weather"]["display_name"] == "New label"
     assert pg.meta["weather"]["badges"] == ["storage-write"]  # the overwrite replaced the badge set
+
+
+_TS = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _folder(folder_id: str, name: str, parent_id: str | None = None) -> dict[str, Any]:
+    return {"id": folder_id, "name": name, "parent_id": parent_id, "created_at": _TS}
+
+
+def _filed(tool_name: str, folder_id: str) -> dict[str, Any]:
+    return {
+        "tool_name": tool_name,
+        "display_name": None,
+        "folder_id": folder_id,
+        "tags": [],
+        "hidden": None,
+        "badges": [],
+        "created_at": _TS,
+    }
+
+
+def _payload(folders: list[dict[str, Any]], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "folders": [{**folder, "created_at": _TS.isoformat()} for folder in folders],
+        "rows": [{**row, "created_at": _TS.isoformat()} for row in rows],
+    }
+
+
+def _paths(pg: FakeToolMetaPg) -> dict[str, str]:
+    """The folder path each tool is filed under."""
+
+    def path(folder_id: str) -> str:
+        folder = pg.folders[folder_id]
+        return folder["name"] if folder["parent_id"] is None else f"{path(folder['parent_id'])}/{folder['name']}"
+
+    return {row["tool_name"]: path(row["folder_id"]) for row in pg.meta.values()}
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("skip", (0, 1)), ("overwrite", (1, 0))])
+async def test_an_incoming_folder_of_a_present_ones_parent_and_name_is_that_folder(
+    pg: FakeToolMetaPg, mode: Any, counted: tuple[int, int]
+) -> None:
+    pg.folders = {"here": _folder("here", "Archive")}
+    payload = _payload(
+        [_folder("there", "Archive"), _folder("child", "Old", "there")],
+        [_filed("weather", "there"), _filed("news", "child")],
+    )
+
+    report = await import_tool_meta(payload, mode)
+
+    assert (report.created, report.updated, report.details["skipped_existing"]) == (3, *counted)
+    assert set(pg.folders) == {"here", "child"}
+    assert _paths(pg) == {"weather": "Archive", "news": "Archive/Old"}
+
+
+async def test_a_child_follows_its_parent_to_the_folder_the_parent_is_taken_as(pg: FakeToolMetaPg) -> None:
+    # The parent's own id is present too, under another name, and the child is listed first.
+    pg.folders = {"p": _folder("p", "Renamed"), "here": _folder("here", "Archive")}
+
+    await import_tool_meta(_payload([_folder("child", "Old", "p"), _folder("p", "Archive")], [_filed("news", "child")]))
+
+    assert _paths(pg) == {"news": "Archive/Old"}
+
+
+async def test_an_overwrite_keeps_apart_two_folders_whose_names_moved_on(pg: FakeToolMetaPg) -> None:
+    # The folder that held "Done" in the backup holds "Archive" now, the name another incoming folder has.
+    pg.folders = {"a": _folder("a", "Inbox"), "b": _folder("b", "Archive")}
+    payload = _payload([_folder("a", "Archive"), _folder("b", "Done")], [_filed("news", "a"), _filed("weather", "b")])
+
+    await import_tool_meta(payload, "overwrite")
+
+    assert _paths(pg) == {"news": "Archive", "weather": "Done"}
+
+
+async def test_an_export_holds_no_row_of_a_folder_made_after_it_read_the_folders(
+    pg: FakeToolMetaPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def file_in_a_new_folder(live: FakeToolMetaPg) -> None:
+        live.folders["new"] = _folder("new", "New")
+        live.meta["weather"] = _filed("weather", "new")
+
+    monkeypatch.setitem(globals(), "_between_the_reads", file_in_a_new_folder)
+
+    assert await export_tool_meta() == {"folders": [], "rows": []}

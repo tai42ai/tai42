@@ -20,7 +20,6 @@ def test_the_index_names_every_code() -> None:
         "turn_timeout",
         "turn_bound",
         "engine_result_error",
-        "unknown_ask",
         "describe_failed",
         "engine_turn_refused",
         "credential_unresolved",

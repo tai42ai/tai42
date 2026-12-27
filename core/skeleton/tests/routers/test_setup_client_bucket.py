@@ -55,3 +55,9 @@ async def test_a_trusted_proxy_yields_the_forwarded_client(trusted_proxy: None) 
     first = await _bucket(_request(client=("198.51.100.7", 1), headers={"X-Forwarded-For": "203.0.113.5"}))
     second = await _bucket(_request(client=("198.51.100.7", 1), headers={"X-Forwarded-For": "203.0.113.6"}))
     assert (first, second) == ("203.0.113.5", "203.0.113.6")
+
+
+async def test_the_line_the_trusted_proxy_added_names_the_client(trusted_proxy: None) -> None:
+    request = _request(client=("198.51.100.7", 1))
+    request.scope["headers"] += [(b"x-forwarded-for", b"192.0.2.1"), (b"x-forwarded-for", b"203.0.113.5")]
+    assert await _bucket(request) == "203.0.113.5"

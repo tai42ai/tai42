@@ -24,9 +24,11 @@ from multiprocessing.context import SpawnContext
 from multiprocessing.process import BaseProcess
 from multiprocessing.synchronize import Event
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.process_testing import flock_pids, posix_lock_pids
@@ -51,6 +53,10 @@ from tests.config._file_manager_children import (
 import tai42_skeleton.config.file_manager as fm
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
 from tai42_skeleton.config.file_manager import FileConfigManager
+from tai42_skeleton.manifest import Manifest
+
+from .._worker_bus import disable_bus
+from .fake_pipeline import _service
 
 # --- spawned-child start-up and exit ------------------------------------------
 #
@@ -194,15 +200,42 @@ def test_read_env_missing_raises(tmp_path) -> None:
 
 
 def test_read_env_parses_and_drops_valueless(tmp_path) -> None:
-    # ``BARE`` (no ``=``) parses to None; ``EMPTY=`` parses to "".
-    (tmp_path / ".env").write_text("A=1\nB=two\nEMPTY=\nBARE\n", encoding="utf-8")
+    # ``BARE`` (no ``=``) parses to None; ``EMPTY=`` and ``QUOTED=""`` parse to "". None of them is set.
+    (tmp_path / ".env").write_text('A=1\nB=two\nEMPTY=\nQUOTED=""\nBARE\n', encoding="utf-8")
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    parsed = mgr.read_env()
-    assert parsed["A"] == "1"
-    assert parsed["B"] == "two"
-    # Valueless (None) keys are filtered out; an explicit empty string is kept.
-    assert "BARE" not in parsed
-    assert parsed["EMPTY"] == ""
+    assert mgr.read_env() == {"A": "1", "B": "two"}
+
+
+async def test_a_blank_stored_line_does_not_block_a_save(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    disable_bus(monkeypatch)
+    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
+    monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
+    (tmp_path / ".env").write_text("TAI_BUS_REDIS_URL=\nOTHER=1\n", encoding="utf-8")
+    mgr = FileConfigManager(config_dir_path=str(tmp_path))
+    service, _admin, _bus = _service(mgr)
+
+    await service.apply_env_change({"OTHER": "2"})
+
+    assert mgr.read_env() == {"OTHER": "2"}
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == 'TAI_BUS_REDIS_URL=\nOTHER="2"\n'
+
+
+async def test_a_manifest_marker_over_a_blank_stored_line_is_refused_as_unset(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Resolved as set, the marker would hand a tool server the text "N/A" once the save dropped the line.
+    disable_bus(monkeypatch)
+    monkeypatch.delenv("STORED_BLANK_TOKEN", raising=False)
+    monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
+    (tmp_path / ".env").write_text("STORED_BLANK_TOKEN=\n", encoding="utf-8")
+    service, _admin, _bus = _service(FileConfigManager(config_dir_path=str(tmp_path)))
+
+    def mutator(document: dict[str, Any]) -> None:
+        config = {"url": "http://a", "headers": {"Authorization": "!ENV ${STORED_BLANK_TOKEN}"}}
+        document["mcp"] = [{"title": "a", "config": config}]
+
+    with pytest.raises(ValueError, match="STORED_BLANK_TOKEN"):
+        await service.apply_change(mutator)
 
 
 def test_write_env_creates_file_when_absent(tmp_path) -> None:
@@ -373,6 +406,91 @@ def test_write_env_empty_merge_writes_no_trailing_newline(tmp_path) -> None:
     assert (tmp_path / ".env").read_text(encoding="utf-8") == ""
 
 
+_HAND_WRITTEN_ENV = """\
+# The store of this deployment.
+
+export FIRST=one  # inline note
+SECOND='two words'
+# SWITCHED_OFF=1
+
+MULTI="line one
+line two"
+BLANK=
+not a setting line = = '
+LAST=end"""
+
+
+@pytest.mark.parametrize(
+    ("change", "before", "after"),
+    [
+        ({"SECOND": "new"}, "SECOND='two words'\n", 'SECOND="new"\n'),
+        ({"SECOND": ""}, "SECOND='two words'\n", ""),
+        ({"MULTI": "single"}, 'MULTI="line one\nline two"\n', 'MULTI="single"\n'),
+        ({"MULTI": ""}, 'MULTI="line one\nline two"\n', ""),
+        ({"LAST": "new"}, "LAST=end", 'LAST="new"\n'),
+        ({"ADDED": "x"}, "LAST=end", 'LAST=end\nADDED="x"\n'),
+    ],
+)
+def test_write_env_changes_only_the_lines_of_the_keys_it_writes(tmp_path, change, before: str, after: str) -> None:
+    path = tmp_path / ".env"
+    path.write_text(_HAND_WRITTEN_ENV, encoding="utf-8")
+    mgr = FileConfigManager(config_dir_path=str(tmp_path))
+    stored = mgr.read_env()
+
+    mgr.write_env(change)
+
+    assert path.read_text(encoding="utf-8") == _HAND_WRITTEN_ENV.replace(before, after)
+    assert mgr.read_env() == {key: value for key, value in {**stored, **change}.items() if value}
+
+
+@pytest.mark.parametrize(("value", "expected"), [("new", 'A="new"\nB=2\n'), ("", "B=2\n")])
+def test_write_env_leaves_one_line_of_a_key_the_file_repeats(tmp_path, value: str, expected: str) -> None:
+    (tmp_path / ".env").write_text("A=1\nB=2\nA=3\n", encoding="utf-8")
+    FileConfigManager(config_dir_path=str(tmp_path)).write_env({"A": value})
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "change", "line"),
+    [
+        ("A='never closed\n", {"B": "it's"}, 1),
+        ('A="never closed\nB=1\nC=2\n', {"B": "2"}, 1),
+        ('A="never closed\r\nB=1\r\nC=2\r\n', {"NEW": "x"}, 1),
+        ("# a note\nnot a setting line = = '\nB=1\n\n\nA=\"never closed\nC=2", {"NEW": "x"}, 6),
+        ("not a setting\r\n= = '\r\nB=1\r\n\r\nA=\"never closed\r\nC=2\r\n", {"NEW": "x"}, 5),
+    ],
+)
+def test_write_env_names_the_line_whose_open_quote_would_swallow_the_new_one(
+    tmp_path, text: str, change: dict[str, str], line: int
+) -> None:
+    path = tmp_path / ".env"
+    path.write_bytes(text.encode())
+    with pytest.raises(ValueError, match=rf"^line {line} of the stored \.env opens a quote it never closes") as info:
+        FileConfigManager(config_dir_path=str(tmp_path)).write_env(change)
+    assert "never closed" not in str(info.value)
+    assert path.read_bytes() == text.encode()
+
+
+@pytest.mark.parametrize(
+    ("change", "after"),
+    [
+        ({"B": "3"}, b'# a\r\nA=1\r\nB="3"\r\n\r\nM="x\r\ny"\r\n'),
+        ({"NEW": "n"}, b'# a\r\nA=1\r\nB=2\r\n\r\nM="x\r\ny"\r\nNEW="n"\r\n'),
+        ({"B": ""}, b'# a\r\nA=1\r\n\r\nM="x\r\ny"\r\n'),
+        ({"M": "x\ny"}, b'# a\r\nA=1\r\nB=2\r\n\r\nM="x\r\ny"\r\n'),
+    ],
+)
+def test_write_env_keeps_the_line_ends_of_the_file(tmp_path, change: dict[str, str], after: bytes) -> None:
+    path = tmp_path / ".env"
+    path.write_bytes(b'# a\r\nA=1\r\nB=2\r\n\r\nM="x\r\ny"\r\n')
+    mgr = FileConfigManager(config_dir_path=str(tmp_path))
+    assert mgr.read_env() == {"A": "1", "B": "2", "M": "x\ny"}
+
+    mgr.write_env(change)
+
+    assert path.read_bytes() == after
+
+
 # --- replace_env seam -------------------------------------------------------
 
 
@@ -435,6 +553,28 @@ def test_read_manifest_missing_raises(tmp_path) -> None:
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
     with pytest.raises(FileNotFoundError, match="Manifest not found"):
         mgr.read_manifest()
+
+
+def test_an_empty_manifest_file_is_an_empty_manifest(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "templates" / "manifest.yml").write_text("", encoding="utf-8")
+    (tmp_path / "manifest.yml").write_text("", encoding="utf-8")
+    mgr = FileConfigManager(config_dir_path=str(tmp_path))
+    assert mgr.read_manifest() == {}
+    assert mgr.read_manifest_preserved() == {}
+    assert mgr.read_defaults_manifest() == {}
+
+
+@pytest.mark.parametrize("text", ["[]", "- a\n", "false", "0"])
+def test_a_manifest_file_that_is_no_mapping_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path, text: str) -> None:
+    monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
+    (tmp_path / "manifest.yml").write_text(text, encoding="utf-8")
+    mgr = FileConfigManager(config_dir_path=str(tmp_path))
+    with pytest.raises(ValidationError, match="Input should be a valid dictionary"):
+        Manifest.model_validate(mgr.read_manifest())
+    with pytest.raises(TypeError, match="must be a mapping"):
+        mgr.read_manifest_preserved()
 
 
 def test_read_manifest_expands_env_tags(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

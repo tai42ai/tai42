@@ -23,7 +23,6 @@ so a caller never receives an answer it did not declare.
 """
 
 import asyncio
-from functools import lru_cache
 from typing import Annotated, Any, Literal, cast
 
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
@@ -33,6 +32,7 @@ from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage
 from tai42_contract.tools import report_dispatch_usage
 
+from tai42_kit.llm._model_cache import ModelCache
 from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.model_label import model_label
@@ -147,16 +147,19 @@ class ClassifyResponse(BaseModel):
 
 
 async def get_classifier_async(provider: str, **kwargs) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    """Build (or return the cached) classifier runnable for ``provider``, off the event loop."""
-    return await asyncio.to_thread(get_classifier, provider=provider, **kwargs)
+    """Build (or return the running loop's cached) classifier runnable for ``provider``, off the event loop."""
+    return await asyncio.to_thread(_cached_classifier.here(), provider, KwargsCacheKey(kwargs))
 
 
 def get_classifier(provider: str, **kwargs) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    """Build (or return the cached) classifier runnable for ``provider`` with the given kwargs."""
-    return _cached_classifier(provider, KwargsCacheKey(kwargs))
+    """Build (or return the cached) classifier runnable for ``provider`` with the given kwargs.
+
+    A runnable is kept for the event loop it was asked for on.
+    """
+    return _cached_classifier.here()(provider, KwargsCacheKey(kwargs))
 
 
-@lru_cache(maxsize=64)
+@ModelCache
 def _cached_classifier(provider: str, kwargs_key: KwargsCacheKey) -> Runnable[ClassifyRequest, ClassifyResponse]:
     # The caller's original kwargs flow to the constructor untouched (no JSON
     # round trip); secrets are unwrapped only at this seam.

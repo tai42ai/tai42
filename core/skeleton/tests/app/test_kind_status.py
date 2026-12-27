@@ -23,6 +23,7 @@ from tai42_skeleton.plugins.registry import StudioPluginError
 from tai42_skeleton.template import files_extra
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
+from .._fakes.webhook_verifier import RecordingVerifier
 
 _PLUGGABLE_KINDS = [
     "identity",
@@ -93,11 +94,13 @@ def bound_app(monkeypatch: pytest.MonkeyPatch, process_app_with_empty_manifest: 
     monkeypatch.setattr(app._storage_registry, "_provider", None)
     monkeypatch.setattr(app._backend_holder, "_backend", None)
     app._channel_registry.reset()
+    app._webhook_verifier_registry.reset()
     reset_monitoring()
     try:
         yield app
     finally:
         app._channel_registry.reset()
+        app._webhook_verifier_registry.reset()
         reset_monitoring()
 
 
@@ -313,15 +316,24 @@ def test_channels_active_lists_sorted_names(bound_app) -> None:
 def test_webhook_verifiers_off_when_none_configured(bound_app) -> None:
     row = _row("webhook_verifiers")
     assert row.state == "off"
-    assert row.detail == "no webhook verifiers configured"
+    assert row.detail == "no webhook verifiers registered"
 
 
-def test_webhook_verifiers_active_from_live_manifest(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
-    manifest = Manifest.model_validate({"webhook_verifier_modules": ["pkg.a", "pkg.b"]})
+def test_webhook_verifiers_active_names_a_verifier_a_lifecycle_module_registered(
+    bound_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = Manifest.model_validate({"lifecycle_modules": ["pkg.verifiers"]})
     monkeypatch.setattr(bound_app, "_manifest", manifest)
+    bound_app.webhook_verifiers.register("signed", RecordingVerifier())
     row = _row("webhook_verifiers")
     assert row.state == "active"
-    assert row.detail == "modules: pkg.a, pkg.b"
+    assert row.detail == "verifiers: signed"
+
+
+def test_webhook_verifiers_off_when_a_named_module_registers_none(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = Manifest.model_validate({"webhook_verifier_modules": ["pkg.a"]})
+    monkeypatch.setattr(bound_app, "_manifest", manifest)
+    assert _row("webhook_verifiers").state == "off"
 
 
 # -- config --------------------------------------------------------------------

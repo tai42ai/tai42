@@ -90,10 +90,11 @@ them at ask-time on top of this walk.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, TypeGuard
 
 import jsonschema
+from jsonschema.protocols import Validator
 from tai42_contract.channels import Channel
 from tai42_contract.interactions.models import (
     FormControl,
@@ -102,7 +103,7 @@ from tai42_contract.interactions.models import (
     check_form_property_names,
 )
 from tai42_kit.interactions.form_vocabulary import TIME_OF_KEY, VISIBLE_WHEN_OPS, drawn_number_bounds
-from tai42_kit.utils.data.json_schema_util import check_plain_json, check_schema_rules
+from tai42_kit.utils.data.json_schema_util import check_plain_json, check_schema_rules, schema_validator_class
 
 _SCALAR_TYPES = ("string", "boolean", "integer", "number")
 # The keyboard/input kinds a string field may declare via ``inputMode`` — the shared
@@ -120,7 +121,12 @@ _STRING_FORMATS = ("date", "time", "date-time", "email")
 def _validate_array_items(name: str, prop: dict[str, Any]) -> None:
     # An array property renders a multiple-choice control only when its ``items`` are
     # strings (optionally an ``enum`` of strings); any other item schema carries no
-    # control and is refused naming the property.
+    # control and is refused naming the property, as is an ``enum`` on the array itself, whose
+    # choices would each be a whole list.
+    if prop.get("enum") is not None:
+        raise ValueError(
+            f"form schema property {name!r} is an array with an enum of its own; its choices belong on its 'items'"
+        )
     items = prop.get("items")
     if not isinstance(items, dict):
         raise ValueError(f"form schema property {name!r} is an array but declares no object 'items' schema")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
@@ -317,6 +323,21 @@ def _validate_number_bounds(name: str, prop: dict[str, Any]) -> None:
         raise ValueError(f"form schema property {name!r} has bounds no {what} can meet ({declared})")
 
 
+def _validate_visible_when_operands(name: str, predicate: dict[str, Any]) -> None:
+    # What evaluating a ``visibleWhen`` reads: the name of the field it depends on, and an ``in`` list.
+    field = predicate.get("field")
+    if not isinstance(field, str) or not field:
+        raise ValueError(f"form schema property {name!r} visibleWhen must name a non-empty 'field'")
+    if "in" in predicate and not isinstance(predicate["in"], list):
+        raise ValueError(f"form schema property {name!r} visibleWhen 'in' must be a list")
+
+
+def _validate_visible_when_target(name: str, predicate: dict[str, Any], properties: Mapping[str, Any]) -> None:
+    field = predicate["field"]
+    if field not in properties:
+        raise ValueError(f"form schema property {name!r} visibleWhen names undeclared property {field!r}")
+
+
 def _validate_visible_when(name: str, prop: dict[str, Any]) -> None:
     # Shape-check the optional ``visibleWhen`` predicate on a property (its referenced
     # field's existence is cross-checked once all properties are known).
@@ -325,9 +346,7 @@ def _validate_visible_when(name: str, prop: dict[str, Any]) -> None:
         return
     if not isinstance(predicate, dict):
         raise ValueError(f"form schema property {name!r} visibleWhen must be an object")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-    field = predicate.get("field")
-    if not isinstance(field, str) or not field:
-        raise ValueError(f"form schema property {name!r} visibleWhen must name a non-empty 'field'")
+    _validate_visible_when_operands(name, predicate)
     extra = set(predicate) - {"field", *VISIBLE_WHEN_OPS}
     if extra:
         raise ValueError(f"form schema property {name!r} visibleWhen has unknown keys {sorted(extra)}")
@@ -336,7 +355,7 @@ def _validate_visible_when(name: str, prop: dict[str, Any]) -> None:
         raise ValueError(
             f"form schema property {name!r} visibleWhen must carry exactly one of {', '.join(VISIBLE_WHEN_OPS)}"
         )
-    if "in" in predicate and (not isinstance(predicate["in"], list) or not predicate["in"]):
+    if "in" in predicate and not predicate["in"]:
         raise ValueError(f"form schema property {name!r} visibleWhen 'in' must be a non-empty list")
     if "notEmpty" in predicate and predicate["notEmpty"] is not True:
         raise ValueError(f"form schema property {name!r} visibleWhen 'notEmpty' must be true")
@@ -393,11 +412,9 @@ def _check_cross_references(fields: list[tuple[str, dict, bool]]) -> None:
     for name, prop, _ in fields:
         predicate = prop.get("visibleWhen")
         if isinstance(predicate, dict):
-            field = predicate.get("field")
-            if field == name:
+            if predicate["field"] == name:
                 raise ValueError(f"form schema property {name!r} visibleWhen cannot reference itself")
-            if field not in props:
-                raise ValueError(f"form schema property {name!r} visibleWhen names undeclared property {field!r}")
+            _validate_visible_when_target(name, predicate, props)
 
 
 def channel_form_fields(schema: Any) -> list[tuple[str, dict, bool]]:
@@ -436,11 +453,21 @@ def channel_form_fields(schema: Any) -> list[tuple[str, dict, bool]]:
     return fields
 
 
+def form_schema_validator(schema: dict[str, Any]) -> type[Validator]:
+    """The validator class a form ``schema`` and its answers are judged with.
+
+    The one the schema's own ``$schema`` names, Draft 2020-12 when it names none. Raises
+    ``ValueError`` when the ``$schema`` is not a URI string, which names no dialect at all.
+    """
+    return schema_validator_class(schema, jsonschema.Draft202012Validator, subject="form schema")
+
+
 def check_form_schema_rules(schema: dict[str, Any]) -> None:
     """Raise ``ValueError`` naming the property when ``schema`` breaks the JSON Schema rules.
 
-    The meta-check (Draft 2020-12, with its format checks: a ``pattern`` must compile) is the
-    one the form answer check runs before it judges an answer; no number in the schema may be
+    The meta-check (of the version the schema names, :func:`form_schema_validator`, with its format
+    checks: a ``pattern`` must compile) is the one the form answer check runs before it judges an
+    answer; no number in the schema may be
     an infinity or a NaN and the schema may not hold itself; and every subschema the answer check
     evaluates holds the rules of the dialect it names, with every ``$ref``/``$dynamicRef``
     resolving inside the schema (no schema is fetched) and no cycle of references that never
@@ -453,17 +480,29 @@ def check_form_schema_rules(schema: dict[str, Any]) -> None:
     """
     check_form_property_names(schema)
     check_form_date_rules(schema)
-    check_schema_rules(schema, jsonschema.Draft202012Validator, subject="form schema")
+    check_schema_rules(schema, form_schema_validator(schema), subject="form schema")
 
 
-def validate_form_answer_schema(schema: dict[str, Any]) -> None:
+def _validate_own_choices(name: str, prop: dict[str, Any]) -> None:
+    # An ``enum`` on an array itself lists whole answers, so one with no list in it admits none.
+    enum = prop.get("enum")
+    if prop.get("type") == "array" and isinstance(enum, list) and not any(isinstance(each, list) for each in enum):
+        raise ValueError(
+            f"form schema property {name!r} is an array with an enum of its own that holds no list, so no answer "
+            f"can match it; its choices belong on its 'items'"
+        )
+
+
+def validate_form_answer_schema(schema: dict[str, Any], *, reaction_choices: Collection[str] = ()) -> None:
     """Refuse a form schema no answer could ever be accepted against; return ``None`` when one could.
 
     The schema must hold the JSON Schema rules, its references included, carry no number that is
     not finite and not hold itself (:func:`check_form_schema_rules`), and some answer must meet each property's bounds:
     no ``minimum``/``maximum`` (or their exclusive forms) that no value lies within, no
-    ``minLength`` above ``maxLength``, no ``minItems`` above ``maxItems``. Raises ``ValueError``
-    naming the property. A form delivered over a channel is held to these through
+    ``minLength`` above ``maxLength``, no ``minItems`` above ``maxItems``. An array's own ``enum`` must
+    hold a list, except on a field named in ``reaction_choices``, whose answer is judged by its type
+    alone. A ``visibleWhen`` must name a field the form declares, and an ``in`` in it be a list.
+    Raises ``ValueError`` naming the property. A form delivered over a channel is held to these through
     :func:`channel_form_fields`; this is the check for a form answered in the in-app inbox, whose
     schema is not held to the channel subset.
     """
@@ -472,8 +511,15 @@ def validate_form_answer_schema(schema: dict[str, Any]) -> None:
     if not isinstance(properties, dict):
         return
     for name, prop in properties.items():
-        if isinstance(prop, dict):
-            _validate_answerable_bounds(str(name), prop)
+        if not isinstance(prop, dict):
+            continue
+        _validate_answerable_bounds(str(name), prop)
+        if name not in reaction_choices:
+            _validate_own_choices(str(name), prop)
+        predicate = prop.get("visibleWhen")
+        if isinstance(predicate, dict):
+            _validate_visible_when_operands(str(name), predicate)
+            _validate_visible_when_target(str(name), predicate, properties)
 
 
 def validate_channel_form_schema(schema: dict) -> None:

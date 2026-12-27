@@ -137,7 +137,7 @@ def test_a_shared_connection_whose_variable_is_files_stands_beside_a_ways_key_fi
 
     async def scenario(hold: Hold) -> None:
         _, frame = await hold.placed()
-        [_, call] = hold.runtime.sandbox.execs
+        call = hold.write()
         unpacked = subprocess.run(
             ["tar", "-x", "-C", str(tmp_path)], input=call.stdin, capture_output=True, check=False
         )
@@ -177,8 +177,7 @@ def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_tol
         assert not placing.done()
         send(handle, TakenFrame(id=frame["id"]))
         await placing
-        read_home, call = hold.runtime.sandbox.execs
-        assert read_home.argv == HOME_READ
+        call = hold.write()
         creds = f"{ENGINE_HOME}/creds"
         assert call.argv == [
             "sh",

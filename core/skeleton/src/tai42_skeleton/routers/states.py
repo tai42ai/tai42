@@ -29,6 +29,16 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_body_int, read_json_object, read_page_window
+from tai42_skeleton.operations.response_models.states import (
+    StateApplyRequest,
+    StateAttachmentUpdateRequest,
+    StateFoldRequest,
+    StateRecordDocument,
+    StateRecordPatch,
+    StateSearchRequest,
+    StateTemplateJqApplyRequest,
+    StateValidateRequest,
+)
 from tai42_skeleton.operations.state_templates import (
     delete_state_template as _delete_state_template_op,
 )
@@ -264,13 +274,15 @@ async def _extract_template_jq_params(request: Request) -> dict[str, Any]:
     """An input-purpose ``template_jq`` program's declared parameters from the query string.
 
     Each ``?<name>=<json>`` is decoded as a JSON value (so a param may be any JSON, not
-    only a string). A value that is not valid JSON is a loud 400.
+    only a string). A value that is not valid JSON, one with a NaN or an infinity in it
+    included, is a loud 400.
     """
     params: dict[str, Any] = {}
     for name, raw in request.query_params.items():
         try:
             params[name] = json.loads(raw)
-        except ValueError as exc:
+            json.dumps(params[name], allow_nan=False)
+        except JSON_PARSE_ERRORS as exc:
             raise BadRequestError(f"template_jq param {name!r} must be a JSON value: {exc}") from exc
     return {"params": params}
 
@@ -470,6 +482,7 @@ update_state_attachment = register_operation_route(
     path="/api/states/{name}/attachments/{template}",
     method="PATCH",
     context_extractor=_extract_attach_declarations,
+    request_model=StateAttachmentUpdateRequest,
     action="write",
 )
 detach_state_template = register_operation_route(
@@ -505,6 +518,7 @@ search_state_records = register_operation_route(
     path="/api/states/{name}/records/search",
     method="POST",
     context_extractor=_extract_search,
+    request_model=StateSearchRequest,
     # A POST search reads records but its authz class follows its method (the platform
     # ties POST to the write class, as the preset dry-run door does) — never a POST=read.
     action="write",
@@ -521,6 +535,7 @@ validate_state_record = register_operation_route(
     path="/api/states/{name}/records/validate",
     method="POST",
     context_extractor=_extract_validate_body,
+    request_model=StateValidateRequest,
     action="write",
 )
 check_state_records = register_operation_route(
@@ -547,6 +562,7 @@ replace_state_record = register_operation_route(
     path=_RECORD_PATH,
     method="PUT",
     context_extractor=_extract_record_body,
+    request_model=StateRecordDocument,
     action="write",
 )
 merge_state_record = register_operation_route(
@@ -556,6 +572,7 @@ merge_state_record = register_operation_route(
     path=_RECORD_PATH,
     method="PATCH",
     context_extractor=_extract_record_patch,
+    request_model=StateRecordPatch,
     action="write",
 )
 apply_state_record = register_operation_route(
@@ -565,6 +582,7 @@ apply_state_record = register_operation_route(
     path=f"{_RECORD_PATH}/deltas",
     method="POST",
     context_extractor=_extract_apply,
+    request_model=StateApplyRequest,
     action="write",
 )
 erase_state_record = register_operation_route(
@@ -582,6 +600,7 @@ fold_state_record = register_operation_route(
     path=f"{_RECORD_PATH}/fold",
     method="POST",
     context_extractor=_extract_fold,
+    request_model=StateFoldRequest,
     action="write",
 )
 list_state_writes = register_operation_route(
@@ -614,6 +633,7 @@ apply_state_template_jq = register_operation_route(
     path=f"{_RECORD_PATH}/template-jq/{{program}}",
     method="POST",
     context_extractor=_extract_template_jq_body,
+    request_model=StateTemplateJqApplyRequest,
     action="write",
 )
 

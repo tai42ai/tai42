@@ -6,30 +6,36 @@ subcommand dispatch, boot-readiness gating, off-loop running, composed
 warm/cold shutdown wiring and drain-on-cancellation all come from
 :class:`~tai42_kit.backend.ManagedBackend`, whose ``launch`` is the sole
 :class:`~tai42_contract.backend.Backend` method and is never overridden here.
+``worker`` and ``beat`` run on the host's thread; ``dashboard`` blocks the loop.
 """
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
 from collections.abc import Mapping, Sequence
-from typing import ClassVar, Self
+from pathlib import Path
+from typing import Any, ClassVar, Self
 
+from redis import Redis
+from rq_scheduler.utils import setup_loghandlers
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
 from tai42_kit.backend import ManagedBackend
 
+from tai42_backend_rq import beat
+from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.settings import RqSettings, rq_settings
-from tai42_backend_rq.worker import RqWorkerRuntime
+from tai42_backend_rq.worker import RqWorkerRuntime, rq_redis_connection
 
 
 class _InlineRuntime(BackendRuntime):
     """A runtime run INLINE on the serving loop, from its raw subcommand args.
 
-    Beat and the dashboard pull no queued work, so there is nothing to
-    readiness-gate and nothing to drain; they block the loop deliberately and
-    keep whatever signal disposition their own CLI installs. That is a decision,
-    not an oversight: nothing else runs on their loop, so there is no host
-    handler for a vendor install to destroy.
+    The dashboard runs rq-dashboard's command whole on the serving loop: this
+    process is no fleet member — no census row, no reload or recycle — and stops
+    as the command stops on the process's signals.
     """
 
     mode = ExecutionMode.inline
@@ -53,31 +59,74 @@ class _VendorCliRuntime(_InlineRuntime):
         sys.argv = [self.argv0, *self._args]
 
 
-class RqBeatRuntime(_InlineRuntime):
-    """The rq beat: moves due scheduled jobs onto the queue.
+class RqBeatRuntime(BackendRuntime):
+    """The rq beat: moves due scheduled jobs onto the queue, on the host's thread.
 
-    It enqueues work rather than pulling it, so it is not a consuming runtime. Its
-    options are parsed by :func:`~tai42_backend_rq.beat.run_beat`, and each pass of the
-    scheduler's loop reports this process's progress.
+    It enqueues work rather than pulling it, so it is not a consuming runtime. Its options are
+    those of :data:`~tai42_backend_rq.beat.beat_command`, and each pass of the scheduler's loop
+    reports this process's progress. The run holds the scheduler the build made, and so the
+    scheduler class, the queue class and the connection of the beat module this build saw,
+    whatever a later config reload re-imports.
     """
 
     name = "beat"
+    mode = ExecutionMode.worker_thread
     liveness = ProgressLiveness()
 
+    def __init__(self, options: Mapping[str, Any]) -> None:
+        """Hold the parsed ``options`` and the stop the scheduler's loop reads."""
+        self._options = options
+        self._stop = threading.Event()
+        self._connection: Redis | None = None
+        self._scheduler: beat.HostedScheduler | None = None
+
+    @classmethod
+    def from_args(cls, args: Sequence[str]) -> Self:
+        """Parse the beat's options strictly: an unknown one raises :class:`click.UsageError`."""
+        with beat.beat_command.make_context("rq-scheduler", list(args)) as context:
+            return cls(context.params)
+
     async def build(self) -> None:
-        """Take the scheduler's entry from the beat module.
-
-        The run holds the entry it took here, and so runs the scheduler class, the queue class
-        and the connection factory of the beat module this build saw, whatever a later config
-        reload re-imports.
-        """
-        from tai42_backend_rq import beat
-
-        self._run_beat = beat.run_beat
+        """Apply ``--path`` and ``--pid``, then build the scheduler on a connection made by the kit seam."""
+        options = self._options
+        if options["path"]:
+            sys.path = options["path"].split(":") + sys.path
+        if options["pid"]:
+            Path(options["pid"]).write_text(str(os.getpid()))
+        self._connection = rq_redis_connection(options["url"])
+        self._scheduler = beat.HostedScheduler(
+            connection=self._connection,
+            interval=options["interval"],
+            job_class=options["job_class"],
+            queue_class=TaskBudgetQueue,
+            report_progress=self.report_progress,
+            stop=self._stop,
+        )
 
     def run_blocking(self) -> None:
-        """Run the rq scheduler in the foreground on a connection built by the kit seam."""
-        self._run_beat(self._args, report_progress=self.report_progress)
+        """Run the scheduler's loop until it is asked to stop, or for one pass with ``--burst``."""
+        if self._scheduler is None:
+            raise RuntimeError("rq beat runtime was driven before build() constructed the scheduler")
+        options = self._options
+        setup_loghandlers("DEBUG" if options["verbose"] else "WARNING" if options["quiet"] else "INFO")
+        try:
+            self._scheduler.run(burst=options["burst"])
+        except beat.BeatStopped:
+            return
+
+    def request_drain(self) -> None:
+        """End the scheduler's loop at its next pass."""
+        self._stop.set()
+
+    @property
+    def drain_window(self) -> float:
+        """The sleep between two passes, ``--interval``: the loop reads the stop at the top of each."""
+        return float(self._options["interval"])
+
+    async def aclose(self) -> None:
+        """Close the scheduler's connection."""
+        if self._connection is not None:
+            self._connection.close()
 
 
 class RqDashboardRuntime(_VendorCliRuntime):
@@ -114,7 +163,7 @@ class RqBackend(ManagedBackend):
 
     @property
     def dispatch_settings(self) -> RqSettings:
-        """The ``RQ_`` env group, read live: its ``task_timeout`` sizes the base's drain budget."""
+        """The ``RQ_`` env group, read live."""
         return rq_settings()
 
 

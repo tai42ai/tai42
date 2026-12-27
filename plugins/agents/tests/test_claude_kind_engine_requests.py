@@ -20,10 +20,9 @@ from tai42_contract.interactions.models.formats import AnswerFormat
 from tai42_agents.claude_code.engine.protocol import AskFrame, CallFrame, DescribeFrame, UpFrame
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs, HoldDroppedError
 from tai42_agents.claude_code.kind.engine_requests import EngineRequests
-from tai42_agents.claude_code.kind.life import NOTHING_ACKNOWLEDGED
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
-from ._kind_engine import HELLO, TOOL, read, send
+from ._kind_engine import HELLO, NOTHING_LOGGED, TOOL, read, send
 from ._session_runtime_fake import (
     SESSION_HOME,
     BridgeCall,
@@ -68,7 +67,7 @@ class Hold:
                 act=self._act,
                 fail=self._never,
                 engine_gone=self._never,
-                protocol_fault=self._never,
+                relays_failed=self._never,
                 relay_killed=self._never,
                 act_failed=self._act_failed,
             ),
@@ -79,7 +78,7 @@ class Hold:
         )
         self.handle: FakeExecHandle
 
-    async def _never(self, runtime: SessionRuntime, cause: object) -> Any:
+    async def _never(self, runtime: SessionRuntime, *cause: object) -> Any:
         raise AssertionError(cause)
 
     async def _act(self, runtime: SessionRuntime, frame: Any, frame_id: str) -> None:
@@ -96,7 +95,7 @@ class Hold:
         return None
 
     async def open(self) -> None:
-        opening = asyncio.create_task(self.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS, home=SESSION_HOME))
+        opening = asyncio.create_task(self.delivery.open(NOTHING_LOGGED, SETTINGS, home=SESSION_HOME))
         self.handle = await asyncio.wait_for(self.runtime.sandbox.started.get(), DEADLINE_SECONDS)
         await self.answer()
         self.send(HELLO)
@@ -324,6 +323,27 @@ def test_the_calls_of_a_turn_are_waited_for_and_those_of_its_works_are_not() -> 
         assert hold.handle.written.empty()
         works.release.set()
         assert (await hold.answer())["call_id"] == "c2"
+
+    run(scenario)
+
+
+def test_the_calls_of_a_turn_that_ended_are_answered_ended_and_waited_for_no_more_while_a_works_go_on() -> None:
+    async def scenario(hold: Hold) -> None:
+        own, works = HeldBridge(), HeldBridge()
+        hold.engine_turn._bridge = own
+        work = hold.runtime.works["w"] = FakeWorkRuntime("w")
+        work._bridge = works
+        hold.send(call(1, turn=2), call(2, turn=2, work_id="w"))
+        await until(lambda: own.calls and works.calls)
+        await hold.requests.end_turn_calls(2)
+        assert await hold.answer() == call_error(1, "turn 2 ended")
+        await asyncio.wait_for(hold.requests.wait_turn_calls_answered(2), DEADLINE_SECONDS)
+        own.release.set()
+        await let_run(20)
+        assert hold.handle.written.empty()
+        works.release.set()
+        assert (await hold.answer())["call_id"] == "c2"
+        assert hold.failed == []
 
     run(scenario)
 

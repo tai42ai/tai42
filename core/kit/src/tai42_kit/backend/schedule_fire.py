@@ -24,11 +24,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import ToolHandOver
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.sessions import SessionOrigin, SessionOriginRecord
 
 from tai42_kit.interactions import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.interactions.door_contract import DOOR_EXPRESSION_FAILURES
 from tai42_kit.interactions.record_fire import record_input_fire
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_NAME, schedule_subject_context
 from tai42_kit.utils.state_context import current_state_context
@@ -54,6 +56,12 @@ SCHEDULE_DOOR = DoorDeclaration(
 )
 
 
+class ScheduleExpressionError(ValueError):
+    """An expression of the schedule's own contract failed, before anything of the fire was handed to its tool."""
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+
 async def fire_schedule_door(
     dispatch_name: str,
     arguments: dict[str, Any],
@@ -71,15 +79,21 @@ async def fire_schedule_door(
     around the start alone. ``receives_outcome`` is ``True`` for the run-once create (a live HTTP receiver takes
     the outcome inline) and ``False`` for a recurring worker fire (receiver-less — a park is
     subject-tracked and a ``to="caller"`` resume fires the run's own delivery).
+
+    An expression of ``contract`` that fails raises :class:`ScheduleExpressionError` with its own words; whatever
+    the hand-over raises, the tool's own failing expression included, propagates as itself.
     """
     with schedule_subject_context(subject):
         context = current_state_context()
         parked = await tai42_app.interactions.list_parked_for(context)
-        outcome = await evaluate_door_contract(
-            contract or ParkableDoorMixin(),
-            arguments,
-            parked_entries_for_jq(parked),
-        )
+        try:
+            outcome = await evaluate_door_contract(
+                contract or ParkableDoorMixin(),
+                arguments,
+                parked_entries_for_jq(parked),
+            )
+        except DOOR_EXPRESSION_FAILURES as exc:
+            raise ScheduleExpressionError(str(exc)) from exc
         start = _schedule_start(dispatch_name, arguments, outcome)
         return await tai42_app.interactions.hand_over_to_tool(
             ToolHandOver(
@@ -155,4 +169,4 @@ def _schedule_start(
     return _start
 
 
-__all__ = ["SCHEDULE_DOOR", "fire_schedule_door", "fire_schedule_input"]
+__all__ = ["SCHEDULE_DOOR", "ScheduleExpressionError", "fire_schedule_door", "fire_schedule_input"]

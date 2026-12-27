@@ -1,6 +1,6 @@
 """The event turn's store surface — the event dedupe family (its own key namespace running
 the SAME claim as the channel door), the thread-membership check the event door takes before
-entering a thread, the newest-record reader delivery reads a thread's identity from, and the
+entering a thread, the newest-record read the event door finds a thread by, the walk of a thread's records, and the
 round-trip of an event record's ``inbound_kind`` / ``inbound_event`` / ``submitted_by``
 fields against the faked redis hash + string + Lua seam."""
 
@@ -99,14 +99,14 @@ async def test_latest_thread_record_returns_the_newest_record(monkeypatch):
     base = time.time()
     await create_record(store, _event_record("older", thread_id="bridge:line:t1", created_at=base))
     await create_record(store, _event_record("newer", thread_id="bridge:line:t1", created_at=base + 5))
-    latest = await store.latest_thread_record("line", "bridge:line:t1", skip_sends=False)
+    latest = await store.latest_thread_record("line", "bridge:line:t1")
     assert latest is not None
     assert latest.message_id == "newer"
     # A thread with no record reads as ``None``, never a silent empty record.
-    assert await store.latest_thread_record("line", "bridge:line:absent", skip_sends=False) is None
+    assert await store.latest_thread_record("line", "bridge:line:absent") is None
 
 
-async def test_latest_thread_record_reads_past_a_member_removed_during_its_walk(monkeypatch):
+async def test_the_walk_of_a_thread_reads_past_a_member_removed_during_it(monkeypatch):
     fake = FakeRecordRedis()
     fake.seed_route("line")
     store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
@@ -141,10 +141,9 @@ async def test_latest_thread_record_reads_past_a_member_removed_during_its_walk(
 
     monkeypatch.setattr(type(store), "_load_searched_record", _load_then_remove_newest)
 
-    latest = await store.latest_thread_record("line", "bridge:line:t1", skip_sends=True)
+    walked = [record.message_id async for record in store.iter_thread_records(["line"], "bridge:line:t1")]
 
-    assert latest is not None
-    assert latest.message_id == "newer"
+    assert walked == ["send-b", "send-a", "newer", "older"]
 
 
 # -- record round-trip of the event fields ------------------------------------

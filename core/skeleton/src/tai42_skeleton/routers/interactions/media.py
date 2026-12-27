@@ -19,8 +19,10 @@ from tai42_skeleton.operations.storage import _content_disposition
 
 
 def _reply(body: bytes, *, media_type: str, headers: dict[str, str], head: bool) -> Response:
-    # A HEAD serves the same headers with no body (the plain GET path, empty payload).
-    return Response(b"" if head else body, media_type=media_type, headers=headers)
+    # A HEAD serves the same headers with no body, the length of the body a GET serves among them.
+    if head:
+        return Response(b"", media_type=media_type, headers={**headers, "Content-Length": str(len(body))})
+    return Response(body, media_type=media_type, headers=headers)
 
 
 def _error(message: str, status: int, *, head: bool) -> Response:

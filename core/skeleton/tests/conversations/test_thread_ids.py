@@ -73,7 +73,7 @@ def test_person_id_of(thread_id: str, person: str | None) -> None:
 
 
 def _person(*address_routes: list[str]) -> SimpleNamespace:
-    return SimpleNamespace(addresses=[SimpleNamespace(routes=routes) for routes in address_routes])
+    return SimpleNamespace(addresses=[SimpleNamespace(routes=routes, address="x") for routes in address_routes])
 
 
 def test_person_routes_spans_every_address() -> None:

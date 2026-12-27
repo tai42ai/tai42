@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib
 import logging
 import sys
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -209,6 +211,39 @@ def test_extra_whose_backing_file_was_deleted_is_dropped_not_raised(tmp_path, mo
         sys.modules.pop(leaf, None)
         sys.modules.pop(sibling, None)
         sys.modules.pop("deleted_sibling_pkg", None)
+
+
+@pytest.fixture
+def updated_pkg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """The folder of an importable package holding one leaf; its modules leave the cache after the test."""
+    pkg = tmp_path / "updated_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "leaf.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield pkg
+    for name in [name for name in sys.modules if name.split(".")[0] == "updated_pkg"]:
+        sys.modules.pop(name)
+
+
+@pytest.mark.parametrize("flattened", [False, True], ids=["folder-removed", "folder-became-a-module"])
+def test_an_extra_module_whose_folder_is_gone_is_dropped_not_raised(updated_pkg, caplog, flattened: bool):
+    if flattened:
+        (updated_pkg / "routes.py").write_text("")
+    with caplog.at_level(logging.INFO, logger="tai42_skeleton.app.importer"):
+        reloaded = import_or_reload_package("updated_pkg.leaf", ["updated_pkg.routes.items"])
+    assert reloaded == ["updated_pkg.leaf"]
+    assert any(
+        "dropping stale route-sibling extra updated_pkg.routes.items" in record.message for record in caplog.records
+    )
+
+
+def test_an_extra_module_whose_package_misses_another_module_is_raised(updated_pkg):
+    (updated_pkg / "routes").mkdir()
+    (updated_pkg / "routes" / "__init__.py").write_text("import updated_pkg_missing_dependency\n")
+    (updated_pkg / "routes" / "items.py").write_text("")
+    with pytest.raises(ModuleNotFoundError, match="updated_pkg_missing_dependency"):
+        import_or_reload_package("updated_pkg.leaf", ["updated_pkg.routes.items"])
 
 
 def test_stable_cycle_fallback_orders_by_depth_then_name():

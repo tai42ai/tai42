@@ -8,6 +8,7 @@ listings). The reaper's due lists and claims live in ``reaper_dues``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 from collections.abc import Awaitable, Callable, Sequence
@@ -16,6 +17,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
 
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import (
     DeliveryAddress,
@@ -448,7 +450,8 @@ class _StoreReads(_StoreKeys):
         holds zero store-key knowledge:
 
         * a phantom group (its stream expired but it lingers in the index) is
-          pruned from BOTH ``pending_key`` and ``pending_deadline_key`` and skipped;
+          pruned from BOTH ``pending_key`` and ``pending_deadline_key`` and skipped,
+          unless a question joined it since the read;
         * an answered or missing state is skipped;
         * an abandoned pending question (past its deadline — e.g. a SIGKILLed
           waiter whose cleanup never ran) is pruned via ``prune_pending`` and
@@ -467,8 +470,7 @@ class _StoreReads(_StoreKeys):
             if not entries:
                 # The group's stream expired but lingered in the indexes — prune
                 # the phantom from both so the badge/list don't count it.
-                await r.zrem(self.pending_key, group_id)
-                await r.zrem(self.pending_deadline_key, group_id)
+                await self._drop_phantom_group(r, group_id)
                 continue
             requests = [
                 InteractionRequest.model_validate_json(serde.as_str(fields.get("request") or fields.get(b"request")))
@@ -497,6 +499,19 @@ class _StoreReads(_StoreKeys):
                     continue
                 pending.append(PendingQuestion(position=place, request=req))
         return pending
+
+    async def _drop_phantom_group(self, r: Redis, group_id: str) -> None:
+        """Take a group with no stream off both pending indexes; one a question joined meanwhile stays."""
+        group_key = self.group_key(group_id)
+        async with r.pipeline() as pipe:
+            await pipe.watch(group_key)
+            if await pipe.exists(group_key):
+                return
+            pipe.multi()
+            pipe.zrem(self.pending_key, group_id)
+            pipe.zrem(self.pending_deadline_key, group_id)
+            with contextlib.suppress(WatchError):
+                await pipe.execute()
 
     async def list_parked_for(self, r: Redis, candidates: SubjectCandidates) -> list[dict[str, Any]]:
         """Every parked entry addressed to the run's subject — the union over its subject keys, de-duplicated.
@@ -557,7 +572,7 @@ class _StoreReads(_StoreKeys):
             return int(fields["created_at_ms"]), {
                 "id": member,
                 "status": fields["status"],
-                "result": json.loads(fields["result"]),
+                "error" if fields["status"] == "failed" else "result": json.loads(fields["result"]),
             }
         return None
 

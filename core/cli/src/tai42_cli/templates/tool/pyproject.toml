@@ -14,3 +14,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/acme_tools"]
+
+# The wheel carries the plugin's one descriptor and its docs inside the import package.
+[tool.hatch.build.targets.wheel.force-include]
+"tai-plugin.yml" = "acme_tools/tai-plugin.yml"
+"docs" = "acme_tools/docs"

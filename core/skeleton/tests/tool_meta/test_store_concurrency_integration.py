@@ -27,15 +27,14 @@ from collections.abc import AsyncIterator
 
 import pytest
 from tai42_kit.clients import client_ctx
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.tool_meta.store as tool_meta_store
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -49,7 +48,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
     # Rebuild the cached settings so ``TAI_DATABASE_DEFAULT_PG_*`` from the environment is read.
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     # A unique tool name confines the test to its own row.
     tool_name = f"seed_race_it_{uuid.uuid4().hex}"
     try:

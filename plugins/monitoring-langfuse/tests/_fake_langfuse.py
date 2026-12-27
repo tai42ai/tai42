@@ -43,6 +43,7 @@ FIELD_GROUPS: dict[str, tuple[str, ...]] = {
 }
 _OBSERVATIONS_PARAMS = frozenset({"fields", "filter", "limit", "cursor", "expandMetadata"})
 _METADATA_CUT = 200
+_DEFAULT_ROW_LIMIT = 100
 _GRANULARITY = {"hour": "%Y-%m-%dT%H:00:00Z", "day": "%Y-%m-%dT00:00:00Z"}
 
 
@@ -320,8 +321,9 @@ class FakeLangfuse:
             out.append(item)
         for order in reversed(q.get("orderBy") or []):
             out.sort(key=lambda item: item[order["field"]] or 0, reverse=order["direction"] == "desc")
-        limit = q.get("config", {}).get("row_limit")
-        return {"data": out[:limit] if limit else out}
+        limit = q.get("config", {}).get("row_limit", _DEFAULT_ROW_LIMIT)
+        assert 1 <= limit <= 1000
+        return {"data": out[:limit]}
 
 
 def _aggregate(members: list[Row], metric: dict[str, str]) -> Any:

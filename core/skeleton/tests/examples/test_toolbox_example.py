@@ -1,6 +1,6 @@
-"""Guards for the ``examples/toolbox`` starter and the toolbox homing rule.
+"""Guards for the ``examples/`` guides, the toolbox starter and the toolbox homing rule.
 
-Two things kept honest here:
+Three things kept honest here:
 
 * The starter manifest still BOOTS with tai42-toolbox installed and its wired
   extensions/tools actually register — so the example can't rot silently. The
@@ -10,20 +10,25 @@ Two things kept honest here:
 * No skeleton source module imports ``tai42_toolbox``. Toolbox is a *dependency*
   (an optional extra + a manifest-loaded package), never a code import: the
   homing rule that keeps the contrib package out of the framework body.
+* Each guide's run command names paths that exist from the folder the guide says to
+  run it in.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import pytest
 from pyaml_env import parse_config
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_SRC = _REPO_ROOT / "src" / "tai42_skeleton"
-_MANIFEST_PATH = _REPO_ROOT / "examples" / "toolbox" / "manifest.yml"
+_MEMBER_ROOT = Path(__file__).resolve().parents[2]
+_CHECKOUT_ROOT = _MEMBER_ROOT.parents[1]
+_SRC = _MEMBER_ROOT / "src" / "tai42_skeleton"
+_MANIFEST_PATH = _MEMBER_ROOT / "examples" / "toolbox" / "manifest.yml"
 
 
 def _load_example_manifest() -> Manifest:
@@ -56,5 +61,16 @@ def test_skeleton_source_never_imports_tai_toolbox():
     # Homing rule: tai42-toolbox is a dependency (optional extra + manifest-loaded
     # package), never a code import. Any ``tai42_toolbox`` reference in the
     # framework body would break it.
-    offenders = [py.relative_to(_REPO_ROOT) for py in _SRC.rglob("*.py") if "tai42_toolbox" in py.read_text()]
+    offenders = [py.relative_to(_MEMBER_ROOT) for py in _SRC.rglob("*.py") if "tai42_toolbox" in py.read_text()]
     assert not offenders, f"tai42_toolbox must not be imported from skeleton source; found in: {offenders}"
+
+
+@pytest.mark.parametrize("guide", ["README.md", "toolbox/README.md"])
+def test_a_guides_run_command_works_from_the_folder_it_names(guide: str):
+    text = (_MEMBER_ROOT / "examples" / guide).read_text()
+    lead_in, command = text.split("```bash\nACCESS_CONTROL_ENABLE=false", 1)
+    folder = re.search(r"[Ff]rom `([^`]+)`", lead_in.rstrip().rsplit("\n\n", 1)[-1])
+    assert folder, "the guide names no folder to run the command from"
+    paths = re.findall(r"(?:PYTHONPATH=|--manifest-path )(\S+)", command.split("```", 1)[0])
+    assert paths
+    assert [path for path in paths if not (_CHECKOUT_ROOT / folder[1] / path).exists()] == []

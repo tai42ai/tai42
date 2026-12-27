@@ -122,6 +122,16 @@ class FilesNotConfiguredError(Exception):
     code = FILES_NOT_CONFIGURED_CODE
 
 
+class SourceRefusedError(ValueError):
+    """A source address no content is read from.
+
+    Raised for a scheme other than ``http(s)`` and ``data``, an address that does not parse, a
+    ``data:`` address without its content, and an address the URL guard refuses. The message is the
+    reason. The address is the problem, so it is a client error; a failure of a server the address
+    reaches is NOT this type.
+    """
+
+
 class ContentNotLoadableError(ValueError):
     """Loaded bytes cannot be turned into text or media by :meth:`ResourceManager.load_file`.
 

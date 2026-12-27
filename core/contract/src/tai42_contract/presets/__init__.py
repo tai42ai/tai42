@@ -52,6 +52,22 @@ from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 #: still answers with the version active before the write, or none on a create.
 PresetWriteValidator = Callable[[str, PresetBody], Awaitable[Sequence[str]]]
 
+#: A per-base-tool activation cascade: given the name of a preset whose active version changed — a new
+#: version saved, or a stored version made active again, by any door — brings what its owner keeps beside
+#: that preset to the body now active, read through the presets store, and returns the lines a person
+#: reads about what it did, in its own words, one per thing done, none where it did nothing. The platform
+#: calls it once per activation, on the worker that made it, after the version is in the store and, for
+#: a save or a rollback, bound on that worker and fanned out to every worker (a restored version binds
+#: at the next load of the presets); for the preset alone (an extension branch tool has no version);
+#: never for a creation (no version before) nor for an activation the platform undid itself. The
+#: cascade reads the active body itself, so two doors racing on one preset each act on what is active
+#: when they read, and calling it again for a body it saw changes nothing and returns no line: it is
+#: idempotent. The platform never reads a line; every door that changes an active version carries the
+#: lines in its answer, in the order the cascades ran. A cascade raising fails the door loudly with the
+#: version standing active; the platform undoes nothing, calls no later cascade of the base tool, and
+#: carries no line of that activation. The platform does not order the cascades of a base tool.
+PresetActivationCascade = Callable[[str], Awaitable[Sequence[str]]]
+
 
 @runtime_checkable
 class PresetStore(Protocol):
@@ -223,6 +239,7 @@ __all__ = [
     "PRESET_NAME_PATTERN",
     "PRESET_OUTPUT_MAP_ANNOTATION",
     "CarryForward",
+    "PresetActivationCascade",
     "PresetBody",
     "PresetError",
     "PresetExistsError",

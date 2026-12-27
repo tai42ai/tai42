@@ -13,7 +13,6 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from psycopg import AsyncConnection
 from tai42_contract.states.errors import (
     DeclarationInUseError,
@@ -26,9 +25,10 @@ from tai42_contract.states.pending import HeldPendingSave
 from tai42_kit.states.record_validation import validate_document
 from tai42_kit.states.schema_change_rules import SchemaChange, record_place, refuse_for_record
 from tai42_kit.states.schema_narrowing import canonical
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
+from tai42_kit.utils.data.json_schema_util import schema_validator
 
 from tai42_skeleton.states.outbox.drain import held_subjects
+from tai42_skeleton.states.outbox.models import HeldRecord
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.migration import (
     WHOLE_DOCUMENT,
@@ -159,7 +159,7 @@ def _held_refuses_migration(state: str, held_saves: list[HeldPendingSave]) -> De
 
 async def _refuse_for_records(change: SchemaChange, records: AsyncIterator[dict[str, Any]]) -> None:
     """Refuse a change that loses a value of a stored record or whose schema it does not fit, naming the first such."""
-    validator = Draft202012Validator(change.effective_schema, registry=SCHEMA_REFS)
+    validator = schema_validator(change.effective_schema)
     async for row in records:
         place = record_place(row["target_kind"], row["target_name"], row["subject_kind"], row["subject_key"])
         refuse_for_record(change, validator, place, row["data"])
@@ -167,18 +167,22 @@ async def _refuse_for_records(change: SchemaChange, records: AsyncIterator[dict[
 
 def _refuse_for_held(change: SchemaChange, held: HeldUnderLock, held_saves: list[HeldPendingSave]) -> None:
     """Refuse a change under which a held save's apply would fail: its schema refuses the save's document."""
-    validator = Draft202012Validator(change.effective_schema, registry=SCHEMA_REFS)
+    validator = schema_validator(change.effective_schema)
+    refused: list[tuple[HeldRecord, ValueValidationError]] = []
     for record in held.records:
         try:
             validate_document(validator, record.document)
         except ValueValidationError as exc:
-            ids = sorted({r.save_id for r in held.records})
-            raise DeclarationInUseError(
-                f"state {change.state!r} has held pending save(s) {ids} whose document the schema of the "
-                f"{change.act} refuses (save {record.save_id}, subject {subject_text(record.subject)}: {exc}); "
-                f"widen the schema so the held save(s) validate, or discard them",
-                extra={"held": held_extra(held_saves, ids)},
-            ) from exc
+            refused.append((record, exc))
+    if refused:
+        ids = sorted({record.save_id for record, _exc in refused})
+        first, exc = refused[0]
+        raise DeclarationInUseError(
+            f"state {change.state!r} has held pending save(s) {ids} whose document the schema of the "
+            f"{change.act} refuses (save {first.save_id}, subject {subject_text(first.subject)}: {exc}); "
+            f"widen the schema so the held save(s) validate, or discard them",
+            extra={"held": held_extra(held_saves, ids)},
+        ) from exc
 
 
 def held_extra(held_saves: list[HeldPendingSave], save_ids: list[str]) -> list[dict[str, Any]]:

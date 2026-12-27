@@ -60,7 +60,7 @@ class ClaudeConnectionEntry(ConnectionEntry):
 
 
 class ClaudeConnectionEntries(ConnectionEntries, frozen=True):
-    """The value of :data:`CONNECTIONS_SETTING`: no variable named twice, none a sign-in way's."""
+    """The value of :data:`CONNECTIONS_SETTING`: no variable named twice, none the sign-in's alone."""
 
     root: Sequence[ClaudeConnectionEntry]
 
@@ -71,7 +71,9 @@ class ClaudeConnectionEntries(ConnectionEntries, frozen=True):
             if count > 1:
                 refusals.append(f"env {name} is named twice")
             if variable_refusal(name) is not None:
-                refusals.append(f"env {name} is a variable of the engine's sign-in way; a turn runs under one way")
+                refusals.append(
+                    f"env {name} decides the engine's credential or provider; a turn takes those from its sign-in alone"
+                )
         if refusals:
             # A custom error's text is the rule alone, as the platform tells it behind the setting's name.
             raise PydanticCustomError("connection_entries", "{rule}", {"rule": "; ".join(refusals)})
@@ -119,7 +121,12 @@ class ClaudeCodeSettings(TaiBaseSettings):
         default=None,
         gt=0,
         allow_inf_nan=False,
-        description="The most one reply may cost, in USD: a template's default and its bound; unset, no bound.",
+        description=(
+            "The most one run of Claude Code may cost, in USD: a template's default and its bound; unset, no bound. "
+            "Claude Code counts it itself, over every reply that run serves, which are many where the session keeps it "
+            "running between turns. Past the limit, the next reply with no background work open starts a new run and a "
+            "new count."
+        ),
     )
     turn_timeout_seconds: int = Field(
         default=3600,
@@ -155,7 +162,7 @@ class ClaudeCodeSettings(TaiBaseSettings):
         description="A Claude Code settings object for every session; its keys win over a template's.",
     )
     sdk_buffer_bytes: int = Field(
-        default=1048576,
+        default=16777216,
         gt=0,
         description="The longest line of Claude Code's output the Agent SDK reads.",
     )

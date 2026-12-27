@@ -14,21 +14,16 @@ import asyncio
 import importlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from click.testing import CliRunner
 from tai42_cli import app as app_module
-from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import AppliedMigration, ComponentStatus, MigrationEntry
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.cli.native import db_migrations, doctor_checks
 
 from ..db import _chain_plugin
-
-_TARGET = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +36,6 @@ def installed_override_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     monkeypatch.delenv(_chain_plugin.BINDING_ENV, raising=False)
     monkeypatch.setattr("tai42_skeleton.marketplace.environments.current_builds.configured_plugins_dir", lambda: None)
-    monkeypatch.setattr(db_migrations, "component_migrator_settings", lambda component: _TARGET)
     reset_all_settings()
 
 
@@ -129,7 +123,7 @@ def test_doctor_schema_probe_passes_and_names_the_off_component(monkeypatch: pyt
 
     monkeypatch.setattr(doctor_checks, "migration_status", fake_status)
 
-    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
+    check = asyncio.run(doctor_checks._probe_schema())
 
     assert check.status == doctor_checks.OK, check.detail
     _assert_names_the_off_component(check.detail)

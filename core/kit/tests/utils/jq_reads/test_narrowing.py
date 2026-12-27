@@ -279,3 +279,17 @@ def test_a_number_comparison_decided_only_as_doubles_keeps_its_branch(text: str)
 )
 def test_numbers_decided_alike_exactly_and_as_doubles_decide_a_comparison(text: str, fails: bool) -> None:
     assert _analysis(text).index_failures == ((_NULL_ELEMENT,) if fails else ())
+
+
+@pytest.mark.parametrize(
+    ("left", "keys"),
+    [
+        pytest.param(".left.a[] | $d.right.e", {"e", "f"}, id="may-be-empty"),
+        pytest.param("$d.right.e", {"e"}, id="always-yields"),
+    ],
+)
+def test_the_left_side_of_an_alternative_tells_of_its_value_only_when_it_always_yields(
+    left: str, keys: set[str]
+) -> None:
+    text = f'. as $d | ({left}) // (select(($d.right.e | type) == "string") | .right.f)'
+    assert _analysis(text).reads.fields["right"].keys == keys

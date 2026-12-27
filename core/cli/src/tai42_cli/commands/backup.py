@@ -87,9 +87,15 @@ def import_backup(
     """Import selected sections from a backup document file.
 
     Example: ``tai backup import backup.json --section access_control``
+
+    After the report, each line a section carries for its reader is printed after the section's name.
     """
     ctx_obj = app_context(ctx)
     document = parse_json_value(read_text_file(file, param_hint="FILE"), param_hint="FILE")
     with ctx_obj.client() as client:
         data = client.post("/api/backup/import", json={"document": document, "sections": list(section)})
     emit_result(ctx_obj, data)
+    if not ctx_obj.json_output:
+        for name, report in data["sections"].items():
+            for note in report["notes"]:
+                write_text(f"{name}: {note}")

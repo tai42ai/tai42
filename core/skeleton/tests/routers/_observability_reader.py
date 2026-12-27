@@ -59,6 +59,8 @@ class FakeMonitoringReader:
         self.query_error: Exception | None = None
         self.model_query_error: Exception | None = None
         self.get_trace_error: Exception | None = None
+        self.trace_reads: list[bool] = []
+        self.observation_reads: list[str] = []
 
     def metrics_capability(self) -> MetricsCapability:
         return self.capability
@@ -74,7 +76,11 @@ class FakeMonitoringReader:
             return MetricsResult(rows=self.series_rows)
         return MetricsResult(rows=self.summary_rows)
 
-    async def get_trace(self, trace_id: str) -> MonitoringTrace:
+    async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
+        self.trace_reads.append(with_payloads)
+        return self._held(trace_id)
+
+    def _held(self, trace_id: str) -> MonitoringTrace:
         if self.get_trace_error is not None:
             raise self.get_trace_error
         trace = self.traces_by_id.get(trace_id)
@@ -86,7 +92,8 @@ class FakeMonitoringReader:
         return []
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
-        trace = await self.get_trace(trace_id)
+        self.observation_reads.append(observation_id)
+        trace = self._held(trace_id)
         for observation in trace.observations:
             if observation.id == observation_id:
                 return observation

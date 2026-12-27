@@ -8,8 +8,10 @@ package or any API key. The openai branch (core dep) is built for real.
 
 import asyncio
 import hashlib
+import importlib
 import sys
 import types
+import warnings
 from typing import Annotated, Any, ClassVar, Literal
 
 import pytest
@@ -50,8 +52,10 @@ _EMBEDDING_PROVIDERS = [
 
 def _set_module_attr(monkeypatch, module_name: str, name: str, value: Any) -> None:
     """Expose ``value`` as ``module_name.name``, injecting the module when it is not installed."""
-    mod = sys.modules.get(module_name)
-    if mod is None:
+    try:
+        with warnings.catch_warnings(action="ignore"):
+            mod = importlib.import_module(module_name)
+    except ModuleNotFoundError:
         mod = types.ModuleType(module_name)
         monkeypatch.setitem(sys.modules, module_name, mod)
     monkeypatch.setattr(mod, name, value, raising=False)
@@ -795,3 +799,38 @@ def test_get_classifier_async_offloads_to_thread(monkeypatch):
     monkeypatch.setattr(classifier, "_build_classifier", lambda provider, **kw: sentinel)
     out = asyncio.run(classifier.get_classifier_async("typesafe", model="jev-latest"))
     assert out is sentinel
+
+
+@pytest.mark.parametrize(
+    ("provider", "settings", "names"),
+    [
+        ("google", {"max_tokens": 1, "max_output_tokens": 2}, "'max_output_tokens' and 'max_tokens'"),
+        ("openai", {"timeout": 1, "request_timeout": 2}, "'request_timeout' and 'timeout'"),
+        (
+            "openai",
+            {"max_tokens": 1, "model_kwargs": {"max_completion_tokens": 2}},
+            "'max_tokens' and \"model_kwargs\\['max_completion_tokens'\\]\"",
+        ),
+    ],
+    ids=["google", "openai", "in-model_kwargs"],
+)
+@pytest.mark.filterwarnings(
+    "ignore:Inheritance class AiohttpClientSession from ClientSession is discouraged"
+    ":DeprecationWarning:google.genai._api_client"
+)
+def test_one_field_given_under_two_of_its_names_is_refused_naming_both(
+    provider: str, settings: dict[str, Any], names: str
+) -> None:
+    with pytest.raises(ValueError, match=rf"^{provider}: {names} are the same setting given twice"):
+        models._build_llm(provider, model="m", api_key="k", **settings)
+
+
+@pytest.mark.parametrize("name", ["openai_api_base", "openai_api_key"])
+def test_the_openai_connection_names_the_xai_client_never_reads_are_refused(name: str) -> None:
+    with pytest.raises(ValueError, match=rf"^xai: '{name}' cannot reach the provider"):
+        models._build_llm("xai", model="m", api_key="k", **{name: "http://127.0.0.1:1"})
+
+
+def test_an_api_version_mistral_has_no_use_for_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"^mistral: 'api_version' cannot reach the provider"):
+        models._build_llm("mistral", model="m", api_key="k", api_version="v9")

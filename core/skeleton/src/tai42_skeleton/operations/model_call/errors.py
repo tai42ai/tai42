@@ -50,6 +50,12 @@ class ProviderRefusalError(ModelCallEndError, UpstreamError):
         super().__init__(f"the model refused the request: {text}")
 
 
+class ToolCallCutOffError(ModelCallEndError, ValidationRejectedError):
+    """The model's last answer broke off inside a tool call and holds nothing else; its text names the call."""
+
+    code: ClassVar[str] = "tool_call_cut_off"
+
+
 class UsageMissingError(ModelCallEndError, UpstreamError):
     """A model response carried no usage figures."""
 
@@ -173,6 +179,7 @@ __all__ = [
     "ThreadDeleteLostError",
     "ThreadDriveLostError",
     "ThreadNeedsRedisError",
+    "ToolCallCutOffError",
     "UnsupportedToolResultError",
     "UsageMissingError",
 ]

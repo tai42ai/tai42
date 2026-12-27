@@ -130,6 +130,31 @@ async def test_trace_and_parentage(writer: OtelWriter, reader: InMemoryOtelReade
     assert trace.observations[1].metadata is None
 
 
+async def test_a_trace_read_without_payloads_differs_in_them_alone(writer: OtelWriter, reader: InMemoryOtelReader):
+    with (
+        writer.trace_attributes(name="t", tags=["route:a"], metadata={"channel": "sms"}),
+        writer.start_span(
+            name="root",
+            kind=SpanKind.CHAIN,
+            trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+            input_="q",
+            metadata={"k": "v"},
+        ),
+    ):
+        child = writer.open_span(name="child", kind=SpanKind.TOOL, input_={"a": 1})
+        child.update(output=[2])
+        child.end()
+        writer.update_current_span(output="a")
+    writer.flush()
+    full = await reader.get_trace(_TRACE)
+    trace = await reader.get_trace(_TRACE, with_payloads=False)
+    none = {"input": None, "output": None}
+    assert full.observations[1].output == [2]
+    assert trace == full.model_copy(
+        update={**none, "observations": [o.model_copy(update=none) for o in full.observations]}
+    )
+
+
 async def test_the_trace_carries_the_run_attribution_of_its_root(writer: OtelWriter, reader: InMemoryOtelReader):
     with (
         writer.trace_attributes(name="t", tags=["route:a"], metadata={"channel": "sms", RUN_VERSION_METADATA_KEY: 3}),

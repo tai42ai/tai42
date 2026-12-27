@@ -590,40 +590,25 @@ def _fired(conn: Any, schedule: Job) -> Job:
 
 
 @pytest.mark.parametrize("terminate", [False, True])
-async def test_cancel_task_cancels_a_recurring_job(rq_server, terminate):
-    job = _recurring(rq_server)
-
-    out = await tools.backend_cancel_task(job.id, terminate=terminate)
-    assert out == f"Scheduled Task {job.id} canceled"
-    assert job.id not in scheduler_for(rq_server)
-
-
-async def test_cancel_task_cancels_a_recurring_job_and_its_queued_fire(rq_server):
-    job = _recurring(rq_server)
-    fire = _fired(rq_server, job)
-
-    assert await tools.backend_cancel_task(job.id) == f"Scheduled Task {job.id} canceled"
-    assert job.id not in scheduler_for(rq_server)
-    assert _canceled(rq_server, fire)
-
-
-async def test_cancel_task_without_terminate_leaves_a_recurring_jobs_running_fire_to_finish(rq_server):
-    job = _recurring(rq_server)
-    fire = _fired(rq_server, job)
+async def test_cancel_task_finds_no_task_under_a_schedule_s_name(rq_server, stops, terminate):
+    """A schedule's name names no task: the schedule stays, and so does the fire it has running."""
+    schedule = _recurring(rq_server)
+    fire = _fired(rq_server, schedule)
     _start(rq_server, fire)
 
-    out = await tools.backend_cancel_task(job.id)
-    assert out == f"Scheduled Task {job.id} canceled; {_left_to_finish(fire.id)}"
-    assert job.id not in scheduler_for(rq_server)
+    out = await tools.backend_cancel_task(schedule.id, terminate=terminate)
+
+    assert out == f"Task {schedule.id} not found"
+    assert schedule.id in scheduler_for(rq_server)
+    assert Job.fetch(schedule.id, connection=rq_server).get_status() == JobStatus.SCHEDULED
     assert _status(rq_server, fire.id) == JobStatus.STARTED
+    assert stops == []
 
 
-async def test_cancel_task_with_terminate_stops_a_recurring_jobs_running_fire(rq_server, stops):
-    job = _recurring(rq_server)
-    fire = _fired(rq_server, job)
-    _start(rq_server, fire)
+async def test_cancel_task_cancels_a_schedule_s_queued_fire_by_its_own_id(rq_server):
+    schedule = _recurring(rq_server)
+    fire = _fired(rq_server, schedule)
 
-    out = await tools.backend_cancel_task(job.id, terminate=True)
-    assert out == f"Scheduled Task {job.id} canceled; Task {fire.id} stopped"
-    assert job.id not in scheduler_for(rq_server)
-    assert stops == [fire.id]
+    assert await tools.backend_cancel_task(fire.id) == f"Task {fire.id} canceled"
+    assert _canceled(rq_server, fire)
+    assert schedule.id in scheduler_for(rq_server)

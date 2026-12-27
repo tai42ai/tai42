@@ -62,9 +62,11 @@ uv add --editable ../tai42/core/contract
 
 ## Development
 
+From `core/contract` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev]"   # pydantic + tooling + vendor libs (for pyright)
+uv sync --locked --extra dev   # pydantic + tooling + vendor libs (for pyright)
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

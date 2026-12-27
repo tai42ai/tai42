@@ -177,5 +177,7 @@ def _tar_stream(tree: Mapping[str, bytes]) -> bytes:
             member = tarfile.TarInfo(path)
             member.size = len(data)
             member.mtime = written_at
+            if data.startswith(b"#!"):
+                member.mode = 0o755
             tar.addfile(member, io.BytesIO(data))
     return stream.getvalue()

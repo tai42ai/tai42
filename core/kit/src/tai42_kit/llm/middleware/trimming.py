@@ -48,6 +48,26 @@ def _without_leading_results(messages: Sequence[BaseMessage]) -> list[BaseMessag
     return [*(m for m in messages[:start] if not isinstance(m, ToolMessage)), *messages[start:]]
 
 
+def count_history_tokens(
+    messages: Sequence[BaseMessage], count: Callable[[Sequence[BaseMessage]], int] = count_tokens_approximately
+) -> int:
+    """The tokens of ``messages`` by ``count``, a file at the fixed cost of an image and never by its encoded text."""
+    return count([_with_files_as_images(message) for message in messages])
+
+
+def _with_files_as_images(message: BaseMessage) -> BaseMessage:
+    content = message.content
+    if not isinstance(content, list) or not any(_is_file(block) for block in content):
+        return message
+    return message.model_copy(
+        update={"content": [{"type": "image"} if _is_file(block) else block for block in content]}
+    )
+
+
+def _is_file(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") == "file"
+
+
 class TrimmingBudgetTooSmallError(Exception):
     """The token budget cannot fit the per-run system prompt plus the newest human message and what follows it.
 
@@ -72,13 +92,14 @@ class TrimmingMiddleware(AgentMiddleware):
     keeps the current turn (that message and all after it) whole, its last message cut
     to fit where ``allow_partial`` is set, and the earliest messages in the rest of the budget.
     A cut that would leave none of a message's text is not made: the message is kept whole or not
-    at all. An earlier tool call and its result are kept together or not at all.
+    at all. An earlier tool call and its result are kept together or not at all. ``end_on`` never cuts
+    the current turn's own tool results: a turn holding one ends where it ends.
     """
 
     def __init__(
         self,
         system_prompt: SystemMessage | None = None,
-        token_counter: Callable[[Sequence[BaseMessage]], int] = count_tokens_approximately,
+        token_counter: Callable[[Sequence[BaseMessage]], int] = count_history_tokens,
         **trim_kwargs,
     ) -> None:
         """Configure trimming with an optional per-run ``system_prompt`` and token counter.
@@ -118,7 +139,7 @@ class TrimmingMiddleware(AgentMiddleware):
         elif self.trim_kwargs["strategy"] == "first":
             trimmed = self._keep_earliest(messages, turn, history_budget)
         else:
-            trimmed = self._keep_latest(messages, history_budget)
+            trimmed = self._keep_latest(messages, turn, history_budget)
 
         if turn and not any(m.id == turn[0].id for m in trimmed):
             required = system_tokens + self.token_counter(turn)
@@ -162,9 +183,15 @@ class TrimmingMiddleware(AgentMiddleware):
                 return trim_messages(messages, token_counter=self.token_counter, **{**options, "allow_partial": False})
         return kept
 
-    def _keep_latest(self, messages: Sequence[BaseMessage], budget: int) -> list[BaseMessage]:
+    def _end_on(self, turn: Sequence[BaseMessage]) -> Any:
+        """The configured ``end_on``, none for a ``turn`` that holds a tool result."""
+        return None if any(isinstance(m, ToolMessage) for m in turn) else self.trim_kwargs.get("end_on")
+
+    def _keep_latest(
+        self, messages: Sequence[BaseMessage], turn: Sequence[BaseMessage], budget: int
+    ) -> list[BaseMessage]:
         """The latest of ``messages`` that fit ``budget``, from no tool result whose call was dropped."""
-        kept = self._trim(messages, max_tokens=budget)
+        kept = self._trim(messages, max_tokens=budget, end_on=self._end_on(turn))
         return kept if len(kept) == len(messages) else _without_leading_results(kept)
 
     def _keep_earliest(
@@ -175,7 +202,7 @@ class TrimmingMiddleware(AgentMiddleware):
         Empty when the turn alone does not fit, even with its last message cut where ``allow_partial`` is set.
         """
         # The prompt is out of ``budget`` already; ``trim_messages`` refuses the option with this strategy.
-        trim = partial(self._trim, include_system=False)
+        trim = partial(self._trim, include_system=False, end_on=self._end_on(turn))
         if not turn or self.token_counter(messages) <= budget:
             return trim(messages, max_tokens=budget)
         room = budget - self.token_counter(turn)

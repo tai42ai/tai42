@@ -8,6 +8,7 @@ which the tool's validation turns back into the model.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +19,8 @@ from tai42_kit.utils.data import json_schema_to_pydantic_model
 from tai42_backend_celery.core import task_door
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.tasks import tool_execution
+
+from .conftest import ReleaseRecorder
 
 _INPUT = json_schema_to_pydantic_model(
     {
@@ -50,7 +53,7 @@ class _SentTask:
 
     def apply_async(self, args: Any = None, kwargs: Any = None, **opts: Any) -> Any:
         self.sent.append(kwargs)
-        return type("Handle", (), {"id": "task-1"})()
+        return SimpleNamespace(id="task-1", backend=ReleaseRecorder())
 
 
 @pytest.fixture

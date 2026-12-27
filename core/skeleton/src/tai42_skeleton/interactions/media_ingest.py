@@ -69,6 +69,9 @@ _ISOBMFF_EXACT_BRAND_MIMES: dict[bytes, str] = {
 # Every MIME the ISOBMFF brand matcher can return — the settings boot validator's second matcher set.
 ISOBMFF_BRAND_MIMES: frozenset[str] = frozenset({"video/3gpp", "video/3gpp2", *_ISOBMFF_EXACT_BRAND_MIMES.values()})
 
+# The brands of any MP4, whether it holds sound or video.
+_GENERAL_MP4_BRANDS: frozenset[bytes] = frozenset({b"mp41", b"mp42", b"isom"})
+
 # Active/renderable content is never served inline and never on any allowlist; the seam asserts it
 # is absent defensively, so a misconfigured allowlist that admitted one still fails loud at ingest.
 _ACTIVE_CONTENT_MIMES: frozenset[str] = frozenset(
@@ -81,6 +84,10 @@ _ACTIVE_CONTENT_MIMES: frozenset[str] = frozenset(
         "application/xml",
     }
 )
+
+
+# The type a sender states for a file whose type it does not know.
+_UNKNOWN_TYPE_MIME = "application/octet-stream"
 
 
 class MediaOverCapError(MediaTooLargeError):
@@ -101,6 +108,15 @@ class MediaTypeRefusedError(MediaTypeNotAllowedError):
         self.mime = mime
 
 
+class MediaTypeDisagreesError(MediaTypeRefusedError):
+    """The media's ``declared`` type is refused: its content is of another top-level type, ``mime`` as sniffed."""
+
+    def __init__(self, *, declared: str, mime: str) -> None:
+        """Carry the declared type and the sniffed one."""
+        super().__init__(f"declared media type {declared!r} disagrees with the sniffed type {mime!r}", mime=mime)
+        self.declared = declared
+
+
 def _brand_mime(brand: bytes) -> str | None:
     # One ISOBMFF brand -> a MIME, or None. A trailing compatible brand may be < 4 bytes.
     if len(brand) < 4:
@@ -112,6 +128,25 @@ def _brand_mime(brand: bytes) -> str | None:
     return _ISOBMFF_EXACT_BRAND_MIMES.get(brand)
 
 
+def _isobmff_brands(buffer: bytes) -> list[bytes]:
+    # The major brand and the compatible ones of a usable ``ftyp`` box (:func:`_sniff_isobmff`), else none.
+    if len(buffer) < 16 or buffer[4:8] != b"ftyp":
+        return []
+    ftyp_len = int.from_bytes(buffer[0:4], "big")
+    if ftyp_len < 16 or ftyp_len > len(buffer) or ftyp_len > _SNIFF_WINDOW:
+        return []
+    return [buffer[8:12], *(buffer[i : i + 4] for i in range(16, ftyp_len, 4))]
+
+
+def _brand_names_video(buffer: bytes) -> bool:
+    # Whether a brand of the file, the general ones aside, is one of a video type.
+    return any(
+        (_brand_mime(brand) or "").startswith("video/")
+        for brand in _isobmff_brands(buffer)
+        if brand not in _GENERAL_MP4_BRANDS
+    )
+
+
 def _sniff_isobmff(buffer: bytes) -> str | None:
     """The MIME an ISO base media file format ``ftyp`` box maps to via its brands, or ``None``.
 
@@ -121,14 +156,7 @@ def _sniff_isobmff(buffer: bytes) -> str | None:
     box size is unusable — ``< 16``, larger than the buffer, or larger than the sniff window — so a
     crafted 4 GB box-size field can never drive an unbounded compatible-brand loop.
     """
-    if len(buffer) < 16 or buffer[4:8] != b"ftyp":
-        return None
-    ftyp_len = int.from_bytes(buffer[0:4], "big")
-    if ftyp_len < 16 or ftyp_len > len(buffer) or ftyp_len > _SNIFF_WINDOW:
-        return None
-    brands = [buffer[8:12]]
-    brands.extend(buffer[i : i + 4] for i in range(16, min(ftyp_len, len(buffer)), 4))
-    for brand in brands:
+    for brand in _isobmff_brands(buffer):
         mime = _brand_mime(brand)
         if mime is not None:
             return mime
@@ -136,11 +164,17 @@ def _sniff_isobmff(buffer: bytes) -> str | None:
 
 
 def _normalize_mime(declared_mime: str | None) -> str | None:
-    # The declared content-type without its parameters, lower-cased and stripped — or None.
+    # The type the declared content-type states, without its parameters, lower-cased and stripped —
+    # or None where it states none, the general type included.
+    bare = _bare_mime(declared_mime)
+    return None if bare == _UNKNOWN_TYPE_MIME else bare
+
+
+def _bare_mime(declared_mime: str | None) -> str | None:
+    # The declared content-type as written, without its parameters, lower-cased and stripped — or None.
     if declared_mime is None:
         return None
-    bare = declared_mime.split(";", 1)[0].strip().lower()
-    return bare or None
+    return declared_mime.split(";", 1)[0].strip().lower() or None
 
 
 def _kind_from_mime(mime: str) -> MediaKind:
@@ -190,23 +224,36 @@ def _truncate_keeping_extension(name: str) -> str:
 def _sanitize_filename(raw: str | None, *, kind: MediaKind, mime: str) -> str:
     """A display filename that always satisfies ``MediaItem._check_filename`` (non-blank, single-line, capped).
 
-    Strips leading/trailing whitespace, deletes every control/non-printable character and every
-    whitespace character other than a plain space, truncates preserving the extension, and — when
+    Deletes every control/non-printable character and every whitespace character other than a plain
+    space, strips leading/trailing whitespace, truncates preserving the extension, and — when
     the result is blank or the input absent — derives a generic name from the kind + the MIME's
     canonical extension. NEVER raises: a ``ValidationError`` from a ``MediaItem`` built off its
     output is a programming error (a sanitiser bug), not caller input.
     """
-    stripped = "" if raw is None else raw.strip()
-    kept = "".join(ch for ch in stripped if ch.isprintable() and not (ch.isspace() and ch != " "))
+    kept = "".join(ch for ch in raw or "" if ch.isprintable() and not (ch.isspace() and ch != " ")).strip()
     if not kept:
         return f"{kind.value}{mimetypes.guess_extension(mime) or ''}"
     return _truncate_keeping_extension(kept)
 
 
-def _classify(buffer: bytes, declared_mime: str | None, settings: MediaIngestSettings) -> tuple[MediaKind, str]:
+def _holds_sound(declared: str | None, kind_hint: InboundMediaKind | str | None) -> bool:
+    # Whether an MP4 of a general brand, which holds sound or video, is a sound file: its declared
+    # type says, else its sender's kind.
+    if declared is not None:
+        return declared.startswith("audio/")
+    return _kind_hint_media_kind(kind_hint) is MediaKind.AUDIO
+
+
+def _classify(
+    buffer: bytes,
+    declared_mime: str | None,
+    kind_hint: InboundMediaKind | str | None,
+    settings: MediaIngestSettings,
+) -> tuple[MediaKind, str]:
     # The per-kind sniff policy: image/audio/video REQUIRE a positive sniff whose TOP-LEVEL type
     # agrees with the declared type; the SNIFFED type is authoritative — it is the effective_mime,
-    # checked against the allowlist and stored/served as the item's mime. A document accepts a
+    # checked against the allowlist and stored/served as the item's mime; an MP4 of a general brand
+    # sniffs as video and is taken as audio/mp4 where it holds sound. A document accepts a
     # positive sniff on the document allowlist, or a None sniff only for the text-like declared
     # types. Returns (kind, effective_mime) or raises MediaTypeNotAllowedError.
     guess = filetype.guess(buffer)
@@ -214,22 +261,23 @@ def _classify(buffer: bytes, declared_mime: str | None, settings: MediaIngestSet
     declared = _normalize_mime(declared_mime)
     if sniffed_mime is None and declared in ISOBMFF_BRAND_MIMES:
         sniffed_mime = _sniff_isobmff(buffer)
+    elif sniffed_mime == "video/mp4" and not _brand_names_video(buffer) and _holds_sound(declared, kind_hint):
+        sniffed_mime = "audio/mp4"
 
     if sniffed_mime is not None:
         if declared is not None and declared.split("/", 1)[0] != sniffed_mime.split("/", 1)[0]:
-            raise MediaTypeRefusedError(
-                f"declared media type {declared!r} disagrees with the sniffed type {sniffed_mime!r}", mime=sniffed_mime
-            )
+            raise MediaTypeDisagreesError(declared=declared, mime=sniffed_mime)
         kind = _kind_from_mime(sniffed_mime)
         effective_mime = sniffed_mime
     else:
         # No positive sniff: only a text-like document declared on the None-sniff allowlist is admitted.
-        if declared is None or declared not in settings.document_none_sniff_mime_allowlist:
+        written = _bare_mime(declared_mime)
+        if written is None or written not in settings.document_none_sniff_mime_allowlist:
             raise MediaTypeRefusedError(
-                f"media of declared type {declared!r} did not sniff to an allowed type", mime=declared or "unknown"
+                f"media of declared type {written!r} did not sniff to an allowed type", mime=written or "unknown"
             )
         kind = MediaKind.DOCUMENT
-        effective_mime = declared
+        effective_mime = written
 
     if effective_mime in _ACTIVE_CONTENT_MIMES:
         raise MediaTypeRefusedError(
@@ -274,12 +322,12 @@ async def _read_capped(
             if len(buffer) > cap:
                 raise MediaOverCapError(f"media exceeds the {cap}-byte cap", cap=cap)
             if classified is None and len(buffer) >= _SNIFF_WINDOW:
-                classified = _classify(bytes(buffer), declared_mime, settings)
+                classified = _classify(bytes(buffer), declared_mime, kind_hint, settings)
                 cap = cap_settings.cap_for(classified[0])
                 if len(buffer) > cap:
                     raise MediaOverCapError(f"media exceeds the {cap}-byte cap for {classified[0].value}", cap=cap)
     if classified is None:
-        classified = _classify(bytes(buffer), declared_mime, settings)
+        classified = _classify(bytes(buffer), declared_mime, kind_hint, settings)
         if len(buffer) > cap_settings.cap_for(classified[0]):
             kind_cap = cap_settings.cap_for(classified[0])
             raise MediaOverCapError(f"media exceeds the {kind_cap}-byte cap for {classified[0].value}", cap=kind_cap)

@@ -49,7 +49,6 @@ from .._fakes.content_fixtures import (
     LOCKED_PDF_MESSAGE,
     NOTES_PDF,
     RAGGED_CSV,
-    RAGGED_CSV_MESSAGE,
     locked_pdf,
     png,
 )
@@ -623,13 +622,17 @@ async def test_read_resource_without_a_provider_is_the_501(install) -> None:
 
 async def test_read_resource_refuses_an_extractors_failure_with_its_text(install, files) -> None:
     provider = install(InMemoryBytesStorage())
-    _stage(provider, files, {"docs/locked.pdf": locked_pdf(), "data/scores.csv": RAGGED_CSV})
+    _stage(provider, files, {"docs/locked.pdf": locked_pdf()})
     with pytest.raises(BadRequestError) as locked:
         await read_resource("docs/locked.pdf")
     assert locked.value.message == f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"
-    with pytest.raises(BadRequestError) as ragged:
-        await read_resource("data/scores.csv")
-    assert ragged.value.message == f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"
+
+
+async def test_read_resource_serves_a_csv_with_uneven_rows_as_its_text(install, files) -> None:
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"data/scores.csv": RAGGED_CSV})
+    entry = await read_resource("data/scores.csv")
+    assert (entry["kind"], entry["content"]) == ("text", RAGGED_CSV.decode())
 
 
 @pytest.mark.usefixtures("files_extra_missing")

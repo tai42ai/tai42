@@ -12,15 +12,14 @@ from typing import Any
 
 import psycopg
 import pytest
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride, PostgresPersonLimits
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -32,7 +31,7 @@ HOLD_SECONDS = 0.5
 async def person() -> str:
     require_real_pg("the person limits' table")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     return f"person-{uuid.uuid4().hex[:12]}"
 
 

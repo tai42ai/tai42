@@ -170,6 +170,18 @@ def test_what_a_replace_cut_short_wrote_is_under_its_directory_until_the_next_re
     assert [str(path.relative_to(tmp_path)) for path in sorted(tmp_path.rglob("*"))] == ["creds", "creds/OTHER"]
 
 
+def test_a_trees_scripts_are_written_executable() -> None:
+    sandbox = FakeSessionSandbox()
+    tree = {"hooks/check": b"#!/bin/sh\n", "hooks/hooks.json": b"{}", "notes": b" #!/bin/sh\n"}
+    asyncio.run(write_home_tree(sandbox, ENGINE_HOME, tree, timeout_seconds=7))
+    with tarfile.open(fileobj=io.BytesIO(sandbox.execs[0].stdin or b"")) as tar:
+        assert {member.name: member.mode for member in tar} == {
+            "hooks/check": 0o755,
+            "hooks/hooks.json": 0o644,
+            "notes": 0o644,
+        }
+
+
 def test_a_trees_files_carry_the_time_of_their_write(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = FakeSessionSandbox()
     monkeypatch.setattr(time, "time", lambda: 1_900_000_000.75)

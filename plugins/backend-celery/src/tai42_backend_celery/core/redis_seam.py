@@ -12,8 +12,9 @@ connect callbacks — is one attempt of that retry.
 
 - :class:`KitRedisBackend`, the Redis result backend, with ``CELERY_RESULT_BACKEND_*``.
   :class:`KitLoader` selects it for every ``redis`` / ``rediss`` backend URL. Its result
-  consumer (:class:`KitResultConsumer`) reads the stored state of every awaited task
-  after each pub/sub reconnect the retry makes, so a result written meanwhile is not lost.
+  consumer (:class:`KitResultConsumer`) reads the stored state of an awaited task once its
+  subscription stands, and of every awaited task after each pub/sub reconnect the retry
+  makes, so a result written meanwhile is not lost.
 - :class:`KitRedisTransport` (channel :class:`KitRedisChannel`), the Redis broker
   transport, with ``CELERY_BROKER_*`` for the read and the write side alike.
   :class:`KitAMQP` makes every broker connection a :class:`KitConnection`, which selects
@@ -38,7 +39,7 @@ import contextlib
 import functools
 import inspect
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Any, cast
 
 import kombu
@@ -128,7 +129,30 @@ class KitResultConsumer(ResultConsumer):
     gives up, the wait raises the connection error, and the next wait (on a task already
     awaited or a new one) builds a new pub/sub with every awaited task subscribed, then
     catches up.
+
+    A wait subscribes on one connection and reads the stored state on another, so the read can
+    come first and a result be stored and published before the subscription stands. Redis
+    confirms each subscription on the pub/sub; the stored state is read again then.
     """
+
+    def _deliver_stored(self, keys: Collection[bytes]) -> None:
+        if keys:
+            for meta in self.backend.client.mget(keys):
+                if meta:
+                    self.on_state_change(self._decode_result(meta), None)
+
+    def drain_events(self, timeout: float | None = None) -> None:
+        """Handle the pub/sub's next message: a published result, or a subscription that now stands."""
+        if self._pubsub is None:
+            super().drain_events(timeout=timeout)
+            return
+        message = None
+        with self.reconnect_on_error():
+            message = self._pubsub.get_message(timeout=timeout)
+            if message and message["type"] == "message":
+                self.on_state_change(self._decode_result(message["data"]), message)
+        if message and message["type"] == "subscribe":
+            self._deliver_stored(self.subscribed_to & {message["channel"]})
 
     def catch_up(self) -> None:
         """Deliver the stored state of every task still awaited, read after a re-subscribe.
@@ -136,10 +160,7 @@ class KitResultConsumer(ResultConsumer):
         A result written while the pub/sub was disconnected was published to no one; its
         stored state is the only copy left.
         """
-        if self.subscribed_to:
-            for meta in self.backend.client.mget(self.subscribed_to):
-                if meta:
-                    self.on_state_change(self._decode_result(meta), None)
+        self._deliver_stored(self.subscribed_to)
 
     @contextlib.contextmanager
     def reconnect_on_error(self) -> Iterator[None]:
@@ -168,7 +189,7 @@ class KitResultConsumer(ResultConsumer):
         if replaced is not None:
             replaced.close()
         self.backend.client.connection_pool.reset()
-        pubsub = self.backend.client.pubsub(ignore_subscribe_messages=True)
+        pubsub = self.backend.client.pubsub()
         try:
             # With nothing awaited the pub/sub stays unconnected; its first subscribe connects it.
             if self.subscribed_to:
@@ -184,9 +205,9 @@ class KitResultConsumer(ResultConsumer):
         """Build the pub/sub for ``initial_task_id``, with every task still awaited on it."""
         if self.subscribed_to:
             self._reconnect()
-            self._consume_from(initial_task_id)
         else:
-            super().start(initial_task_id, **kwargs)
+            self._pubsub = self.backend.client.pubsub()
+        self._consume_from(initial_task_id)
 
     def on_wait_for_pending(self, result: Any, **kwargs: Any) -> None:
         """Before a wait on ``result``, rebuild the pub/sub a failed reconnect left behind."""

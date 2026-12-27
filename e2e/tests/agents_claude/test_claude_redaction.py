@@ -5,6 +5,7 @@ asks for it and kept where it does not, and a value replaced between turns rewri
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -18,7 +19,16 @@ from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_support import DONE, SCRIPTED_LEG, claude_session, engine_home, sent_turn, signed_in, turn_ended
+from ._claude_support import (
+    DONE,
+    SCRIPTED_LEG,
+    claude_session,
+    engine_home,
+    sent_turn,
+    session_home,
+    signed_in,
+    turn_ended,
+)
 
 pytestmark = [
     pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"),
@@ -50,6 +60,12 @@ async def _ran_naming(api: ApiClient, session_id: str, key: str) -> None:
     await turn_ended(api, session_id, await sent_turn(api, session_id, f"the key is {key}"))
 
 
+def _holding(home: Path, value: str) -> list[Path]:
+    """The files under ``home`` that hold ``value``."""
+    files = [path for path in home.rglob("*") if path.is_file() and not path.is_symlink()]
+    return [path for path in files if value.encode() in path.read_bytes()]
+
+
 async def _transcript_after_shutdown(stack: TaiStack, session_id: str) -> str:
     """The text of the transcript Claude Code kept, once the engine's shutdown removed its credential files."""
     home = engine_home(stack, session_id)
@@ -76,6 +92,8 @@ async def test_a_value_a_turn_kept_is_rewritten_at_the_engine_s_shutdown_only_wh
 
     kept = await _transcript_after_shutdown(stack, session_id)
     assert (key in kept, _REDACTED in kept) == ((False, True) if scrub else (True, False))
+    if scrub:
+        assert _holding(session_home(stack, session_id), key) == []
     await close(api, session_id)
 
 
@@ -95,4 +113,6 @@ async def test_a_value_replaced_between_turns_is_rewritten_as_the_one_before_it(
 
         kept = await _transcript_after_shutdown(claude_agent_stack, session_id)
         assert (first in kept, second in kept, _REDACTED in kept) == (False, False, True)
+        home = session_home(claude_agent_stack, session_id)
+        assert _holding(home, first) == _holding(home, second) == []
         await close(api, session_id)

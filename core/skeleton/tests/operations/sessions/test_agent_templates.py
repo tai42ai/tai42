@@ -988,7 +988,7 @@ def test_a_session_s_turn_creates_and_versions_a_template_within_its_reach(
         (["weather", "echo"], "all-readable", "all-readable is wider than the calling session's reach"),
     ],
 )
-def test_a_session_s_turn_is_refused_a_template_beyond_its_reach_at_the_create_and_the_version(
+def test_a_session_s_turn_is_refused_a_template_beyond_its_reach_at_the_create_the_version_and_the_validate(
     calling_session: CallingTemplate,
     versioning_pg: FakeVersioningPg,
     calling_tools: list[str],
@@ -1003,6 +1003,7 @@ def test_a_session_s_turn_is_refused_a_template_beyond_its_reach_at_the_create_a
             for act in (
                 lambda: template_writes.create_agent("second", **_fields(tools=tools)),
                 lambda: template_writes.save_agent_version("child", **_fields(tools=tools)),
+                lambda: template_writes.validate_agent(**_fields(tools=tools)),
             ):
                 with pytest.raises(BadRequestError) as refused:
                     await _as("alice", act)

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -12,36 +16,28 @@ from celery.exceptions import TimeoutError as CeleryTimeoutError
 from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
 from tai42_kit.settings import reset_all_settings
 
-from tai42_backend_celery.core import task_door
+from tai42_backend_celery.core import inspection, task_door
 from tai42_backend_celery.core.app import celery_app
+from tai42_backend_celery.core.inspection import CeleryInspection
 from tai42_backend_celery.core.task_door import CeleryTaskDoor
 
-from .conftest import stub_app_instance
-
-
-class _FakeAsyncResult:
-    def __init__(self, value: Any = None, exc: Exception | None = None) -> None:
-        self.id = "task-123"
-        self.status = "STARTED"
-        self._value = value
-        self._exc = exc
-        self.get_calls: list[Any] = []
-
-    def get(self, timeout: float | None = None) -> Any:
-        self.get_calls.append(timeout)
-        if self._exc is not None:
-            raise self._exc
-        return self._value
+from .conftest import ReleaseRecorder, stub_app_instance
 
 
 class _FakeTask:
-    def __init__(self) -> None:
-        self.result = _FakeAsyncResult(value="worker-result")
-        self.calls: list[dict[str, Any]] = []
+    """Records each send, with the thread it was made on and the result object it gave."""
 
-    def apply_async(self, args: Any = None, kwargs: Any = None, **opts: Any) -> _FakeAsyncResult:
+    def __init__(self) -> None:
+        self.backend = ReleaseRecorder()
+        self.results: list[SimpleNamespace] = []
+        self.calls: list[dict[str, Any]] = []
+        self.threads: list[int] = []
+
+    def apply_async(self, args: Any = None, kwargs: Any = None, **opts: Any) -> Any:
+        self.threads.append(threading.get_ident())
         self.calls.append({"args": args, "kwargs": kwargs, "opts": opts})
-        return self.result
+        self.results.append(SimpleNamespace(id="task-123", backend=self.backend))
+        return self.results[-1]
 
 
 @pytest.fixture
@@ -54,15 +50,72 @@ def fake_task(monkeypatch: pytest.MonkeyPatch) -> _FakeTask:
 async def test_submit_sends_the_tool_kwargs_to_the_settings_queue(fake_task: _FakeTask) -> None:
     handle = await CeleryTaskDoor().submit(("a",), {"x": 1}, {}, None)
 
-    assert handle is fake_task.result
+    assert handle == "task-123"
     assert fake_task.calls == [{"args": ("a",), "kwargs": {"x": 1}, "opts": {"queue": "celery"}}]
 
 
+async def test_a_sent_task_s_result_object_is_released_on_the_sending_thread(fake_task: _FakeTask) -> None:
+    await CeleryTaskDoor().submit((), {}, {}, None)
+
+    assert fake_task.backend.released == [("task-123", fake_task.threads[0])]
+    assert [result.backend for result in fake_task.results] == [None]
+
+
 async def test_a_queue_label_sends_to_the_derived_queue(fake_task: _FakeTask) -> None:
-    await CeleryTaskDoor().submit((), {}, {"queue": "q1", "priority": 3, "routing_key": "rk"}, None)
+    await CeleryTaskDoor().submit((), {}, {"queue": "q1", "priority": 3}, None)
 
     [call] = fake_task.calls
-    assert call["opts"] == {"queue": "celery.q1", "priority": 3, "routing_key": "rk"}
+    assert call["opts"] == {"queue": "celery.q1", "priority": 3}
+
+
+def test_the_offered_options_leave_where_a_task_goes_to_the_queue_label() -> None:
+    assert set(CeleryTaskDoor().task_opts) == {"priority", "retry"}
+
+
+async def test_the_loop_goes_on_during_a_send_that_stalls(monkeypatch: pytest.MonkeyPatch) -> None:
+    released = threading.Event()
+
+    class _StalledTask(_FakeTask):
+        def apply_async(self, args: Any = None, kwargs: Any = None, **opts: Any) -> Any:
+            assert released.wait(5), "the loop stood still for the whole send"
+            return super().apply_async(args=args, kwargs=kwargs, **opts)
+
+    task = _StalledTask()
+    monkeypatch.setattr(task_door, "tool_execution", task)
+    asyncio.get_running_loop().call_soon(released.set)
+
+    assert await CeleryTaskDoor().submit((), {}, {}, None) == "task-123"
+
+    assert task.threads != [threading.get_ident()]
+
+
+async def test_a_send_leaves_at_once_while_waits_hold_every_thread_they_may(
+    fake_task: _FakeTask, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended = threading.Event()
+
+    class _HeldResults(_FakeResults):
+        def __call__(self, task_id: str, app: Any = None) -> Any:
+            result = super().__call__(task_id, app)
+            result.get = lambda timeout=None: ended.wait(timeout)
+            result.ready = lambda: False
+            return result
+
+    monkeypatch.setattr(task_door, "AsyncResult", _HeldResults())
+    monkeypatch.setattr(inspection, "AsyncResult", _HeldResults())
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    door = CeleryTaskDoor()
+    waits = [
+        asyncio.create_task(door.wait("task-1", 5)),
+        asyncio.create_task(CeleryInspection("celery").task_result("task-2", 5)),
+    ]
+    try:
+        await asyncio.sleep(0)
+        assert await asyncio.wait_for(door.submit((), {}, {}, None), 2) == "task-123"
+        assert not any(wait.done() for wait in waits)
+    finally:
+        ended.set()
+        await asyncio.gather(*waits)
 
 
 async def test_the_queue_derives_from_the_queue_name_setting(
@@ -111,25 +164,84 @@ async def test_a_callback_without_a_label_runs_on_the_settings_queue(fake_task: 
     assert call["opts"]["link"].options["queue"] == "celery"
 
 
-async def test_wait_returns_the_result_within_the_timeout() -> None:
-    result: Any = _FakeAsyncResult(value="worker-result")
+class _FakeResults:
+    """Stand-in for celery's ``AsyncResult`` class: each result it makes records the thread it was made and read on."""
 
-    assert await CeleryTaskDoor().wait(result, 7) == "worker-result"
-    assert result.get_calls == [7]
+    def __init__(self, value: Any = None, exc: Exception | None = None) -> None:
+        self._value = value
+        self._exc = exc
+        self.backend = ReleaseRecorder()
+        self.made: list[SimpleNamespace] = []
+
+    def __call__(self, task_id: str, app: Any = None) -> Any:
+        assert app is celery_app
+        result = SimpleNamespace(
+            id=task_id, status="STARTED", backend=self.backend, made_on=threading.get_ident(), gets=[]
+        )
+
+        def get(timeout: float | None = None) -> Any:
+            result.gets.append((timeout, threading.get_ident()))
+            if self._exc is not None:
+                raise self._exc
+            return self._value
+
+        result.get = get
+        self.made.append(result)
+        return result
 
 
-async def test_wait_running_out_raises_the_wait_timeout() -> None:
-    result: Any = _FakeAsyncResult(exc=CeleryTimeoutError("timed out"))
+async def test_wait_returns_the_result_within_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = _FakeResults(value="worker-result")
+    monkeypatch.setattr(task_door, "AsyncResult", results)
+
+    assert await CeleryTaskDoor().wait("task-123", 7) == "worker-result"
+
+    [result] = results.made
+    assert result.id == "task-123"
+    assert [timeout for timeout, _thread in result.gets] == [7]
+
+
+async def test_the_handle_is_not_shared_across_threads(fake_task: _FakeTask, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The handle is the task's id alone: a result object, which reads one connection, stays on its wait's thread."""
+    results = _FakeResults(value="done")
+    monkeypatch.setattr(task_door, "AsyncResult", results)
+    door = CeleryTaskDoor()
+
+    handle = await door.submit((), {}, {}, None)
+    assert handle == door.task_id(handle) == "task-123"
+    assert await asyncio.gather(*(door.wait(handle, 5) for _ in range(4))) == ["done"] * 4
+
+    assert len(results.made) == 4
+    for result in results.made:
+        assert result.made_on != threading.get_ident()
+        assert result.gets == [(5, result.made_on)]
+    assert sorted(results.backend.released) == sorted(("task-123", result.made_on) for result in results.made)
+
+
+async def test_a_failed_wait_leaves_nothing_to_release_on_another_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = _FakeResults(exc=ValueError("boom"))
+    monkeypatch.setattr(task_door, "AsyncResult", results)
+
+    with pytest.raises(ValueError, match="boom"):
+        await CeleryTaskDoor().wait("task-123", 5)
+
+    [result] = results.made
+    assert results.backend.released == [("task-123", result.made_on)]
+    assert result.backend is None
+
+
+async def test_wait_running_out_raises_the_wait_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(task_door, "AsyncResult", _FakeResults(exc=CeleryTimeoutError("timed out")))
 
     with pytest.raises(TaskWaitTimeoutError, match=r"^task task-123 still STARTED after 5 seconds$") as raised:
-        await CeleryTaskDoor().wait(result, 5)
+        await CeleryTaskDoor().wait("task-123", 5)
     assert isinstance(raised.value.__cause__, CeleryTimeoutError)
 
 
-async def test_wait_raises_the_tasks_own_exception() -> None:
-    result: Any = _FakeAsyncResult(exc=ValueError("boom"))
+async def test_wait_raises_the_tasks_own_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(task_door, "AsyncResult", _FakeResults(exc=ValueError("boom")))
     with pytest.raises(ValueError, match="boom"):
-        await CeleryTaskDoor().wait(result, 5)
+        await CeleryTaskDoor().wait("task-123", 5)
 
 
 class _SentMessages:
@@ -147,7 +259,8 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> _SentMessages:
     recorder = _SentMessages()
     monkeypatch.setattr(celery_app, "producer_or_acquire", lambda producer=None: nullcontext(MagicMock()))
     monkeypatch.setattr(celery_app.amqp, "send_task_message", recorder.send)
-    monkeypatch.setattr(celery_app.backend, "on_task_call", lambda producer, task_id: None)
+    # Each thread has a backend object of its own.
+    monkeypatch.setattr(type(celery_app.backend), "on_task_call", lambda self, producer, task_id: None)
     return recorder
 
 

@@ -26,12 +26,19 @@ one: its name, as a refusal prints it, and the stored-file references its active
 restore holds every file its documents name, in one hold through its commit, and refuses a
 document naming one that is no stored file or not shared with everyone; a ``ValueError`` from
 reading the configuration is the document's refusal.
+
+A kind whose documents only record what happened elsewhere registers as history-only: a live one
+that stands is left alone by every restore. A kind whose live documents something else has read
+registers what runs once a restore that added one, or changed one's active text, has committed: it
+is told their names, and what it answers is the section report's: its lines the ``notes``, its
+failures ``errors``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.tools import TemplateRef
@@ -76,12 +83,69 @@ def configuration_reader(kind: str) -> ConfigurationReader | None:
     return _readers.get(kind)
 
 
+_history_only: set[str] = set()
+
+
+def register_history_only(kind: str) -> None:
+    """Register ``kind`` as one whose documents only record what happened elsewhere; a second time raises."""
+    if kind in _history_only:
+        raise ValueError(f"versioned-document kind {kind!r} is already registered as history only")
+    _history_only.add(kind)
+
+
+def is_history_only(kind: str) -> bool:
+    """Whether a restore leaves a standing live document of ``kind`` alone in every mode."""
+    return kind in _history_only
+
+
+@dataclass(frozen=True)
+class RestoredLive:
+    """The names of a kind's live documents a restore added, and of those whose active text it changed."""
+
+    added: Sequence[str]
+    changed: Sequence[str]
+
+
+@dataclass(frozen=True)
+class AfterRestoreOutcome:
+    """The lines a person reads about what a step did, and its failures, each one record's, whole."""
+
+    notes: Sequence[str] = ()
+    errors: Sequence[str] = ()
+
+
+#: What runs once a restore that wrote live documents of a kind has committed. A failure the step tells is one
+#: of the outcome's ``errors``, and the step goes on past it.
+AfterRestore = Callable[[RestoredLive], Awaitable[AfterRestoreOutcome]]
+
+_after_restore: dict[str, AfterRestore] = {}
+
+
+def register_after_restore(kind: str, run: AfterRestore) -> None:
+    """Register ``run`` as what follows a committed restore of ``kind``'s live documents; a second one raises."""
+    if kind in _after_restore:
+        raise ValueError(f"an after-restore step for versioned-document kind {kind!r} is already registered")
+    _after_restore[kind] = run
+
+
+def after_restore(kind: str) -> AfterRestore | None:
+    """What follows a committed restore of ``kind``'s live documents, or ``None`` when the kind registers nothing."""
+    return _after_restore.get(kind)
+
+
 __all__ = [
+    "AfterRestore",
+    "AfterRestoreOutcome",
     "ConfigurationReader",
     "RestoreCheckOpener",
     "RestoreChecker",
+    "RestoredLive",
+    "after_restore",
     "configuration_reader",
+    "is_history_only",
+    "register_after_restore",
     "register_configuration_reader",
+    "register_history_only",
     "register_restore_check",
     "restore_check_opener",
 ]

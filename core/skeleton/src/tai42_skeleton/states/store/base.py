@@ -8,9 +8,9 @@ record-read, record-write and migration mixins.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from jsonschema import Draft202012Validator
 from psycopg import AsyncConnection
@@ -75,6 +75,18 @@ class _StoreBase(ABC):
 
         ``check_outbox`` raises when the subject's record has an unapplied pending save.
         """
+
+    @staticmethod
+    @abstractmethod
+    async def _survivors_of(
+        cur: Any, names: Sequence[tuple[str, StateSubject]]
+    ) -> dict[tuple[str, StateSubject], StateSubject]:
+        """The surviving subject of each ``(state, subject)`` in ``names`` that is merged into another."""
+
+    @staticmethod
+    @abstractmethod
+    async def _lock_declaration(cur: Any, state: str, mode: Literal["SHARE", "UPDATE"]) -> tuple[int, list[str]]:
+        """Lock the declaration row and read ``(version, subject_kinds)``; an undeclared state raises."""
 
     @staticmethod
     @abstractmethod

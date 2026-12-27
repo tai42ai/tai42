@@ -9,6 +9,8 @@ shells, through :func:`run_pip`, against forged wheels (``--no-index --find-link
   * two in-process plugins whose requirements conflict, or a plugin needing another
     version of a distribution this image provides, are refused as a dependency conflict
     naming pip's report, and no build is left;
+  * an in-process plugin installed from an archive under the name of a distribution this
+    image provides is refused, and the image keeps its copy;
   * an ``mcp-server`` package gets its own virtual environment, free of the image's
     constraint: it holds a version the image could not take, its console script runs from
     an empty environment, and it exposes that script alone, not its interpreter or a
@@ -24,7 +26,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.metadata
+import io
 import subprocess
+import sys
+import tarfile
+import venv
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -33,8 +39,14 @@ import pytest
 from packaging.utils import canonicalize_name
 
 from tai42_skeleton.marketplace.environments.build import build_layer, build_server
-from tai42_skeleton.marketplace.environments.console_scripts import package_console_scripts
-from tai42_skeleton.marketplace.environments.layout import BuildInput, layer_dir, layer_site_dirs, read_build_record
+from tai42_skeleton.marketplace.environments.console_scripts import package_console_scripts, script_interpreter
+from tai42_skeleton.marketplace.environments.layout import (
+    BuildInput,
+    artifacts_dir,
+    layer_dir,
+    layer_site_dirs,
+    read_build_record,
+)
 from tai42_skeleton.marketplace.environments.targets import PluginPin, ServerCommand
 from tai42_skeleton.marketplace.errors import PluginDependencyConflictError
 from tai42_skeleton.marketplace.pip import PipRunner, run_pip
@@ -162,6 +174,79 @@ async def test_a_plugin_needing_another_version_of_an_image_distribution_is_refu
     assert "packaging" in str(caught.value)
     assert list(layer_dir(plugins_dir).builds.iterdir()) == []
     assert importlib.metadata.version("packaging") == image_packaging
+
+
+# An in-tree build backend with no requirement of its own: its wheel is the one laid beside it.
+_COPYING_BACKEND = b"""\
+import pathlib
+import shutil
+
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    (wheel,) = pathlib.Path(__file__).parent.glob("*.whl")
+    shutil.copy(wheel, wheel_directory)
+    return wheel.name
+"""
+
+
+def _keep_archive(plugins_dir: Path, wheel: Path) -> str:
+    """Keep a source archive that builds ``wheel`` as the plugins directory keeps a fetched one; return its sha256."""
+    pyproject = b'[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n'
+    files = {"pyproject.toml": pyproject, "backend.py": _COPYING_BACKEND, wheel.name: wheel.read_bytes()}
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(f"source/{name}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    sha256 = hashlib.sha256(packed.getvalue()).hexdigest()
+    artifacts_dir(plugins_dir).mkdir(parents=True)
+    (artifacts_dir(plugins_dir) / f"{sha256}.tar.gz").write_bytes(packed.getvalue())
+    return sha256
+
+
+async def test_an_archive_under_the_name_of_an_image_distribution_leaves_the_image_its_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The image is a virtual environment of this case's own, which pip runs in and sys.path reads.
+    image = tmp_path / "image"
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(image)
+    image_python = image / "bin" / "python"
+    wheelhouse = _wheelhouse(tmp_path)
+    in_image = _offline(wheelhouse)
+    await in_image(["--python", str(image_python), "install", "tai42-fixture-dep==1.0"])
+    (image_site,) = image.glob("lib/python*/site-packages")
+    monkeypatch.setattr(sys, "path", [*sys.path, str(image_site)])
+    plugins_dir = tmp_path / "plugins"
+    sha256 = _keep_archive(plugins_dir, wheelhouse / "tai42_fixture_dep-1.0-py3-none-any.whl")
+    item = BuildInput(ref="tai42/dep", package="tai42-fixture-dep", version="1.0", source="github", sha256=sha256)
+
+    async def pip_of_the_image(args: list[str], /, *, env: Mapping[str, str] | None = None) -> str:
+        return await in_image(["--python", str(image_python), *args], env=env)
+
+    with pytest.raises(PluginDependencyConflictError, match=r"this image provides tai42.fixture.dep 1\.0"):
+        await build_layer(
+            plugins_dir,
+            [PluginPin(input=item, artifact_ref="https://codeload.example.com/dep")],
+            pip_runner=pip_of_the_image,
+            subject="cannot install tai42/dep 1.0",
+        )
+
+    assert _version_at([image_site], "tai42-fixture-dep") == "1.0"
+    assert list(layer_dir(plugins_dir).builds.iterdir()) == []
+
+
+@pytest.mark.parametrize("folder", ["plugins", "plugins-" + "x" * 120], ids=["short", "past-the-shebang-limit"])
+async def test_a_server_script_names_the_interpreter_of_its_own_build(tmp_path: Path, folder: str) -> None:
+    wheelhouse = _wheelhouse(tmp_path)
+    _make_wheel(wheelhouse, "tai42_fixture_srv", "1.0", console_scripts={"srv-mcp": "tai42_fixture_srv:main"})
+    pin = _pin("srv")
+
+    build = await build_server(
+        tmp_path / folder, pin, servers=(), pip_runner=_offline(wheelhouse), subject="cannot install tai42/srv 1.0"
+    )
+
+    assert script_interpreter(build.path / "bin" / "srv-mcp") == build.path / "bin" / "python"
 
 
 _SERVER_MAIN = b"""\

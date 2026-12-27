@@ -14,6 +14,7 @@ from tai42_skeleton.app.bus.exclusive import WorkerBusExclusiveMixin
 from tai42_skeleton.app.bus.exit_latch import ExitHold, ExitLatch, ExitRefusal
 from tai42_skeleton.app.bus.life import _Heartbeat
 from tai42_skeleton.app.bus.models import (
+    LastOp,
     WorkerIdentity,
     WorkerKind,
     WorkerRow,
@@ -98,6 +99,9 @@ class WorkerBus(
         # The in-memory presence-state object, alive from the first claim until the life ends
         # (:meth:`leave_census`), and dropped on a transport or lost-slot exit until the next connect.
         self._presence: _PresenceValue | None = None
+        # The last op this process applied, the row's ``last_op`` on every connection: a new
+        # presence object starts from it.
+        self._last_op: LastOp | None = None
         # Set in a fork child of a member parent that had not yet claimed: it has no
         # name to derive a non-member identity from, and an in-hook raise is
         # unraisable, so any later bus use raises loudly at the use site instead.
@@ -391,11 +395,12 @@ class WorkerBus(
     async def announce_departure(self) -> None:
         """Wait for the ``recycling`` announce of the departure :meth:`decide_departure` took, before its signal.
 
-        The decision is final, so an announce that fails sends the departure's signal first, then raises.
+        The decision is final, so an announce that fails, or a wait for it that is cancelled, sends
+        the departure's signal first, then raises.
         """
         try:
             await self.leaving_announced()
-        except Exception:
+        except BaseException:
             self.signal_departure()
             raise
 

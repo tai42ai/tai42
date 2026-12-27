@@ -15,9 +15,11 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from tai42_contract.conversations import TurnSupersededError
 from tai42_contract.interactions import ParkRunTakenDownError, ResumeBuffered, RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError, ParkIndex
+from tai42_kit.llm.models import chat_build
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, wait_reached
 
 from tai42_skeleton.operations.model_call import run
+from tai42_skeleton.operations.model_call.errors import ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
@@ -53,6 +55,25 @@ async def _paused(rig: Rig, *tools: RigTool, **fields: Any) -> str:
 async def _lapsed(rig: Rig, step: str) -> None:
     """Let the lost worker's leases of the step and of its thread lapse."""
     await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step), drive_key("t"))
+
+
+async def test_a_call_and_its_resume_merge_the_models_settings_off_the_event_loop(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    threads: list[int] = []
+
+    def recorded(provider: str) -> Any:
+        threads.append(threading.get_ident())
+        return chat_build(provider)
+
+    monkeypatch.setattr("tai42_kit.llm.call_settings.chat_build", recorded)
+    await _paused(rig, asking_tool("q1"), llm_kwargs={"temperature": 0.1})
+    of_the_call = len(threads)
+    rig.script(answer("blue it is"))
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    assert 0 < of_the_call < len(threads)
+    assert threading.get_ident() not in threads
 
 
 async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig: Rig) -> None:
@@ -96,7 +117,7 @@ async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_
         assert len(model.sent) == 1
     finally:
         released.set()
-    with pytest.raises(LeaseLostError):
+    with pytest.raises(ThreadDriveLostError):
         await lost
 
 
@@ -340,4 +361,27 @@ async def test_a_resume_of_a_thread_that_holds_no_checkpoint_fails_naming_the_th
             "error": f"model call thread {_STORED_NAME!r} holds no stored checkpoint to resume",
         }
     )
+    assert model.sent == []
+
+
+async def test_the_requests_made_before_a_pause_count_against_the_calls_step_bound(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"), RigTool(name="look", run=lambda: "seen"), max_steps=2)
+    model = rig.script(call("look", "c9"), answer("past the bound"))
+
+    end = await resume_model_call("q1", "blue")
+
+    assert isinstance(end, RunFailed)
+    assert end.outcome["error"] == "the model call reached its step bound (2) without an answer"
+    assert len(model.sent) == 1
+
+
+async def test_the_requests_made_are_counted_on_over_every_pause_of_a_call(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"), max_steps=2)
+    rig.tools.add(asking_tool("q2"))
+    rig.script(call("ask", "c2"))
+    assert isinstance(await resume_model_call("q1", "blue"), SuspendedInteraction)
+    model = rig.script(answer("past the bound"))
+
+    assert isinstance(await resume_model_call("q2", "red"), RunFailed)
+
     assert model.sent == []

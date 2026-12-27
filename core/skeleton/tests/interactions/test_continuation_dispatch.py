@@ -124,6 +124,20 @@ async def test_reaper_fires_expiry_continuation_once_then_prunes(wired, captured
     assert len(captured) == 1
 
 
+async def test_an_expirys_reply_list_outlives_the_deadline_by_the_blocking_reads_grace(wired, captured, monkeypatch):
+    settings = wired.settings.model_copy(update={"blocking_grace_seconds": 1.5})
+    monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    await wired.store.add(
+        wired.fake, async_req(wired.store, iid="g1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"
+    )
+
+    assert await reaper_module.reap_expired_parks_once() == 1
+
+    assert await wired.fake.ttl(wired.store.reply_key("g1")) == 2
+    await await_continuation_tasks()
+
+
 async def test_answer_racing_expiry_yields_exactly_one_continuation(wired, captured):
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(

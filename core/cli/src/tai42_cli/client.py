@@ -36,8 +36,9 @@ POOL_TIMEOUT_SECONDS = 30.0
 class ApiError(Exception):
     """A non-2xx response from the server API.
 
-    ``message`` is the server's ``{"error": ...}`` text where present, else the
-    raw response body. ``status_code`` is the HTTP status.
+    ``message`` is the server's ``{"error": ...}`` text where present, with the failed
+    members and the outcome sent beside it, else the raw response body. ``status_code``
+    is the HTTP status.
     """
 
     def __init__(self, message: str, *, status_code: int) -> None:
@@ -74,6 +75,7 @@ _STATUS_ERRORS: dict[int, type[ApiError]] = {
 def _server_message(response: httpx.Response) -> str | None:
     """The server's error message from a response body.
 
+    A failed run's ``outcome`` follows the text as JSON, whole and unread.
     Returns ``None`` when the body is not the JSON ``{"error": ...}`` envelope.
     """
     try:
@@ -85,7 +87,9 @@ def _server_message(response: httpx.Response) -> str | None:
         if isinstance(error, str):
             fields = body.get("fields")
             if isinstance(fields, list) and fields:
-                return f"{error}: {'; '.join(_failed_member(entry) for entry in fields)}"
+                error = f"{error}: {'; '.join(_failed_member(entry) for entry in fields)}"
+            if "outcome" in body:
+                error = f"{error}: {json.dumps(body['outcome'], ensure_ascii=False)}"
             return error
     return None
 
@@ -110,9 +114,9 @@ def _error_from_response(response: httpx.Response) -> ApiError:
 def _unwrap(response: httpx.Response) -> Any:
     """Return the ``data`` payload of a success response.
 
-    Raises on any failure status or a malformed success envelope.
+    Raises on any status but a success, a redirect included, and on a malformed success envelope.
     """
-    if response.status_code >= 400:
+    if not response.is_success:
         raise _error_from_response(response)
     if response.status_code == 204 or not response.content:
         return None
@@ -131,6 +135,25 @@ def _unwrap(response: httpx.Response) -> Any:
             status_code=response.status_code,
         )
     return body["data"]
+
+
+def _iter_sse_lines(texts: Iterable[str]) -> Iterator[str]:
+    """The lines of an SSE body, cut at CRLF, LF and CR alone: any other separator is part of a value.
+
+    A line the stream ends inside completes no frame and is left out.
+    """
+    parts: list[str] = []
+    after_cr = False
+    for text in texts:
+        # A CR ends its line at once; an LF opening the next text belongs to that same line end.
+        unread = text.removeprefix("\n") if after_cr else text
+        after_cr = text.endswith("\r")
+        *ended, rest = unread.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if ended:
+            yield "".join([*parts, ended[0]])
+            yield from ended[1:]
+            parts = []
+        parts.append(rest)
 
 
 def iter_sse_data(lines: Iterator[str]) -> Iterator[tuple[str | None, str, str | None]]:
@@ -243,7 +266,7 @@ class ApiClient:
     ) -> httpx.Response:
         """Perform the auth'd request and return the RAW response, no envelope unwrapped.
 
-        Still raises the typed error on a failure status. The download routes (a
+        Still raises the typed error on any status but a success. The download routes (a
         bare backup document, a CSV/JSON export) answer outside the ``{"data": ...}``
         envelope, so their callers read the body directly while keeping this
         module's auth, base URL, and typed errors. ``content`` is the raw body: bytes, or an
@@ -253,7 +276,7 @@ class ApiClient:
         response = self._client.request(
             method, path, json=json, params=params, content=content, headers=headers, files=files
         )
-        if response.status_code >= 400:
+        if not response.is_success:
             raise _error_from_response(response)
         return response
 
@@ -314,13 +337,13 @@ class ApiClient:
         """Open the auth'd request's RAW response with its body still unread.
 
         Entering opens the connection and checks the status: a connection that
-        cannot be made raises on entry, a failure status raises the typed error
+        cannot be made raises on entry, any status but a success raises the typed error
         on entry, so the caller tells a response never opened from one that opened
         and then dropped while its body is read. The caller reads the body in
         chunks (``iter_bytes``) inside the ``with``; leaving it closes the response.
         """
         with self._client.stream(method, path, json=json, params=params, headers=headers) as response:
-            if response.status_code >= 400:
+            if not response.is_success:
                 response.read()
                 raise _error_from_response(response)
             yield response
@@ -342,7 +365,7 @@ class ApiClient:
         """
         accept = {**(headers or {}), "accept": "text/event-stream"}
         with self.open_raw(method, path, json=json, params=params, headers=accept) as response:
-            yield iter_sse_data(response.iter_lines())
+            yield iter_sse_data(_iter_sse_lines(response.iter_text()))
 
     def stream(
         self,

@@ -25,6 +25,7 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupport
 from tai42_skeleton.operations.response_models.resources import ResourceContent
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.template import ContentNotLoadableError
+from tai42_skeleton.template.errors import SourceRefusedError
 
 
 class ResourceGet(BaseModel):
@@ -71,17 +72,23 @@ async def get_resource_by_id(resource_id: str, kwargs: dict[str, Any] | None = N
     Returns:
         The loaded (and optionally rendered) content — text or a ``MediaBlock``.
 
-    A missing resource is a ``404``; a traversal-escaping id, a stored object no loader
-    can turn into text or media (an unsupported type, over the size cap, or text that is
-    not UTF-8, an extractor's failure on the stored bytes), a render of media, or broken
-    client-supplied Jinja is a ``400``. A deployment without the ``files`` extra answers a
-    ``501``. Genuine storage/transport failures raise other types and propagate as a ``500``.
+    The ``POST /api/resources/get`` door renders. The ``GET`` door takes no ``kwargs`` and
+    answers the loaded content unrendered. Text is what the loader reads from the stored
+    file: a table, a page or a document answers the text extracted from it, not its source.
+
+    A missing resource is a ``404``; a traversal-escaping id, an address content cannot be
+    read from (an unsupported scheme, a malformed address, a host the URL guard blocks; the
+    text says which), a stored object no loader can turn into text or media (an unsupported
+    type, over the size cap, or text that is not UTF-8, an extractor's failure on the stored
+    bytes), a render of media, or broken client-supplied Jinja is a ``400``. A deployment without
+    the ``files`` extra answers a ``501``. Genuine storage/transport failures raise other types
+    and propagate as a ``500``.
     """
     manager = tai42_app.storage.resource_manager
     try:
         async with template_door():
             content = await manager.load_file(resource_id)
-    except UnsafeTemplatePathError as exc:
+    except (UnsafeTemplatePathError, SourceRefusedError) as exc:
         raise BadRequestError(str(exc)) from exc
     except FileNotFoundError as exc:
         raise NotFoundError(f"resource {resource_id!r} not found") from exc

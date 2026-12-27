@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from claude_agent_sdk import ClaudeSDKClient
 
 from .commands import RewindState
+from .control_request import RequestRefusedError, answer_to
 from .conversation import ClientFactory, Conversation, ResumeRefused
 from .error_codes import ErrorCode
 from .protocol import FrameError
@@ -52,7 +53,7 @@ class Rewinder:
         """Cut the conversation before ``turn``; whether the files were restored with it.
 
         The rewind the record names is answered as it ended where it was done, and is gone on with where it
-        was not.
+        was not; one a turn followed is neither, since that turn may have changed the files again.
 
         Args:
             turn: The first turn to drop.
@@ -63,8 +64,8 @@ class Rewinder:
 
         Raises:
             RewindRefused: Nothing moved, unless an earlier act on the same turn had moved it.
-            Exception: The SDK gave up on the restore, so the files may have moved, or the transcript could not
-                be written; the record stands.
+            Exception: The restore was not answered or its process failed, so the files may have moved, or the
+                transcript could not be written; the record stands.
         """
         progress = read_rewind_progress(self._record, self._turns, turn)
         match progress.state:
@@ -107,13 +108,9 @@ class Rewinder:
         except ResumeRefused as refused:
             raise RewindRefused(refused.error.message) from refused
         try:
-            await connected.client.rewind_files(message)
-        except Exception as error:
-            # The SDK raises Claude Code's own answer as a bare ``Exception``; its timeout is one too, with
-            # the cause it came from, and a lost process has a type.
-            if type(error) is Exception and error.__cause__ is None:
-                raise RewindRefused(str(error)) from error
-            raise
+            await answer_to(connected.client.rewind_files(message))
+        except RequestRefusedError as refused:
+            raise RewindRefused(str(refused)) from refused
         finally:
             await _disconnect_whole(connected.client)
 

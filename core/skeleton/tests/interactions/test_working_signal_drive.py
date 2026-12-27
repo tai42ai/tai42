@@ -1,6 +1,6 @@
 """What a continuation drive tells the working signal of the run it resumes.
 
-A receiver-less drive of a run addressed to a thread holds the run's signal for its whole body and
+A receiver-less drive of a run addressed to a participant holds the run's signal for its whole body and
 first states the answer it resumes on, with the run's questions still open; a drive with a live
 receiver states the answer only to a signal running for the receiver's run.
 """
@@ -35,7 +35,8 @@ from ._continuation_support import async_req, make_wired, record_frame_binds
 
 RUN_DELIVERY = "rd-ws"
 THREAD = "bridge:line:+15550002222"
-ADDRESS = DeliveryAddress(tool="probe_deliver", context={"route_name": "line"})
+CLIENT = "+15550002222"
+ADDRESS = DeliveryAddress(tool="probe_deliver", context={"route_name": "line", "client_address": CLIENT})
 # A drive that left a sibling open: non-terminal, so nothing is delivered.
 _BUFFERED = ResumeBuffered(remaining_ids=["q2"])
 
@@ -59,8 +60,8 @@ class _Signal:
         self.events: list[tuple[Any, ...]] = []
 
     @contextlib.contextmanager
-    def hold(self, run_id: str, *, thread_id: str):
-        self.events.append(("hold", run_id, thread_id))
+    def hold(self, run_id: str, *, route_name: str, client_address: str):
+        self.events.append(("hold", run_id, route_name, client_address))
         try:
             yield
         finally:
@@ -111,7 +112,6 @@ async def _drive(
     delivery: DeliveryAddress | None = ADDRESS,
     run_delivery_id: str | None = RUN_DELIVERY,
     receives_outcome: bool = False,
-    park_thread: str | None = THREAD,
 ) -> Any:
     return await continuation_module.drive_and_deliver(
         wired.store,
@@ -123,7 +123,7 @@ async def _drive(
         answered_by="alice",
         reply_to_medium_message_id=None,
         params=None,
-        park_context=StateContext(door=channel_door("line"), candidates=None, thread=park_thread),
+        park_context=StateContext(door=channel_door("line"), candidates=None, thread=THREAD),
         resumer_context=None,
         park_asked_by=("main",),
         delivery=delivery,
@@ -167,7 +167,7 @@ async def test_a_receiverless_drive_holds_the_signal_over_the_drive_and_the_deli
 
     run_id = run_completion_id(RUN_DELIVERY)
     assert signal.events == [
-        ("hold", run_id, THREAD),
+        ("hold", run_id, "line", CLIENT),
         ("resumed", run_id, "q1", ["q2"]),
         ("drive", "q1"),
         ("deliver", "q1"),
@@ -199,15 +199,15 @@ async def test_a_receiverless_drive_that_raises_releases_the_signal_and_keeps_it
 
 
 @pytest.mark.parametrize(
-    ("park_thread", "run_delivery_id"),
-    [(None, RUN_DELIVERY), (THREAD, None)],
-    ids=["no-thread", "no-run-delivery"],
+    ("delivery", "run_delivery_id"),
+    [(DeliveryAddress(tool="probe_deliver", context=None), RUN_DELIVERY), (ADDRESS, None)],
+    ids=["no-participant", "no-run-delivery"],
 )
-async def test_a_drive_of_a_run_with_no_thread_or_no_delivery_identity_holds_nothing(
-    wired, signal, monkeypatch, park_thread, run_delivery_id
+async def test_a_drive_of_a_run_that_answers_no_participant_or_has_no_delivery_identity_holds_nothing(
+    wired, signal, monkeypatch, delivery, run_delivery_id
 ):
     monkeypatch.setattr(continuation_module, "_run_continuation", _continuation(signal, _BUFFERED))
-    await _drive(wired, park_thread=park_thread, run_delivery_id=run_delivery_id)
+    await _drive(wired, delivery=delivery, run_delivery_id=run_delivery_id)
     assert [e[0] for e in signal.events if e[0] in ("hold", "release")] == []
 
 

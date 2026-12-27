@@ -46,7 +46,6 @@ from .linked_erase import (
     R,
     answer_newest_turn,
     channel_address,
-    complete_parked_turn,
     held_operator_send,
     leftovers,
     look_under_the_hold,
@@ -438,7 +437,7 @@ async def test_a_write_after_a_thread_deletes_drop_is_wiped_by_its_writers_own_e
     assert await writer_threads(world, Q) == set()
 
 
-@pytest.mark.parametrize("work", ["held_send", "park_completion", "operator_send"])
+@pytest.mark.parametrize("work", ["held_send", "operator_send"])
 async def test_the_absorbed_persons_own_work_after_the_link_is_wiped_with_its_thread(
     world,
     monkeypatch,
@@ -448,15 +447,11 @@ async def test_the_absorbed_persons_own_work_after_the_link_is_wiped_with_its_th
     p_ids = await two_address_person(world, P, P1, P2, age_days=1)
     thread, chat = await q_chat_on_line(world)
     held = await world.held_send(Q1) if work == "held_send" else None
-    if work == "park_completion":
-        await world.park(f"{Q}-park", thread)
     assert (await world.link(Q, P)).person_id == P
 
     if held is not None:
         await held.fail()
         landed = held.message_id
-    elif work == "park_completion":
-        landed = await complete_parked_turn(world, monkeypatch, thread, f"{Q}-done")
     else:
         landed = await held_operator_send(world, monkeypatch, LINE, Q1)
     assert (await world.lua_env.store.get_record(landed)).thread_id == thread
@@ -468,7 +463,7 @@ async def test_the_absorbed_persons_own_work_after_the_link_is_wiped_with_its_th
     assert result["removed"] == len(p_ids) + 2
     for message_id in (chat, landed):
         assert await world.lua_env.store.get_record(message_id) is None
-    assert await leftovers(world, P, Q, chat, landed, threads=(thread,), parks=(f"{Q}-park",)) == {}
+    assert await leftovers(world, P, Q, chat, landed, threads=(thread,)) == {}
 
 
 @pytest.mark.usefixtures(scheduled.__name__)

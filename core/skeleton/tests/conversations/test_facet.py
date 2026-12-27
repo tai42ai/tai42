@@ -20,6 +20,8 @@ from tai42_contract.conversations import (
     InboundRejectionReason,
 )
 from tests._fakes.addressing_channels import NotifyRecordingChannel
+from tests._fakes.stated_languages import StatedLanguages
+from tests._fakes.target_configs import NoTargetConfigs
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC
@@ -76,7 +78,7 @@ class _FakeApp:
         self.receipts.append((channel, provider_message_id, status, errors))
 
     async def _conversation_notify_inbound_rejected(
-        self, *, channel_id, recipient, sender_identity, kind, reason
+        self, *, channel_id, recipient, sender_identity, kind, reason, locale
     ) -> None:
         self.rejections.append(
             SimpleNamespace(
@@ -85,6 +87,7 @@ class _FakeApp:
                 sender_identity=sender_identity,
                 kind=kind,
                 reason=reason,
+                locale=locale,
             )
         )
 
@@ -249,6 +252,7 @@ async def test_channel_side_notify_inbound_rejected_forwards_to_the_core():
         sender_identity="+15550001111",
         kind="image",
         reason=InboundRejectionReason.UNSUPPORTED_TYPE,
+        locale="it",
     )
     (rejection,) = app_stub.rejections
     assert rejection.channel_id == "twilio"
@@ -256,6 +260,7 @@ async def test_channel_side_notify_inbound_rejected_forwards_to_the_core():
     assert rejection.sender_identity == "+15550001111"
     assert rejection.kind == "image"
     assert rejection.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejection.locale == "it"
 
 
 def test_a_non_conforming_object_is_not_the_protocol():
@@ -273,6 +278,8 @@ class _RoutesManager:
     """A conversations manager double serving one plain channel line for ``op-1`` on ``fakechan``."""
 
     durable = True
+    target_configs = NoTargetConfigs()
+    records = StatedLanguages()
 
     async def list_routes(self) -> tuple[dict[str, ConversationRoute], int]:
         line = ChannelConversationRoute(

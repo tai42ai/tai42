@@ -18,13 +18,18 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
+from tai42_contract.app import tai42_app
+from tai42_kit.access_control import registry
 from tests._route_door import TEST_ROUTES_DOOR
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
+from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.backend import IdentityProviderUnavailableError
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.route_registry import RouteRegistry
 
 from .conftest import (
@@ -181,6 +186,47 @@ async def test_chain_error_propagates_and_never_reaches_next_provider():
     with pytest.raises(RuntimeError, match="provider store down"):
         await v.verify_token("raw")
     assert second.called == 0
+
+
+class _KeyProvider(IdentityProvider):
+    """Accepts one key, as the user of that name."""
+
+    def __init__(self, key: str) -> None:
+        self._key = key
+
+    async def validate_token(self, token: str) -> AuthIdentity | None:
+        return AuthIdentity(user_id=token, claims={}) if token == self._key else None
+
+
+@pytest.mark.parametrize("staged", [[], ["idp-a"]], ids=["none-registered-yet", "one-of-two-registered"])
+async def test_a_first_check_during_a_reload_that_then_fails_keeps_every_valid_key_working(
+    active_auth_providers: dict[str, Any], staged: list[str]
+) -> None:
+    active_auth_providers.update({"idp-b": _KeyProvider("key-b"), "idp-a": _KeyProvider("key-a")})
+    with registry.registrations_fresh(), tai42_app.bound(instance.app):
+        for name in ("idp-a", "idp-b"):
+            registry.register_identity_provider(name, lambda _settings: _KeyProvider("unused"))
+        adapter = AuthAdapter(AccessControlSettings())
+        registry.begin_staging()
+        registry.reset_registry()
+        for name in staged:
+            registry.register_identity_provider(name, lambda _settings: _KeyProvider("unused"))
+        during = await adapter.verify_token("key-b")
+        registry.abort_staging()
+        after = [await adapter.verify_token(key) for key in ("key-a", "key-b")]
+    assert during is not None
+    assert [token.client_id for token in after if token is not None] == ["key-a", "key-b"]
+
+
+async def test_a_check_with_no_live_provider_is_unavailable_and_remembered_by_nothing(
+    active_auth_providers: dict[str, Any],
+) -> None:
+    with registry.registrations_fresh(), tai42_app.bound(instance.app):
+        adapter = AuthAdapter(AccessControlSettings())
+        with pytest.raises(IdentityProviderUnavailableError):
+            await adapter.verify_token("key-a")
+        active_auth_providers["idp-a"] = _KeyProvider("key-a")
+        assert await adapter.verify_token("key-a") is not None
 
 
 async def test_owner_claim_stripped_from_non_mint_provider():

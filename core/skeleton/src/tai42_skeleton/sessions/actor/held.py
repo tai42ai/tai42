@@ -198,10 +198,27 @@ class _LockedWrite:
     ends_the_hold: bool = False
 
 
-@dataclass
+class _HeldTemplate:
+    """The template of a held session, set to ``None`` where its agent is gone; a read of it raises there."""
+
+    def __get__(self, held: HeldSession | None, owner: type[HeldSession]) -> AgentTemplate:
+        if held is None:
+            # A dataclass reads its fields' defaults on the class: this one has none.
+            raise AttributeError("template")
+        if held._template is None:
+            raise LookupError(f"session {held.session_id} is held without its agent's template")
+        return held._template
+
+    def __set__(self, held: HeldSession, template: AgentTemplate | None) -> None:
+        held._template = template
+
+
+# No generated repr: it would read the template, which raises where there is none.
+@dataclass(repr=False)
 class HeldSession:
     """One session as its holder holds it.
 
+    ``template`` is ``None`` at the hold of a session that has ended and whose agent is gone; its read then raises.
     ``bridge_calls`` holds every bridge call of this hold from its presentation to its task's end, by its ``call_id``.
     ``partner_ids`` names the session a fork of this one opens while the fork runs; ``held_under``
     names, on that fork-opened session, the source whose hold this one is a part of. ``engine_epoch``
@@ -222,8 +239,8 @@ class HeldSession:
     session_id: str
     hold: Hold
     kind: AgentKind
-    template: AgentTemplate
     record: SessionRecord
+    template: _HeldTemplate = _HeldTemplate()
     sandbox: SandboxSession | None = None
     _engine_up: bool = False
     engine_epoch: int = 0
@@ -243,6 +260,7 @@ class HeldSession:
     engine_gone_at_attach: str | None = None
     engine_step: EngineStep | None = None
     _hold_moved: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False, compare=False)
+    _template: AgentTemplate | None = field(init=False, repr=False, compare=False)
 
     @property
     def token(self) -> str:
@@ -275,6 +293,14 @@ class HeldSession:
         if self.turn is not None:
             return self.turn
         return None if self.engine_step is None else self.engine_step.turn
+
+    def turn_before_its_end(self) -> RunningTurn | None:
+        """The turn the holder holds whose end is not being written.
+
+        Read inside a fenced write, it holds for that write: a turn's end is written in the same lock.
+        """
+        turn = self.held_turn()
+        return None if turn is None or turn.end_writing else turn
 
     def turn_with_events_running(self) -> RunningTurn | None:
         """The turn the holder holds whose events have not ended: for the kind it runs or waits until then."""

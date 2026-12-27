@@ -5,7 +5,9 @@ Coverage is DERIVED, never listed: a route declares whether it is public
 the registry and throttles every unauthenticated route it finds. A new public route
 — a plugin's inbound webhook, a new login route — is flood-limited the moment it
 registers, with nothing to remember to add here. Authed routes pass straight
-through: the credential is the gate there.
+through: the credential is the gate there. So do the two health checks
+(:data:`_HEALTH_PATHS`): they report on the process and its stores, so neither may
+depend on the counter store.
 
 Each request is matched against the registered surface and answered by the MOST
 SPECIFIC route that covers it (longest static path prefix first, so a concrete
@@ -15,7 +17,8 @@ or that matches no registered route at all, is not the limiter's business.
 Routes are grouped into FAMILIES so their counters stay disjoint and a flood on one
 public route cannot exhaust another's budget. A family is the route's path stem
 (:func:`family_of`): ``/trigger/{token}`` and ``/universal_webhook/{topic}`` are
-their own families, the six ``/api/channels/web/*`` routes share one. A route may
+their own families, the six ``/api/channels/web/*`` routes share one. A family's name
+is lower-case, as the operator's overrides are keyed. A route may
 name its family and its family's default budget itself
 (``DeclaredRouteMetadata.rate_limit_family`` / ``rate_limit_budget``); every public
 route of one family declares the same budget (:func:`family_budgets`). A family
@@ -73,6 +76,7 @@ from tai42_skeleton.app.route_registry import (
     route_registry,
 )
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
+from tai42_skeleton.routers.paths import HEALTH_PATH, READY_PATH
 from tai42_skeleton.settings.audit_log import audit_log_settings
 from tai42_skeleton.settings.rate_limit import RateLimitSettings, rate_limit_settings
 
@@ -89,6 +93,9 @@ SKELETON_ROUTE_BUDGET: Final = RateLimitBudget(limit=60, burst=10)
 # folds into ``channels_web``, while ``/api/channels/slack/inbound`` stays its own
 # family rather than sharing that budget.
 _FAMILY_SEGMENTS = 2
+
+# The liveness and readiness probes: answered whatever the state of the counter store, and never counted.
+_HEALTH_PATHS = frozenset({HEALTH_PATH, READY_PATH})
 
 # Stripped before the family stem is read: it names the transport namespace every
 # ``/api`` route shares, so keeping it would spend a segment saying nothing.
@@ -144,7 +151,7 @@ def family_of(path: str) -> str:
     """The rate-limit family a route path belongs to: its leading STATIC path segments.
 
     At most :data:`_FAMILY_SEGMENTS` segments, stopping at the first ``{parameter}``, with
-    the shared ``/api`` namespace segment dropped and the rest joined by ``_``.
+    the shared ``/api`` namespace segment dropped and the rest joined by ``_``, in lower case.
 
     ``/trigger/{token}`` → ``trigger``; ``/universal_webhook/{topic}`` →
     ``universal_webhook``; ``/api/interactions/callback/{ticket}`` →
@@ -162,7 +169,16 @@ def family_of(path: str) -> str:
         stem.append(segment)
         if len(stem) == _FAMILY_SEGMENTS:
             break
-    return "_".join(stem) if stem else _ROOT_FAMILY
+    return "_".join(stem).lower() if stem else _ROOT_FAMILY
+
+
+def _route_family(meta: RouteMetadata) -> str:
+    """The family a registered route is charged to: the one it declares, else its path's, in lower case.
+
+    A route declares one for a cost class its path-siblings do not share, e.g. an upload route
+    under ``/api/channels/web/*``: a three-segment family is not path-derivable.
+    """
+    return meta.rate_limit_family.lower() if meta.rate_limit_family else family_of(meta.path)
 
 
 @dataclass(frozen=True)
@@ -182,11 +198,7 @@ def _project_family(meta: RouteMetadata) -> _RouteLimitSpec:
     Both authed and public routes are projected: an authed route must be able to out-match
     the public catch-all that also covers its path, or the limiter would throttle it.
     """
-    # A route may DECLARE its family (a cost class its path-siblings do not share, e.g. an
-    # upload route under /api/channels/web/*); a three-segment family is not path-derivable
-    # (family_of reads at most two static segments), so the declaration is the only way in.
-    # Every route that declares none derives its family from the path, unchanged.
-    return _RouteLimitSpec(authed=meta.authed, family=meta.rate_limit_family or family_of(meta.path))
+    return _RouteLimitSpec(authed=meta.authed, family=_route_family(meta))
 
 
 class RateLimitFamilyConflictError(RuntimeError):
@@ -208,8 +220,7 @@ def family_budgets(routes: Iterable[RouteMetadata]) -> dict[str, RateLimitBudget
     for meta in routes:
         if meta.authed:
             continue
-        family = meta.rate_limit_family or family_of(meta.path)
-        declared.setdefault(family, {})[f"{'/'.join(meta.methods)} {meta.path}"] = meta.rate_limit_budget
+        declared.setdefault(_route_family(meta), {})[f"{'/'.join(meta.methods)} {meta.path}"] = meta.rate_limit_budget
     budgets: dict[str, RateLimitBudget | None] = {}
     for family, by_route in declared.items():
         values = set(by_route.values())
@@ -309,6 +320,8 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
     # public route. Neither is this limiter's business.
     if matcher is None or matcher.payload.authed:
         return None
+    if matcher.template in _HEALTH_PATHS:
+        return None
     family = matcher.payload.family
     budget = settings.budget_for(family, declared=_family_budgets_view.current().get(family))
     # A disabled family means pass through, not block: an off switch opens the
@@ -317,7 +330,7 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
         return None
 
     conn = HTTPConnection(scope)
-    bucket = client_bucket(conn.client.host if conn.client else None, conn.headers.get(XFF_HEADER, ""))
+    bucket = client_bucket(conn.client.host if conn.client else None, conn.headers.getlist(XFF_HEADER))
     async with client_ctx(RedisClient, settings.redis) as r:
         retry_after = await _retry_after(
             r, settings.key_prefix, matcher.payload.family, bucket, budget.limit, budget.burst

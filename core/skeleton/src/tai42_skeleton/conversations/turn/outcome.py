@@ -134,38 +134,40 @@ def _text_part(text: str) -> AnswerPart:
     return AnswerPart(message=text)
 
 
-def reply_text(route: ConversationRoute | None, member: str, default: str) -> str:
+def reply_text(route: ConversationRoute | None, member: str, default: str, locales: tuple[str, ...]) -> str:
     """The participant-facing text of one of the platform's fixed replies on ``route``.
 
-    The route's ``reply_texts`` member named ``member`` when the route and that member are set,
-    else ``default`` (the built-in English). ``member`` must name a
+    The route's ``reply_texts`` member named ``member`` in the first of the conversation's languages
+    ``locales`` it holds, else ``default`` (the built-in English). ``member`` must name a
     :class:`~tai42_contract.conversations.ReplyTexts` member: an unknown name raises
     :class:`KeyError`, so a misspelt member is a loud bug, never a silent default.
     """
     if member not in ReplyTexts.model_fields:
         raise KeyError(member)
     texts = route.reply_texts if route is not None else None
-    value = getattr(texts, member) if texts is not None else None
+    value = texts.text(member, locales) if texts is not None else None
     return value if value is not None else default
 
 
-def owed_line_text(route: ConversationRoute | None, owed: OwedLine) -> str:
+def owed_line_text(route: ConversationRoute | None, owed: OwedLine, locales: tuple[str, ...]) -> str:
     """The text of the platform's line ``owed`` on ``route``: the route's member, else the built-in English."""
-    return reply_text(route, owed, _OWED_LINE_DEFAULTS[owed])
+    return reply_text(route, owed, _OWED_LINE_DEFAULTS[owed], locales)
 
 
-def _error_answer_text(route: ConversationRoute | None) -> str:
+def _error_answer_text(route: ConversationRoute | None, locales: tuple[str, ...]) -> str:
     """The platform's fixed participant-facing text for a failed turn.
 
-    The route's ``reply_texts.error`` when it carries one, else the built-in English default. A
+    The route's ``reply_texts.error`` when it holds one of ``locales``, else the built-in English default. A
     ``None`` route (no route in scope) falls back to the default. Only the participant-facing
     ``answer`` resolves through the route — the record's ``error`` detail and the logs keep the
     built-in wording.
     """
-    return owed_line_text(route, "error")
+    return owed_line_text(route, "error", locales)
 
 
-def failure_line(route: ConversationRoute | None, outcome: _FailedOutcome, *, participant_sent: bool) -> str | None:
+def failure_line(
+    route: ConversationRoute | None, outcome: _FailedOutcome, *, participant_sent: bool, locales: tuple[str, ...]
+) -> str | None:
     """The text a failed turn delivers to the participant, ``None`` when nothing is delivered.
 
     The target's own ``reply`` is always delivered: a consumer that speaks on failure is heard
@@ -176,7 +178,7 @@ def failure_line(route: ConversationRoute | None, outcome: _FailedOutcome, *, pa
     if outcome.reply is not None:
         return outcome.reply
     if participant_sent:
-        return owed_line_text(route, outcome.owed)
+        return owed_line_text(route, outcome.owed, locales)
     return None
 
 

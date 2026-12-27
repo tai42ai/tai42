@@ -1,8 +1,8 @@
 """A policy condition reads ONE ``.request.path`` — the canonical, root-stripped path — on every door.
 
-The same target reached over HTTP (any spelling of it: a trailing slash, dot segments, an
-encoded ``?``/space, a mount prefix) and as a tool dispatch hands the jq condition the same
-path, so a condition written against the canonical path answers one verdict at both doors.
+The same target reached over HTTP (a trailing slash, an encoded ``?``/space, a mount
+prefix) and as a tool dispatch hands the jq condition the same path, so a
+condition written against the canonical path answers one verdict at both doors.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
@@ -29,7 +28,7 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from ..authz.conftest import _recorded_routes
-from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, install_access_control_stores
+from .conftest import FakeAccessControlPg, FakeRedis, fake_app_bound, install_access_control_stores
 
 _TEMPLATE = "/api/things/{thing}/inspect"
 
@@ -44,7 +43,7 @@ def parity_pg(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     install_access_control_stores(monkeypatch, pg, redis)
-    with _recorded_routes((_TEMPLATE,), "write"), tai42_app.bound(_FakeApp()):
+    with _recorded_routes((_TEMPLATE,), "write"), fake_app_bound():
         yield pg
 
 
@@ -106,12 +105,11 @@ async def _tool_edge_admits(settings: AccessControlSettings, thing: str) -> bool
     [
         ("/api/things/t1/inspect", "", "t1", "/api/things/t1/inspect"),
         ("/api/things/t1/inspect/", "", "t1", "/api/things/t1/inspect"),
-        ("/api/./things//t1/inspect", "", "t1", "/api/things/t1/inspect"),
         ("/api/things/a%3Fb/inspect", "", "a?b", "/api/things/a?b/inspect"),
         ("/api/things/a%20b/inspect", "", "a b", "/api/things/a b/inspect"),
         ("/mnt/api/things/t1/inspect", "/mnt", "t1", "/api/things/t1/inspect"),
     ],
-    ids=["plain", "trailing-slash", "dot-and-double-slash", "encoded-question-mark", "encoded-space", "root-path"],
+    ids=["plain", "trailing-slash", "encoded-question-mark", "encoded-space", "root-path"],
 )
 async def test_both_doors_read_the_canonical_path(
     parity_pg: FakeAccessControlPg, raw_target: str, root_path: str, thing: str, canonical: str
@@ -135,6 +133,16 @@ async def test_a_condition_on_a_non_canonical_spelling_denies_at_both_doors(
     parity_pg.add_policy("u1", scopes=["*"], condition={"content": f'.request.path == "{raw_target}"'})
     assert await _http_status(settings, raw_target, root_path) == 403
     assert await _tool_edge_admits(settings, thing) is False
+
+
+@pytest.mark.parametrize(
+    "raw_target", ["/api/./things/t1/inspect", "/api/things//t1/inspect", "/x/../api/things/t1/inspect"]
+)
+async def test_a_target_with_a_dot_or_empty_segment_is_refused_whatever_the_condition(
+    parity_pg: FakeAccessControlPg, raw_target: str
+) -> None:
+    parity_pg.add_policy("u1", scopes=["*"], condition={"content": "true"})
+    assert await _http_status(AccessControlSettings(), raw_target, "") == 403
 
 
 async def test_an_encoded_slash_denies_at_both_doors(parity_pg: FakeAccessControlPg) -> None:

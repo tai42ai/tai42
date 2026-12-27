@@ -48,14 +48,19 @@ _STRUCTURAL_KEY_PREFIXES = (_ATTRIBUTE_KEY_PREFIX, _RESOURCE_ATTRIBUTE_KEY_PREFI
 EXPAND_METADATA = ",".join(
     ("attributes", PRODUCER_METADATA_ATTRIBUTE, STEP_ROLE_METADATA_KEY, TIMING_METADATA_KEY),
 )
-# The field groups of a full observation.
-FULL_FIELDS = "core,basic,time,io,metadata,model,usage,metrics,trace_context"
+# The field groups a record is mapped from, beside ``io``, the group of its input and output.
+_RECORD_GROUPS = ("core", "basic", "metadata", "model", "usage", "trace_context")
 
 # A transient answer is retried up to ``_MAX_RETRIES`` more times, each after the answer's ``Retry-After``
 # (at most ``_MAX_PAUSE_SECONDS``) or else a doubling backoff from ``_FIRST_BACKOFF_SECONDS``.
 _MAX_RETRIES = 2
 _FIRST_BACKOFF_SECONDS = 1.0
 _MAX_PAUSE_SECONDS = 60.0
+
+
+def record_fields(*, with_payloads: bool) -> str:
+    """The ``fields`` a record is read with; its input and output only ``with_payloads``."""
+    return ",".join((*_RECORD_GROUPS, "io") if with_payloads else _RECORD_GROUPS)
 
 
 class _WireModel(BaseModel):
@@ -81,9 +86,7 @@ class ObservationRow(_WireModel):
     model: str | None = None
     usage_details: dict[str, int] | None = None
     total_cost: float | None = None
-    latency: float | None = None
     tags: list[str] | None = None
-    trace_name: str | None = None
 
 
 class _PageMeta(_WireModel):

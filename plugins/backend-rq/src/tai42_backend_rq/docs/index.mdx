@@ -28,14 +28,13 @@ path, the worker and the beat — is built from them.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `RQ_REDIS_URL` | `redis://localhost:6379/0` | Broker and results. |
+| `RQ_REDIS_URL` | `redis://localhost:6379/0` | Broker and results. Each RQ stack takes its own Redis database: its schedules, its list of workers and the beat's lock are not kept apart by the queue name. |
 | `RQ_REDIS_MAX_CONNECTIONS` | unset | Caps the connection pool; uncapped when unset. |
 | `RQ_RETRY_ATTEMPTS` | `0` | Times a failed Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is never retried by this setting; a waiting worker's own RQ reconnect loop and its pub/sub thread still retry it. |
 | `RQ_RETRY_ON_TIMEOUT` | `false` | With `RQ_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once. |
 | `RQ_SOCKET_TIMEOUT` | unset | Seconds a Redis command may wait on its socket; redis-py's default when unset. |
 | `RQ_SOCKET_CONNECT_TIMEOUT` | unset | Seconds a Redis connect may take; redis-py's default when unset. |
-| `RQ_RQ_PREFIX` | `rq:` | Key prefix for every RQ structure in Redis. |
-| `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one Redis DB set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
+| `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. It does not keep two stacks apart: each takes its own Redis database. A change restarts the worker and beat processes; every fire goes to the queue the setting names now, a schedule stored under the old name included. |
 | `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under, and how long a synchronous dispatch waits for a result. The run is cut shortly before it, to [handle its own failure](/concepts/backends#the-job-budget). |
 | `RQ_MANIFEST_KEY` | `MANIFEST_KEY` | Env var the worker stores the manifest JSON under, inherited by forked work-horses. |
 | `RQ_TOOL_NAME_ARG` | `backend_tool_name` | Queued-job kwarg naming the target tool. |
@@ -113,29 +112,34 @@ the worker's log and the fleet census tell. A `sync_task` caller's wait on
 the job's result is recorded as fleet work, so a reload of the `tai serve`
 worker it waits in does not cut it.
 
-`beat` and `dashboard` pull no queued work, so they run on the event loop and
-keep whatever signal handling their own CLI installs. Nothing else runs in those
-processes, so that is deliberate.
+`beat` runs on the host's thread like the worker: it joins the fleet's census, takes
+a reload and a recycle, makes its first pass once the app is ready, and stops on
+SIGTERM (or SIGINT) at its next pass, within `-i/--interval`.
 
 A waiting worker that loses Redis keeps reconnecting through RQ's own loop,
-logged at ERROR, outside `RQ_RETRY_ATTEMPTS`.
+logged at ERROR, outside `RQ_RETRY_ATTEMPTS`. A work loop that ends with no stop
+asked (a Redis command that timed out ends it) ends the process as failed, so its
+supervisor starts it again.
 
 `beat` takes rq-scheduler's own options that are not about the connection
 (`-b/--burst`, `-i/--interval`, `-v/--verbose`, `--quiet`, `--path`, `--pid`,
-`-j/--job-class`) and `-u/--url`. Its connection comes from the `RQ_` settings,
-like the worker's: the URL falls back to `TAI_DEFAULT_REDIS_URL`, and `-u/--url`
-replaces only the URL. The scheduler loop has no reconnect of its own, so the
-beat rides a Redis outage only within `RQ_RETRY_ATTEMPTS`; a longer one ends it.
-Each fire of a schedule is a job of its own, its id the schedule's name, `-fire-`
-and a fresh hex, while the schedule's job stays in the scheduler for the next
-run; a fire's job requeued after a failure runs under the same id again. A fire's
-job that succeeds is kept for the worker's result TTL; one that fails is kept, with
-its result, for the time from its fire to the schedule's next run, or, for a run by
-hand, to the cadence's next time counted from it.
+`-j/--job-class`) and `-u/--url`. With no `-i/--interval` it looks for due
+schedules once a second, the shortest interval a schedule takes. Its connection comes
+from the `RQ_` settings, like the worker's: the URL falls back to
+`TAI_DEFAULT_REDIS_URL`, and `-u/--url` replaces only the URL. The scheduler loop has no
+reconnect of its own, so the beat rides a Redis outage only within `RQ_RETRY_ATTEMPTS`;
+a longer one ends it. Each fire of a schedule is a job of its own, its id the schedule's
+name, `-fire-` and a fresh hex, while the schedule's job stays in the scheduler for the
+next run; a fire's job requeued after a failure runs under the same id again. A fire's
+job that succeeds is kept for the worker's result TTL; one that fails is kept, with its
+result, for the time from its fire to the schedule's next run, or, for a run by hand, to
+the cadence's next time counted from it.
 
 The dashboard opens its own Redis connection from its `--redis-url` option,
 outside the backend's connection settings, so the `RQ_` retry and timeouts do
-not apply to it.
+not apply to it. It runs rq-dashboard's command whole: the process is no member of
+the fleet (no census row, no reload or recycle), and a change of what it was started
+with is a restart by its supervisor.
 
 ## Liveness
 
@@ -213,22 +217,23 @@ need a worker without a label.
 - RQ's stop-job command stops a running job: `backend_cancel_task(terminate=True)` does
   so; `backend_cancel_task` without `terminate` keeps a job that has not started from
   running and leaves a job a worker has claimed or is running to finish, its record
-  untouched. A job that ends on the stop is marked `stopped`. On the `prefork` pool the
-  stop kills the work-horse with `SIGKILL`, so the job's cleanup does not run. On the
-  `solo` and `gevent` pools, which run the job in the worker process, it is raised into
-  the job the way the pool's task timeout is — into the job's OS thread on `solo`, into
-  its greenlet on `gevent` — and the job's async work is cancelled and run to its end,
-  its cleanup included; a job blocked in C code, or holding the CPU on `gevent`, is ended
-  when that returns. Async work that catches the cancel and runs on keeps the job
-  running: the job still ends on the stop, marked `stopped`, if that work returns within
-  `RQ_TASK_TIMEOUT`; once it runs a second past it, the worker stops reporting its
-  liveness and the probe ends the worker. The task timeout and the stop are raised into
-  a job once between them, whichever comes first, and the other is not raised: a stop
-  sent once the task timeout has fired raises nothing into the job, which runs on until
-  the probe ends the worker a second past that timeout, and is still marked `stopped`
-  if it ends in rq's failure handling before then. A job that ends before the stop lands is
-  reported with the status it reached, and a stop not confirmed within the task timeout
-  says so.
+  untouched. A schedule's name is no task: the reply is `Task <name> not found` and the
+  schedule stays, while each of its fires is cancelled by its own id. A job that ends on
+  the stop is marked `stopped`. On the `prefork` pool the stop kills the work-horse with
+  `SIGKILL`, so the job's cleanup does not run. On the `solo` and `gevent` pools, which
+  run the job in the worker process, it is raised into the job the way the pool's task
+  timeout is — into the job's OS thread on `solo`, into its greenlet on `gevent` — and
+  the job's async work is cancelled and run to its end, its cleanup included; a job
+  blocked in C code, or holding the CPU on `gevent`, is ended when that returns. Async
+  work that catches the cancel and runs on keeps the job running: the job still ends on
+  the stop, marked `stopped`, if that work returns within `RQ_TASK_TIMEOUT`; once it
+  runs a second past it, the worker stops reporting its liveness and the probe ends the
+  worker. The task timeout and the stop are raised into a job once between them,
+  whichever comes first, and the other is not raised: a stop sent once the task timeout
+  has fired raises nothing into the job, which runs on until the probe ends the worker a
+  second past that timeout, and is still marked `stopped` if it ends in rq's failure
+  handling before then. A job that ends before the stop lands is reported with the
+  status it reached, and a stop not confirmed within the task timeout says so.
 - The rq scheduler cannot honour a relative interval: a schedule with `relative: true`
   is refused on create, update and import.
 - A schedule is an rq job whose id is its name, so a name holding anything but letters,
@@ -237,7 +242,8 @@ need a worker without a label.
   `RQ_TASK_TIMEOUT`, whatever timeout the job was stored with, so a change converges
   through a worker recycle.
 - A running worker keeps the Redis connection it built at boot, so a change to
-  `RQ_REDIS_URL` converges through a worker recycle.
+  `RQ_REDIS_URL` converges through a worker recycle, and so does a change to
+  `RQ_QUEUE_NAME`, the queue it serves.
 
 ## See also
 

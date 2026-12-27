@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -28,9 +29,10 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 
+from .._audit_lines import AUDIT_REJECT_LINE, only_audit_line
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .conftest import FakeAccessControlPg
+from .conftest import FakeAccessControlPg, fake_app_bound
 
 _REJECT_LINE = re.compile(r"^audit: principal=(?P<principal>\S+) .* reason=(?P<reason>\S+)$")
 
@@ -142,9 +144,19 @@ async def test_the_route_runs_under_the_identity_the_decision_bound_and_it_is_re
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
         assert await _request(_stack(seen), "key-1") == (200, b"ok")
-    assert seen["identity"] is owned
+    # The rebuilt identity, marked a request's and carrying the verified sign-in details.
+    assert seen["identity"] == replace(owned, is_request=True, claims={"sub": "key-1"})
     assert seen["user"].token.client_id == "key-1"
     assert get_execution_identity() is None
+
+
+async def test_a_caller_refused_by_its_condition_is_named_on_the_audit_line(
+    caplog: pytest.LogCaptureFixture, ac_env: FakeAccessControlPg
+) -> None:
+    ac_env.add_policy("p", scopes=["*"], condition={"content": "false"})
+    with fake_app_bound(), caplog.at_level(logging.INFO):
+        assert await _request(_stack({}), "p") == (403, b'{"error":"Forbidden"}')
+    assert only_audit_line(caplog, AUDIT_REJECT_LINE).group("principal") == "p"
 
 
 async def test_an_admin_caller_is_secret_capable_under_the_bind_and_reset_after(

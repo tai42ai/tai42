@@ -22,6 +22,7 @@ Every writer member called here is fail-safe, so the openers raise nothing but
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any
@@ -42,6 +43,8 @@ from tai42_contract.monitoring import (
     is_span_id,
     is_trace_id,
 )
+
+from tai42_kit.utils.run_bound import run_bound
 
 
 class InvalidRunTraceError(ValueError):
@@ -200,6 +203,11 @@ def _hold(root: RunTraceRoot) -> Iterator[RunTraceRoot]:
     except Exception as exc:
         root.fail(exc)
         raise
+    except asyncio.CancelledError:
+        bound = run_bound()
+        if bound is not None and bound.timed_out():
+            root.fail(TimeoutError(f"the run exceeded its {bound.seconds:g}s time budget"))
+        raise
     finally:
         root.end()
 
@@ -208,7 +216,8 @@ def _hold(root: RunTraceRoot) -> Iterator[RunTraceRoot]:
 def open_run_trace(config: dict[str, Any] | None = None, *, input_: Any = None) -> Iterator[RunTraceRoot]:
     """Give a run held in one block its one lineage: the root of :func:`begin_run_trace`, current and deposited.
 
-    The block records the run's output on the yielded root; a raise is recorded on it before it ends. Never hold
+    The block records the run's output on the yielded root; a raise is recorded on it before it ends, the cut of
+    the run's time budget too; any other cancellation records no error. Never hold
     it across a ``yield`` a consumer drives; an async generator uses :func:`begin_run_trace` and binds ``step()``
     per step.
     """

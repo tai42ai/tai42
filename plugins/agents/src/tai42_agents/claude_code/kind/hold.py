@@ -9,9 +9,11 @@ life, wrote it. A turn's figures are held until its end. One turn is open at a t
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
+from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 from tai42_contract.agent_kinds import (
@@ -69,6 +71,11 @@ class _Handed:
     taken: asyncio.Future[None]
     last: bool
 
+    def take(self) -> None:
+        """The event is given or dropped; a reading that was cancelled waits on it no more."""
+        if not self.taken.done():
+            self.taken.set_result(None)
+
 
 class _InputTurn:
     """The events of an input's turn, from the frames read to the turn's iterator, and whether its frame went out."""
@@ -77,6 +84,8 @@ class _InputTurn:
         self.number = number
         self._handed: asyncio.Queue[_Handed] = asyncio.Queue()
         self._closed = False
+        # Set once the turn's last event was handed: its engine, or the relays' end, ended it.
+        self._over = asyncio.Event()
         # Whether the engine was sent the turn: unset while its frame is built and posted.
         self._frame_out: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         if frame_out:
@@ -92,12 +101,23 @@ class _InputTurn:
         if not self._frame_out.done():
             self._frame_out.set_result(False)
 
+    @property
+    def runs(self) -> bool:
+        """Whether the engine was sent the turn and nothing has ended it."""
+        return self._frame_out.done() and self._frame_out.result() and not self._over.is_set()
+
+    async def wait_over(self, delivery: Delivery) -> None:
+        """Wait until the turn is ended; the hold's end raises ``DeliveryEndedError``."""
+        await _within_relays(delivery, self._over.wait())
+
     async def wait_frame_out(self) -> bool:
         """Wait until the turn's frame went out or the turn was let go first; whether it went out."""
         return await asyncio.shield(self._frame_out)
 
     def hand(self, event: KindEvent, *, last: bool = False) -> asyncio.Future[None]:
         """Give the iterator ``event``; what is returned is set once it was taken, or the iterator closed."""
+        if last:
+            self._over.set()
         taken = asyncio.get_running_loop().create_future()
         if self._closed:
             taken.set_result(None)
@@ -105,45 +125,58 @@ class _InputTurn:
             self._handed.put_nowait(_Handed(event, taken, last))
         return taken
 
-    async def events(self, delivery: Delivery) -> AsyncIterator[KindEvent]:
+    async def events(self, delivery: Delivery) -> AsyncGenerator[KindEvent]:
         """Each event handed, to the turn's last; the hold's end raises ``DeliveryEndedError``."""
         handed: _Handed | None = None
         try:
             while True:
                 handed = await self._next(delivery)
                 yield handed.event
-                handed.taken.set_result(None)
+                handed.take()
                 if handed.last:
                     return
         finally:
             # Closed with an event in hand, the event is dropped with the iterator.
-            if handed is not None and not handed.taken.done():
-                handed.taken.set_result(None)
+            if handed is not None:
+                handed.take()
             self._close()
 
     async def _next(self, delivery: Delivery) -> _Handed:
         if not self._handed.empty():
             return self._handed.get_nowait()
-        getting = asyncio.ensure_future(self._handed.get())
-        # A reported end ends the open turn itself.
-        ending = asyncio.ensure_future(delivery.wait_unreported_end())
-        try:
-            await asyncio.wait([getting, ending], return_when=asyncio.FIRST_COMPLETED)
-            if getting.done():
-                return getting.result()
-            unreported = ending.result()
-            if unreported is not None:
-                raise DeliveryEndedError(unreported)
-            return await getting
-        finally:
-            getting.cancel()
-            ending.cancel()
+        return await _within_relays(delivery, self._handed.get())
 
     def _close(self) -> None:
         """Take nothing more: what waits on an event not taken goes on, the event dropped with the iterator."""
         self._closed = True
         while not self._handed.empty():
-            self._handed.get_nowait().taken.set_result(None)
+            self._handed.get_nowait().take()
+
+
+async def _within_relays[T](delivery: Delivery, awaited: Coroutine[Any, Any, T]) -> T:
+    """What ``awaited`` gives; an end of the relays that is reported to no act raises ``DeliveryEndedError``."""
+    getting = asyncio.ensure_future(awaited)
+    # A reported end ends the open turn itself.
+    ending = asyncio.ensure_future(delivery.wait_unreported_end())
+    try:
+        await asyncio.wait([getting, ending], return_when=asyncio.FIRST_COMPLETED)
+        if getting.done():
+            return getting.result()
+        unreported = ending.result()
+        if unreported is not None:
+            raise DeliveryEndedError(unreported)
+        return await getting
+    finally:
+        getting.cancel()
+        ending.cancel()
+
+
+@dataclass
+class _LeftTurn:
+    """A turn the engine runs and the platform does not hold; ``over`` is set at the engine's end of it."""
+
+    number: int
+    over: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class Hold:
@@ -161,7 +194,8 @@ class Hold:
         )
         self._input: _InputTurn | None = None
         self._taken_up: int | None = None
-        self._engine = EngineTurns(delivery)
+        self._left: _LeftTurn | None = None
+        self._engine = EngineTurns(delivery, self._figures)
         self._works: dict[str, WorkRuntime] = {}
         self._forgetting: asyncio.Task[None] | None = None
 
@@ -195,7 +229,10 @@ class Hold:
     # --- The members ------------------------------------------------------------------------
 
     async def run(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
-        """Run the input's turn, or go on with the one taken up: its events to its ``usage``."""
+        """Run the input's turn, or go on with the one taken up: its events to its ``usage``.
+
+        Closed before that, it returns once the engine ended the turn too: the engine runs one at a time.
+        """
         if not self.delivery.is_open:
             raise RuntimeError("the engine's relay is not open")
         turn = self._input_turn(turn_input.turn)
@@ -210,10 +247,18 @@ class Hold:
                 # A turn the relays' end ended while its frame was built is sent never: the end gave it its events.
                 if await self.delivery.post(frame, wanted=lambda: self._input is turn and self.delivery.is_open):
                     turn.sent()
-            async for event in turn.events(self.delivery):
-                yield event
+            async with contextlib.aclosing(turn.events(self.delivery)) as events:
+                async for event in events:
+                    yield event
         finally:
-            self._ended(turn)
+            try:
+                if turn.runs and self.delivery.is_open and not rt.hold_ended:
+                    # The platform ended the turn and none of its calls.
+                    await self._requests.end_turn_calls(turn.number)
+                    await self.interrupt()
+                    await turn.wait_over(self.delivery)
+            finally:
+                self._ended(turn)
 
     async def interrupt(self) -> None:
         """Stop the running turn once its frame went out and each of its calls is answered.
@@ -226,6 +271,21 @@ class Hold:
         number = self._engine.open_number() if turn is None else turn.number
         if number is None or not self.delivery.is_open:
             return
+        await self._stop(number)
+
+    async def stop_left_turn(self, number: int) -> None:
+        """Stop turn ``number``, which the engine runs and the platform does not hold, and wait for its end there.
+
+        An end of the relays ends the wait; the hold's raises ``DeliveryEndedError``.
+        """
+        left = self._left = _LeftTurn(number)
+        try:
+            await self._stop(number)
+            await _within_relays(self.delivery, left.over.wait())
+        finally:
+            self._left = None
+
+    async def _stop(self, number: int) -> None:
         await self._requests.wait_turn_calls_answered(number)
         await self._request(InterruptFrame(id=uuid4().hex, turn=number))
 
@@ -251,7 +311,7 @@ class Hold:
         if isinstance(frame, EventFrame):
             await self._event(rt, frame, frame_id)
         elif isinstance(frame, FiguresFrame):
-            self._figures.hold(frame, frame_id)
+            self._figures.hold(frame)
         elif isinstance(frame, TurnDoneFrame):
             await self._turn_done(rt, frame, frame_id)
         elif isinstance(frame, EngineTurnFrame):
@@ -282,6 +342,8 @@ class Hold:
         turn = self._input_turn(frame.turn)
         if turn is not None:
             await turn.hand(usage, last=True)
+        elif self._left is not None and self._left.number == frame.turn:
+            self._left.over.set()
         elif not await self._engine.done(frame, usage):
             logger.warning("session %s: %s dropped: turn %s is not running", rt.session.id, frame_id, frame.turn)
 
@@ -295,8 +357,9 @@ class Hold:
         return None
 
     def _ended(self, turn: _InputTurn) -> None:
-        """Let ``turn`` go: no frame read after is its."""
+        """Let ``turn`` go: no frame read after is its, and its own goes out no more."""
         turn.let_go()
+        self.delivery.drop_turn(turn.number)
         if self._input is turn:
             self._input = None
         if self._taken_up == turn.number:
@@ -328,8 +391,10 @@ class Hold:
     async def end_open_turn(self, code: str | None = None, message: str = "") -> bool:
         """End the open turn at the end of the relays: the ``error`` it fails by where ``code`` is given, its ``usage``.
 
-        Whether a turn was open.
+        Its calls are answered ended. Whether a turn was open.
         """
+        if self._left is not None:
+            self._left.over.set()
         error = None if code is None else _error(code, message, fails_turn=True)
         turn = self._input
         if turn is not None:
@@ -337,10 +402,13 @@ class Hold:
             if error is not None:
                 turn.hand(error)
             turn.hand(self._figures.usage_at_end(turn.number), last=True)
+            await self._requests.end_turn_calls(turn.number)
             return True
         number = self._engine.open_number()
         if number is None:
             return False
+        # Before the writes of the turn's end: the engine may be joined again while they run.
+        await self._requests.end_turn_calls(number)
         await self._engine.end(number, error, self._figures.usage_at_end(number))
         return True
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from jsonschema import Draft202012Validator
 from tai42_contract.states import RecordValidation
@@ -9,6 +11,7 @@ from tai42_contract.states.errors import SchemaValidationError, ValueValidationE
 
 from tai42_kit.states.record_validation import RecordValidator, document_reasons, validate_document
 from tai42_kit.states.templates import compose_effective_schema, validate_template
+from tai42_kit.utils.data.json_schema_util import schema_validator
 
 _NOT_FETCHED = "it names a schema outside this one, and no schema is fetched"
 
@@ -325,3 +328,24 @@ def test_a_document_too_deep_for_a_schema_that_refers_to_itself_is_a_misfit() ->
     assert str(caught.value) == (
         "s/k: record invalid under the state schema at $: it nests too deeply to check against the schema"
     )
+
+
+def test_a_decimal_limit_is_judged_by_the_numbers_text() -> None:
+    validator = RecordValidator({"type": "object", "properties": {"amount": {"type": "number", "multipleOf": 0.01}}})
+    assert validator.validate({"amount": 19.99}).fits
+    assert [(r.path, r.message) for r in validator.validate({"amount": 19.999}).reasons] == [
+        ("$.amount", "19.999 is not a multiple of 0.01")
+    ]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_number_that_is_not_finite_is_a_misfit_named_by_its_path(value: float) -> None:
+    document = {"a": 1.5, "rows": [{"n": 1}, {"n": value}], "b": {"c d": value}}
+    validator = schema_validator({"type": "object"})
+    assert [(r.path, r.message) for r in document_reasons(validator, document)] == [
+        ("$.b['c d']", f"{value} is not a finite number"),
+        ("$.rows[1].n", f"{value} is not a finite number"),
+    ]
+    with pytest.raises(ValueValidationError, match=re.escape(f"{value} is not a finite number")) as refused:
+        validate_document(validator, {"rows": [{"n": value}]}, where="s/k")
+    assert str(refused.value).startswith("s/k: record invalid under the state schema at $.rows[0].n: ")

@@ -299,7 +299,11 @@ class MonitoringHealthWatch:
         self._alerted = _AlertedTotals()
 
     async def run_pass(self) -> dict[str, int] | None:
-        """Emit one ``monitoring_export_failed`` event when the family totals grew; return its payload."""
+        """Emit one ``monitoring_export_failed`` event when the family totals grew; return its payload.
+
+        A growth whose event was not emitted, a pass cancelled during the emit included, stays to be
+        alerted by a later pass of any process of the family.
+        """
         totals = family_totals()
         advanced = self._alerted.advance(totals)
         if advanced is None:
@@ -311,6 +315,9 @@ class MonitoringHealthWatch:
             logger.exception("monitoring could not emit %r %s", MONITORING_EXPORT_FAILED_EVENT_TOPIC, growth)
             self._alerted.restore(previous, totals)
             return None
+        except BaseException:
+            self._alerted.restore(previous, totals)
+            raise
         return growth
 
 

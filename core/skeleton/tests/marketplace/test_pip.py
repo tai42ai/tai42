@@ -186,7 +186,7 @@ async def test_fetch_verified_artifact_any_fetch_failure_maps_to_unreachable(
 async def test_fetch_verified_artifact_exception_group_maps_to_unreachable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Cycle-4 reproducer: a registry-supplied artifact_ref with an out-of-range
+    # A registry-supplied artifact_ref with an out-of-range
     # port ("https://host:99999/x") parses as an httpx.URL but fails at CONNECT
     # time with OverflowError('port must be 0-65535'), which anyio wraps in a
     # builtins ExceptionGroup — not an httpx.HTTPError, httpx.InvalidURL, or

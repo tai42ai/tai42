@@ -22,6 +22,8 @@ from .file_replacement import discard_sibling, replace_file, sibling_path
 from .placed_values import PLACED_VALUES_FILE
 from .text_search import TextSearch, undo_json_escapes
 
+#: The file Claude Code keeps beside its directory.
+_CLAUDE_CODE_FILE: Final = f"{CLAUDE_CODE_DIRECTORY}.json"
 _MARKER: Final = b"[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
 _RECORD_SIBLING_SUFFIX: Final = ".new"
@@ -92,7 +94,7 @@ def redact_owed(engine_home: Path, home: Path) -> None:
 
 
 def redact_store(home: Path, values: Collection[str]) -> None:
-    """Redact every regular file of Claude Code's directory under ``home``, up to the first failure.
+    """Redact every regular file Claude Code keeps under ``home``, in its directory and beside it, to the first failure.
 
     Raises:
         RedactionFailed: a directory could not be listed, or a file not be redacted.
@@ -109,11 +111,13 @@ def redact_store(home: Path, values: Collection[str]) -> None:
         # A rewrite killed before its rename left its sibling, which the file's own rewrite renames away:
         # the sibling is read before the file.
         for name in sorted(names, key=lambda name: not name.endswith(_REDACTING_SUFFIX)):
-            path = Path(directory, name)
-            with _failing_at(path):
-                regular = stat.S_ISREG(path.lstat().st_mode)
-            if regular:
-                _redact_file_with(path, search)
+            _redact_regular_file(Path(directory, name), search)
+    beside = home / _CLAUDE_CODE_FILE
+    for path in (sibling_path(beside, sibling_suffix=_REDACTING_SUFFIX), beside):
+        with _failing_at(path):
+            is_there = path.exists(follow_symlinks=False)
+        if is_there:
+            _redact_regular_file(path, search)
 
 
 def redact_content(content: bytes, values: Collection[str]) -> bytes:
@@ -135,8 +139,10 @@ def private_key_lines(value: str) -> frozenset[str]:
     return frozenset(line for key in _PRIVATE_KEY.findall(read) for line in _PRIVATE_KEY_LINE.findall(key))
 
 
-def _redact_file_with(path: Path, search: TextSearch) -> None:
+def _redact_regular_file(path: Path, search: TextSearch) -> None:
     with _failing_at(path):
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return
         content = path.read_bytes()
         redacted = search.replace(content, _MARKER)
         if redacted != content:

@@ -140,6 +140,38 @@ def test_secretstr_field_is_secret_and_hides_default():
     assert field.default is None  # a secret default is never emitted
 
 
+class _KeyedEntry(BaseModel):
+    label: str = ""
+    key: SecretStr | None = None
+
+
+class _FlaggedEntry(BaseModel):
+    token: str = Field(default="", json_schema_extra={"secret": True})
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        list[SecretStr],
+        dict[str, SecretStr],
+        dict[str, SecretStr] | None,
+        _KeyedEntry,
+        list[_KeyedEntry],
+        list[_FlaggedEntry],
+    ],
+)
+def test_a_secret_anywhere_in_a_field_s_type_marks_it_secret_and_hides_its_default(annotation):
+    class HeldSecretSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="HELDSECRET_")
+        held: annotation = cast(Any, None)  # pyright: ignore[reportInvalidTypeForm]
+        plain: list[str] = Field(default_factory=list)
+
+    held = _field("HeldSecretSettings", "held")
+    assert held.secret is True
+    assert held.default is None
+    assert _field("HeldSecretSettings", "plain").secret is False
+
+
 def test_json_schema_extra_marks_secret():
     class FlaggedSettings(TaiBaseSettings):
         model_config = SettingsConfigDict(env_prefix="FLAGGED_")
@@ -263,6 +295,35 @@ def test_alias_choices_reports_first_choice_as_env_var():
     # pydantic-settings ignores env_prefix once a validation_alias is set; the
     # primary env var is the first choice, not the prefix formula.
     assert field.env_var == "A_ONE"
+
+
+@pytest.mark.parametrize("option", ["populate_by_name", "validate_by_name"])
+def test_a_field_also_read_by_its_own_name_lists_that_name_after_its_aliases(monkeypatch, option):
+    class ByNameSettings(TaiBaseSettings):
+        model_config = cast(SettingsConfigDict, {"env_prefix": "BYNAME_", option: True})
+        port: int = Field(default=1, validation_alias=AliasChoices("BYNAME_LISTEN", "ELSEWHERE_PORT"))
+
+    assert _field("ByNameSettings", "port").accepted_env_vars == ["BYNAME_LISTEN", "ELSEWHERE_PORT", "BYNAME_PORT"]
+    monkeypatch.setenv("BYNAME_PORT", "7")
+    assert ByNameSettings().model_dump()["port"] == 7
+
+
+def test_an_aliased_nested_group_lists_the_names_its_alias_declares(monkeypatch):
+    class AliasedInnerSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="ALIASEDINNER_")
+        url: str = ""
+
+    class AliasedOuterSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="ALIASEDOUTER_")
+        inner: AliasedInnerSettings = Field(
+            default_factory=AliasedInnerSettings, validation_alias=AliasChoices("ALIASED_A", "ALIASED_B")
+        )
+
+    assert _field("AliasedOuterSettings", "inner").accepted_env_vars == ["ALIASED_A", "ALIASED_B"]
+    monkeypatch.setenv("ALIASEDOUTER_INNER", json.dumps({"url": "unread"}))
+    assert AliasedOuterSettings().inner.url == ""
+    monkeypatch.setenv("ALIASED_B", json.dumps({"url": "read"}))
+    assert AliasedOuterSettings().inner.url == "read"
 
 
 def test_alias_choices_with_no_string_choice_raises():
@@ -1149,6 +1210,40 @@ def test_a_value_changed_under_a_delimited_name_is_in_the_drift(monkeypatch):
 
     assert holder().model_dump()["pool"]["url"] == "redis://b"
     assert respawn_class_env_drift() == frozenset({"BOUNDHOLDER_POOL_URL"})
+
+
+def _defaulted_group() -> type[TaiBaseSettings]:
+    """A recycle-class group whose URL falls back to the platform-wide default."""
+
+    class BoundDefaultedSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="BOUNDDEFAULTED_")
+        reload_class: ClassVar[ReloadClass] = "recycle"
+        tai_default_fields: ClassVar[dict[str, str]] = {"url": "redis_url"}
+
+        url: str | None = None
+
+    return BoundDefaultedSettings
+
+
+def test_a_changed_platform_default_a_field_falls_back_to_is_in_the_drift(monkeypatch):
+    monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://a")
+    _defaulted_group()
+    bind_respawn_class_env()
+
+    monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://b")
+
+    assert respawn_class_env_drift() == frozenset({"BOUNDDEFAULTED_URL"})
+
+
+def test_a_changed_platform_default_behind_a_field_s_own_value_is_not_in_the_drift(monkeypatch):
+    monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://a")
+    monkeypatch.setenv("BOUNDDEFAULTED_URL", "redis://own")
+    _defaulted_group()
+    bind_respawn_class_env()
+
+    monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://b")
+
+    assert respawn_class_env_drift() == frozenset()
 
 
 def test_a_nesting_group_registered_after_its_nested_group_drifts_nothing(monkeypatch):

@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
     from tai42_skeleton.ownership.registry import OwnershipRegistry
+    from tai42_skeleton.presets.activation_cascades import PresetActivationCascadeRegistry
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
     from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -356,6 +357,7 @@ class LifecycleState(ABC):
     _channel_registry: "ChannelRegistry"
     _ownership_registry: "OwnershipRegistry"
     _write_validator_registry: "PresetWriteValidatorRegistry"
+    _activation_cascade_registry: "PresetActivationCascadeRegistry"
     _target_validator_registry: "TargetBindValidatorRegistry"
     _input_schema_support_registry: "PresetInputSchemaSupportRegistry"
     _registration_tier_registry: "ToolTierRegistry"

@@ -308,8 +308,10 @@ async def test_a_restore_claude_code_never_answers_is_the_engines_end_and_stays_
     async with an_attached_life(frame=CHECKPOINTS) as (life, holder):
         life.claude.never_answer("rewind_files")
         holder.send(RewindFrame(id="r-1", turn=2))
-        assert await holder.to_the_end() == FatalFrame(message="Exception: Control request timeout: rewind_files")
-        assert lines("last-rewind") == ["2 true"]
+        assert await holder.to_the_end() == FatalFrame(
+            message="RequestUnansweredError: Control request timeout: rewind_files"
+        )
+        assert lines("last-rewind") == ["2 true 2"]
         assert life.disconnects() == 1
 
 
@@ -322,7 +324,7 @@ async def test_a_shutdown_ends_the_rewind_that_runs_and_its_claude_code() -> Non
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
         assert not any(isinstance(frame, RewindResultFrame) for frame in holder.read)
         assert life.disconnects() == 1
-        assert lines("last-rewind") == ["2 true"]
+        assert lines("last-rewind") == ["2 true 2"]
         assert lines("turns") == [f"1 {session.first}", f"2 {session.second}"]
         await life.running
 
@@ -457,7 +459,7 @@ async def test_a_shutdown_waits_for_the_end_of_the_claude_code_a_rewind_started(
         assert sent(holder, ShutdownResultFrame) == []
         client.may_end.set()
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
-        assert lines("last-rewind") == ["2 true"]
+        assert lines("last-rewind") == ["2 true 2"]
         assert lines("turns") == [f"1 {session.first}", f"2 {session.second}"]
         await life.running
 

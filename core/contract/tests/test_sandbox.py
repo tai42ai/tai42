@@ -45,6 +45,14 @@ def test_session_spec_minimal_defaults():
     assert spec.labels == {}
 
 
+def test_a_spec_with_a_field_it_does_not_have_is_refused_naming_the_field():
+    with pytest.raises(ValidationError) as refused:
+        _spec(engine_host=["engine.example.com"])
+    assert [(error["loc"], error["type"]) for error in refused.value.errors()] == [
+        (("engine_host",), "extra_forbidden")
+    ]
+
+
 def test_a_persistent_spec_names_a_disk_class_as_a_non_empty_name():
     assert _spec(durability="persistent", disk_class="fast").disk_class == "fast"
     with pytest.raises(ValidationError, match="disk_class"):

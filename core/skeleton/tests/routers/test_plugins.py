@@ -129,11 +129,12 @@ async def test_registry_listing_unbuilt_is_loud(monkeypatch):
 # -- Asset serving -----------------------------------------------------------
 
 
-async def test_asset_serves_js_with_long_cache(studio_env):
+async def test_asset_serves_js_and_is_asked_for_again_on_each_load(studio_env):
+    # Only the Studio's own hashed files are immutable: a plugin's file may keep its name when its bytes change.
     resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="index-a1b2c3.js"))
     assert resp.status_code == 200
     assert resp.media_type == "text/javascript"
-    assert "immutable" in resp.headers["cache-control"]
+    assert resp.headers["cache-control"] == "no-cache"
 
 
 async def test_asset_unknown_plugin_404(studio_env):
@@ -344,10 +345,10 @@ async def test_spa_csp_declares_worker_src_self(studio_env):
 
 
 async def test_spa_csp_declares_media_src_self(studio_env):
-    # The shell's audio/video players load the same-origin served-media route.
+    # The shell's audio/video players load the same-origin served-media route and inline ``data:`` sound.
     resp = await router.serve_spa(path_params_request(spa_path="tools"))
     directives = [directive.strip() for directive in resp.headers["content-security-policy"].split(";")]
-    assert "media-src 'self'" in directives
+    assert "media-src 'self' data:" in directives
 
 
 # -- the unknown-path 404 contract, at the routing layer + the base-app handler --------

@@ -512,7 +512,11 @@ async def apply_state_template_jq(
 async def replace_state_record(
     name: str, target_kind: str, target_name: str, kind: str, key: str, data: dict[str, Any]
 ) -> dict[str, Any]:
-    """Replace a subject's whole document with ``data`` (validated against the effective schema)."""
+    """Replace a subject's whole document with ``data`` (validated against the effective schema).
+
+    The request's whole body is the document itself: a body ``{"data": {...}}`` stores a document
+    whose one field is ``data``.
+    """
     subject = _subject(target_kind, target_name, kind, key)
     with states_door():
         view = await states_facet().replace(name, subject, data, origin=WriteOrigin())
@@ -529,7 +533,11 @@ async def replace_state_record(
 async def merge_state_record(
     name: str, target_kind: str, target_name: str, kind: str, key: str, patch: dict[str, Any]
 ) -> dict[str, Any]:
-    """Shallow top-level merge of ``patch`` into a subject's document."""
+    """Shallow top-level merge of ``patch`` into a subject's document.
+
+    The request's whole body is the patch itself: a body ``{"patch": {...}}`` sets a field named
+    ``patch``.
+    """
     subject = _subject(target_kind, target_name, kind, key)
     with states_door():
         view = await states_facet().merge(name, subject, patch, origin=WriteOrigin())

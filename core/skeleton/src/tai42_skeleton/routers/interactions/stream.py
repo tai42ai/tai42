@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.admission import mark_current_request_drain_exempt
@@ -224,12 +224,9 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
     # Firefox inbox-staleness fix; see `_CONNECT_FRAME`).
     yield _CONNECT_FRAME
 
-    # The tail blocks ~15s per iteration; a dedicated fresh connection keeps it
-    # off the shared pool the answer door needs. The socket read timeout is
-    # stripped on this connection only — the keepalive XREAD blocks legitimately
-    # for the keepalive window, which a blanket 5s read timeout would kill; the
-    # outer wait_for below bounds a black-holed redis instead.
-    tail_redis = _pkg.interactions_settings().redis.model_copy(update={"socket_timeout": None})
+    # The tail's XREAD blocks for the keepalive window; the outer wait_for below bounds a
+    # black-holed redis.
+    tail_redis = blocking_read_settings(_pkg.interactions_settings().redis)
     # Keepalive cadence is governed by a monotonic loop-clock DEADLINE, not by
     # whether a given XREAD returned events. Any global-stream event (including one
     # filtered out for this caller) makes XREAD return early; tying the

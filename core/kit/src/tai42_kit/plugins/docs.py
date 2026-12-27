@@ -11,15 +11,18 @@ failure raises :class:`PluginDocsError`.
 
 from __future__ import annotations
 
+import html
 import posixpath
 import re
 import zipfile
 import zlib
+from operator import itemgetter
 from pathlib import Path
 
 import yaml
 
-from tai42_kit.plugins.spec import PLUGIN_SPEC_FILENAME, _SpecRejection, _StrictSpecLoader
+from tai42_kit.plugins.page_text import Page, read_page
+from tai42_kit.plugins.spec import PLUGIN_SPEC_FILENAME, _SpecRejection, load_strict_yaml
 
 # The in-wheel docs tree: a ``docs/`` directory beside the packaged
 # ``tai-plugin.yml``, whose landing page is ``docs/index.mdx``. Every consumer
@@ -223,31 +226,42 @@ _FRONT_MATTER_FORBIDDEN_CHARS = frozenset("\"'\\")
 
 # Leading YAML front-matter block: a ``---`` fence, the mapping, a closing ``---``.
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
-# Inline markdown link/image target: ``[text](target)`` / ``![alt](target)`` —
-# group 1 is the target, up to the first whitespace (a following "title") or ``)``.
-_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*([^)\s]+)")
-# A markdown reference-link/image DEFINITION at (masked) line start:
-# ``[id]: destination "title"``. group 1 is the destination — a leading ``<`` is
-# consumed outside the group and a wrapping ``>`` is excluded from it, so a
-# ``<dest>``-wrapped destination is captured unwrapped. These destinations bypass
-# the inline scan, so they get the SAME scheme/in-set check. The ``(?!\^)`` skips
-# GFM footnote definitions (``[^label]: text``), which carry a body, not a URL
-# destination — matching one would flag its first body word as an unresolved ref.
-_REF_DEF_RE = re.compile(r"(?m)^[ \t]{0,3}\[(?!\^)[^\]]+\]:[ \t]*<?([^\s>]+)")
 # A URL scheme prefix (``http:``, ``javascript:``, ``data:``, …).
 _SCHEME_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9+.\-]*:")
-# A raw HTML/JSX tag open — no space between ``<`` and the tag name, so prose
-# ``a < b`` is not a tag. Autolinks are stripped before this is applied.
-_HTML_TAG_RE = re.compile(r"</?([A-Za-z][A-Za-z0-9.\-]*)")
-# A markdown autolink (``<https://…>`` / ``<user@host>``): a ``<…>`` that is a URL
-# or email, NOT a tag — excluded from the tag scan.
-_AUTOLINK_RE = re.compile(r"<[A-Za-z][A-Za-z0-9+.\-]*://[^>\s]*>|<[^>\s@]+@[^>\s]+>")
-# MDX ESM module syntax at line start (real ``import … from`` / ``export …``
-# forms, not prose beginning with the word "import").
+# What opens a tag's name. Past ASCII the renderer reads a name, or refuses the page.
+_TAG_NAME_START = r"(?:[A-Za-z$_]|[^\x00-\x7f])"
+_GAP = r"[\s\ufeff]*+"
+# A raw HTML/JSX tag open, its name empty for a fragment (``<>``). A space, a tab or a line
+# end right after ``<`` makes it prose (``a < b``); any other space there, and any after the
+# slash, the renderer skips. Autolinks are stripped before this is applied.
+_HTML_TAG_RE = re.compile(rf"<(?:[\f\v]{_GAP})?+(?:/{_GAP})?+({_TAG_NAME_START}[\w$.\-]*|(?=>))")
+# What a markdown autolink (``<https://…>`` / ``<user@host>``) holds: a URL or an email
+# address, NOT a tag — excluded from the tag scan.
+_BRACKETED_RE = re.compile(r"<([^<>\s]+)>")
+_AUTOLINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://.*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+", re.DOTALL)
+# The addresses an HTML/JSX tag links to or loads (``<Card href="…">``, ``<img src='…'>``).
+_TAG_RE = re.compile(rf"""<{_TAG_NAME_START}(?:[^<>"']|"[^"]*"|'[^']*')*+""")
+_TAG_ADDRESS_RE = re.compile(r"""\s(?:href|src)\s*+=\s*+(?:"([^"]*)"|'([^']*)')""")
+# MDX ESM module syntax at line start, not prose beginning with the word "import": an
+# ``import`` whose names lead to ``from`` and a quote, and an ``export`` of a declaration,
+# on one line or more. A brace or a comment among the names settles it, whatever follows.
+_NAME = r"[^\s\ufeff!-#%-/:-@\[\]^`{-\x7f]++"
 _ESM_RE = re.compile(
-    r"(?m)^[ \t]*(?:import\s+[^\n]*\bfrom\b|import\s+['\"]|export\s+(?:default|const|let|var|function|class|\{|\*))"
+    rf"""(?mx)^[ \t]*+(?:
+        import[\s\ufeff]++(?:
+            ['"]
+            | (?:{_NAME}{_GAP},?{_GAP})?+
+              (?:\*{_GAP}(?:as{_GAP}(?:{_NAME}{_GAP})?+)?+)?+
+              (?:from{_GAP}(?:['"]|/[*/])|\{{|/[*/])
+        )
+        | export[\s\ufeff]++(?:
+            (?:default|const|let|var|function|class|async[\s\ufeff]++function)\b
+            | \*{_GAP}(?:(?:as|from)\b|/[*/])
+            | \{{
+            | (?:async{_GAP})?+/[*/]
+        )
+    )"""
 )
-_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 # An MDX expression container: a ``{`` opens ``{ jsExpr }`` — arbitrary evaluated
 # JavaScript, a code-execution primitive absent from plain markdown. Escaping is by
 # backslash parity: a ``{`` preceded by an EVEN run of backslashes (zero included)
@@ -269,7 +283,10 @@ def validate_docs(files: dict[str, bytes], *, first_party: bool) -> None:
     ``docs/index.mdx``; per-page front matter of exactly ``title`` +
     ``description``, each a single-line plain string with no control characters
     or fence-breaking metacharacters; and relative link/image references that
-    resolve within the set. When ``first_party`` is False, additionally: the mdx
+    resolve within the set. A page is read as the docs site's renderer reads it
+    (:mod:`tai42_kit.plugins.page_text`): what stands in a fenced block or a code span
+    is documentation, never a live reference or tag, and indented text is no code.
+    When ``first_party`` is False, additionally: the mdx
     safe-whitelist (:data:`MDX_SAFE_COMPONENTS`) and a link/image scheme of only
     http(s) or an in-set relative path — ``javascript:``/``data:`` refused.
     """
@@ -302,29 +319,34 @@ def _validate_page(page: str, data: bytes, files: dict[str, bytes], *, first_par
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise PluginDocsError(f"{page} is not valid UTF-8: {exc}") from exc
-    _validate_front_matter(page, text)
-    masked = _mask_front_matter_and_code(text)
-    _validate_references(page, masked, files, first_party=first_party)
+    content = read_page(text, _validate_front_matter(page, text))
+    _validate_references(page, content, files, first_party=first_party)
     if not first_party:
-        _reject_unsafe_mdx(page, masked)
+        _reject_unsafe_mdx(page, content)
 
 
-def _validate_front_matter(page: str, text: str) -> None:
+def _validate_front_matter(page: str, text: str) -> int:
+    """Check the page's front matter; return where it ends."""
     match = _FRONT_MATTER_RE.match(text)
     if match is None:
         raise PluginDocsError(f"{page}: missing a leading `---` front-matter block with title and description")
     try:
-        meta = yaml.load(match.group(1), Loader=_StrictSpecLoader)  # noqa: S506 loader subclasses yaml.SafeLoader; no arbitrary object construction
+        meta = load_strict_yaml(match.group(1))
     except _SpecRejection:
         raise PluginDocsError(f"{page}: front matter must not use YAML anchors, aliases, or duplicate keys") from None
     except yaml.YAMLError as exc:
         raise PluginDocsError(f"{page}: front matter is not valid YAML: {exc}") from exc
+    except RecursionError as exc:
+        raise PluginDocsError(f"{page}: front matter is nested too deeply") from exc
     if not isinstance(meta, dict):
         raise PluginDocsError(f"{page}: front matter must be a mapping of title and description")
     if set(meta) != {"title", "description"}:
-        raise PluginDocsError(f"{page}: front matter must be exactly `title` and `description`, got {sorted(meta)}")
+        raise PluginDocsError(
+            f"{page}: front matter must be exactly `title` and `description`, got {sorted(meta, key=str)}"
+        )
     for key in ("title", "description"):
         _check_front_matter_value(page, key, meta[key])
+    return match.end()
 
 
 def _check_front_matter_value(page: str, key: str, value: object) -> None:
@@ -341,58 +363,29 @@ def _check_front_matter_value(page: str, key: str, value: object) -> None:
         )
 
 
-def _mask_front_matter_and_code(text: str) -> str:
-    """Blank front matter, fenced code blocks (```` ``` ````/``~~~``), and inline ``code`` spans.
-
-    Line count and within-line offsets are preserved, so the reference and mdx scans see only real
-    body text (a link or ``<tag>`` shown inside a code sample is documentation, not live). It masks only
-    these, and only over-scans, never hiding live content: a 4-space-indented code block is NOT masked, so an
-    indented sample carrying braces/tags/link-like text is conservatively rejected
-    for third-party docs — the fail-closed choice (authors use fenced blocks).
-    """
-    out: list[str] = []
-    in_front_matter = False
-    fence: str | None = None
-    for index, line in enumerate(text.split("\n")):
-        stripped = line.strip()
-        if index == 0 and stripped == "---":
-            in_front_matter = True
-            out.append("")
+def _validate_references(page: str, content: Page, files: dict[str, bytes], *, first_party: bool) -> None:
+    named = [(reference.target, reference.offset) for reference in content.references]
+    for tag in _TAG_RE.finditer(content.live):
+        if tag.start() in content.untagged:
             continue
-        if in_front_matter:
-            out.append("")
-            if stripped == "---":
-                in_front_matter = False
-            continue
-        lead = line.lstrip()
-        if fence is None and lead.startswith(("```", "~~~")):
-            fence = lead[:3]
-            out.append("")
-            continue
-        if fence is not None:
-            closing = lead.startswith(fence)
-            out.append("")
-            if closing:
-                fence = None
-            continue
-        out.append(line)
-    return _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), "\n".join(out))
+        for address in _TAG_ADDRESS_RE.finditer(tag.group(0)):
+            written = address.group(1) or address.group(2) or ""
+            named.append((html.unescape(written), tag.start() + address.start()))
+    named += [
+        (autolink.group(1), autolink.start())
+        for autolink in _BRACKETED_RE.finditer(content.live)
+        if _is_autolink(autolink) and _SCHEME_RE.match(autolink.group(1))
+    ]
+    for target, offset in sorted(named, key=itemgetter(1)):
+        _check_reference(page, target, content.line_at(offset), files, first_party=first_party)
 
 
-def _validate_references(page: str, masked: str, files: dict[str, bytes], *, first_party: bool) -> None:
-    # Inline ``](target)`` and reference DEFINITIONS ``[id]: dest`` both carry a
-    # destination; each destination runs the identical scheme/in-set check, so a
-    # ``[x]: javascript:…`` or off-set definition cannot slip past the inline scan.
-    for pattern in (_LINK_RE, _REF_DEF_RE):
-        for match in pattern.finditer(masked):
-            line = masked.count("\n", 0, match.start(1)) + 1
-            _check_reference(page, match.group(1), line, files, first_party=first_party)
+def _is_autolink(bracketed: re.Match[str]) -> bool:
+    return _AUTOLINK_RE.fullmatch(bracketed.group(1)) is not None
 
 
 def _check_reference(page: str, raw: str, line: int, files: dict[str, bytes], *, first_party: bool) -> None:
     target = raw.strip()
-    if target.startswith("<") and target.endswith(">"):
-        target = target[1:-1]
     if target == "":
         return
     scheme = _SCHEME_RE.match(target)
@@ -434,24 +427,25 @@ def _resolve_reference(page: str, target: str) -> str | None:
     return posixpath.normpath(posixpath.join(posixpath.dirname(page), path_part))
 
 
-def _reject_unsafe_mdx(page: str, masked: str) -> None:
-    esm = _ESM_RE.search(masked)
+def _reject_unsafe_mdx(page: str, content: Page) -> None:
+    esm = _ESM_RE.search(content.live)
     if esm is not None:
-        line = masked.count("\n", 0, esm.start()) + 1
-        raise PluginDocsError(f"{page}:{line}: MDX `import`/`export` is not permitted in third-party docs")
-    expr = _MDX_EXPR_RE.search(masked)
-    if expr is not None:
-        line = masked.count("\n", 0, expr.start()) + 1
         raise PluginDocsError(
-            f"{page}:{line}: raw MDX expressions (an unescaped `{{`) are not permitted in the "
+            f"{page}:{content.line_at(esm.start())}: MDX `import`/`export` is not permitted in third-party docs"
+        )
+    expr = _MDX_EXPR_RE.search(content.live)
+    if expr is not None:
+        raise PluginDocsError(
+            f"{page}:{content.line_at(expr.start())}: raw MDX expressions (an unescaped `{{`) are not permitted in the "
             "plain-markdown third-party subset"
         )
-    scannable = _AUTOLINK_RE.sub(lambda m: " " * len(m.group(0)), masked)
+    scannable = _BRACKETED_RE.sub(lambda m: " " * len(m.group(0)) if _is_autolink(m) else m.group(0), content.live)
     for match in _HTML_TAG_RE.finditer(scannable):
+        if match.start() in content.untagged:
+            continue
         tag = match.group(1)
         if tag not in MDX_SAFE_COMPONENTS:
-            line = scannable.count("\n", 0, match.start()) + 1
             raise PluginDocsError(
-                f"{page}:{line}: raw HTML/JSX tag <{tag}> is not permitted in third-party docs "
-                "(plain-markdown subset only)"
+                f"{page}:{content.line_at(match.start())}: raw HTML/JSX tag <{tag}> is not permitted in third-party "
+                "docs (plain-markdown subset only)"
             )

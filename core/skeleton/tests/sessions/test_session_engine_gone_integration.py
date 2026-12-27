@@ -313,7 +313,8 @@ async def _rewound_with_a_report_as_its_start_returned(world: SessionWorld, sess
     await until_commands_done(world, session_id, "rewind")
     assert "rewind 1" not in world.kind.calls
     assert [event.data for event in await _errors(world, session_id)] == [
-        {"code": "engine_gone", "message": "process exited"}
+        {"code": "engine_gone", "message": "process exited"},
+        {"code": "rewind_refused", "message": "engine ended before the rewind"},
     ]
     assert "session.rewound" not in await world.event_names(session_id)
     assert await commands_taken_and_done(session_id, "rewind") == [(True, True)]

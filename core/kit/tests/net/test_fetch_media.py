@@ -29,11 +29,12 @@ from tai42_kit.net import MediaFetchError, MediaStream, fetch_media, open_media_
 from tai42_kit.net.fetch_media import _content_length, _media_type
 from tai42_kit.net.fetch_url import PinningTransport
 from tai42_kit.net.request_body import RequestBodyTooLargeError
+from tai42_kit.net.response_body import PIECE_BYTES
 from tai42_kit.net.testing import LoopbackServer, loopback_http_server
 from tai42_kit.net.url_guard import UrlGuardError
 from tai42_kit.time_testing import poll_until_blocking
 
-from .conftest import enable_url_guard
+from .conftest import UNPACKED_BYTES, EncodedServer, enable_url_guard, peak_memory_of
 
 # The package re-exports the ``fetch_media`` function under the module's own name.
 fetch_media_module = importlib.import_module("tai42_kit.net.fetch_media")
@@ -253,6 +254,28 @@ async def test_fetch_media_over_cap_raises_not_truncates(
         await fetch_media(f"{media_server.base_url}/big", max_bytes=8)
 
 
+async def test_fetch_media_refuses_a_compressed_body_before_it_is_unpacked_whole(
+    monkeypatch: pytest.MonkeyPatch, unpacking_server: EncodedServer
+) -> None:
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+
+    async def _fetch() -> None:
+        with pytest.raises(RequestBodyTooLargeError, match="1048576-byte cap"):
+            await fetch_media(f"{unpacking_server.base_url}/packed", max_bytes=1024 * 1024)
+
+    assert await peak_memory_of(_fetch) < UNPACKED_BYTES // 4
+
+
+async def test_open_media_stream_unpacks_a_compressed_body_in_bounded_chunks(
+    monkeypatch: pytest.MonkeyPatch, unpacking_server: EncodedServer
+) -> None:
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    async with open_media_stream(f"{unpacking_server.base_url}/packed") as stream:
+        sizes = [len(chunk) async for chunk in stream.chunks]
+    assert sum(sizes) == UNPACKED_BYTES
+    assert max(sizes) <= PIECE_BYTES
+
+
 async def test_fetch_media_passes_auth_and_headers(monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer) -> None:
     """A caller ``auth`` tuple is applied as the request's ``Authorization`` header."""
     enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
@@ -321,7 +344,13 @@ async def _fetch_through(door: str, url: str) -> None:
 
 @pytest.mark.parametrize("door", ["fetch_media", "open_media_stream"])
 @pytest.mark.parametrize(
-    "url", ["https://ex\x00ample.com/a?token=SECRET", "https://media.example/a.png?token=SECRET\n"]
+    "url",
+    [
+        "https://ex\x00ample.com/a?token=SECRET",
+        "https://media.example/a.png?token=SECRET\n",
+        "https://xn--/a.png?token=SECRET",
+        "https://93.184.216.34:70000/a.png?token=SECRET",
+    ],
 )
 async def test_an_unparsable_url_is_a_permanent_url_free_fault(
     monkeypatch: pytest.MonkeyPatch, door: str, url: str
@@ -345,13 +374,14 @@ async def test_an_unparsable_url_is_a_permanent_url_free_fault(
         ("http://127.0.0.1:abc/x?token=SECRET", "RemoteProtocolError"),
         # Under httpx's 65 536-character URL limit alone, over it once joined to the server's origin.
         ("/" + "a" * 65510 + "?token=SECRET", "InvalidURL"),
+        ("http://127.0.0.1:70000/x?token=SECRET", "InvalidURL"),
     ],
-    ids=["unparsable", "too-long-once-joined"],
+    ids=["unparsable", "too-long-once-joined", "port-out-of-range"],
 )
 async def test_an_unparsable_redirect_location_is_a_permanent_url_free_fault(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, door: str, location: str, cause_class: str
 ) -> None:
-    """A redirect ``Location`` httpx cannot parse is a permanent fault naming the host that sent it, URL-free."""
+    """A redirect ``Location`` that is no usable address is a permanent fault naming the host that sent it, URL-free."""
     enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", location)
     with pytest.raises(MediaFetchError) as ei:
@@ -409,6 +439,8 @@ def test_media_url_host_names_the_host_a_fetch_contacts() -> None:
         "https://ex\x00ample.com/a?token=SECRET",
         "https://media.example/a.png?token=SECRET\n",
         "http://media.example:abc/a?token=SECRET",
+        "https://xn--/a.png?token=SECRET",
+        "https://media.example:70000/a.png?token=SECRET",
     ],
 )
 def test_media_url_host_refuses_an_unparsable_url_as_the_fetch_does(url: str) -> None:

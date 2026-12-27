@@ -69,9 +69,9 @@ class AnswerForwardError(Exception):
 
 
 def _is_already_answered(response: httpx.Response) -> bool:
-    """``True`` for the callback door's idempotent lost-claim reply.
+    """Whether the callback door's reply says another answer already stands.
 
-    ``200 {"data": {"status": "already_answered"}}`` — the door's ONLY answer to a lost claim; it has no 409.
+    That reply is ``200 {"data": {"status": "already_answered"}}``.
     """
     try:
         payload = response.json()

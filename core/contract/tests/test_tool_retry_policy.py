@@ -27,6 +27,18 @@ def test_minimal_retrying_policy_defaults():
     assert policy.backoff.cap_seconds == 30.0
 
 
+@pytest.mark.parametrize(
+    "declared",
+    [
+        {"max_attempts": 3, "idempotent": True, "retriable": False},
+        {"max_attempts": 3, "idempotent": True, "backoff": {"initial_second": 5.0}},
+    ],
+)
+def test_an_unknown_key_is_refused(declared: dict[str, object]):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        ToolRetryPolicy.model_validate(declared)
+
+
 def test_idempotent_is_required():
     # The author must STATE the idempotency claim — there is no default to inherit.
     with pytest.raises(ValidationError):
@@ -65,7 +77,8 @@ def test_declared_kinds_accepted_and_coerced():
 @pytest.mark.parametrize("forbidden", sorted(NEVER_RETRYABLE_KINDS))
 def test_declared_kinds_reject_never_retryable(forbidden: ErrorKind):
     # UNKNOWN is unclassified (blind-retrying it is the exact hazard the
-    # allowlist prevents); CANCELLED is control flow, not a failure.
+    # allowlist prevents); CANCELLED is control flow, not a failure;
+    # COMPLETION_OWED is an act that landed, which a retry would repeat.
     with pytest.raises(ValidationError, match="never include"):
         ToolRetryPolicy(max_attempts=3, idempotent=True, retryable=(forbidden,))
 
@@ -80,6 +93,7 @@ def test_default_transient_set_shape():
     # failures only, never UNKNOWN and never the deterministic kinds.
     assert frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE}) == DEFAULT_RETRYABLE_KINDS
     assert not DEFAULT_RETRYABLE_KINDS & NEVER_RETRYABLE_KINDS
+    assert ErrorKind.COMPLETION_OWED in NEVER_RETRYABLE_KINDS
 
 
 def test_backoff_shape_guards():

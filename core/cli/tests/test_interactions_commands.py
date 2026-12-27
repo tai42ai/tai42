@@ -177,6 +177,12 @@ def test_interactions_list_json_is_the_page_as_served(monkeypatch: pytest.Monkey
     [
         ("list", "List the questions waiting for your answer."),
         (
+            "pending",
+            "Print the parked (async) interactions awaiting an answer that you may read. The operator-only audit a "
+            "watchdog reads to spot asks nearing or past their expiry. A question addressed to another person is "
+            "left out, for an administrator too.",
+        ),
+        (
             "answer",
             "Answer a pending question: a value as JSON with --answer, or your reply as plain text with --text.",
         ),

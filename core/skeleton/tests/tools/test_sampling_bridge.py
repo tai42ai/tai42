@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from typing import Any
 
 import pytest
 from fastmcp.server.context import Context, set_context
@@ -24,15 +26,15 @@ pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 class _FakeModel:
-    """Records the messages it was invoked with and returns a fixed reply."""
+    """Records the settings it was built with and the messages it was invoked with; returns a fixed reply."""
 
-    def __init__(self, reply: str) -> None:
+    def __init__(self, reply: str | list[str | dict[str, Any]]) -> None:
         self.reply = reply
         self.invoked: list = []
-        self.bound_kwargs: dict | None = None
+        self.built_with: dict[str, Any] | None = None
 
-    def bind(self, **kwargs):
-        self.bound_kwargs = kwargs
+    async def build(self, **settings: Any) -> _FakeModel:
+        self.built_with = settings
         return self
 
     async def ainvoke(self, messages, config=None):
@@ -40,49 +42,95 @@ class _FakeModel:
         return AIMessage(content=self.reply)
 
 
-def _patch_model(monkeypatch, reply: str) -> _FakeModel:
+def _patch_model(monkeypatch, reply: str | list[str | dict[str, Any]]) -> _FakeModel:
     model = _FakeModel(reply)
-    monkeypatch.setattr(sampling_bridge, "platform_llm", lambda: model)
+    monkeypatch.setattr(sampling_bridge, "platform_llm", model.build)
     return model
 
 
-def test_platform_llm_omits_unset_temperature_from_get_llm(monkeypatch):
-    # platform_llm() builds via
-    # get_llm(provider, **llm_settings().model_dump(exclude_none=True)). An unset
-    # temperature is None, so exclude_none DROPS it — the provider is never sent
-    # one it was not configured with.
-    from unittest.mock import MagicMock
+def _record_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any], int]]:
+    """Each chat model built from now on: its provider, its settings and the thread that builds it."""
+    from tai42_kit.llm import models
 
-    from tai42_kit.llm import models, settings
+    builds: list[tuple[str, dict[str, Any], int]] = []
 
-    get_llm = MagicMock()
-    monkeypatch.setattr(models, "get_llm", get_llm)
-    monkeypatch.setattr(settings, "llm_settings", lambda: settings.LLMSettings())
-    monkeypatch.setattr(settings, "llm_provider_settings", lambda: settings.LLMProviderSettings(llm="openai"))
+    def build(provider: str, **kwargs: Any) -> _FakeModel:
+        builds.append((provider, kwargs, threading.get_ident()))
+        return _FakeModel("ok")
 
-    sampling_bridge.platform_llm()
-
-    get_llm.assert_called_once()
-    assert get_llm.call_args.args == ("openai",)
-    assert "temperature" not in get_llm.call_args.kwargs
-    assert get_llm.call_args.kwargs.get("model") == "gpt-4o"
+    monkeypatch.setattr(models, "_build_llm", build)
+    return builds
 
 
-def test_platform_llm_passes_configured_temperature_to_get_llm(monkeypatch):
-    # A configured temperature survives model_dump(exclude_none=True) and reaches
-    # get_llm unchanged.
-    from unittest.mock import MagicMock
+def test_a_sample_naming_no_temperature_sends_none_where_the_deployment_sets_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    builds = _record_builds(monkeypatch)
 
-    from tai42_kit.llm import models, settings
+    asyncio.run(sampling_bridge.platform_sample("hi", max_tokens=64))
 
-    get_llm = MagicMock()
-    monkeypatch.setattr(models, "get_llm", get_llm)
-    monkeypatch.setattr(settings, "llm_settings", lambda: settings.LLMSettings(temperature=0.2))
-    monkeypatch.setattr(settings, "llm_provider_settings", lambda: settings.LLMProviderSettings(llm="openai"))
+    [(provider, settings, _)] = builds
+    assert (provider, settings) == ("openai", {"model": "gpt-4o", "max_tokens": 64})
 
-    sampling_bridge.platform_llm()
 
-    assert get_llm.call_args.kwargs.get("temperature") == 0.2
+def test_a_sample_naming_no_temperature_takes_the_deployments(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_TEMPERATURE", "0.2")
+    builds = _record_builds(monkeypatch)
+
+    asyncio.run(sampling_bridge.platform_sample("hi", max_tokens=64))
+
+    [(_, settings, _)] = builds
+    assert settings["temperature"] == 0.2
+
+
+def test_a_samples_model_is_built_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    builds = _record_builds(monkeypatch)
+
+    asyncio.run(sampling_bridge.platform_sample("hi", max_tokens=64))
+
+    [(_, _, thread)] = builds
+    assert thread != threading.get_ident()
+
+
+def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    for name, value in {
+        "LLM_PROVIDER_LLM": provider,
+        "LLM_MODEL": "m",
+        "LLM_API_KEY": "k",
+        "LLM_MAX_TOKENS": "9000",
+        "LLM_TEMPERATURE": "0.9",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
+def _sampled_model(monkeypatch: pytest.MonkeyPatch, provider: str) -> Any:
+    """The model a sample of 64 tokens at 0.2 is sent to under ``provider``; the call itself is recorded, not made."""
+    from langchain_core.language_models import BaseChatModel
+
+    _use_provider(monkeypatch, provider)
+    called: list[tuple[Any, dict[str, Any]]] = []
+
+    async def ainvoke(self: Any, messages: Any, config: Any = None, **kwargs: Any) -> AIMessage:
+        called.append((self, kwargs))
+        return AIMessage(content="ok")
+
+    monkeypatch.setattr(BaseChatModel, "ainvoke", ainvoke)
+    asyncio.run(sampling_bridge.platform_sample("hi", max_tokens=64, temperature=0.2))
+    [(model, call_arguments)] = called
+    assert call_arguments == {}
+    return model
+
+
+def test_a_sample_on_google_is_limited_under_googles_own_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _sampled_model(monkeypatch, "google")
+
+    assert (model.max_output_tokens, model.temperature) == (64, 0.2)
+
+
+def test_a_sample_on_ollama_is_limited_under_ollamas_own_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _sampled_model(monkeypatch, "ollama")
+
+    assert (model.num_predict, model.temperature) == (64, 0.2)
 
 
 def test_platform_sample_returns_text_and_logs_fallback(monkeypatch, caplog):
@@ -101,7 +149,7 @@ def test_platform_sample_passes_system_prompt_and_params(monkeypatch):
 
     asyncio.run(sampling_bridge.platform_sample("hi", system_prompt="be terse", temperature=0.2, max_tokens=64))
 
-    assert model.bound_kwargs == {"temperature": 0.2, "max_tokens": 64}
+    assert model.built_with == {"temperature": 0.2, "max_tokens": 64}
     kinds = [type(m).__name__ for m in model.invoked[0]]
     assert kinds == ["SystemMessage", "HumanMessage"]
 
@@ -146,7 +194,7 @@ def test_bridge_context_noop_when_client_context_active_skips_platform_sample(mo
     monkeypatch.setattr(
         sampling_bridge,
         "platform_llm",
-        lambda: pytest.fail("platform LLM must not be built when a client context is active"),
+        lambda **_settings: pytest.fail("platform LLM must not be built when a client context is active"),
     )
     real = Context(fastmcp=app.fastmcp)
 
@@ -166,8 +214,8 @@ def test_bridge_context_noop_when_client_context_active_skips_platform_sample(mo
     asyncio.run(go())
 
 
-def test_platform_sample_binds_token_cap_default_when_no_max(monkeypatch):
-    # No caller max_tokens -> the settings-backed cap is bound as the default, so
+def test_platform_sample_asks_for_the_token_cap_when_no_max(monkeypatch):
+    # No caller max_tokens -> the settings-backed cap is the limit, so
     # the platform fallback is never an unbounded generation.
     from tai42_skeleton.tools.sampling_settings import SamplingSettings
 
@@ -176,7 +224,33 @@ def test_platform_sample_binds_token_cap_default_when_no_max(monkeypatch):
 
     asyncio.run(sampling_bridge.platform_sample("hi"))
 
-    assert model.bound_kwargs == {"max_tokens": 1234}
+    assert model.built_with == {"max_tokens": 1234, "temperature": None}
+
+
+def test_a_sample_naming_no_limit_asks_for_what_the_default_model_may_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tai42_skeleton.tools.sampling_settings import SamplingSettings
+
+    monkeypatch.delenv("TAI_SAMPLING_MAX_TOKENS_PER_CALL", raising=False)
+    model = _patch_model(monkeypatch, "ok")
+    monkeypatch.setattr(sampling_bridge, "sampling_settings", SamplingSettings)
+
+    asyncio.run(sampling_bridge.platform_sample("hi"))
+
+    assert model.built_with is not None
+    assert model.built_with["max_tokens"] == 16384
+
+
+def test_an_answer_given_as_text_blocks_is_its_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_model(monkeypatch, ["four", {"type": "text", "text": "ty-two"}])
+
+    assert asyncio.run(sampling_bridge.platform_sample("hi")) == "fourty-two"
+
+
+def test_an_answer_holding_a_block_that_is_no_text_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_model(monkeypatch, [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "u"}}])
+
+    with pytest.raises(TypeError, match=r"non-text content \(image_url\)"):
+        asyncio.run(sampling_bridge.platform_sample("hi"))
 
 
 def test_platform_sample_over_cap_raises_naming_env_var(monkeypatch):
@@ -212,6 +286,85 @@ def test_bridge_context_sample_call_budget(monkeypatch):
     asyncio.run(go())
 
 
+def test_each_nested_call_has_its_own_sampling_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_model(monkeypatch, "ok")
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def ask_once(ctx: Context) -> str:
+                """Samples once."""
+                return (await ctx.sample("hi")).text or ""
+
+            @app.tools.tool(force=True)
+            async def ask_many(ctx: Context) -> int:
+                """Runs the sampling tool 25 times, then samples itself."""
+                answers = [await app.tools.run_tool("ask_once", {}) for _ in range(25)]
+                await ctx.sample("done?")
+                return len(answers)
+
+            assert await app.tools.run_tool("ask_many", {}) == 25
+
+    asyncio.run(run())
+
+
+def test_a_second_sample_built_on_the_first_ones_history_holds_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _patch_model(monkeypatch, "four")
+    ctx = context_bridge.PlatformBridgeContext(fastmcp=app.fastmcp)
+
+    async def go() -> None:
+        first = await ctx.sample("two and two?")
+        await ctx.sample([*first.history, "and one more?"])
+
+    asyncio.run(go())
+
+    assert [(message.type, message.content) for message in model.invoked[1]] == [
+        ("human", "two and two?"),
+        ("ai", "four"),
+        ("human", "and one more?"),
+    ]
+
+
+def test_a_tool_that_logs_and_keeps_state_runs_in_process(caplog: pytest.LogCaptureFixture) -> None:
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def add_step(ctx: Context) -> str:
+                """Adds a step to the state of the run that calls it."""
+                await ctx.set_state("steps", [*(await ctx.get_state("steps") or []), "nested"])
+                return ctx.session_id
+
+            @app.tools.tool(force=True)
+            async def work(ctx: Context) -> list[str]:
+                """Logs, and keeps state across its own steps and the tools it calls."""
+                assert await ctx.get_state("steps") is None
+                await ctx.info("working", extra={"name": "first"})
+                await ctx.log("odd", level="notice", logger_name="steps")
+                await ctx.warning("slow")
+                await ctx.set_state("steps", ["own"])
+                assert await app.tools.run_tool("add_step", {}) == ctx.session_id
+                steps = await ctx.get_state("steps")
+                await ctx.delete_state("steps")
+                assert await ctx.get_state("steps") is None
+                await ctx.set_state("steps", ["left behind"])
+                return steps
+
+            with caplog.at_level(logging.INFO, logger=context_bridge.__name__):
+                assert await app.tools.run_tool("work", {}) == ["own", "nested"]
+                # Another run starts with no state of the last one.
+                assert await app.tools.run_tool("work", {}) == ["own", "nested"]
+
+    asyncio.run(run())
+    lines = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == context_bridge.__name__]
+    assert lines[:3] == [
+        (logging.INFO, "tool log: working {'name': 'first'}"),
+        (logging.INFO, "tool log (steps): odd"),
+        (logging.WARNING, "tool log: slow"),
+    ]
+
+
 def test_run_tool_sample_falls_back_to_platform_llm(monkeypatch, caplog):
     _patch_model(monkeypatch, "42 apples")
 
@@ -239,7 +392,11 @@ def test_a_sample_on_the_platform_model_reports_its_usage_on_the_dispatchs_row(m
             [AIMessage(content="42", usage_metadata={"input_tokens": 9, "output_tokens": 2, "total_tokens": 11})]
         )
     )
-    monkeypatch.setattr(sampling_bridge, "platform_llm", lambda: model)
+
+    async def platform_llm(**_settings: Any) -> GenericFakeChatModel:
+        return model
+
+    monkeypatch.setattr(sampling_bridge, "platform_llm", platform_llm)
     store = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     async def run() -> None:

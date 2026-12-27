@@ -47,16 +47,18 @@ def create():
 _DRIVER = """
 import sys
 
+from uvicorn import Config
+
 from tai42_skeleton.cli.worker_supervisor import run_workers
 
 if __name__ == "__main__":
+    sock = Config("child_starting_app:create", host="127.0.0.1", port=0).bind_socket()
     run_workers(
         "child_starting_app:create",
+        sock=sock,
         workers=2,
         reload=sys.argv[1] == "reload",
         factory=True,
-        host="127.0.0.1",
-        port=0,
         loop="uvloop",
         lifespan="on",
     )

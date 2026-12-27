@@ -61,7 +61,7 @@ async def test_a_replace_through_an_alias_gates_and_admits_the_person_it_writes(
     admit = await _thread_folded_into_person(states_pg, store, catalog)
     await store.replace("alerts", _THREAD, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=admit)
     assert admit.seen == [(_PERSON, [person_gate_key(_PERSON)])]
-    assert (await store.read_record("alerts", _PERSON))[0] == {"n": 2}
+    assert (await store.read_record_view("alerts", _PERSON))["data"] == {"n": 2}
 
 
 async def test_an_apply_through_an_alias_gates_and_admits_the_person_it_writes(

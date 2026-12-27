@@ -95,7 +95,7 @@ async def test_an_engine_turn_opened_before_the_holder_was_lost_is_taken_up_by_i
     assert await final_text(api, session_id, started["turn"]) == "engine: noticed"
     attached = await attach_acknowledged(api, session_id)
     assert (attached["frame_id"], attached["turn"]) == (
-        started["frame_id"],
+        None,
         {"turn": started["turn"], "frame_id": started["frame_id"]},
     )
     await close(api, session_id)

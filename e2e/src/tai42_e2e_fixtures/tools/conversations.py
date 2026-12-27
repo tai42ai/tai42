@@ -1,5 +1,5 @@
-"""Conversation probes, each run in this process: the delivery sweep, and a stub channel's inbound
-message and inbound answer.
+"""Conversation probes, each run in this process: the delivery sweep, a stub channel's inbound message
+and inbound answer, and a run that states its conversation's language.
 
 The stalled-delivery sweep is a periodic in-process recovery loop with no HTTP or CLI
 door, so a test cannot drive one pass on demand from outside the SUT. This probe runs
@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 
 from tai42_contract.app import tai42_app
+from tai42_contract.template import TemplatedText
 
 from tai42_e2e_fixtures.tools.ask_results import answered
 
@@ -119,3 +120,30 @@ async def e2e_sensitive_ask(question: str, channel: str, recipient: str | None =
     return answered(
         await tai42_app.interactions.ask(question, channel=channel, recipient=recipient, sensitive=True)
     ).answer
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_state_language(
+    locale: str, reply: str | None = None, channel: str | None = None, recipient: str | None = None
+) -> str:
+    """State ``locale`` as the conversation's language, then answer ``reply``, or raise when it is ``None``.
+
+    With ``channel`` and ``recipient`` the conversation is the one of that address, and ``reply`` is also sent
+    there by ``notify_user``, as a run no conversation started speaks."""
+    address = {} if channel is None else {"channel": channel, "recipient": recipient}
+    await tai42_app.tools.run_tool("state_conversation_language", {"locale": locale, **address})
+    if reply is None:
+        raise RuntimeError(f"no answer after stating {locale!r}")
+    if address:
+        await tai42_app.tools.run_tool("notify_user", {"message": reply, **address})
+    return reply
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_localized_text(template_id: str, locale: str) -> str:
+    """Answer the stored text ``template_id`` in the languages the turn started with, and state ``locale``."""
+    context = tai42_app.states.context()
+    candidates = context.candidates if context is not None else None
+    locales = candidates.locales if candidates is not None else ()
+    await tai42_app.tools.run_tool("state_conversation_language", {"locale": locale})
+    return await tai42_app.storage.resource_manager.render_templated_text(TemplatedText(id=template_id), locales)

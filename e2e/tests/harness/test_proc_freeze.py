@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from tai42_kit.process_stat import process_stat_fields
 
 from tai42_e2e import procs
 from tai42_e2e.waiting import wait_for
@@ -15,7 +17,7 @@ pytestmark = pytest.mark.needs("no-stack")
 
 def _state(pid: int) -> str:
     """The kernel's one-letter state of ``pid``: ``T`` stopped, ``S`` sleeping."""
-    return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    return process_stat_fields(pid)[0]
 
 
 def test_a_frozen_process_stays_alive_and_stopped_until_it_is_thawed(tmp_path: Path) -> None:
@@ -36,6 +38,14 @@ def test_a_frozen_process_stays_alive_and_stopped_until_it_is_thawed(tmp_path: P
         assert handle.is_running()
     finally:
         handle.kill_now()
+
+
+def test_the_state_of_a_process_that_is_gone_is_refused() -> None:
+    process = subprocess.Popen(["true"])
+    process.wait()
+
+    with pytest.raises(IndexError):
+        _state(process.pid)
 
 
 def test_freezing_a_process_that_is_not_running_is_refused(tmp_path: Path) -> None:

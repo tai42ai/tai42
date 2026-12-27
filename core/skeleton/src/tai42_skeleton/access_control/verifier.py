@@ -260,8 +260,8 @@ class AccessControlVerifier(TokenVerifier):
         """Return the scope ids that guard ``path`` (for ``method``), read at ``policy_version`` for cache keying."""
         # Canonicalize ONCE at the top so EVERY tier — the always-public short-circuit,
         # the route-table lookups, the reserved-drop, and the SPA-shell fallback — decides
-        # on the SAME path form (percent-decoded once, slash-collapsed, dot-resolved, no
-        # trailing slash). Divergent path forms between tiers are exactly the bypass class
+        # on the SAME path form (percent-decoded once, slash-collapsed, dot-resolved but for
+        # a final ``.``, no trailing slash). Divergent path forms between tiers are exactly the bypass class
         # the single canonical form closes. A NUL/control/backslash path is malformed: it
         # is denied fail-closed (never reaches the shell) and logged loudly, never coerced
         # into something servable.
@@ -269,7 +269,7 @@ class AccessControlVerifier(TokenVerifier):
             path = canonicalize_path(path)
         except MalformedPathError:
             logger.warning(
-                "access_control: rejected malformed request path %r (NUL/control/backslash or non-ASCII) — denying",
+                "access_control: rejected malformed request path %r (NUL/control/backslash) — denying",
                 path,
             )
             return []

@@ -1,7 +1,7 @@
 """What a jq program is handed: each source cut to the entries its read set says it reads.
 
-A program handed these runs as it runs on the whole data (:mod:`~tai42_kit.utils.data.jq_reads.evaluator`, soundness
-of the read set): the entries it is not handed are ones it never reads.
+The entries a program is not handed are ones it never reads (:mod:`~tai42_kit.utils.data.jq_reads.evaluator`,
+soundness of the read set).
 """
 
 from collections.abc import Mapping

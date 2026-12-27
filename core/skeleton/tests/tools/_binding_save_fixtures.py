@@ -7,7 +7,7 @@ bindings the validator reads, set per test.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +18,9 @@ from tai42_contract.states import StateBinding
 from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.template import TemplatedText
 
+from tai42_skeleton.access_control import feature_reach
 from tai42_skeleton.app.facets.states import StatesFacet
+from tai42_skeleton.operations import record_reach
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools import programs_attach_guard
@@ -37,7 +39,7 @@ class _InlineResourceManager:
     generation = 0
     cache_enabled = True
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         assert text.content is not None
         return text.content
 
@@ -87,10 +89,29 @@ class Stored:
         monkeypatch.setattr(programs_attach_guard, "_stored_door_bindings", stored)
 
 
+def readable_holders(monkeypatch: pytest.MonkeyPatch, readable: Callable[[str], bool]) -> None:
+    """Have the acting caller read the holders whose name ``readable`` answers for, and no other."""
+
+    async def names_in_reach(_owned_kind: str, _feature: str, names: Collection[str]) -> set[str]:
+        return {name for name in names if readable(name)}
+
+    monkeypatch.setattr(record_reach, "names_in_reach", names_in_reach)
+
+
+async def every_tag(tags: Collection[str]) -> frozenset[str]:
+    """The feature tags a caller who reads every feature reads."""
+    return frozenset(tags)
+
+
 @contextmanager
 def guarded_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
-    """A service over a fresh fake store, the platform attach validator registered, the app bound."""
+    """A service over a fresh fake store, the platform attach validator registered, the app bound.
+
+    The acting caller reads every holder; :func:`readable_holders` narrows it.
+    """
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    readable_holders(monkeypatch, lambda _name: True)
+    monkeypatch.setattr(feature_reach, "readable_feature_tags", every_tag)
     with tai42_app.bound(_App()):
         service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
         service.register_attach_validator(programs_attach_guard.refuse_custom_slots_on_programs_attach)

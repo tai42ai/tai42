@@ -10,12 +10,10 @@ from typing import Any
 from pydantic import JsonValue
 
 try:
-    from tai42_kit.llm.classifier import (
-        ClassifyQuestion,
-        ClassifyRequest,
-        ClassifyResponse,
-        get_classifier_async,
-    )
+    # The kit imports the provider's package only when it builds a classifier.
+    import langchain_typesafe  # noqa: F401
+    from tai42_kit.llm.call_model import classifier_model_for_call
+    from tai42_kit.llm.classifier import ClassifyQuestion, ClassifyRequest, ClassifyResponse
 except ImportError as exc:
     raise ImportError(
         "tai42-toolbox 'classifier' tools require the 'classifier' optional "
@@ -24,8 +22,6 @@ except ImportError as exc:
     ) from exc
 
 from tai42_contract.app import tai42_app
-from tai42_kit.llm.call_settings import settings_for_call
-from tai42_kit.llm.settings import classifier_settings, llm_provider_settings
 
 
 @tai42_app.tools.tool(tags={"classifier"})
@@ -68,10 +64,6 @@ async def classify(
         One answer per requested question, keyed by the question name, with the
         model, token usage, and provider request id.
     """
-    classifier_provider = classifier_provider or llm_provider_settings().classifier
-    classifier = await get_classifier_async(
-        classifier_provider,
-        **settings_for_call(classifier_provider, classifier_settings(), classifier_kwargs or {}),
-    )
+    _, classifier = await classifier_model_for_call(classifier_provider, classifier_kwargs or {})
     request = ClassifyRequest(state=state, questions=questions)
     return await classifier.ainvoke(request)

@@ -11,12 +11,12 @@ import base64
 
 import pytest
 from httpx import HTTPStatusError
-from tai42_contract.storage import ObjectStat, StoredObject
+from tai42_contract.storage import ObjectStat, StoragePathConflictError, StoredObject
 
 from tai42_storage_github import GithubStorage
 from tai42_storage_github.storage import MAX_UPLOAD_BYTES
 
-from .conftest import make_response, set_stream
+from .conftest import head_answer, make_response, set_stream
 
 pytestmark = pytest.mark.usefixtures("client")
 
@@ -27,10 +27,6 @@ RAW_FORM_HEADERS = {"Content-Type": f"{RAW_FORM}; charset=utf-8"}
 OBJECT_FORM = "application/vnd.github.object+json"
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 REF_URL = "https://api.github.com/repos/acme/content/git/ref/heads/dev"
-
-
-def _ref_answer(sha: object = HEAD_SHA) -> object:
-    return make_response(status=200, json_body={"ref": "refs/heads/dev", "object": {"type": "commit", "sha": sha}})
 
 
 async def test_binary_round_trip_is_byte_identical(client):
@@ -80,17 +76,61 @@ async def test_load_object_is_one_raw_read_with_the_path_type(client):
 
 
 async def test_load_object_missing_raises_filenotfound(client):
-    client.get.return_value = make_response(status=404)
+    client.get.side_effect = [make_response(status=404), head_answer()]
 
     with pytest.raises(FileNotFoundError):
         await GithubStorage().load_object("missing.bin")
 
 
 async def test_load_bytes_missing_raises_filenotfound(client):
-    client.get.return_value = make_response(status=404)
+    client.get.side_effect = [make_response(status=404), head_answer()]
 
     with pytest.raises(FileNotFoundError):
         await GithubStorage().load_bytes("missing.bin")
+    assert [call.args[0] for call in client.get.call_args_list] == [f"{CONTENTS}/missing.bin", REF_URL]
+
+
+# --- a 404 that is no missing file ----------------------------------------------
+
+_READS_AND_DELETE = {
+    "load_bytes": lambda storage: storage.load_bytes("a.bin"),
+    "stat": lambda storage: storage.stat("a.bin"),
+    "load_range": lambda storage: storage.load_range("a.bin", 0, 4),
+    "delete": lambda storage: storage.delete("a.bin"),
+}
+
+
+@pytest.mark.parametrize("call", _READS_AND_DELETE.values(), ids=_READS_AND_DELETE)
+async def test_a_repository_that_does_not_answer_is_its_own_error(client, call):
+    client.get.return_value = make_response(status=404)
+
+    with pytest.raises(HTTPStatusError):
+        await call(GithubStorage())
+
+    client.request.assert_not_called()
+
+
+@pytest.mark.parametrize("call", _READS_AND_DELETE.values(), ids=_READS_AND_DELETE)
+async def test_a_branch_that_does_not_answer_is_its_own_error(client, call):
+    async def _only_the_repository_answers(url, **kwargs):
+        return make_response(status=404, text="No commit found for the ref dev" if "/contents/" in url else "Not Found")
+
+    client.get.side_effect = _only_the_repository_answers
+
+    with pytest.raises(HTTPStatusError):
+        await call(GithubStorage())
+
+    assert client.get.call_args.args[0] == REF_URL
+    client.request.assert_not_called()
+
+
+async def test_a_delete_refused_for_a_token_without_the_write_right_is_its_own_error(client):
+    # GitHub answers 404 to a write the token has no right to; the file is still there.
+    client.get.return_value = make_response(status=200, json_body={"type": "file", "sha": "abc"})
+    client.request.return_value = make_response(status=404)
+
+    with pytest.raises(HTTPStatusError):
+        await GithubStorage().delete("a.bin")
 
 
 async def test_load_bytes_of_a_directory_listing_raises_filenotfound(client):
@@ -138,6 +178,88 @@ async def test_upload_bytes_422_backstop_raises(client):
         await GithubStorage().upload_bytes("x.bin", b"within-cap")
 
 
+# --- an upload beneath a file -----------------------------------------------------
+
+
+def _answers_by_path(**answers):
+    """A ``client.get`` answering each contents path in ``answers`` with its JSON, any other with a 404."""
+
+    async def _get(url, **kwargs):
+        path = url.removeprefix(f"{CONTENTS}/")
+        return make_response(json_body=answers[path]) if path in answers else make_response(status=404)
+
+    return _get
+
+
+@pytest.mark.parametrize("path", ["notes/today", "notes/2024/may/today"])
+async def test_upload_beneath_a_file_is_refused_naming_the_file(client, path):
+    client.get.side_effect = _answers_by_path(notes={"type": "file", "path": "notes", "sha": "abc"})
+
+    with pytest.raises(StoragePathConflictError) as exc:
+        await GithubStorage().upload_bytes(path, b"x")
+
+    assert exc.value.conflicts == ["notes"]
+    client.put.assert_not_called()
+
+
+async def test_upload_into_a_directory_asks_only_the_nearest_one(client):
+    client.get.side_effect = _answers_by_path(**{"a/b": {"type": "dir", "path": "a/b", "entries": []}})
+    client.put.return_value = make_response(status=201)
+
+    await GithubStorage().upload_bytes("a/b/new", b"x")
+
+    assert [call.args[0] for call in client.get.call_args_list] == [f"{CONTENTS}/a/b/new", f"{CONTENTS}/a/b"]
+    client.put.assert_awaited_once()
+
+
+async def test_upload_with_a_failing_read_of_its_directory_is_not_written(client):
+    client.get.side_effect = [make_response(status=404), make_response(status=500)]
+
+    with pytest.raises(HTTPStatusError):
+        await GithubStorage().upload_bytes("a/new", b"x")
+
+    client.put.assert_not_called()
+
+
+# --- names and branches in a URL ----------------------------------------------------
+
+
+async def test_names_that_differ_after_a_hash_are_read_and_written_at_two_addresses(client):
+    client.get.return_value = make_response(status=404)
+    client.put.return_value = make_response(status=201)
+
+    await GithubStorage().upload_bytes("notes #1.md", b"one")
+    await GithubStorage().upload_bytes("notes #2.md", b"two")
+
+    addresses = [f"{CONTENTS}/notes%20%231.md", f"{CONTENTS}/notes%20%232.md"]
+    assert [call.args[0] for call in client.get.call_args_list] == addresses
+    assert [call.args[0] for call in client.put.call_args_list] == addresses
+
+
+@pytest.mark.parametrize(
+    ("path", "address"), [("d/why?.md", "d/why%3F.md"), ("d/50%23.md", "d/50%2523.md"), ("א.md", "%D7%90.md")]
+)
+async def test_a_name_addresses_its_own_file_on_both_hosts(client, path, address):
+    client.get.return_value = make_response(status=200, json_body={"type": "file", "size": 3})
+    await GithubStorage().stat(path)
+    assert client.get.call_args.args[0] == f"{CONTENTS}/{address}"
+
+    client.get.return_value = head_answer()
+    set_stream(client, make_response(status=206, content=b"abc"))
+    await GithubStorage().load_range(path, 0, 3)
+    assert client.stream.call_args.args[1] == f"https://raw.githubusercontent.com/acme/content/{HEAD_SHA}/{address}"
+
+
+async def test_a_ranged_read_resolves_the_whole_branch_name(client, settings):
+    settings.branch = "release/1.0#x"
+    client.get.return_value = head_answer()
+    set_stream(client, make_response(status=206, content=b"abc"))
+
+    await GithubStorage().load_range("a.bin", 0, 3)
+
+    assert client.get.call_args.args[0].endswith("/git/ref/heads/release/1.0%23x")
+
+
 # --- stat ---------------------------------------------------------------------
 
 
@@ -164,7 +286,7 @@ async def test_stat_unknown_suffix_is_none(client):
 
 
 async def test_stat_missing_raises_filenotfound(client):
-    client.get.return_value = make_response(status=404)
+    client.get.side_effect = [make_response(status=404), head_answer()]
 
     with pytest.raises(FileNotFoundError, match=r"Object not found: gone\.png"):
         await GithubStorage().stat("gone.png")
@@ -201,7 +323,7 @@ async def test_stat_server_error_propagates(client):
 
 
 async def test_load_range_resolves_the_head_then_reads_the_raw_host_at_that_commit(client, settings):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     resp = make_response(status=206, content=b"\x89PNG", headers={"Content-Range": "bytes 0-3/100"})
     set_stream(client, resp)
 
@@ -227,7 +349,7 @@ async def test_load_range_resolves_the_head_then_reads_the_raw_host_at_that_comm
 
 
 async def test_load_range_of_the_tail_sends_the_tail_range(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=206, content=b"tail"))
 
     assert await GithubStorage().load_range("blob.bin", 96, 4) == b"tail"
@@ -236,7 +358,7 @@ async def test_load_range_of_the_tail_sends_the_tail_range(client):
 
 async def test_load_range_running_past_the_end_answers_the_tail_only(client):
     # The raw host clamps a range whose end is past the object to the bytes it has.
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=206, content=b"ab", headers={"Content-Range": "bytes 98-99/100"}))
 
     assert await GithubStorage().load_range("blob.bin", 98, 10) == b"ab"
@@ -244,14 +366,14 @@ async def test_load_range_running_past_the_end_answers_the_tail_only(client):
 
 
 async def test_load_range_past_the_end_answers_empty(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=416, headers={"Content-Range": "bytes */100"}))
 
     assert await GithubStorage().load_range("blob.bin", 100, 4) == b""
 
 
 async def test_load_range_missing_or_directory_raises_filenotfound(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=404))
 
     with pytest.raises(FileNotFoundError, match="Object not found: jq"):
@@ -259,7 +381,7 @@ async def test_load_range_missing_or_directory_raises_filenotfound(client):
 
 
 async def test_load_range_whole_object_answer_raises_without_reading_the_body(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     resp = make_response(status=200, content=b"x" * 1000)
     set_stream(client, resp)
 
@@ -272,7 +394,7 @@ async def test_load_range_whole_object_answer_raises_without_reading_the_body(cl
 
 async def test_load_range_encoded_answer_raises_without_reading_the_body(client):
     # A compressed answer ranges over the encoded bytes, not the object's.
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     resp = make_response(
         status=206,
         content=b"\x1f\x8b\x08\x00\x00",
@@ -288,7 +410,7 @@ async def test_load_range_encoded_answer_raises_without_reading_the_body(client)
 
 
 async def test_load_range_longer_answer_than_asked_raises(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=206, chunks=[b"abc", b"def"]))
 
     with pytest.raises(RuntimeError, match="more than the 4 bytes"):
@@ -296,7 +418,7 @@ async def test_load_range_longer_answer_than_asked_raises(client):
 
 
 async def test_load_range_server_error_propagates(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=500, text="boom"))
 
     with pytest.raises(HTTPStatusError):
@@ -304,7 +426,7 @@ async def test_load_range_server_error_propagates(client):
 
 
 async def test_load_range_unexpected_success_status_raises(client):
-    client.get.return_value = _ref_answer()
+    client.get.return_value = head_answer()
     set_stream(client, make_response(status=204))
 
     with pytest.raises(RuntimeError, match="204"):
@@ -350,7 +472,7 @@ async def test_load_range_zero_length_sends_no_request(client):
 
 async def test_load_range_resolves_the_head_on_every_call(client):
     shas = ["a" * 40, "b" * 40]
-    client.get.side_effect = [_ref_answer(shas[0]), _ref_answer(shas[1])]
+    client.get.side_effect = [head_answer(shas[0]), head_answer(shas[1])]
     set_stream(client, make_response(status=206, content=b"x"))
 
     await GithubStorage().load_range("p", 0, 1)

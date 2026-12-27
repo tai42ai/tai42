@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import zipfile
 from importlib import resources
 from pathlib import Path
 
@@ -78,6 +80,32 @@ def test_init_tool_is_a_module_item_whose_package_ships_its_module(tmp_path: Pat
     assert (dest / "src" / "acme_tools" / "tools.py").is_file()
     assert (dest / "pyproject.toml").is_file()
     _assert_whole_tree(dest, spec)
+
+
+def test_the_tool_package_built_from_the_scaffold_ships_its_one_spec_with_its_docs_beside_it(tmp_path: Path) -> None:
+    dest = _init(tmp_path, "acme-tools", "--kind", "tool")
+    # The published path: the wheel is built from the sdist, so what the sdist leaves out is missing here.
+    built = subprocess.run(
+        ["uv", "build", "--out-dir", str(tmp_path / "dist")], cwd=dest, capture_output=True, text=True, check=False
+    )
+    assert built.returncode == 0, built.stderr
+    (wheel,) = (tmp_path / "dist").glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        assert [name for name in names if name.endswith("tai-plugin.yml")] == ["acme_tools/tai-plugin.yml"]
+        assert [name for name in names if "docs/" in name] == ["acme_tools/docs/index.mdx"]
+        spec = PluginSpec.model_validate(yaml.safe_load(archive.read("acme_tools/tai-plugin.yml")))
+    assert spec == _load_spec(dest)
+
+
+@pytest.mark.parametrize("kind", ["tool", "mcp-server"])
+def test_the_docs_page_s_install_line_names_the_new_plugin(tmp_path: Path, kind: str) -> None:
+    dest = _init(tmp_path, "acme-status", "--kind", kind)
+    spec = _load_spec(dest)
+    lines = (dest / "docs" / "index.mdx").read_text().splitlines()
+    assert [line for line in lines if line.startswith("tai marketplace install")] == [
+        f"tai marketplace install {spec.namespace}/{spec.name}"
+    ]
 
 
 def test_init_mcp_server_is_descriptor_only_no_contract(tmp_path: Path) -> None:

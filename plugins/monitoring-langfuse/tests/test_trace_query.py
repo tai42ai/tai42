@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
 from tai42_contract.monitoring import (
     MonitoringError,
+    MonitoringObservation,
     ObservationNotFoundError,
     SpanKind,
     TraceNotFoundError,
 )
 
-from tai42_monitoring_langfuse.observation_query import EXPAND_METADATA
+from tai42_monitoring_langfuse import trace_query
+from tai42_monitoring_langfuse.filters import string_clause
+from tai42_monitoring_langfuse.observation_query import EXPAND_METADATA, ObservationRow, record_fields
 
 from ._fake_langfuse import FakeLangfuse
 
@@ -94,6 +99,66 @@ async def test_get_trace_maps_every_observation(fake, reader):
     assert llm.status_message == "boom"
     assert llm.model == "m-1"
     assert (llm.input_tokens, llm.output_tokens, llm.total_tokens) == (3, 4, 7)
+
+
+async def test_get_trace_decodes_the_payloads_off_the_event_loop(fake, reader, monkeypatch):
+    _tool_run(fake)
+    decode, threads = trace_query.decode_payload, set[int]()
+
+    def recorded(value: Any) -> Any:
+        threads.add(threading.get_ident())
+        return decode(value)
+
+    monkeypatch.setattr(trace_query, "decode_payload", recorded)
+    trace = await reader.get_trace("t1")
+    assert [o.input for o in trace.observations] == [{"q": 1}, {"a": 1}, None]
+    assert threads
+    assert threading.get_ident() not in threads
+
+
+async def test_assemble_releases_each_row_as_it_is_mapped(fake, reader, monkeypatch):
+    _tool_run(fake)
+    expected = await reader.get_trace("t1")
+    traces = reader._traces
+    rows = await traces._walk_all(
+        await traces._active_client(),
+        fields=record_fields(with_payloads=True),
+        clauses=[string_clause("traceId", "t1")],
+        expand_metadata=True,
+    )
+    map_observation, rows_held = traces._map_observation, list[int]()
+
+    def recorded(row: ObservationRow) -> MonitoringObservation:
+        rows_held.append(len(rows))
+        return map_observation(row)
+
+    monkeypatch.setattr(traces, "_map_observation", recorded)
+    assert traces._assemble("t1", rows) == expected
+    assert rows_held == [2, 1, 0]
+    assert rows == []
+
+
+async def test_get_trace_without_payloads_asks_for_none_and_differs_in_them_alone(fake, reader):
+    _tool_run(fake)
+    full = await reader.get_trace("t1")
+    trace = await reader.get_trace("t1", with_payloads=False)
+    asked_full, asked = fake.calls_of("observations")
+    assert asked["fields"] == "core,basic,metadata,model,usage,trace_context"
+    assert asked_full["fields"] == "core,basic,metadata,model,usage,trace_context,io"
+    assert {k: v for k, v in asked.items() if k != "fields"} == {k: v for k, v in asked_full.items() if k != "fields"}
+    none = {"input": None, "output": None}
+    assert trace == full.model_copy(
+        update={**none, "observations": [o.model_copy(update=none) for o in full.observations]}
+    )
+
+
+async def test_get_observation_asks_for_the_payloads(fake, reader):
+    _tool_run(fake)
+    observation = await reader.get_observation("t1", "tool")
+    assert (observation.input, observation.output) == ({"a": 1}, "done")
+    assert [kw["fields"] for kw in fake.calls_of("observations")] == [
+        "core,basic,metadata,model,usage,trace_context,io"
+    ]
 
 
 async def test_a_root_without_attribution_metadata_gives_a_trace_without_metadata(fake, reader):
@@ -191,3 +256,23 @@ async def test_rows_out_of_start_order_fail_loudly(fake, reader):
     fake.out_of_order = True
     with pytest.raises(MonitoringError, match="out of startTime order"):
         await reader.get_trace("t1")
+
+
+def _page(cursor: str | None) -> httpx.Response:
+    return httpx.Response(200, json={"data": [], "meta": {} if cursor is None else {"cursor": cursor}})
+
+
+async def test_get_observation_follows_the_cursor_past_an_empty_page(fake, reader):
+    _tool_run(fake)
+    fake.fail(_page("0"))
+    observation = await reader.get_observation("t1", "llm")
+    assert observation.id == "llm"
+    assert [params.get("cursor") for params in fake.calls_of("observations")] == [None, "0"]
+
+
+async def test_get_observation_finds_the_trace_past_an_empty_page(fake, reader):
+    _tool_run(fake)
+    fake.fail(_page(None), _page("0"))
+    with pytest.raises(ObservationNotFoundError):
+        await reader.get_observation("t1", "nope")
+    assert [params["limit"] for params in fake.calls_of("observations")] == ["1000", "1", "1"]

@@ -5,9 +5,9 @@ each binding differs only in the argv it builds and in how it stops. ``worker``
 blocks, so the host runs it on a worker thread and this process's asyncio loop
 (which reads the app's worker-bus subscription) stays alive; the host owns the
 worker process's signals on every pool, and the worker installs none of its own
-(:class:`~tai42_backend_celery.core.app.HostedWorker`). ``beat`` and ``flower``
-run nothing else on that loop, so they block it deliberately and keep Celery's
-native signal handling.
+(:class:`~tai42_backend_celery.core.app.HostedWorker`). ``beat`` runs on the host's
+thread too (Celery's own signal install is a silent no-op there); ``flower`` runs
+Celery's command whole and blocks the loop: that process is no fleet member.
 
 A green pool (``-P gevent``, ``-P eventlet``) needs the process patched before
 anything else is imported, as Celery's own entry does it: the worker runtime
@@ -34,9 +34,10 @@ prefork-pool turnover after a registry-mutating bus op — belongs to
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import ClassVar, NoReturn, Self
+from typing import TYPE_CHECKING, ClassVar, NoReturn, Self
 
 import click
 from celery import signals
@@ -56,6 +57,9 @@ from tai42_backend_celery.core import beat_scheduler, embedded_beat, liveness_st
 from tai42_backend_celery.core.app import HostedCelery, celery_app
 from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import AsyncTask
+
+if TYPE_CHECKING:
+    from celery.beat import Service
 
 
 def _leave_logging_to_the_launch(**_kwargs: object) -> None:
@@ -363,6 +367,11 @@ class CeleryWorkerRuntime(_CeleryRuntime):
         if state.should_stop is None:
             state.should_stop = 0
 
+    @property
+    def drain_window(self) -> float:
+        """The job budget: a warm stop waits for the running task."""
+        return float(celery_settings().task_timeout)
+
     def request_terminate(self) -> None:
         """Ask the in-process worker for a cold stop, by driving ``celery.worker.state`` directly.
 
@@ -388,10 +397,10 @@ class CeleryWorkerRuntime(_CeleryRuntime):
 
 
 class _CeleryInlineRuntime(_CeleryRuntime):
-    """A Celery command that owns its process.
+    """A Celery command run whole on the serving loop.
 
-    Nothing else runs on this loop, so it blocks the loop deliberately and keeps Celery's native signal
-    handling.
+    The process is no fleet member (no census row, no reload or recycle) and stops as the command
+    stops on the process's signals.
     """
 
     mode = ExecutionMode.inline
@@ -400,11 +409,20 @@ class _CeleryInlineRuntime(_CeleryRuntime):
         _run_celery_command(self._app, self.name, self._args)
 
 
-class CeleryBeatRuntime(_CeleryInlineRuntime):
-    """The RedBeat scheduler, reporting each tick of the beat loop as this process's progress."""
+class CeleryBeatRuntime(_CeleryRuntime):
+    """The RedBeat scheduler, on the host's thread, reporting each tick of the beat loop as this process's progress."""
 
     name = "beat"
+    mode = ExecutionMode.worker_thread
     liveness = ProgressLiveness()
+
+    def __init__(self, args: Sequence[str]) -> None:
+        """Hold the beat's argv, the longest sleep it asks for, and the stop its service is asked with."""
+        super().__init__(args)
+        with _parsed_command(self.name, args) as ctx:
+            self._max_interval: int | None = ctx.params.get("max_interval")
+        self._stop = threading.Event()
+        self._service: Service | None = None
 
     @classmethod
     def from_args(cls, args: Sequence[str]) -> Self:
@@ -413,8 +431,35 @@ class CeleryBeatRuntime(_CeleryInlineRuntime):
         return cls(args)
 
     async def build(self) -> None:
-        """Hand the app's beat this runtime's progress reporter before the beat starts ticking."""
+        """Take hold of the beat service as it starts, then hand the app's beat this runtime's progress reporter.
+
+        In that order: receivers run as they were connected, and the lock's receiver waits for as
+        long as another beat holds the lock, so a stop reaches the service meanwhile.
+        """
+        signals.beat_init.connect(self._take_service, weak=False)
         beat_scheduler.register(self._app, self.report_progress)
+
+    def _take_service(self, sender: Service, **_: object) -> None:
+        """Celery's ``beat_init`` receiver: hold the service, and stop it if the stop was asked before it started."""
+        self._service = sender
+        if self._stop.is_set():
+            sender.stop()
+
+    def run_blocking(self) -> None:
+        """Run Celery's beat command until its service ends."""
+        _run_celery_command(self._app, self.name, self._args)
+
+    def request_drain(self) -> None:
+        """End the beat service at its next tick; it releases the schedule lock on its way out."""
+        self._stop.set()
+        service = self._service
+        if service is not None:
+            service.stop()
+
+    @property
+    def drain_window(self) -> float:
+        """The longest sleep between two ticks: ``--max-interval``, else the app's beat loop interval."""
+        return float(self._max_interval or self._app.conf.beat_max_loop_interval)
 
 
 class CeleryFlowerRuntime(_CeleryInlineRuntime):
@@ -442,8 +487,7 @@ class CeleryBackend(ManagedBackend):
     def dispatch_settings(self) -> BackendDispatchSettings:
         """The ``CELERY_`` env group, read live.
 
-        Its ``task_timeout`` sizes the base's drain budget; its ``manifest_key`` is the env var the
-        re-forked pool children read the live manifest from.
+        Its ``manifest_key`` is the env var the re-forked pool children read the live manifest from.
         """
         return celery_settings()
 

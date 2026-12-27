@@ -211,6 +211,7 @@ def _outcome_fields(
     route: ConversationRoute | None,
     *,
     participant_sent: bool,
+    locales: tuple[str, ...],
     target_action: TargetAction | None,
     target: TurnTarget | None,
     unseen_pending: list[str] | None,
@@ -221,15 +222,15 @@ def _outcome_fields(
     turn's late completion alike. An answer goes to ``pending_delivery``. A silent outcome (a
     designed no-reply, or a parked target's reply still pending) sends nothing. A failed outcome is
     ``error`` with its detail kept on the record; the line it delivers is :func:`failure_line` on
-    ``route`` and whether the participant sent the turn (``participant_sent``) — a line goes to
-    ``pending_delivery`` behind any leading parts, and no line sends nothing exactly as a silent
-    outcome does (an ``error`` marker with no answer on the api door). ``target_action`` states
-    what the turn's visit did with the route's target (``None`` where that is not known or the record
-    is not a turn); the turn's facts follow (:func:`_turn_fields`).
+    ``route``, in the conversation's languages ``locales``, and whether the participant sent the turn
+    (``participant_sent``) — a line goes to ``pending_delivery`` behind any leading parts, and no line
+    sends nothing exactly as a silent outcome does (an ``error`` marker with no answer on the api
+    door). ``target_action`` states what the turn's visit did with the route's target (``None`` where
+    that is not known or the record is not a turn); the turn's facts follow (:func:`_turn_fields`).
     """
-    return _outcome_text_fields(door, outcome, route, participant_sent=participant_sent) | _turn_fields(
-        target_action, target, unseen_pending
-    )
+    return _outcome_text_fields(
+        door, outcome, route, participant_sent=participant_sent, locales=locales
+    ) | _turn_fields(target_action, target, unseen_pending)
 
 
 def _turn_fields(
@@ -255,6 +256,7 @@ def _outcome_text_fields(
     route: ConversationRoute | None,
     *,
     participant_sent: bool,
+    locales: tuple[str, ...],
 ) -> dict[str, Any]:
     """The answer and delivery fields of :func:`_outcome_fields`, per outcome kind."""
     if isinstance(outcome, _SilentOutcome):
@@ -267,7 +269,7 @@ def _outcome_text_fields(
         )
     if isinstance(outcome, _FailedOutcome):
         error = failure_text(outcome.error)
-        line = failure_line(route, outcome, participant_sent=participant_sent)
+        line = failure_line(route, outcome, participant_sent=participant_sent, locales=locales)
         if line is None:
             if outcome.leading_parts:
                 raise RuntimeError("conversations: a failure that owes no line carries parts to deliver ahead of it")
@@ -331,6 +333,7 @@ def _outcome_record(
     outcome: _ToolOutcome,
     route: ConversationRoute | None,
     *,
+    locales: tuple[str, ...],
     target_action: TargetAction | None,
     target: TurnTarget | None,
     unseen_pending: list[str] | None,
@@ -339,7 +342,8 @@ def _outcome_record(
 
     A yielded outcome is ``superseded`` (a terminal on the channel door, a marker on the api door)
     naming its successor; every other outcome takes :func:`_outcome_fields` for the intake's door
-    and who sent it. Either way the record states the turn's facts (:func:`_turn_fields`).
+    and who sent it, its line in the conversation's languages ``locales``. Either way the record states the turn's
+    facts (:func:`_turn_fields`).
     """
     if isinstance(outcome, _SupersededOutcome):
         return _superseded_record(intake, outcome.successor_id).model_copy(
@@ -350,6 +354,7 @@ def _outcome_record(
         outcome,
         route,
         participant_sent=answers_participant_turn(intake),
+        locales=locales,
         target_action=target_action,
         target=target,
         unseen_pending=unseen_pending,

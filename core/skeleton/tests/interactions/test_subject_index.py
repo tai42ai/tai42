@@ -650,6 +650,46 @@ async def test_rekey_subject_rewrites_the_kill_due_subjects(fake_redis):
     assert due.subjects["by_kind"]["person"] == "pB"
 
 
+async def _expired(store: InteractionStore, fake_redis, iid: str, person: str) -> None:
+    """A question of ``person`` ended by its expiry, its run's end still owed."""
+    candidates = _candidates(person=person)
+    await store.add(fake_redis, _park(store, iid, candidates=candidates), idle_ttl=86400, run_delivery_id=f"rd-{iid}")
+    target = await store.read_kill_target(fake_redis, iid)
+    assert target is not None
+    result, _due = await store.enqueue_kill(
+        fake_redis,
+        iid,
+        "g1",
+        delivery=target.delivery,
+        run_delivery_id=target.run_delivery_id,
+        subjects=target.subjects,
+        state_context=target.state_context,
+        reason="expired",
+        horizon=43200,
+        first_attempt_at_ms=0,
+    )
+    assert result == "pruned"
+
+
+async def test_rekey_subject_moves_the_owed_end_of_a_question_that_left_the_subject(fake_redis):
+    store = InteractionStore("t:")
+    await _expired(store, fake_redis, "i1", "pA")
+    await _expired(store, fake_redis, "i2", "pC")
+    assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "person", "pA")) == set()
+
+    await store.rekey_subject(fake_redis, kind="person", old_key="pA", new_key="pB")
+
+    owed = {}
+    for iid in ("i1", "i2"):
+        due = await store.claim_kill_retry(fake_redis, iid, datetime.now(UTC), 1000, 60000)
+        assert isinstance(due, KillDue)
+        assert due.subjects is not None
+        assert due.state_context is not None
+        assert due.state_context.candidates is not None
+        owed[iid] = (due.subjects["by_kind"]["person"], due.state_context.candidates.by_kind["person"])
+    assert owed == {"i1": ("pB", "pB"), "i2": ("pC", "pC")}
+
+
 async def test_rekey_subject_updates_a_waiting_outcome_membership(fake_redis):
     store = InteractionStore("t:")
     cands = _candidates(person="pA")

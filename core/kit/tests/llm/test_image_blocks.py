@@ -18,7 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.content import create_image_block
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from pydantic import Field
+from pydantic import Field, SecretStr
 
 from tai42_kit.llm.image_blocks import ImageLinkRefusedError, check_image_links, image_handing_class
 
@@ -139,11 +139,126 @@ def test_google_keeps_the_signature_of_an_image_it_drew(stub: ProviderStub) -> N
     assert signature in list(_values(stub.requests[0].body))
 
 
-@pytest.mark.parametrize("provider", ["google", "ollama"])
+_PERCENT_ENCODED = "data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E"
+
+
+@pytest.mark.parametrize("provider", ["google", "ollama", "anthropic"])
 def test_a_percent_encoded_data_uri_is_sent_as_its_bytes(stub: ProviderStub, provider: str) -> None:
     llm = build_against(provider, stub)
-    llm.invoke(_by_person(dict(create_image_block(url="data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E"))))
+    llm.invoke(_by_person(dict(create_image_block(url=_PERCENT_ENCODED))))
     assert base64.b64encode(b"<svg></svg>").decode() in list(_values(stub.requests[0].body))
+
+
+@pytest.mark.parametrize("written", [_by_person, _by_tool])
+@pytest.mark.parametrize(
+    "block",
+    [
+        dict(create_image_block(url=_PERCENT_ENCODED)),
+        {"type": "image_url", "image_url": {"url": _PERCENT_ENCODED}},
+        {"type": "image_url", "image_url": _PERCENT_ENCODED},
+    ],
+    ids=["library", "chat-completions", "bare address"],
+)
+def test_anthropic_is_sent_a_percent_encoded_data_uri_as_base64_with_its_type(
+    stub: ProviderStub, block: dict[str, Any], written: Any
+) -> None:
+    build_against("anthropic", stub).invoke(written(block))
+    source = {
+        "type": "base64",
+        "media_type": "image/svg+xml",
+        "data": base64.b64encode(b"<svg></svg>").decode(),
+    }
+    assert {"type": "image", "source": source} in list(_values(stub.requests[0].body))
+
+
+def test_anthropic_keeps_the_cache_mark_of_a_percent_encoded_image(stub: ProviderStub) -> None:
+    marked = {**create_image_block(url=_PERCENT_ENCODED), "cache_control": {"type": "ephemeral"}}
+    build_against("anthropic", stub).invoke(_by_person(marked))
+    assert stub.requests[0].body["messages"][0]["content"][1]["cache_control"] == {"type": "ephemeral"}
+
+
+def _two_tools_answer(first: Any, second: Any) -> list[BaseMessage]:
+    calls = [{"name": "look", "args": {}, "id": call_id} for call_id in ("c1", "c2")]
+    return [
+        HumanMessage(content="look"),
+        AIMessage(content="", tool_calls=calls),
+        ToolMessage(content=first, tool_call_id="c1", name="look"),
+        ToolMessage(content=second, tool_call_id="c2", name="look"),
+    ]
+
+
+def test_openai_chat_completions_is_sent_the_images_of_tools_in_one_user_message_after_their_results(
+    stub: ProviderStub,
+) -> None:
+    text = {"type": "text", "text": "the front"}
+    messages = [
+        *_two_tools_answer([text, _SHAPES["base64"]], [_SHAPES["link"], _SHAPES["data-chat-completions"]]),
+        AIMessage(content="both seen"),
+        HumanMessage(content="and now?"),
+    ]
+    build_against("openai", stub).invoke(messages)
+
+    assert stub.requests[0].path == "/v1/chat/completions"
+    sent = stub.requests[0].body["messages"]
+    assert [message["role"] for message in sent] == ["user", "assistant", "tool", "tool", "user", "assistant", "user"]
+    assert [sent[2]["tool_call_id"], sent[3]["tool_call_id"]] == ["c1", "c2"]
+    assert sent[2]["content"] == [
+        text,
+        {"type": "text", "text": "[attachment 1, in the next user message]"},
+    ]
+    assert sent[3]["content"] == [
+        {"type": "text", "text": "[attachment 2, in the next user message]"},
+        {"type": "text", "text": "[attachment 3, in the next user message]"},
+    ]
+    assert sent[4]["content"] == [
+        {"type": "text", "text": "[attachment 1 of the tool results]"},
+        _openai_shape(_DATA),
+        {"type": "text", "text": "[attachment 2 of the tool results]"},
+        _openai_shape(_LINK),
+        {"type": "text", "text": "[attachment 3 of the tool results]"},
+        _openai_shape(_DATA),
+    ]
+
+
+def test_openai_chat_completions_is_sent_the_file_of_a_tool_in_a_user_message(stub: ProviderStub) -> None:
+    file = {"type": "file", "base64": _PNG, "mime_type": "application/pdf", "filename": "a.pdf"}
+    build_against("openai", stub).invoke(_by_tool(file))
+    sent = stub.requests[0].body["messages"]
+    assert [part["type"] for part in sent[2]["content"]] == ["text"]
+    assert sent[3]["role"] == "user"
+    assert sent[3]["content"][1] == {
+        "type": "file",
+        "file": {"file_data": f"data:application/pdf;base64,{_PNG}", "filename": "a.pdf"},
+    }
+
+
+def test_openai_chat_completions_is_sent_tool_results_of_text_alone_as_they_are(stub: ProviderStub) -> None:
+    text = [{"type": "text", "text": "the front"}]
+    build_against("openai", stub).invoke(_two_tools_answer(text, "the back"))
+    sent = stub.requests[0].body["messages"]
+    assert [message["content"] for message in sent[2:]] == [text, "the back"]
+
+
+@pytest.mark.parametrize(
+    ("settings", "given"),
+    [({"use_responses_api": True}, {}), ({}, {"tools": [{"type": "web_search"}]})],
+    ids=["by a setting", "by the call's tools"],
+)
+def test_openai_responses_is_sent_the_image_of_a_tool_in_its_result(
+    settings: dict[str, Any], given: dict[str, Any]
+) -> None:
+    from langchain_openai import ChatOpenAI
+
+    seen: list[list[BaseMessage]] = []
+
+    class _Seen(ChatOpenAI):
+        def _generate(self, messages: list[BaseMessage], *_: Any, **__: Any) -> ChatResult:
+            seen.append(messages)
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+
+    messages = _by_tool(_SHAPES["base64"])
+    image_handing_class("openai", _Seen)(model="m", api_key=SecretStr("k"), **settings).invoke(messages, **given)
+    assert seen == [messages]
 
 
 def test_ollama_is_sent_an_image_whose_base64_names_a_file_as_the_image(

@@ -60,8 +60,9 @@ A template of kind `claude_code` says, in the platform's own fields:
   `TAI_SANDBOX_IMAGES`.
 - **`keep_running`**: whether the engine stays up between turns.
 
-A build writes these files and removes the ones the previous version wrote and this one does not.
-Whatever else a person put in the workspace or the home stays.
+A build writes these files and removes the ones the previous version wrote and this one does not. A
+plugin's file that begins with `#!` is written as an executable. Whatever else a person put in the
+workspace or the home stays.
 
 In `kind_settings` it says what Claude Code itself is told. A field left out takes the deployment's
 default, or Claude Code's own.
@@ -73,15 +74,15 @@ default, or Claude Code's own.
 | `effort` | `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of each reply. |
 | `thinking` | `{type: adaptive}`, `{type: enabled, budget_tokens}` or `{type: disabled}`. The first two take a `display`: `summarized` streams the thinking's text as Claude Code thinks, `omitted` (the newer models' default) returns none of it. |
 | `max_turns` | The most model turns one reply may take, at most `TAI_AGENTS_CLAUDE_MAX_TURNS`. A larger value is refused. |
-| `max_budget_usd` | The most one reply may cost, at most `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD`. A larger value is refused. |
+| `max_budget_usd` | The most one run of Claude Code may cost, at most `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD`. A larger value is refused. What it counts: [The cost limit](#the-cost-limit). |
 | `permission_mode` | `default`, `acceptEdits` or `plan`; `default` when left out. `bypassPermissions`, `dontAsk` and `auto` are refused: under them a question or a plan approval would not reach a person. |
-| `engine_tools` | Which of Claude Code's own tools exist: a list of names, or `{type: preset, preset: claude_code}`. Unset, all of them. |
+| `engine_tools` | Which of Claude Code's own tools exist: a list of names, or `{type: preset, preset: claude_code}`. Unset or an empty list, all of them. To take tools away, name them in `engine_disallowed_tools`. |
 | `engine_disallowed_tools` | Claude Code tools the session never has. |
-| `agents` | Claude Code subagents, each with its `description` and `prompt`, and optionally its `tools`, `disallowed_tools`, `model`, `skills`, `memory`, `mcpServers`, `max_turns`, `background`, `effort` and `permission_mode`. |
+| `agents` | Claude Code subagents, each with its `description` and `prompt`, and optionally its `tools`, `disallowed_tools`, `model`, `skills`, `memory`, `mcpServers`, `max_turns`, `background`, `effort` and `permission_mode`. An empty `model` and a `max_turns` below 1 are refused. |
 | `mcp_servers` | MCP servers Claude Code loads, by name: `stdio` (a command run in the session), `sse` or `http` (an address). The name `tai42` is refused. |
 | `settings` | A Claude Code settings object: permission rules, hooks and the rest, as in a settings file. An entry that would give the engine a second credential or provider is refused (see [Providers](#providers)). |
 | `slash_commands` | Commands a person types as `/name`, each a markdown prompt, written to `/workspace/.claude/commands/<name>.md`. A name is 1 to 64 letters, digits, `_` or `-`. |
-| `output_format` | `{type: json_schema, schema}`: a JSON schema every reply also answers in. |
+| `output_format` | `{type: json_schema, schema}`: a JSON schema every reply also answers in. A schema whose root is not `type: object` is refused. |
 | `betas` | Anthropic API betas: `context-1m-2025-08-07`. |
 | `task_budget` | `{total}`: a token budget the model is told of, so it paces its work. |
 | `file_checkpointing` | `{enabled}`, off when left out: keep a checkpoint of each file Claude Code changes. |
@@ -96,6 +97,19 @@ or an open among them, or at a refresh of their credentials between turns, with 
 The deployment's `TAI_AGENTS_CLAUDE_SETTINGS` is joined over a template's `settings` key by key, and
 its keys win. Claude Code also loads its own settings files, the home's and the project's, as on a
 machine.
+
+Claude Code drops the joined settings whole, the permission rules in them too, for one value it cannot
+read. So the engine asks it, at each start, whether it runs on them. Where it does not, or does not
+answer, no message is sent and the turn fails with a text that names each value Claude Code refused
+and why. Where the start was between turns, that text comes first on the next turn. A mistake in the
+home's or the project's own settings file stops no turn.
+
+#### The cost limit
+
+`max_budget_usd`, and `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` behind it, limit one run of Claude Code: from
+one start of it to its end. Claude Code counts the cost itself, over every reply that run serves,
+which are many where the engine stays up between turns. Once the limit is reached, the next reply
+with no background work open starts a new run, whose count begins at zero.
 
 ### MCP servers
 
@@ -202,14 +216,14 @@ with `engine_start_failed`, whose text says to run the server with `MODEL_REPLAY
 | `TAI_AGENTS_CLAUDE_CONNECTIONS` | `[]` | The shared connections the engine receives, a list of objects `{connection_id, env}`. See [Shared connections](#shared-connections). |
 | `TAI_AGENTS_CLAUDE_MODEL` | unset | The model a template that names none runs. Unset, Claude Code's own default. |
 | `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | The most model turns one reply may take: the default of a template that says none, and the bound on one that does. |
-| `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one reply may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. |
+| `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one run of Claude Code may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. What it counts: [The cost limit](#the-cost-limit). |
 | `TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS` | `3600` | The longest a turn's engine runs. |
 | `TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS` | `60` | The deadline of each one-shot command the kind runs in a session. |
 | `TAI_AGENTS_CLAUDE_LOCK_WAIT_INTERVAL_SECONDS` | `0.2` | How often an engine process that finds the home's engine lock taken tries again. |
 | `TAI_AGENTS_CLAUDE_FRAME_MAX_BYTES` | `262144` | The largest frame of the engine protocol. A larger value travels as a workspace file. |
 | `TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES` | `786432` | The most output one command of the kind's passes. Set it under the sandbox's `TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES`, which kills a command that passes it. |
 | `TAI_AGENTS_CLAUDE_SETTINGS` | unset | A Claude Code settings object for every session. It is joined with a template's key by key, and its keys win. An entry that would give the engine a second model credential or provider is refused. |
-| `TAI_AGENTS_CLAUDE_SDK_BUFFER_BYTES` | `1048576` | The longest line of Claude Code's output the Agent SDK reads. |
+| `TAI_AGENTS_CLAUDE_SDK_BUFFER_BYTES` | `16777216` | The longest line of Claude Code's output the Agent SDK reads. |
 | `TAI_AGENTS_CLAUDE_LOG_TAIL_LINES` | `20` | How many of the last lines of a process's log an error carries. |
 
 ### Providers
@@ -219,8 +233,11 @@ fields that way asks for. A person connects their own from the Studio or the CLI
 
 ```bash
 tai connections connect claude_code --way bedrock_api_key \
-  --field aws_bearer_token_bedrock=... --field aws_region=us-east-1
+  --field-file aws_bearer_token_bedrock=bedrock-key.txt --field aws_region=us-east-1
 ```
+
+`--field-file` reads the field's value from the file, or from stdin where the path is `-`. Give every
+secret this way: on the command line it stays in the shell's history and shows in the process list.
 
 A connection holds the fields of one way; a field of another way is refused. A turn runs under
 exactly one sign-in: the session owner's own connection, else the one the deployment shares, else
@@ -297,8 +314,15 @@ against the real services. The other ways are tested with no provider account: e
 connection, and the variables the engine receives for it.
 
 The way is the only place for a credential or a provider. A Claude Code settings object, the
-deployment's or a template's, is refused when its `env` names a variable of any way, or when it
-holds `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` or `gcpAuthRefresh`.
+deployment's or a template's, is refused when its `env` names a variable of any way or any other
+variable that decides the credential or the provider: one Claude Code reads it from or finds it by,
+such as `AWS_PROFILE` or `CLAUDE_CONFIG_DIR`, or one that leaves the stored sign-in unread, such as
+`CLAUDE_CODE_SIMPLE`. It is also refused when it holds `apiKeyHelper`, `awsAuthRefresh`,
+`awsCredentialExport` or `gcpAuthRefresh`. Its `env` may name `ANTHROPIC_BASE_URL`,
+`ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION` and `HTTPS_PROXY`.
+
+A settings file of the home or the workspace changes neither: Claude Code reads no credential,
+provider or model address from its `env`, and no key from its `apiKeyHelper`.
 
 Claude Code reads `allowedProviders` and `deniedModels` from managed settings only, so a settings
 object, the deployment's or a template's, cannot set them. The ways above are the one fence on the
@@ -318,10 +342,11 @@ The variable receives the connection's one value: its access token or its one fi
 holding no value or more than one fails the session with the error `placement_failed`.
 
 The platform checks the value when it is written. A write is refused when the value is not such a
-list, when it names one `env` twice, or when an `env` is a variable of a sign-in way of
-[Providers](#providers): a turn runs under one way. The platform resolves each listed connection
-before every turn, and again between turns, while the engine stays up, a minute before the
-soonest of the session's tokens expires, the sign-in's included. Before a turn, a value the platform refuses, a listed connection that
+list, when it names one `env` twice, or when an `env` is a variable of a sign-in way or any other
+variable that decides the credential or the provider ([Providers](#providers)): a turn runs under
+one way. The platform resolves each listed connection before every turn, and again between turns, while the engine stays
+up, a minute before the soonest of the session's tokens expires, the sign-in's included. Before a
+turn, a value the platform refuses, a listed connection that
 is not one the deployment shares, or a shared connection that is revoked, expired past its refresh
 or in error, leaves the turn unrun with the error `credential_unresolved`. Between turns, the same
 refusal is written as the session's `credential_unresolved` error and the engine goes on with the
@@ -399,7 +424,10 @@ done is reported as done. One that had moved nothing is refused with the engine'
 left between is refused with "the engine ended during the rewind to turn N; the files may be
 restored to its point already and the conversation may be cut already: rewind again to finish it",
 and a home that cannot be read with "the engine ended during the rewind to turn N and its home could
-not be read: …; rewind again". A rewind asked again for the same turn finishes what was left.
+not be read: …; rewind again". Where the platform loses the engine's connection during a rewind
+while the engine stays up, the rewind is refused with "the end of the rewind to turn N is not known:
+…; the files may be restored to its point already and the conversation may be cut already: rewind
+again to finish it". A rewind asked again for the same turn finishes what was left.
 
 ### The image and the pin
 

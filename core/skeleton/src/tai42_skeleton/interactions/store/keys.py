@@ -186,11 +186,19 @@ class _StoreKeys:
         ``error``) so whoever owns the subject can take it later. Keyed by the per-run
         ``completion_id`` (``uuid5`` of the run's delivery identity), so a redelivery of the same
         run — or a buffered sibling re-driving the SAME terminal — writes the SAME key and the
-        second write is a no-op: exactly one row per run terminal. Taken atomically
+        second write is a no-op (:meth:`outcome_stored_key`): exactly one row per run terminal. Taken atomically
         (:meth:`~..writes_outcomes._StoreOutcomeWrites.claim_outcome`); dropped on kill/erase or by the retention
         sweep.
         """
         return f"{self._p}outcome:{completion_id}"
+
+    def outcome_stored_key(self, completion_id: str) -> str:
+        """The mark that a run's terminal was stored as a waiting outcome, written with the row.
+
+        It outlives the row's take and every owed record that could deliver the terminal again, so a
+        redelivery after the take stores nothing.
+        """
+        return f"{self._p}outcome-stored:{completion_id}"
 
     @property
     def outcome_retention_index_key(self) -> str:
