@@ -5,7 +5,7 @@ description = "Tools for Acme."
 requires-python = ">=3.13"
 license = "Apache-2.0"
 dependencies = [
-    "tai42-contract>=41.0,<42",
+    "tai42-contract>=42.0,<43",
 ]
 
 [build-system]

@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: channel-slack
 package: tai42-channel-slack
-version: 18.0.0
+version: 18.0.1
 description: >-
   Slack channel plugin for the TAI ecosystem — delivers ask questions to a Slack
   channel and bridges threaded replies back to the interactions callback door.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/channel-slack
-contract: '>=41.0,<42'
+contract: '>=42.0,<43'
 categories:
   - channels
 tags:
