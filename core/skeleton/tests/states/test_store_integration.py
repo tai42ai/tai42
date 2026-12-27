@@ -95,6 +95,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
         state + "_m",
         {"kind": "state-template", "name": state + "_m", "schema": {"type": "object"}, "trace": {"enabled": True}},
         None,
+        programs={},
     )
     await guarded(store, store.upsert_attachment, state, state + "_m", ["a"], {}, {}, effective_schema=schema)
 
@@ -163,7 +164,7 @@ async def test_traced_keyed_write_from_metaless_origin_stamps_null_meta(
     # the composed schema carries the real injected trace schema on the array's items
     assert "_trace" in effective["properties"]["a"]["properties"]["items"]["items"]["properties"]
     await store.upsert_declaration(state, "", {}, ["thread"], "thread", None, effective_schema=effective)
-    await store.upsert_template(state + "_m", {**template_body, "name": state + "_m"}, None)
+    await store.upsert_template(state + "_m", {**template_body, "name": state + "_m"}, None, programs={})
     await guarded(store, store.upsert_attachment, state, state + "_m", ["a"], {}, {}, effective_schema=effective)
 
     # the shape a builtin ``state_*`` tool produces (WriteOrigin meta=None), completed by
@@ -207,6 +208,7 @@ async def test_composing_shape_refused(real_store: tuple[PostgresStatesStore, st
             "regimes": [{"path": ["items"], "regime": "composing"}],
         },
         None,
+        programs={},
     )
     await guarded(store, store.upsert_attachment, state, state + "_m", ["a"], {}, {}, effective_schema=schema)
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
@@ -356,7 +358,7 @@ async def test_threaded_conn_makes_the_record_write_and_the_attach_atomic(
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
     await store.upsert_declaration(state, "", schema, ["thread"], "thread", None, effective_schema=schema)
     await store.upsert_template(
-        state + "_m", {"kind": "state-template", "name": state + "_m", "schema": {"type": "object"}}, None
+        state + "_m", {"kind": "state-template", "name": state + "_m", "schema": {"type": "object"}}, None, programs={}
     )
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
     await store.apply_ops(
@@ -486,6 +488,7 @@ async def test_a_keyed_op_on_the_threaded_conn_closes_a_composing_record(
             "regimes": [{"path": ["entries"], "regime": "composing"}],
         },
         None,
+        programs={},
     )
     await guarded(store, store.upsert_attachment, state, template, [], {}, {}, effective_schema=frag)
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="led1")
@@ -533,7 +536,7 @@ async def test_a_template_replace_and_its_declaration_bumps_land_together(
     template = state + "_m"
     schema = {"type": "object", "properties": {"a": {"type": "object"}}}
     await store.upsert_declaration(state, "", schema, ["thread"], "thread", None, effective_schema=schema)
-    await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None)
+    await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None, programs={})
     await guarded(store, store.upsert_attachment, state, template, ["a"], {}, {}, effective_schema=schema)
     template_before, declaration_before = await store.template_version(template), await store.declaration_version(state)
     assert template_before is not None
@@ -542,7 +545,7 @@ async def test_a_template_replace_and_its_declaration_bumps_land_together(
     async with store.begin() as conn:
         await store.lock_declarations([state], conn=conn)
         await store.upsert_template(
-            template, {"kind": "state-template", "name": template, "schema": {"x": 1}}, None, conn=conn
+            template, {"kind": "state-template", "name": template, "schema": {"x": 1}}, None, conn=conn, programs={}
         )
         await guarded(
             store, store.update_attachment_parameters, state, template, {"p": 1}, effective_schema=schema, conn=conn
@@ -563,14 +566,14 @@ async def test_a_deleted_and_recreated_row_never_repeats_its_version(
     template = state + "_m"
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
     await store.upsert_declaration(state, "", schema, ["thread"], "thread", None, effective_schema=schema)
-    await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None)
+    await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None, programs={})
     declaration_first, template_first = await store.declaration_version(state), await store.template_version(template)
     assert declaration_first is not None
     assert template_first is not None
     assert await store.delete_declaration(state)
     assert await store.delete_template(template)
     await store.upsert_declaration(state, "", schema, ["thread"], "thread", None, effective_schema=schema)
-    await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None)
+    await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None, programs={})
     declaration_again, template_again = await store.declaration_version(state), await store.template_version(template)
     assert declaration_again is not None
     assert template_again is not None

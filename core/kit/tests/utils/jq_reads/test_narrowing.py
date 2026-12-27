@@ -3,180 +3,150 @@ reached it, and values the program knows (its literals, passed on as they are) d
 
 import pytest
 
-from tai42_kit.utils.data.jq_reads import IndexFailure, parse
-from tai42_kit.utils.data.jq_reads.facts import Analysis
-from tai42_kit.utils.data.jq_reads.paths import ElementStep
+from tai42_kit.utils.data.jq_reads import ReadSet, parse
 
-from ._panel import Panel
+from ._paths import FIELDS, paths
 
 
-def _analysis(text: str) -> Analysis:
-    return parse(text).analyse(Panel())
+def _read_set(text: str) -> ReadSet:
+    reads = parse(text).analyse(FIELDS)
+    assert reads.fallback_reason is None
+    return reads
+
+
+# A ``null`` or an object, reached by no read path: a test narrows the value itself, its variable or the input it is.
+_VALUE = "(if .left.c then null else {z: .left.a} end)"
+# Yields ``$t`` where the value it is given may be ``null``, and nothing where a test has ruled ``null`` out.
+_IF_NULL = "if . == null then $t else 0 end"
+
+
+def _reaches(text: str) -> bool:
+    """Whether a run may take the part of ``text`` that yields ``$t``: the program's result then reads it whole."""
+    return "$t" in paths(_read_set(text))
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        pytest.param("(.left.a // null) as $x | ($x != null) and (([$x[]] | length) > 0)", id="variable-and"),
-        pytest.param("(.left.a // null) as $x | ($x == null) or (([$x[]] | length) > 0)", id="variable-or"),
-        pytest.param("(.left.a // null) as $x | if $x != null then [$x[]] else 0 end", id="variable-if"),
-        pytest.param("(.left.a // null) as $x | if $x == null then 0 else [$x[]] end", id="variable-else"),
-        pytest.param("(.left.a // null) as $x | if $x then [$x[]] else 0 end", id="variable-truthiness"),
-        pytest.param('(.left.a // null) as $x | if ($x | type) == "array" then [$x[]] else 0 end', id="variable-type"),
-        pytest.param("(.left.a // null) as $x | def g: [$x[]]; if $x != null then g else 0 end", id="captured-by-def"),
-        pytest.param("(.left.a // null) | (. != null) and (([.[]] | length) > 0)", id="input-and"),
-        pytest.param("(.left.a // null) | if . == null then 0 else [.[]] end", id="input-else"),
-        pytest.param('(.left.a // null) | if type == "array" then [.[]] else 0 end', id="input-type"),
-        pytest.param("(.left.a // null) | if not then 0 else [.[]] end", id="input-not"),
+        pytest.param(f"{_VALUE} as $x | ($x != null) and ($x | {_IF_NULL})", id="variable-and"),
+        pytest.param(f"{_VALUE} as $x | ($x == null) or ($x | {_IF_NULL})", id="variable-or"),
+        pytest.param(f"{_VALUE} as $x | if $x != null then ($x | {_IF_NULL}) else 0 end", id="variable-if"),
+        pytest.param(f"{_VALUE} as $x | if $x == null then 0 else ($x | {_IF_NULL}) end", id="variable-else"),
+        pytest.param(f"{_VALUE} as $x | if $x then ($x | {_IF_NULL}) else 0 end", id="variable-truthiness"),
+        pytest.param(
+            f'{_VALUE} as $x | if ($x | type) == "object" then ($x | {_IF_NULL}) else 0 end', id="variable-type"
+        ),
+        pytest.param(f"{_VALUE} as $x | def g: $x | {_IF_NULL}; if $x != null then g else 0 end", id="captured-by-def"),
+        pytest.param(f"{_VALUE} | (. != null) and ({_IF_NULL})", id="input-and"),
+        pytest.param(f"{_VALUE} | if . == null then 0 else ({_IF_NULL}) end", id="input-else"),
+        pytest.param(f'{_VALUE} | if type == "object" then ({_IF_NULL}) else 0 end', id="input-type"),
+        pytest.param(f"{_VALUE} | if not then 0 else ({_IF_NULL}) end", id="input-not"),
     ],
 )
 def test_a_test_of_a_variable_or_of_the_input_narrows_it_whatever_reads_reached_it(text: str) -> None:
-    # The tested value is a read and a computed ``null``: the test rules the ``null`` out of the part it guards.
-    assert _analysis(text).index_failures == ()
+    assert not _reaches(text)
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        pytest.param("null as $x | if $x != null then 0 else [$x[]] end", id="the-part-the-test-leaves-it-in"),
         pytest.param(
-            "(.left.a // null) as $x | if $x != null then (null as $x | [$x[]]) else 0 end", id="another-binding"
+            f"{_VALUE} as $x | if $x != null then 0 else ($x | {_IF_NULL}) end", id="the-part-the-test-leaves-it-in"
         ),
-        pytest.param("(.left.a // null) | if . != null then (null | [.[]]) else 0 end", id="another-input"),
-        pytest.param("(.left.a // null) as $x | ($x != null), [$x[]]", id="past-the-condition"),
+        pytest.param(
+            f"{_VALUE} as $x | if $x != null then ({_VALUE} as $x | $x | {_IF_NULL}) else 0 end", id="another-binding"
+        ),
+        pytest.param(
+            f". as $d | {_VALUE} | if . != null then ($d | {_VALUE} | {_IF_NULL}) else 0 end", id="another-input"
+        ),
+        pytest.param(
+            f". as $d | {_VALUE} | if (($d | {_VALUE}) | . != null) then ({_IF_NULL}) else 0 end",
+            id="a-stage-inside-the-condition",
+        ),
+        pytest.param(f"{_VALUE} as $x | ($x != null), ($x | {_IF_NULL})", id="past-the-condition"),
     ],
 )
 def test_a_test_narrows_only_the_value_it_tests_where_it_guards(text: str) -> None:
-    assert _analysis(text).index_failures == (IndexFailure(None, ElementStep(""), "null"),)
+    assert _reaches(text)
 
 
-def test_known_arguments_decide_the_arm_each_call_of_a_def_takes() -> None:
-    text = (
-        'def t($f; $v): if $f == "a" then ($v == true) elif $f == "b" then $v.minor else null end;'
-        ' [t("a"; true), t("b"; {minor: 1})]'
-    )
-    analysis = _analysis(text)
-    assert (analysis.index_failures, analysis.constant_comparisons) == ((), ())
-
-
-def test_a_call_whose_known_arguments_take_a_failing_arm_still_fails() -> None:
-    text = 'def t($f; $v): if $f == "a" then 0 elif $f == "b" then $v.minor else null end; t("b"; true)'
-    assert _analysis(text).index_failures == (IndexFailure(None, "minor", "boolean"),)
+@pytest.mark.parametrize(("argument", "reached"), [('"a"', False), ('"b"', True), ('"c"', False)])
+def test_known_arguments_decide_the_arm_each_call_of_a_def_takes(argument: str, reached: bool) -> None:
+    text = 'def t($f; $v): if $f == "a" then 0 elif $f == "b" then $v else null end;'
+    assert _reaches(f"{text} t({argument}; $t)") is reached
 
 
 @pytest.mark.parametrize(
-    ("text", "fails"),
+    ("text", "reached"),
     [
-        pytest.param("def f($b): if $b then 1 else [null[]] end; f(true)", False, id="true-condition"),
-        pytest.param("def f($b): if $b then 1 else [null[]] end; f(false)", True, id="false-condition"),
-        pytest.param("def f($n): if $n == 1 then 1 else [null[]] end; f(1)", False, id="equal-numbers"),
-        pytest.param("def f($n): if $n == 1 then 1 else [null[]] end; f(2)", True, id="unequal-numbers"),
-        pytest.param('def f($v): if $v == "x" then [null[]] else 1 end; f(1)', False, id="other-categories"),
-        pytest.param('def f($v): if $v != "x" then [null[]] else 1 end; f("x")', False, id="not-equal"),
-        pytest.param('"a" as $k | if $k == "a" then 1 else [null[]] end', False, id="bound-literal"),
-        pytest.param("def f($v): if $v == 1 then 1 else [null[]] end; f(.left.a)", True, id="read-is-not-known"),
+        pytest.param("def f($b): if $b then 1 else $t end; f(true)", False, id="true-condition"),
+        pytest.param("def f($b): if $b then 1 else $t end; f(false)", True, id="false-condition"),
+        pytest.param("def f($n): if $n == 1 then 1 else $t end; f(1)", False, id="equal-numbers"),
+        pytest.param("def f($n): if $n == 1 then 1 else $t end; f(2)", True, id="unequal-numbers"),
+        pytest.param('def f($v): if $v == "x" then $t else 1 end; f(1)', False, id="other-categories"),
+        pytest.param('def f($v): if $v != "x" then $t else 1 end; f("x")', False, id="not-equal"),
+        pytest.param('"a" as $k | if $k == "a" then 1 else $t end', False, id="bound-literal"),
+        pytest.param("def f($v): if $v == 1 then 1 else $t end; f(.left.a)", True, id="read-is-not-known"),
     ],
 )
-def test_a_known_value_decides_a_comparison_and_a_condition(text: str, fails: bool) -> None:
-    failures = _analysis(text).index_failures
-    assert failures == ((IndexFailure(None, ElementStep(""), "null"),) if fails else ())
+def test_a_known_value_decides_a_comparison_and_a_condition(text: str, reached: bool) -> None:
+    assert _reaches(text) is reached
 
 
 @pytest.mark.parametrize(
-    "text",
+    "guard",
     [
-        pytest.param('(.left.a // null) as $x | if $x == null then error("none") else . end | [$x[]]', id="error-arm"),
-        pytest.param("(.left.a // null) as $x | if $x == null then empty else . end | [$x[]]", id="empty-arm"),
-        pytest.param("(.left.a // null) as $x | if $x != null then . else error end | [$x[]]", id="bare-error-else"),
-        pytest.param(
-            '(.left.a // null) as $x | if $x == null then error("none") else . end | $x.k as $y | [$x[]]',
-            id="past-a-binding",
-        ),
-        pytest.param(
-            '(.left.a // null) as $x | if $x == null then error("none") elif $x == 1 then . else . end | [$x[]]',
-            id="every-arm-past-the-test",
-        ),
-        pytest.param('null as $x | if $x == null then error("none") else . end | [$x[]]', id="no-run-past-it"),
+        pytest.param('if $x == null then error("none") else . end', id="error-arm"),
+        pytest.param("if $x == null then empty else . end", id="empty-arm"),
+        pytest.param("if $x != null then . else error end", id="bare-error-else"),
+        pytest.param('if $x == null then error("none") else . end | $x.z as $y', id="past-a-binding"),
+        pytest.param('if $x == null then error("none") elif $x == 1 then . else . end', id="every-arm-past-the-test"),
+        # jq defines ``def select(f): if f then . else empty end;``: past it, ``f`` held.
+        pytest.param("select($x != null)", id="select"),
+        pytest.param("select($x) | $x.z as $y", id="select-past-a-binding"),
     ],
 )
-def test_a_stage_that_yields_only_where_a_test_holds_narrows_the_stages_after_it(text: str) -> None:
-    assert _analysis(text).index_failures == ()
-
-
-_NULL_ELEMENT = IndexFailure(None, ElementStep(""), "null")
+def test_a_stage_that_yields_only_where_a_test_holds_narrows_the_stages_after_it(guard: str) -> None:
+    assert not _reaches(f"{_VALUE} as $x | {guard} | $x | {_IF_NULL}")
 
 
 @pytest.mark.parametrize(
-    ("text", "failures"),
+    "guard", ['if $x == null then error("none") else . end', "select($x != null)"], ids=["if", "select"]
+)
+def test_a_stage_no_run_passes_leaves_nothing_to_read(guard: str) -> None:
+    assert paths(_read_set(f"null as $x | {guard} | .right")) == set()
+
+
+@pytest.mark.parametrize(
+    "stage",
     [
-        pytest.param(
-            "(.left.a // null) as $x | if $x == null then 0 else . end | [$x[]]",
-            (_NULL_ELEMENT,),
-            id="every-arm-yields",
-        ),
-        pytest.param(
-            '(.left.a // null) as $x | if $x == null then . else error("x") end | [$x[]]',
-            (IndexFailure(("left", "a"), ElementStep(""), "null"), _NULL_ELEMENT),
-            id="the-null-arm",
-        ),
-        pytest.param(
-            "(.left.a // null) as $x | (if $x == null then empty else . end), [$x[]]",
-            (_NULL_ELEMENT,),
-            id="not-a-stage",
-        ),
+        pytest.param("select($x != null)", id="select"),
+        pytest.param("if $x == null then empty else . end", id="if"),
     ],
 )
-def test_a_stage_narrows_the_stages_after_it_only_by_the_arms_that_yield(
-    text: str, failures: tuple[IndexFailure, ...]
-) -> None:
-    assert _analysis(text).index_failures == failures
+def test_a_guard_stage_inside_a_condition_narrows_the_stages_after_it(stage: str) -> None:
+    text = f"{_VALUE} as $x | if ({stage} | $x | {_IF_NULL}) then 1 else 0 end"
+    assert not _reaches(text)
+
+
+def test_a_guard_stage_inside_a_condition_guards_its_branches() -> None:
+    text = f"{_VALUE} as $x | if (select($x != null) | true) then ($x | {_IF_NULL}) else 0 end"
+    assert not _reaches(text)
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        pytest.param("(.left.a // null) as $x | select($x != null) | [$x[]]", id="variable"),
-        pytest.param("(.left.a // null) | select(. != null) | [.[]]", id="input"),
-        pytest.param("(.left.a // null) as $x | select($x) | $x.k as $y | [$x[]]", id="past-a-binding"),
-        pytest.param("null as $x | select($x != null) | $x.p[]", id="no-run-past-it"),
-        pytest.param(
-            "(.left.a // null) as $x | if (select($x != null) | [$x[]] | length > 0) then 1 else 0 end",
-            id="in-a-condition",
-        ),
-        pytest.param(
-            "(.left.a // null) as $x"
-            " | if (if $x == null then empty else . end | [$x[]] | length > 0) then 1 else 0 end",
-            id="if-in-a-condition",
-        ),
-        pytest.param(
-            "(.left.a // null) as $x | if (select($x != null) | true) then [$x[]] else 0 end",
-            id="condition-guards-its-branches",
-        ),
+        pytest.param("if $x == null then 0 else . end | $x", id="every-arm-yields"),
+        pytest.param('if $x == null then . else error("x") end | $x', id="the-null-arm"),
+        pytest.param("(if $x == null then empty else . end), $x", id="not-a-stage"),
+        pytest.param("select($x == null) | $x", id="select-the-null-arm"),
+        pytest.param("select($x != null), $x", id="select-not-a-stage"),
+        pytest.param("def select(f): .; select($x != null) | $x", id="a-def-of-that-name"),
     ],
 )
-def test_select_narrows_the_stages_after_it_as_its_definition_does(text: str) -> None:
-    # jq defines ``def select(f): if f then . else empty end;``: past it, ``f`` held.
-    assert _analysis(text).index_failures == ()
-
-
-@pytest.mark.parametrize(
-    ("text", "failures"),
-    [
-        pytest.param(
-            "(.left.a // null) as $x | select($x == null) | [$x[]]",
-            (IndexFailure(("left", "a"), ElementStep(""), "null"), _NULL_ELEMENT),
-            id="the-null-arm",
-        ),
-        pytest.param("(.left.a // null) as $x | select($x != null), [$x[]]", (_NULL_ELEMENT,), id="not-a-stage"),
-        pytest.param(
-            "def select(f): .; (.left.a // null) as $x | select($x != null) | [$x[]]",
-            (_NULL_ELEMENT,),
-            id="a-def-of-that-name",
-        ),
-    ],
-)
-def test_select_narrows_only_where_its_condition_holds(text: str, failures: tuple[IndexFailure, ...]) -> None:
-    assert _analysis(text).index_failures == failures
+def test_a_stage_narrows_the_stages_after_it_only_by_the_arms_that_yield(text: str) -> None:
+    assert _reaches(f"{_VALUE} as $x | ({text}) | {_IF_NULL}")
 
 
 @pytest.mark.parametrize(
@@ -184,8 +154,8 @@ def test_select_narrows_only_where_its_condition_holds(text: str, failures: tupl
     [
         pytest.param(".left | select(.a) | .b", ".left | if .a then . else empty end | .b", id="input"),
         pytest.param(
-            "(.left.a // null) as $x | select($x != null) | [$x[]]",
-            "(.left.a // null) as $x | if $x != null then . else empty end | [$x[]]",
+            f"{_VALUE} as $x | select($x != null) | $x | {_IF_NULL}",
+            f"{_VALUE} as $x | if $x != null then . else empty end | $x | {_IF_NULL}",
             id="variable",
         ),
         pytest.param(
@@ -196,61 +166,57 @@ def test_select_narrows_only_where_its_condition_holds(text: str, failures: tupl
         pytest.param(".right | select(.k)", ".right | if .k then . else empty end", id="last-stage"),
     ],
 )
-def test_select_reads_and_fails_as_its_definition(select: str, definition: str) -> None:
-    assert _analysis(select) == _analysis(definition)
+def test_select_reads_as_its_definition(select: str, definition: str) -> None:
+    assert _read_set(select) == _read_set(definition)
 
 
 @pytest.mark.parametrize(
-    ("text", "left", "right"),
+    ("text", "expected"),
     [
-        pytest.param(".left | map(.a)", ((), True), ((), False), id="filter-argument"),
-        pytest.param("[.left.a[] | .k]", (("a",), False), ((), False), id="iteration"),
-        pytest.param(".left | if .a then .b else empty end", (("a", "b"), False), ((), False), id="guard-last"),
-        pytest.param(".left.a[] | if .k then . else empty end | .q", (("a",), False), ((), False), id="guard-stage"),
-        pytest.param(".right | to_entries", ((), False), ((), True), id="builtin"),
+        pytest.param(".left | map(.a)", {"left"}, id="filter-argument"),
+        pytest.param("[.left.a[] | .k]", {"left.a"}, id="iteration"),
+        pytest.param(".left | if .a then .b else empty end", {"left.a", "left.b"}, id="guard-last"),
+        pytest.param(".left.a[] | if .k then . else empty end | .q", {"left.a"}, id="guard-stage"),
+        pytest.param(".right | to_entries", {"right"}, id="builtin"),
     ],
 )
-def test_the_reads_of_a_program_without_select(
-    text: str, left: tuple[tuple[str, ...], bool], right: tuple[tuple[str, ...], bool]
-) -> None:
-    fields = _analysis(text).reads.fields
-    assert [(tuple(sorted(fields[name].keys)), fields[name].whole) for name in ("left", "right")] == [left, right]
+def test_the_reads_of_a_program_without_select(text: str, expected: set[str]) -> None:
+    assert paths(_read_set(text)) == expected
 
 
 @pytest.mark.parametrize(
-    ("text", "fails"),
+    ("text", "reached"),
     [
-        pytest.param('def f($k): if IN($k; "a", "b") then [null[]] else 1 end; f("c")', False, id="no-member"),
-        pytest.param('def f($k): if IN($k; "a", "b") then [null[]] else 1 end; f("a")', True, id="a-member"),
-        pytest.param('def f($k): if IN($k; "a") then 1 else [null[]] end; f("a")', False, id="always-a-member"),
-        pytest.param('def f($k): if ($k | IN("a", "b")) then [null[]] else 1 end; f("c")', False, id="on-the-input"),
-        pytest.param('def f($k): if IN($k; "a", "b") | not then 1 else [null[]] end; f("c")', False, id="not"),
-        pytest.param('def f($k): if IN($k; .left.a) then [null[]] else 1 end; f("c")', True, id="members-not-known"),
-        pytest.param('def f($k): if IN($k; "b", .left.a) then [null[]] else 1 end; f("a")', True, id="may-be-one"),
+        pytest.param('def f($k): if IN($k; "a", "b") then $t else 1 end; f("c")', False, id="no-member"),
+        pytest.param('def f($k): if IN($k; "a", "b") then $t else 1 end; f("a")', True, id="a-member"),
+        pytest.param('def f($k): if IN($k; "a") then 1 else $t end; f("a")', False, id="always-a-member"),
+        pytest.param('def f($k): if ($k | IN("a", "b")) then $t else 1 end; f("c")', False, id="on-the-input"),
+        pytest.param('def f($k): if IN($k; "a", "b") | not then 1 else $t end; f("c")', False, id="not"),
+        pytest.param('def f($k): if IN($k; .left.a) then $t else 1 end; f("c")', True, id="members-not-known"),
+        pytest.param('def f($k): if IN($k; "b", .left.a) then $t else 1 end; f("a")', True, id="may-be-one"),
     ],
 )
-def test_known_values_decide_a_membership_test(text: str, fails: bool) -> None:
-    failures = _analysis(text).index_failures
-    assert failures == ((IndexFailure(None, ElementStep(""), "null"),) if fails else ())
+def test_known_values_decide_a_membership_test(text: str, reached: bool) -> None:
+    assert _reaches(text) is reached
 
 
 @pytest.mark.parametrize(
     "text",
     [
         pytest.param(
-            "def f($n): if $n == 100000000000000000000 then 1 else [null[]] end; f(100000000000000000001)",
+            "def f($n): if $n == 100000000000000000000 then 1 else $t end; f(100000000000000000001)",
             id="long-integers",
         ),
-        pytest.param("def f($n): if $n == 1 then 1 else [null[]] end; f(1.000000000000000000001)", id="long-fraction"),
-        pytest.param("def f($n): if $n == 1e999 then 1 else [null[]] end; f(1e1000)", id="beyond-the-double-range"),
+        pytest.param("def f($n): if $n == 1 then 1 else $t end; f(1.000000000000000000001)", id="long-fraction"),
+        pytest.param("def f($n): if $n == 1e999 then 1 else $t end; f(1e1000)", id="beyond-the-double-range"),
         pytest.param(
-            "def f($k): if IN($k; 100000000000000000000) then 1 else [null[]] end; f(100000000000000000001)",
+            "def f($k): if IN($k; 100000000000000000000) then 1 else $t end; f(100000000000000000001)",
             id="membership",
         ),
     ],
 )
 def test_numbers_equal_only_as_doubles_decide_no_comparison(text: str) -> None:
-    assert _analysis(text).index_failures == (_NULL_ELEMENT,)
+    assert _reaches(text)
 
 
 @pytest.mark.parametrize(
@@ -265,20 +231,20 @@ def test_numbers_equal_only_as_doubles_decide_no_comparison(text: str) -> None:
     ],
 )
 def test_a_number_comparison_decided_only_as_doubles_keeps_its_branch(text: str) -> None:
-    assert _analysis(text).reads.fields["left"].keys == frozenset({"b"})
+    assert paths(_read_set(text)) == {"left.b"}
 
 
 @pytest.mark.parametrize(
-    ("text", "fails"),
+    ("text", "reached"),
     [
-        pytest.param("def f($n): if $n == 1 then 1 else [null[]] end; f(1.0)", False, id="equal-values"),
-        pytest.param("def f($n): if $n == 1e2 then 1 else [null[]] end; f(100)", False, id="exponent"),
-        pytest.param("def f($n): if $n == 0.5 then 1 else [null[]] end; f(.5)", False, id="leading-point"),
-        pytest.param("def f($n): if $n == 1e1000 then [null[]] else 1 end; f(1)", False, id="unequal-both-ways"),
+        pytest.param("def f($n): if $n == 1 then 1 else $t end; f(1.0)", False, id="equal-values"),
+        pytest.param("def f($n): if $n == 1e2 then 1 else $t end; f(100)", False, id="exponent"),
+        pytest.param("def f($n): if $n == 0.5 then 1 else $t end; f(.5)", False, id="leading-point"),
+        pytest.param("def f($n): if $n == 1e1000 then $t else 1 end; f(1)", False, id="unequal-both-ways"),
     ],
 )
-def test_numbers_decided_alike_exactly_and_as_doubles_decide_a_comparison(text: str, fails: bool) -> None:
-    assert _analysis(text).index_failures == ((_NULL_ELEMENT,) if fails else ())
+def test_numbers_decided_alike_exactly_and_as_doubles_decide_a_comparison(text: str, reached: bool) -> None:
+    assert _reaches(text) is reached
 
 
 @pytest.mark.parametrize(
@@ -292,4 +258,4 @@ def test_the_left_side_of_an_alternative_tells_of_its_value_only_when_it_always_
     left: str, keys: set[str]
 ) -> None:
     text = f'. as $d | ({left}) // (select(($d.right.e | type) == "string") | .right.f)'
-    assert _analysis(text).reads.fields["right"].keys == keys
+    assert _read_set(text).fields["right"].keys == keys

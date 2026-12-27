@@ -11,13 +11,13 @@ owner lands on the very next fire.
   with the owner taken from the key's stored ``policy_data`` and no credential to compare it
   against; with access control off they build the deployment's own identity.
 * :func:`execution_identity_scope` — the set/``finally``-reset of the contextvar, with the
-  secret-read capability rebound, which :func:`bind_execution_identity` (a door's
+  secret-read capability and the acting value rebound: the one place an identity is bound,
+  which :func:`bind_execution_identity` (a door's
   ``runs_as``), :func:`bind_job_identity` (the identity a worker job carries),
   :func:`bind_internal_identity` (the platform acting for itself),
   :func:`deployment_identity_scope` (the deployment's own, in both modes),
   :func:`gate_off_deployment_identity_scope` (the deployment's own, with access control off) and
-  the HTTP guard bind through. The crash-resume re-drive and the tool-run supervisor's rebind of a
-  captured identity set the contextvar and the capability themselves.
+  the HTTP guard bind through.
 * :func:`runs_as_to_bind` — the ``runs_as`` write rule both write doors of a fire-later
   record apply first: required with access control on, refused with it off.
 * :class:`RunsAsScan` — batches the record-level bind gate (the write rule, then authority
@@ -39,7 +39,9 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.access_control import (
     KEY_FINGERPRINT_CLAIM,
     OWNER_USER_ID_CLAIM,
+    reset_acting_identity,
     reset_request_secret_capability,
+    set_acting_identity,
     set_request_secret_capability,
 )
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
@@ -239,13 +241,15 @@ async def assert_identity_carries_authority(
 
 
 @contextmanager
-def execution_identity_scope(identity: CallerIdentity) -> Iterator[CallerIdentity]:
-    """Bind ``identity`` as the current run's execution identity for the ``with`` body.
+def execution_identity_scope[Identity: CallerIdentity | None](identity: Identity) -> Iterator[Identity]:
+    """Bind ``identity`` as the current run's execution identity for the ``with`` body; ``None`` binds none.
 
     The secret-read capability (the ``action=secret`` admin fence) is rebound with it, NEVER
     carried across the switch: it is the bound identity's own admin verdict, so a non-admin
     key's run is refused a host-secret-exposing primitive even when an admin triggered it.
-    Both are restored in a ``finally``, so the binding never outlives the body.
+    The value a plugin reads through ``acting_identity`` is rebound with it too. ``None`` closes the
+    capability and leaves that value ``None``. All are restored in a ``finally``, so the binding
+    never outlives the body.
 
     Contextvar semantics matter here: opening this block INSIDE each concurrently-run task
     gives every task its own identity with no cross-talk, and a task DETACHED inside the body
@@ -253,10 +257,12 @@ def execution_identity_scope(identity: CallerIdentity) -> Iterator[CallerIdentit
     which is what keeps an async submit's later inner dispatch bound.
     """
     token = set_execution_identity(identity)
-    secret_capability_token = set_request_secret_capability(identity.is_admin)
+    secret_capability_token = set_request_secret_capability(identity is not None and identity.is_admin)
+    acting_token = set_acting_identity(None if identity is None else identity.acting_value)
     try:
         yield identity
     finally:
+        reset_acting_identity(acting_token)
         reset_request_secret_capability(secret_capability_token)
         reset_execution_identity(token)
 

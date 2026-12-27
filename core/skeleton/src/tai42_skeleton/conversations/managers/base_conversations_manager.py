@@ -12,6 +12,7 @@ from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore
 from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.redeem_throttle import ConversationRedeemThrottle
+from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 
@@ -129,6 +130,15 @@ class BaseConversationsManager(ABC):
         """The stored row for ``route_name``, or ``None`` when no such route exists.
 
         Its ``callback_secret`` is included, for the delivery executor.
+        """
+        ...
+
+    @abstractmethod
+    async def route_ownership(self, route_name: str) -> RouteOwnership | None:
+        """The ownership fields of the stored row for ``route_name``, or ``None`` when no such route exists.
+
+        A row whose definition cannot be read answers them all the same; one whose ownership
+        fields cannot be read raises.
         """
         ...
 

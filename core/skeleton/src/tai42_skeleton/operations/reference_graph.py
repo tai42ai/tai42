@@ -24,7 +24,6 @@ from tai42_skeleton.operations.errors import BadRequestError, OperationFailedErr
 from tai42_skeleton.operations.record_reach import names_in_reach
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
 from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
-from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.template_slots import annotated_stored_refs
 
 logger = logging.getLogger(__name__)
@@ -293,7 +292,7 @@ async def _unreadable_body_error(name: str, fault: Exception) -> StoredPresetUnr
     :data:`STORED_PRESET_UNREADABLE`; any other caller reads a 500 that names no row and quotes
     nothing of it.
     """
-    if name in await names_in_reach(PRESET_KIND.key, holder_kinds.PRESET.tag, {name}):
+    if name in await names_in_reach(PRESET_KIND.key, {name}):
         return StoredPresetUnreadableError(
             f"stored preset {name!r}: {fault}", extra={"code": STORED_PRESET_UNREADABLE, "preset": name}
         )

@@ -202,7 +202,7 @@ async def _caller_may_read(holder: BindingHolder) -> bool:
     kind = _KIND_OF_FAMILY[holder.kind]
     if not await feature_reach.readable_feature_tags({kind.tag}):
         return False
-    return kind.owned_kind is None or bool(await record_reach.names_in_reach(kind.owned_kind, kind.tag, {holder.name}))
+    return kind.owned_kind is None or bool(await record_reach.names_in_reach(kind.owned_kind, {holder.name}))
 
 
 async def refuse_custom_slots_on_programs_attach(

@@ -128,9 +128,9 @@ class _DeclarationMixin(_StatesServiceBase):
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records, attachments, aliases and migration history.
 
-        Refuses while a registered consumer still binds it, or for a save its drain did not
-        count (:class:`DeclarationInUseError`). Runs under the attachments lock, so no binding
-        save lands between the consumers' answer and the delete.
+        Refuses while a registered consumer still binds it, whether or not the caller may open
+        it, or for a save its drain did not count (:class:`DeclarationInUseError`). Runs under
+        the attachments lock, so no binding save lands between the consumers' answer and the delete.
         """
         self._ensure_available()
         if await self._store.declaration_version(name) is None:
@@ -142,9 +142,12 @@ class _DeclarationMixin(_StatesServiceBase):
             consumers = await self.consumers(name)
             binders = [c for c in consumers if c.unavailable is None]
             if binders:
-                names = ", ".join(sorted(f"{c.kind}:{c.name}" for c in binders if c.name))
+                from tai42_skeleton.states.consumer_view import consumer_label, consumers_view
+
+                view = await consumers_view(binders)
                 raise DeclarationInUseError(
-                    f"state {name!r} is still bound by {names or 'a consumer'} — remove the binding(s) first"
+                    f"state {name!r} is still bound by {', '.join(sorted(map(consumer_label, view.rows)))}"
+                    f" — {view.clearing('remove the binding(s) first')}"
                 )
             await self._store.delete_declaration(name)
 

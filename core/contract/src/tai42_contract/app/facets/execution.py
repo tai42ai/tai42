@@ -15,7 +15,7 @@ from tai42_contract.template import ImageReference
 from tai42_contract.template.eviction import TemplateEviction
 
 if TYPE_CHECKING:
-    from tai42_contract.tools import JqLibraryReferee, TemplateDeleteReferee
+    from tai42_contract.tools import TemplateDeleteReferee
 
 _StorageT = TypeVar("_StorageT", bound=Storage)
 
@@ -154,17 +154,6 @@ class AppStorage(Protocol):
         holders, when it removes a held id or an id a held text includes, extends or
         imports at any depth. A referee that cannot answer raises, and the delete fails.
         Registering the same referee object twice raises loudly.
-        """
-        ...
-
-    def register_jq_library_referee(self, referee: JqLibraryReferee) -> None:
-        """Register a :data:`~tai42_contract.tools.JqLibraryReferee` consulted before every jq library write.
-
-        Called with the library the write would produce pinned as the current library and every
-        file the write names (a file named with its stored text included), a referee answers one
-        line per stored jq program it owns that the jq compile check refuses against that library, ``[]`` for
-        none, and changes nothing. Any line refuses the write and every line is named. A referee
-        that cannot answer raises, and the write fails. Registering the same referee object twice raises loudly.
         """
         ...
 

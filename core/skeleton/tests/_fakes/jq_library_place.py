@@ -20,7 +20,6 @@ from tai42_kit.time_testing import park_until
 from tai42_kit.utils.data.jq_library import JqLibraryProvider, bind_library_provider, current_library
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template import ResourceManager
@@ -29,7 +28,6 @@ from ..states.fake_service_store import FakeStatesStore
 from ..template._manager_fixtures import _InMemoryStorage
 from .bus import FakeBus
 from .stored_use import EveryStoredIdUsable
-from .template_holders import app_held_through_store, app_write_referee
 
 
 class ShapedStorage(_InMemoryStorage):
@@ -83,7 +81,7 @@ class LibraryPlace:
 def install_library_place(
     monkeypatch: pytest.MonkeyPatch, items: dict[str, str], *, bus: FakeBus | None = None
 ) -> Iterator[LibraryPlace]:
-    """Install a place holding ``items`` on the app, with the states service and its referee registered.
+    """Install a place holding ``items`` on the app, with the states service.
 
     ``bus`` is the app's bus, a serving member's when not given.
     """
@@ -93,8 +91,6 @@ def install_library_place(
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=place.held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
@@ -103,9 +99,6 @@ def install_library_place(
     monkeypatch.setattr(instance.app._serving_core, "_states_service", place.states)
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    referees = JqLibraryRefereeRegistry()
-    referees.register(place.states.jq_library_referee)
-    monkeypatch.setattr(instance.app._serving_core, "_jq_library_referee_registry", referees)
     replaced: JqLibraryProvider = bind_library_provider(instance.app._jq_library)
     try:
         yield place

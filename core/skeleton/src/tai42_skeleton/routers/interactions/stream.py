@@ -33,6 +33,7 @@ from tai42_skeleton.interactions.store import (
 from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -159,9 +160,10 @@ async def _frame_for_event(
     A caller sees only the asks it reads (:class:`~tai42_skeleton.interactions.readers.AskReader`):
     an ``add`` frame is gated on the record's address, and an ``answered``/``removed`` frame on
     the address the store stamps into the event payload. A malformed entry (missing required
-    field) or an entry whose state pruned between the event and this read yields ``None`` — one
-    bad or gone event never tears down the tail. A ``reason`` tag rides a removed frame when the store set one
-    (``"cancelled"`` for an operator per-interaction cancel), absent otherwise.
+    field), an entry whose state pruned between the event and this read, or one whose question
+    cannot be read yields ``None`` — one bad or gone event never tears down the tail. A
+    ``reason`` tag rides a removed frame when the store set one (``"cancelled"`` for an operator
+    per-interaction cancel), absent otherwise.
     """
     event_type = fields.get("type")
     interaction_id = fields.get("interaction_id")
@@ -170,7 +172,15 @@ async def _frame_for_event(
         logger.debug("skipping malformed stream event %s: missing required field", cursor)
         return None
     if event_type == ADD_EVENT:
-        state = await store.get_state(conn, interaction_id)
+        try:
+            state = await store.get_state(conn, interaction_id)
+        except (KeyError, ValueError) as exc:
+            logger.warning(
+                "skipping the add event of %s: its stored question cannot be read: %s",
+                interaction_id,
+                named_error_text(exc),
+            )
+            return None
         # A state pruned/expired between the event and this read has nothing left to
         # show — the add frame is skipped, matching the pending-only filter.
         if state is None:

@@ -12,7 +12,7 @@ import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.types import ASGIApp
-from tai42_contract.access_control.context import caller_may_read_secrets, get_current_user_id
+from tai42_contract.access_control.context import acting_identity, caller_may_read_secrets, get_current_user_id
 
 from tai42_skeleton.access_control import middleware as middleware_module
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
@@ -22,6 +22,7 @@ from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
+from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
@@ -847,6 +848,7 @@ def test_the_gate_off_served_stack_binds_the_deployment_principal_and_audits_it(
             seen["user_id"] = get_current_user_id()
             seen["identity"] = get_execution_identity()
             seen["secret_capable"] = caller_may_read_secrets()
+            seen["acting"] = acting_identity()
             await PlainTextResponse("ok")(scope, receive, send)
 
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
@@ -862,7 +864,15 @@ def test_the_gate_off_served_stack_binds_the_deployment_principal_and_audits_it(
     finally:
         reset_all_settings()
 
-    assert seen == {"user_id": "deployment", "identity": DEPLOYMENT_IDENTITY, "secret_capable": True}
+    with execution_identity_scope(DEPLOYMENT_IDENTITY):
+        acting = acting_identity()
+    assert acting is not None
+    assert seen == {
+        "user_id": "deployment",
+        "identity": DEPLOYMENT_IDENTITY,
+        "secret_capable": True,
+        "acting": acting,
+    }
     lines = audit_lines(caplog)
     assert len(lines) == 1, lines
     assert lines[0].startswith(f"audit: principal=deployment method=POST route={path} status=200 ")

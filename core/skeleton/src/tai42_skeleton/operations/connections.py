@@ -55,7 +55,6 @@ from tai42_skeleton.connectors.runtime.refresh import serve_record
 from tai42_skeleton.connectors.runtime.resolver import resolved_of
 from tai42_skeleton.connectors.service import connection_service
 from tai42_skeleton.connectors.service.connection_service.connect_ask import complete_connect_ask, read_connect_ask
-from tai42_skeleton.connectors.service.connection_service.ownership import CONNECTION_FEATURE
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
 from tai42_skeleton.connectors.store.persistence import (
@@ -335,9 +334,7 @@ async def list_connections(state: str | None = None, limit: int | None = None) -
     if not component_store_configured(SKELETON_COMPONENT):
         return ConnectionsListResponse(items=[], total=0, unhealthy=0).model_dump(mode="json")
     keyed = [(served, served.record) for served in await load_all_records()]
-    reached = [
-        served for served, _record in await records_permitting(keyed, OwnershipAct.READ, feature=CONNECTION_FEATURE)
-    ]
+    reached = [served for served, _record in await records_permitting(keyed, OwnershipAct.READ)]
     unhealthy = sum(1 for served in reached if served.record.state != "connected")
     matched = [served for served in reached if state_filter is None or served.record.state == state_filter]
     page = matched if limit is None else matched[:limit]
@@ -357,7 +354,7 @@ async def list_connections(state: str | None = None, limit: int | None = None) -
 async def get_connection(connection_id: str) -> dict[str, Any]:
     """One connection's secret-free view, with live sub-service reachability; an unknown id is a 404."""
     served = await _served_or_404(connection_id)
-    await check_act(served.record, OwnershipAct.READ, name=connection_id, feature=CONNECTION_FEATURE)
+    await check_act(served.record, OwnershipAct.READ, name=connection_id)
     unreachable = await _probe_unreachable(served.record)
     return connection_view(served.record, single=served.single, unreachable_sub_services=unreachable).model_dump(
         mode="json"
@@ -449,7 +446,6 @@ async def reconnect(
         CONNECTION_KIND,
         connection_id,
         OwnershipAct.EDIT,
-        feature=CONNECTION_FEATURE,
         read=lambda: _record_or_404(connection_id),
     ) as record:
         if ask is not None:
@@ -486,7 +482,6 @@ async def patch_sub_services(
         CONNECTION_KIND,
         connection_id,
         OwnershipAct.EDIT,
-        feature=CONNECTION_FEATURE,
         read=lambda: _record_or_404(connection_id),
     ):
         result = await _service_call(
@@ -516,7 +511,6 @@ async def disconnect(connection_id: str) -> dict[str, Any]:
         CONNECTION_KIND,
         connection_id,
         OwnershipAct.DELETE,
-        feature=CONNECTION_FEATURE,
         read=lambda: _purgeable_record_or_404(connection_id),
     ):
         result = await _service_call(connection_service.disconnect(connection_id=connection_id))
@@ -535,7 +529,6 @@ async def _share(connection_id: str, share_with: ShareWith | None) -> dict[str, 
         CONNECTION_KIND,
         connection_id,
         share_with,
-        feature=CONNECTION_FEATURE,
         read=lambda: _record_or_404(connection_id),
         write=write,
     )

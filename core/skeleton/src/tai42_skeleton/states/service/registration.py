@@ -23,6 +23,7 @@ from tai42_contract.states.models import ConsumerRow, StateTemplateDocument
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.reconcile_support import _AttachReconcileRecords
+from tai42_skeleton.states.service.templates import TemplateWrite
 
 
 class _RegistrationMixin(_StatesServiceBase):
@@ -30,7 +31,7 @@ class _RegistrationMixin(_StatesServiceBase):
         self._consumer_listers.register(kind, lister)
 
     async def consumers(self, state: str) -> list[ConsumerRow]:
-        """Everything that binds ``state`` — the union of every registered consumer lister."""
+        """Everything that binds ``state`` — the union of every registered consumer lister, whoever asks."""
         self._ensure_available()
         rows: list[ConsumerRow] = []
         for lister in self._consumer_listers.all().values():
@@ -117,10 +118,9 @@ class _RegistrationMixin(_StatesServiceBase):
 
         await apply_template_seeds(self._store, seeds=self._seeds.seeds(), prepare=self._prepare_seed)
 
-    async def _prepare_seed(self, doc: StateTemplateDocument) -> dict[str, Any]:
-        """The body a seed is stored as: validated exactly as a template upload, refused naming the seed."""
+    async def _prepare_seed(self, doc: StateTemplateDocument) -> TemplateWrite:
+        """What a seed is stored as: validated exactly as a template upload, refused naming the seed."""
         try:
-            _template, stored_body = await self._validated_template_write(doc)
+            return await self._validated_template_write(doc)
         except TemplateValidationError as exc:
             raise TemplateValidationError(f"state-template seed {doc.name!r} does not validate: {exc}") from exc
-        return stored_body

@@ -73,6 +73,32 @@ def test_interactions_list_last_page_prints_no_next_page_flag(monkeypatch: pytes
     assert "Next page" not in result.output
 
 
+_UNREADABLE = {"interaction_id": "i9", "group_id": "g9", "error": "ValidationError: refused"}
+
+
+@pytest.mark.parametrize("command", ["list", "pending"])
+def test_both_lists_name_a_question_that_cannot_be_read_the_same_way(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    page = {"items": [], "total": 0, "page_size": 50, "next_cursor": None, "truncated": False}
+    body = {**page, "unreadable": [_UNREADABLE]}
+
+    result = run_cli(monkeypatch, lambda request: data_response(body), ["interactions", command])
+
+    assert result.exit_code == 0, result.output
+    [named] = [line for line in result.output.splitlines() if line.startswith("unreadable")]
+    assert json.loads(named.removeprefix("unreadable")) == [_UNREADABLE]
+
+
+def test_interactions_list_json_holds_a_question_that_cannot_be_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = {"items": [], "total": 0, "page_size": 50, "next_cursor": None, "truncated": False}
+    body = {**page, "unreadable": [_UNREADABLE]}
+
+    result = run_cli(monkeypatch, lambda request: data_response(body), ["interactions", "list"], json_output=True)
+
+    assert json.loads(result.output) == body
+
+
 def test_interactions_answer_text_sends_the_reply_as_given_in_answer_text(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"

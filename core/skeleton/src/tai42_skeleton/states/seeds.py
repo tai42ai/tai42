@@ -12,11 +12,14 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any
+from typing import TYPE_CHECKING
 
 from tai42_contract.states.models import StateTemplateDocument
 
 from tai42_skeleton.states.store import PostgresStatesStore
+
+if TYPE_CHECKING:
+    from tai42_skeleton.states.service.templates import TemplateWrite
 
 logger = logging.getLogger(__name__)
 
@@ -56,19 +59,19 @@ async def apply_template_seeds(
     store: PostgresStatesStore,
     *,
     seeds: Iterable[StateTemplateDocument],
-    prepare: Callable[[StateTemplateDocument], Awaitable[dict[str, Any]]],
+    prepare: Callable[[StateTemplateDocument], Awaitable[TemplateWrite]],
 ) -> None:
     """Write each shipped default template that is absent from the store, stamping its canonical body hash.
 
-    ``prepare`` validates a seed exactly as a template upload is validated and returns the body to
+    ``prepare`` validates a seed exactly as a template upload is validated and returns what to
     store (a seed that does not validate raises, naming it). The canonical body hash is stamped as
     ``shipped_hash``. Idempotent — a present name is left untouched.
     """
     for doc in seeds:
         if await store.get_template(doc.name) is not None:
             continue
-        body = await prepare(doc)
-        await store.upsert_template(doc.name, body, _canonical_hash(body))
+        write = await prepare(doc)
+        await store.upsert_template(doc.name, write.body, _canonical_hash(write.body), programs=write.programs)
         logger.info("state-template seed %r: created", doc.name)
 
 

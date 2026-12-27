@@ -30,7 +30,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.scheduling import SCHEDULE_KIND, ScheduleRowError
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
-from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door, fire_schedule_input
+from tai42_kit.backend.schedule_fire import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule
 from tai42_kit.utils.schedule_subject import (
     pop_forwarded_state_context,
@@ -182,7 +182,7 @@ async def _fire_schedule(target_name: str, arguments: Any, signals: JobSignals, 
                     signals.runs_as, signals.fingerprint, owner=record.owner
                 )
             )
-            await tai42_app.ownership.check(record, OwnershipAct.USE, name=schedule, feature=SCHEDULE_FEATURE)
+            await tai42_app.ownership.check(record, OwnershipAct.USE, name=schedule)
         except Exception as refusal:
             await store.set_fire_error(
                 schedule, ScheduleRowError(message=str(refusal), at_iso=datetime.now(UTC).isoformat())

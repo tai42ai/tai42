@@ -251,6 +251,32 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
     assert record["status"] == "succeeded"
 
 
+async def test_a_background_submit_has_the_acting_value_of_its_submitter(wired):
+    from tai42_contract.access_control import acting_identity
+
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
+
+    tools = wired.install()
+    seen: list[str | None] = []
+
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None):
+        seen.append(acting_identity())
+        return {"ok": 1}
+
+    tools.run_tool = _run_tool
+    submitted_as: list[str | None] = []
+    for name in ("alice", "bob"):
+        with execution_identity_scope(CallerIdentity(user_id=name, principal=name, key_fingerprint="")):
+            submitted_as.append(acting_identity())
+            await ops.submit_run("alpha", {"x": 1})
+        await _drain()
+
+    assert seen == submitted_as
+    assert None not in seen
+    assert len(set(seen)) == 2
+
+
 async def test_background_submit_of_a_user_parking_tool_records_the_suspended_sentinel(wired):
     # A background submit whose tool parks on USER asks alone (no caller ask) records a PARKED
     # terminal carrying the full suspended sentinel — the SAME shape a poller reads off the sync

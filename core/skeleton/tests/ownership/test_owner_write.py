@@ -30,7 +30,9 @@ from ..access_control.conftest import (
     install_access_control_pg,
 )
 
-KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
+KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
 
 
 class _Widget(OwnedRecord):
@@ -61,7 +63,7 @@ async def test_the_owner_s_write_reads_the_record_after_the_share_and_the_lock_a
         return _Widget(owner="alice")
 
     with bound_caller_identity("alice"):
-        async with owners_write(KIND, "w1", OwnershipAct.EDIT, feature="widgets", read=read) as record:
+        async with owners_write(KIND, "w1", OwnershipAct.EDIT, read=read) as record:
             written = record.owner
 
     assert written == "alice"
@@ -71,7 +73,7 @@ async def test_the_owner_s_write_reads_the_record_after_the_share_and_the_lock_a
 
 async def test_an_owner_s_write_of_another_s_record_is_refused_before_any_standing_read(pg: FakeAccessControlPg):
     with bound_caller_identity("alice"), pytest.raises(RecordOutOfReachError):
-        async with owners_write(KIND, "w1", OwnershipAct.EDIT, feature="widgets", read=_stored("carol")):
+        async with owners_write(KIND, "w1", OwnershipAct.EDIT, read=_stored("carol")):
             raise AssertionError("a refused write never enters its body")
 
     assert pg.executed == [SHARE_LOCK_SQL, RECORD_LOCK_SQL]
@@ -83,7 +85,7 @@ async def test_an_owner_s_write_by_an_ended_owner_is_refused(pg: FakeAccessContr
         bound_caller_identity(owner),
         pytest.raises(OwnerEndedError, match=f"^a record of kind widget cannot be owned by principal {owner}: "),
     ):
-        async with owners_write(KIND, "w1", OwnershipAct.DELETE, feature="widgets", read=_stored(owner)):
+        async with owners_write(KIND, "w1", OwnershipAct.DELETE, read=_stored(owner)):
             raise AssertionError("a refused write never enters its body")
 
 
@@ -91,21 +93,21 @@ async def test_an_upsert_of_a_new_name_holds_the_creator_s_standing_and_decides_
     pg: FakeAccessControlPg,
 ):
     with bound_caller_identity("alice"):
-        async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(None)) as decided:
+        async with owners_upsert(KIND, "w1", read=_reading(None)) as decided:
             assert decided == UpsertDecision(owner="alice", record=None)
 
     assert pg.executed == [SHARE_LOCK_SQL, RECORD_LOCK_SQL, PRINCIPALS_READ_SQL]
     with pytest.raises(OwnerUnboundError):
-        async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(None)):
+        async with owners_upsert(KIND, "w1", read=_reading(None)):
             raise AssertionError("a refused write never enters its body")
 
 
 async def test_an_upsert_of_a_stored_name_is_its_owner_s_edit_the_record_s_owner_decided(pg: FakeAccessControlPg):
     with bound_caller_identity("alice"):
-        async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(_Widget(owner="alice"))) as decided:
+        async with owners_upsert(KIND, "w1", read=_reading(_Widget(owner="alice"))) as decided:
             assert decided == UpsertDecision(owner="alice", record=_Widget(owner="alice"))
         with pytest.raises(RecordOutOfReachError):
-            async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(_Widget(owner="carol"))):
+            async with owners_upsert(KIND, "w1", read=_reading(_Widget(owner="carol"))):
                 raise AssertionError("a refused write never enters its body")
 
 
@@ -116,9 +118,9 @@ async def test_with_access_control_off_the_record_is_read_and_decided_and_nothin
     install_access_control_pg(monkeypatch, fake)
     set_ownership_gate(monkeypatch, enable=False)
 
-    async with owners_write(KIND, "w1", OwnershipAct.EDIT, feature="widgets", read=_stored("carol")) as record:
+    async with owners_write(KIND, "w1", OwnershipAct.EDIT, read=_stored("carol")) as record:
         assert record.owner == "carol"
-    async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(None)) as decided:
+    async with owners_upsert(KIND, "w1", read=_reading(None)) as decided:
         assert decided == UpsertDecision(owner="deployment", record=None)
 
     assert fake.executed == []

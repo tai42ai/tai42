@@ -19,10 +19,17 @@ from tai42_contract.ownership import (
     sharing_act,
 )
 
-TEAM_KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-PERSONAL_KIND = OwnedKind(level=OwnershipLevel.PERSONAL, key="lockers", noun=KindNoun(one="locker", many="lockers"))
+TEAM_KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
+PERSONAL_KIND = OwnedKind(
+    level=OwnershipLevel.PERSONAL, key="lockers", feature="lockers", noun=KindNoun(one="locker", many="lockers")
+)
 CONNECTION_KIND = OwnedKind(
-    level=OwnershipLevel.PERSONAL, key="connections", noun=KindNoun(one="connection", many="connections")
+    level=OwnershipLevel.PERSONAL,
+    key="connections",
+    feature="connections",
+    noun=KindNoun(one="connection", many="connections"),
 )
 
 

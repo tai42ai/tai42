@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from typing import Any, Literal
 
+    from tai42_contract.jq_library import FunctionText
     from tai42_contract.states import (
         ApplyResult,
         AttachBody,
@@ -155,13 +156,6 @@ class StatesFacet(_Facet):
         """
         await uninstall_template(self._app._states_service, name)
 
-    async def jq_library_referee(self, changes: Mapping[str, str | None]) -> list[str]:
-        """The state store's jq library referee: one line per stored template the library write breaks.
-
-        Skeleton-only (the referee the store registers), so it is off the ``AppStates`` protocol.
-        """
-        return await self._app._states_service.jq_library_referee(changes)
-
     async def get_rendered_template(self, name: str) -> RenderedStateTemplate | None:
         """The stored template ``name`` rendered (every body as jq text, input programs ordered), or ``None``."""
         return await self._app._states_service.get_rendered_template(name)
@@ -230,6 +224,10 @@ class StatesFacet(_Facet):
         """Admit the attach ``attach`` would perform, without writing; raises its refusal."""
         await self._app._states_service.check_attach(state, template, body)
 
+    async def functions_of_attach(self, state: str, template: str, body: AttachBody) -> list[FunctionText]:
+        """The jq library functions ``attach`` would make, without writing; raises the refusals it decides them by."""
+        return await self._app._states_service.functions_of_attach(state, template, body)
+
     async def update_attachment_declarations(
         self,
         state: str,
@@ -258,10 +256,7 @@ class StatesFacet(_Facet):
         return await self._app._states_service.detach(state, template, migration=migration, origin=origin)
 
     async def take_back_attachment(self, state: str, template: str) -> None:
-        """Remove an attachment the calling save made and did not complete; refused once a record holds data under it.
-
-        Skeleton-only (a door binding's save region), off the ``AppStates`` protocol.
-        """
+        """Remove an attachment the calling save made and did not complete; refused once a record holds data there."""
         await self._app._states_service.take_back_attachment(state, template)
 
     # -- backup restore --
@@ -327,19 +322,6 @@ class StatesFacet(_Facet):
         from tai42_skeleton.states.configuration_restore import restore_configuration
 
         await restore_configuration(self._app._states_service, payload, report, overwrite=overwrite)
-
-    async def restored_templates(
-        self, payload: dict[str, Any], *, overwrite: bool, stored_with_it: Collection[str]
-    ) -> dict[str, StateTemplateDocument]:
-        """The template documents the backup section's restore of ``payload`` writes; off the ``AppStates`` protocol.
-
-        :func:`~tai42_skeleton.states.configuration_restore.restored_templates`.
-        """
-        from tai42_skeleton.states.configuration_restore import restored_templates
-
-        return await restored_templates(
-            self._app._states_service, payload, overwrite=overwrite, stored_with_it=stored_with_it
-        )
 
     async def restore_aliases(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
@@ -549,7 +531,7 @@ class StatesFacet(_Facet):
 
 def _served_resolution(program: ResolvedProgram, purpose: Literal["input", "update"]) -> ResolvedTemplateJq:
     """The served model of a resolved ``template_jq`` program."""
-    document, _version, _body, path, _parameters, _declarations, name = program
+    document, _version, _body, _programs, path, _parameters, _declarations, name = program
     programs = dict(document.template_jq or {})
     return ResolvedTemplateJq(
         template=document.name, program=name, purpose=purpose, params=list(programs[name].params), path=path

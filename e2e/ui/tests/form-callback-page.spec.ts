@@ -963,8 +963,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       wording: { answer: { rejected: 'Please check this. {reason}' } },
     });
     await gotoCallbackPage(page, ticket);
-    // A click, not `focus()`: the page focuses its first field while it loads, and WebKit then takes no keys into a date's parts.
-    await field(page, 'day').click();
+    await field(page, 'day').focus();
     await page.keyboard.type('05');
     await press(page, 'Submit');
     await expect(fieldError(page, 'day')).toHaveText('Please check this.');

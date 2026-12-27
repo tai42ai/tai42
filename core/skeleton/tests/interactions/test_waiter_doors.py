@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from tai42_contract.access_control import caller_may_read_secrets
+from tai42_contract.access_control import acting_identity, caller_may_read_secrets
 from tai42_contract.interactions import (
     CallerAskLanding,
     DeliveryAddress,
@@ -181,12 +181,14 @@ async def test_a_waiting_run_left_unbound_never_acts_as_the_run_that_woke_it() -
     door = _door().model_copy(update={"identity": "own-key", "fingerprint": "fp"})
 
     with execution_identity_scope(_WAKER):
+        wakers = acting_identity()
         async with door_frame(door, unbound=True):
-            inside = (get_execution_identity(), caller_may_read_secrets())
-        after = (get_execution_identity(), caller_may_read_secrets())
+            inside = (get_execution_identity(), caller_may_read_secrets(), acting_identity())
+        after = (get_execution_identity(), caller_may_read_secrets(), acting_identity())
 
-    assert inside == (None, False)
-    assert after == (_WAKER, True)
+    assert inside == (None, False, None)
+    assert after == (_WAKER, True, wakers)
+    assert wakers is not None
 
 
 async def test_a_waiting_run_whose_identity_is_refused_goes_on_only_to_be_ended(monkeypatch) -> None:

@@ -1,6 +1,6 @@
 """The registration an owned kind's store makes with the ownership registry.
 
-Eight entries: the kind's level, key and noun (:class:`~tai42_contract.ownership.kinds.OwnedKind`),
+Nine entries: the kind's level, key, feature and noun (:class:`~tai42_contract.ownership.kinds.OwnedKind`),
 then how its records are listed, how a record's owner is rewritten, how its ``enabled`` is
 written, how its records of given names are read, and — for a personal kind a plugin adds — how
 its records go with their owner's account.

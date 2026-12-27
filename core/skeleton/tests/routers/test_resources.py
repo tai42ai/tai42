@@ -22,7 +22,7 @@ from .._fakes.content_fixtures import (
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates
 from .._http_responses import response_data, response_error, response_json
 from ._json_body_stand_in import json_body_stand_in
 
@@ -91,8 +91,6 @@ def _bind_recording(monkeypatch, objects: dict[str, bytes]) -> InMemoryBytesStor
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

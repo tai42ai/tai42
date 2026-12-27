@@ -62,7 +62,7 @@ async def test_the_listing_answers_each_reached_record_with_its_way(monkeypatch:
     async def _all():
         return records
 
-    async def _permitting(keyed, act, *, feature):
+    async def _permitting(keyed, act):
         return keyed
 
     monkeypatch.setattr(conn_ops, "load_all_records", _all)
@@ -93,7 +93,7 @@ async def test_the_listing_serves_holds_slot_from_each_rows_slot(monkeypatch: py
     async def _all():
         return _SERVED
 
-    async def _permitting(keyed, act, *, feature):
+    async def _permitting(keyed, act):
         return keyed
 
     monkeypatch.setattr(conn_ops, "load_all_records", _all)
@@ -112,7 +112,7 @@ async def test_the_record_read_serves_holds_slot_from_its_rows_slot(
     async def _reachable(record):
         return []
 
-    async def _permitted(record, act, *, name, feature):
+    async def _permitted(record, act, *, name):
         return None
 
     monkeypatch.setattr(conn_ops, "load_served_record_or_none", _one)

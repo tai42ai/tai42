@@ -2,7 +2,7 @@
 
 Driven against a REAL :class:`ResourceManager` over an in-memory provider and the real states service over an
 in-memory store, installed on the app the doors read, with the app's own held library bound: every write is
-verified before anything is stored, and a refused one stores, deletes and broadcasts nothing.
+checked before anything is stored, and a refused one stores, deletes and broadcasts nothing.
 """
 
 from __future__ import annotations
@@ -14,11 +14,10 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.utils.data import jq_library as kit_jq_library
-from tai42_kit.utils.data.jq_errors import JqLibraryProofTimeoutError
+from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_library import current_library
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 import tai42_skeleton.operations.state_templates as template_ops
 from tai42_skeleton.operations import BadRequestError, ConflictError, ValidationRejectedError
@@ -76,32 +75,12 @@ async def test_a_set_equal_to_the_stored_files_writes_and_evicts_nothing(install
     assert installed.published() == []
 
 
-async def test_an_uploaded_set_that_does_not_verify_writes_nothing(installed: LibraryPlace) -> None:
+async def test_an_uploaded_set_with_a_def_that_does_not_compile_writes_nothing(installed: LibraryPlace) -> None:
     before = dict(installed.store.items)
     with pytest.raises(ValidationRejectedError) as excinfo:
         await put_jq_library_files({"base.jq": "def base: 5;", "broken.jq": "def broken: nothere;"})
     assert excinfo.value.status == 422
-    assert "jq-library/files/broken.jq" in str(excinfo.value)
-    assert installed.store.items == before
-    assert installed.published() == []
-
-
-class _TimedOutPool:
-    """A compute pool whose every job runs past its budget."""
-
-    async def run(self, fn: object, /, *args: object, timeout: float | None = None) -> object:
-        raise TimeoutError("the job ran past its budget")
-
-
-async def test_an_uploaded_set_whose_proof_ran_out_of_budget_is_unavailable_and_writes_nothing(
-    installed: LibraryPlace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _held_defs()
-    before = dict(installed.store.items)
-    monkeypatch.setattr(kit_jq_library, "compute_pool", _TimedOutPool)
-    with pytest.raises(JqLibraryProofTimeoutError) as excinfo:
-        await put_jq_library_files({"base.jq": "def base: 5;", "sub/math.jq": "def double: base * 2;"})
-    assert error_kind(excinfo.value) is ErrorKind.UNAVAILABLE
+    assert "jq library file 'jq-library/files/broken.jq', def broken/0 does not compile: " in str(excinfo.value)
     assert installed.store.items == before
     assert installed.published() == []
 
@@ -189,7 +168,7 @@ async def test_a_template_whose_program_calls_a_def_no_file_brings_writes_nothin
     assert installed.published() == []
 
 
-async def test_a_template_whose_jq_file_does_not_verify_writes_nothing(installed: LibraryPlace) -> None:
+async def test_a_template_whose_jq_file_does_not_compile_writes_nothing(installed: LibraryPlace) -> None:
     before = dict(installed.store.items)
     with pytest.raises(ValidationRejectedError) as excinfo:
         await template_ops.put_state_template("summary", _DOCUMENT, jq=_SIZE_DEF + "\ndef broken: nothere;")
@@ -278,18 +257,18 @@ async def test_a_delete_removes_the_document_and_its_file(installed: LibraryPlac
     assert installed.published() == [_EVICT_LIBRARY]
 
 
-async def test_a_delete_another_library_file_still_needs_deletes_nothing(installed: LibraryPlace) -> None:
+async def test_a_delete_of_a_def_another_library_file_calls_refuses_that_file_s_uses_alone(
+    installed: LibraryPlace,
+) -> None:
     await template_ops.put_state_template("summary", _DOCUMENT, jq=_SIZE_DEF)
     await put_jq_library_files({"base.jq": "def base: 5;", "uses.jq": "def busy: ledger_size > 2;"})
-    installed.bus.publish_calls.clear()
 
-    with pytest.raises(ValidationRejectedError) as excinfo:
-        await template_ops.delete_state_template("summary")
+    await template_ops.delete_state_template("summary")
 
-    assert "jq-library/files/uses.jq" in str(excinfo.value)
-    assert await installed.states.get_template("summary") is not None
-    assert installed.store.items[_SIZE_FILE] == _SIZE_DEF
-    assert installed.published() == []
+    assert _SIZE_FILE not in installed.store.items
+    with pytest.raises(JqProgramError, match=r"ledger_size/0 is not defined at jq library file .*uses\.jq"):
+        await run_jq_first("busy", None)
+    assert await run_jq_first("base", None) == 5
 
 
 async def test_a_delete_whose_file_is_held_is_refused_and_keeps_the_document(installed: LibraryPlace) -> None:

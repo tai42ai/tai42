@@ -35,31 +35,31 @@ class AccessOffOwnership:
         """Record the registration."""
         self.registered.append(registration)
 
-    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
+    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str) -> None:
         """Record the check; refuse a use of a disabled record."""
         self.checks.append((act, name))
         if act is OwnershipAct.USE and not record.enabled:
             raise RecordDisabledError(record.ownership_kind, name)
 
-    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
+    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
         """Every record is in reach."""
         return list(keyed)
 
     @asynccontextmanager
     async def owners_write[R: OwnedRecord](
-        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, read: Callable[[], Awaitable[R]]
     ) -> AsyncIterator[R]:
         """Yield the record ``read`` answers once the one check passes it for ``act``."""
         record = await read()
-        await self.check(record, act, name=name, feature=feature)
+        await self.check(record, act, name=name)
         yield record
 
     @asynccontextmanager
     async def owners_upsert[R: OwnedRecord](
-        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+        self, kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[R | None]]
     ) -> AsyncIterator[UpsertDecision[R]]:
         """Yield the decision: the record ``read`` answers, checked for an edit, or the acting principal's create."""
         record = await read()
         if record is not None:
-            await self.check(record, OwnershipAct.EDIT, name=name, feature=feature)
+            await self.check(record, OwnershipAct.EDIT, name=name)
         yield UpsertDecision(owner=self.acting if record is None else record.owner, record=record)

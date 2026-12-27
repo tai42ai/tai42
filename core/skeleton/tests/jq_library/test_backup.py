@@ -13,18 +13,18 @@ from typing import Literal
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_kit.backup.payload import BackupPayloadVersionError
-from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import (
     export_jq_library,
     import_jq_library,
     register_jq_library_backup_section,
-    restored_library,
 )
-from tai42_skeleton.backup.registry import BackupRegistry, import_mode, restoring
+from tai42_skeleton.backup.registry import BackupRegistry, import_mode
 from tai42_skeleton.backup.storage_section import _export_storage
-from tai42_skeleton.jq_library import library_candidate, library_texts
+from tai42_skeleton.jq_library.holder import build_held_library, library_texts
 from tai42_skeleton.operations.state_templates import put_state_template
 from tai42_skeleton.states import backup as states_backup
 
@@ -56,9 +56,9 @@ def _unit(files: dict[str, str]) -> dict:
     return {"version": 3, "files": files}
 
 
-async def _stored_library_verifies() -> None:
+async def _stored_library_builds() -> None:
     manager = tai42_app.storage.resource_manager
-    await library_candidate(manager, await library_texts(manager, {}), instance.app.bus)
+    await build_held_library(await library_texts(manager, {}), [])
 
 
 async def test_the_section_exports_every_file_under_the_place_by_its_key(place: LibraryPlace) -> None:
@@ -121,7 +121,7 @@ async def test_the_section_restores_every_archived_file_as_one_write(place: Libr
     assert place.store.items["jq-library/state-templates/tee.jq"] == "def t_one: 1;"
     assert await tai42_app.states.get_template("tee") is None
     assert place.published() == [_EVICT_LIBRARY]
-    await _stored_library_verifies()
+    await _stored_library_builds()
 
 
 async def test_the_section_round_trips_the_library_whole(place: LibraryPlace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,25 +135,6 @@ async def test_the_section_round_trips_the_library_whole(place: LibraryPlace, mo
 
         assert report.errors == []
         assert await export_jq_library() == payload
-
-
-async def test_an_overwrite_breaking_a_stored_template_whose_file_it_does_not_name_is_refused_whole(
-    place: LibraryPlace,
-) -> None:
-    place.store.items["jq-library/files/u.jq"] = "def g: 1; def h: 2;"
-    await put_state_template("vee", _template("vee", "h > 1"))
-    place.bus.publish_calls.clear()
-    before = dict(place.store.items)
-
-    with import_mode("overwrite"):
-        report = await import_jq_library(_unit({"files/u.jq": "def g: 1;"}))
-
-    assert len(report.errors) == 1
-    assert "state template 'vee'" in report.errors[0]
-    assert "h/0" in report.errors[0]
-    assert (report.created, report.updated, report.skipped) == (0, 0, 1)
-    assert place.store.items == before
-    assert place.published() == []
 
 
 async def test_a_restored_file_redefining_a_stored_def_refuses_the_unit_with_nothing_written(
@@ -172,6 +153,33 @@ async def test_a_restored_file_redefining_a_stored_def_refuses_the_unit_with_not
     assert report.details == {"files": {"created": 0, "updated": 0, "skipped_existing": 0}}
     assert place.store.items == before
     assert place.published() == []
+
+
+async def test_an_archived_file_that_is_no_plain_jq_is_restored_with_the_others_and_noted(place: LibraryPlace) -> None:
+    archived = {
+        "files/b.jq": "def g: f + 1;",
+        "files/words.jq": 'def words: {% include "shared/words.txt" %};',
+        "state-templates/tee.jq": '{% include "shared/defs.jq" %}',
+    }
+
+    with import_mode("overwrite"):
+        report = await import_jq_library(_unit(archived))
+
+    assert (report.created, report.updated, report.skipped, report.errors) == (3, 0, 0, [])
+    assert {key: place.store.items[f"jq-library/{key}"] for key in archived} == archived
+    assert [(note.split(":")[0], note.rpartition("; ")[2]) for note in report.notes] == [
+        (
+            "jq library file 'jq-library/state-templates/tee.jq' is not a run of top-level defs",
+            "it is restored as archived, and what it defines does not run until it is written again",
+        ),
+        (
+            "jq library file 'jq-library/files/words.jq', def words/0 cannot be read",
+            "it is restored as archived, and what it defines does not run until it is written again",
+        ),
+    ]
+    assert await run_jq_first("g", None) == 2
+    with pytest.raises(JqCompileError, match=r"^calls words/0 of jq library file .*, which cannot be read"):
+        await run_jq_first("words", None)
 
 
 @pytest.mark.parametrize(
@@ -249,28 +257,3 @@ async def test_without_a_storage_provider_a_unit_with_a_file_is_refused_with_the
 
     assert report.errors == ["jq library: storage needs a storage-provider plugin"]
     assert place.published() == []
-
-
-async def test_the_restored_library_is_the_one_the_import_in_progress_leaves(place: LibraryPlace) -> None:
-    payload = _unit({"files/u.jq": "def g: f + 1;"})
-
-    assert await restored_library() is None
-    with import_mode("overwrite"), restoring({"jq_library": payload}):
-        restored = await restored_library()
-
-    assert restored is not None
-    assert restored.files == {"jq-library/files/a.jq": "def f: 1;", "jq-library/files/u.jq": "def g: f + 1;"}
-    assert restored.library is not None
-    assert restored.library.files == ("jq-library/files/a.jq", "jq-library/files/u.jq")
-    assert "jq-library/files/u.jq" not in place.store.items
-
-
-async def test_the_restored_library_is_none_for_a_unit_the_importer_refuses_its_files_kept(
-    place: LibraryPlace,
-) -> None:
-    with import_mode("overwrite"), restoring({"jq_library": _unit({"files/b.jq": "def f: 2;"})}):
-        restored = await restored_library()
-
-    assert restored is not None
-    assert restored.files == {"jq-library/files/a.jq": "def f: 1;", "jq-library/files/b.jq": "def f: 2;"}
-    assert restored.library is None

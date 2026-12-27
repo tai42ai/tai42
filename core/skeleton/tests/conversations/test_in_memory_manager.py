@@ -35,6 +35,8 @@ async def test_every_operation_raises_not_supported():
     with pytest.raises(NotSupportedError):
         await manager.get_route("r")
     with pytest.raises(NotSupportedError):
+        await manager.route_ownership("r")
+    with pytest.raises(NotSupportedError):
         await manager.delete_route("r")
     with pytest.raises(NotSupportedError):
         await manager.list_routes()

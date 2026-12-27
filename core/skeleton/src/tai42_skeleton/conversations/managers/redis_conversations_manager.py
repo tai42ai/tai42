@@ -12,6 +12,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
 )
+from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, new_write_token
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
@@ -158,12 +159,19 @@ class RedisConversationsManager(BaseConversationsManager):
         """
         snapshot = await self._load_routes()
         if route_name in snapshot.unreadable:
-            async with client_ctx(RedisClient, self.settings.redis) as r:
-                raw = await awaited(r.get(self.settings.keyspace.route_key(route_name)))
-            if raw is None:
-                return None
-            return ConversationRouteBody.model_validate_json(_as_str(raw)).root
+            raw = await self._stored_row(route_name)
+            return None if raw is None else ConversationRouteBody.model_validate_json(raw).root
         return snapshot.rows.get(route_name)
+
+    async def route_ownership(self, route_name: str) -> RouteOwnership | None:
+        """The ownership fields of the row stored for ``route_name``, read live; ``None`` when none is stored."""
+        raw = await self._stored_row(route_name)
+        return None if raw is None else RouteOwnership.model_validate_json(raw)
+
+    async def _stored_row(self, route_name: str) -> str | None:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            raw = await awaited(r.get(self.settings.keyspace.route_key(route_name)))
+        return None if raw is None else _as_str(raw)
 
     async def delete_route(self, route_name: str) -> bool:
         """Delete the route named ``route_name`` atomically; return whether a row was removed."""

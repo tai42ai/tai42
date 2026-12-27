@@ -522,26 +522,3 @@ async def test_input_program_by_id_unfetchable_is_loud_at_save(svc: StatesServic
     with pytest.raises(TemplateValidationError) as excinfo:
         await svc.put_template(template, replace=False)
     assert str(excinfo.value) == "stored id 'ghost' at template_jq.any_due.jq is not a stored template"
-
-
-async def test_input_program_by_id_unfetchable_at_run_time_is_loud(svc: StatesService) -> None:
-    # The resource exists at save (so the compile passes), then is removed before the program
-    # runs: the run-time render is a LOUD refusal naming the program and the id, never a silent
-    # skip.
-    template = StateTemplateDocument.model_validate(
-        {
-            "name": "byid",
-            "schema": {"type": "object", "properties": {"ledger": {"type": "array"}}},
-            "template_jq": {"any_due": {"purpose": "input", "jq": {"id": "stored-anything-due"}}},
-        }
-    )
-    await svc.put_declaration(_STATE)
-    await svc.put_template(template, replace=False)
-    await svc.attach(_STATE.name, "byid", AttachBody(path=[]))
-    await svc.replace(_STATE.name, _subject(), {"ledger": [{"id": "a"}]}, origin=_ORIGIN)
-    del _STORED_PROGRAMS["stored-anything-due"]
-    with pytest.raises(
-        TemplateValidationError,
-        match=r"template 'byid' template_jq 'any_due' references stored id 'stored-anything-due'",
-    ):
-        await svc.eval_template_jq(_STATE.name, _subject(), "any_due", {})

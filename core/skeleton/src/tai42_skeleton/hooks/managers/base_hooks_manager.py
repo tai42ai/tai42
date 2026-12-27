@@ -69,9 +69,6 @@ HOOK_DOOR = DoorDeclaration(
 
 logger = logging.getLogger(__name__)
 
-#: The role-gated feature the hooks' and the trigger links' doors sit under.
-HOOK_FEATURE = "hooks"
-
 
 @asynccontextmanager
 async def hook_fire_scope(hook: HookParams, door: str) -> AsyncIterator[None]:
@@ -84,7 +81,7 @@ async def hook_fire_scope(hook: HookParams, door: str) -> AsyncIterator[None]:
     async with bind_execution_identity(
         hook.runs_as, bound_fingerprint=hook.runs_as_fingerprint, door=door, owner=hook.owner
     ):
-        await check_act(hook, OwnershipAct.USE, name=hook.name, feature=HOOK_FEATURE)
+        await check_act(hook, OwnershipAct.USE, name=hook.name)
         yield
 
 

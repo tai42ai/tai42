@@ -11,11 +11,10 @@ awaits the render, and composes the rest: the render caches and their eviction
 """
 
 import asyncio
-import contextlib
 import contextvars
 import itertools
 import threading
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, contextmanager
 from typing import Any
@@ -38,20 +37,19 @@ from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.errors import NoStorageProviderError
-from tai42_skeleton.template.include_reach import reached_from, reaches, roots_reaching_each
+from tai42_skeleton.template.include_reach import roots_reaching_each
 from tai42_skeleton.template.input_schema import template_input_schema, undeclared_variables
-from tai42_skeleton.template.reads import RecordingEnvironment, record_template_read, template_reads
+from tai42_skeleton.template.reads import RecordingEnvironment, record_template_read
 from tai42_skeleton.template.render_cache import (
     CompiledCacheInfo,
     CompiledTemplate,
     RenderCache,
     TemplateReferences,
-    compile_source,
 )
 from tai42_skeleton.template.render_locale import compiled_for_locale, list_format, locale_variant_ids, with_locale
 from tai42_skeleton.template.settings import template_cache_settings
 from tai42_skeleton.template.sources import SourceLoader
-from tai42_skeleton.template.store_writes import HeldThroughStore, StoreWrites, WriteJudgment
+from tai42_skeleton.template.store_writes import StoreWrites
 from tai42_skeleton.template.stored_uses import StoredUses
 
 #: The process-wide source of :attr:`ResourceManager.epoch`: never reset, so every manager built in
@@ -124,8 +122,6 @@ class ResourceManager:
         *,
         on_evicted: Callable[[TemplateEviction], None],
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
-        held_through_store: HeldThroughStore,
-        write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
         stored_uses: Callable[[], StoredUses],
     ):
         """Wire the sandboxed Jinja environment and the render caches from settings.
@@ -133,17 +129,12 @@ class ResourceManager:
         ``provider`` is the Storage backend, or ``None`` when none is registered; ``on_evicted``
         receives every eviction this manager applies; ``held_templates`` answers every held stored
         id with its holders, the check every delete reads first, walked forward from the held ids
-        (:meth:`roots_reaching_each`), never reading the ids the check judges first, with the holders
-        ``held_through_store`` answers for each deleted id;
-        ``write_referee`` reads the records of the holders of a stored id and answers the judgment of
-        a new content for it, the check every write reads first (:class:`StoreWrites`);
+        (:meth:`roots_reaching_each`), never reading the ids the check judges first;
         ``stored_uses`` starts the use check of one render or one read of a stored id as a source.
         """
         self._provider = provider
         self._on_evicted = on_evicted
         self._held_templates = held_templates
-        self._held_through_store = held_through_store
-        self._write_referee = write_referee
         self._stored_uses = stored_uses
         self.epoch: int = next(_EPOCHS)
         self.generation: int = 0
@@ -173,8 +164,6 @@ class ResourceManager:
             lambda: self.provider,
             held_templates=self._held_templates,
             roots_reaching_each=self.roots_reaching_each,
-            held_through_store=self._held_through_store,
-            write_referee=self._write_referee,
             evict_id=self.evict_compiled,
             evict_dir=self.evict_dir,
         )
@@ -496,94 +485,15 @@ class ResourceManager:
         await self._check_stored(template_id, uses)
         return await self._render_cache.compiled(template_id)
 
-    async def render_standing_in(self, text: TemplatedText, standing_in: Mapping[str, str]) -> str:
-        """Render ``text`` as :meth:`render_templated_text` would with no locale, were ``standing_in`` stored.
-
-        Each text of ``standing_in`` is read wherever the render reads its id: as ``text``'s own
-        stored body, or as an ``{% include %}``/``{% extends %}``/``{% import %}`` target at any
-        depth; every other id is read as stored. The render runs in an engine of its own that caches
-        nothing, so no engine-cached text of those ids is read and no ``standing_in`` text is cached
-        for a later render. Every other id is checked by the use check as that render checks it; a
-        ``standing_in`` text is not. A refusal names ``text`` as :meth:`render_templated_text`'s
-        does. A store write reads it to judge texts before writing them.
-        """
-
-        def load(name: str) -> str | None:
-            standing = standing_in.get(name)
-            return standing if standing is not None else self._sync_loader(name)
-
-        def check_load(name: str) -> None:
-            if name not in standing_in:
-                self._check_dependency(name)
-
-        env = _engine(load, check_load, cache_size=0)
-        uses = self._stored_uses()
-        try:
-            if text.id is None:
-                source = text.content
-                if source is None:  # a templated text carries exactly one source
-                    raise AssertionError
-            elif (standing := standing_in.get(_guarded_id(text.id))) is not None:
-                source = standing
-            else:
-                await self._check_stored(text.id, uses)
-                try:
-                    source = await self._load_by_id(text.id)
-                except FileNotFoundError as exc:
-                    raise TemplateNotFoundError(f"Template '{text.id}' not found.") from exc
-            loop = asyncio.get_running_loop()
-            compiled = await loop.run_in_executor(self._render_threads, compile_source, env, source)
-        except TemplateRenderError as exc:
-            raise _refusal(text.id, exc, rendering=False) from exc
-        try:
-            return await self._render(compiled, with_locale(text.kwargs, ()), uses)
-        except TemplateRenderError as exc:
-            raise _refusal(text.id, exc, rendering=True) from exc
-
-    async def _references_of(self, store_key: str, standing_in: Mapping[str, str]) -> TemplateReferences | None:
+    async def _references_of(self, store_key: str) -> TemplateReferences | None:
         """The templates the one stored at ``store_key`` names; ``None`` when it holds no template.
 
-        Read from ``standing_in`` where it carries ``store_key``, else from the store. A key that
-        is not stored, not text or does not parse holds no template.
+        A key that is not stored, not text or does not parse holds no template.
         """
         try:
-            standing = standing_in.get(store_key)
-            if standing is not None:
-                return self._render_cache.references(standing)
             return (await self._render_cache.compiled(store_key)).references
         except (TemplateNotFoundError, TemplateNotTextError, TemplateBodyError):
             return None
-
-    async def reads_text(self, text: TemplatedText, path: str, standing_in: Mapping[str, str]) -> bool:
-        """Whether rendering ``text`` reads the stored text ``path``, at any include depth.
-
-        Judged as :meth:`render_standing_in` renders ``text``: each text of ``standing_in`` is read
-        in place of the stored one. Answered from the names templates include, extend or import by a
-        literal (:func:`~tai42_skeleton.template.include_reach.reaches`); when a template on the way
-        names one by an expression, ``text`` is rendered with its reads recorded instead, and a
-        render that fails does not read what it did not reach.
-        """
-        roots: frozenset[str] | None
-        if text.id is not None:
-            try:
-                roots = frozenset({_guarded_id(text.id)})
-            except TemplateNotFoundError:
-                return False
-        else:
-            if text.content is None:  # a templated text carries exactly one source
-                raise AssertionError
-            try:
-                inline = self._render_cache.references(text.content)
-            except TemplateBodyError:
-                return False
-            roots = None if inline.computed else inline.literal
-        if roots is not None:
-            reached = await reaches(roots, path, lambda template_id: self._references_of(template_id, standing_in))
-            if reached is not None:
-                return reached
-        with template_reads() as reads, contextlib.suppress(TemplateRenderError):
-            await self.render_standing_in(text, standing_in)
-        return path in reads
 
     async def roots_reaching_each(
         self, roots: frozenset[str], targets: frozenset[str], unread: frozenset[str]
@@ -593,17 +503,7 @@ class ResourceManager:
         At any depth, through the texts read. Reads only the texts ``roots`` reach, never an id of
         ``unread`` and never a listing of the store.
         """
-        return await roots_reaching_each(
-            roots, targets, unread, lambda template_id: self._references_of(template_id, {})
-        )
-
-    async def reached_from(self, roots: Mapping[str, str]) -> frozenset[str]:
-        """Every id the texts ``roots`` give by id include, extend or import by a literal name, at any depth.
-
-        Each root's given text is read in place of the stored one; nothing else is read but what they reach,
-        never a listing of the store.
-        """
-        return await reached_from(frozenset(roots), lambda template_id: self._references_of(template_id, roots))
+        return await roots_reaching_each(roots, targets, unread, self._references_of)
 
     async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         """Render ``text`` — its stored resource by ``id``, else its inline ``content``.
@@ -670,21 +570,13 @@ class ResourceManager:
         return await asyncio.to_thread(undeclared_variables, self._env, source)
 
     async def upload_template(self, path: str, content: str) -> None:
-        """Store ``content`` at ``path`` and evict its compiled entry, so the next render reads it.
-
-        Content a stored object that uses ``path`` refuses raises
-        :class:`~tai42_skeleton.template.errors.StoredTextRefusedError` naming those objects and
-        writes nothing; one that cannot be read raises
-        :class:`~tai42_skeleton.template.errors.HolderUnreadableError`.
-        """
+        """Store ``content`` at ``path`` and evict its compiled entry, so the next render reads it."""
         await self._store_writes.upload_template(path, content)
 
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         """Store raw ``data`` at ``path`` with ``content_type`` and evict its compiled entry.
 
-        The bytes twin of :meth:`upload_template`, refused the same way
-        (:class:`~tai42_skeleton.template.errors.StoredTextRefusedError`,
-        :class:`~tai42_skeleton.template.errors.HolderUnreadableError`). A text-only provider
+        The bytes twin of :meth:`upload_template`. A text-only provider
         refuses bytes that are not UTF-8 with ``UnicodeDecodeError``, which propagates.
         """
         await self._store_writes.upload_bytes(path, data, content_type)

@@ -34,7 +34,9 @@ from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
-KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
+KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
 # How long a holder keeps its lock before the test releases it.
 HOLD_SECONDS = 0.5
 # The skeleton pool's size for the tests that fill it: as many owned writes as it holds.

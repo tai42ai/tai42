@@ -8,11 +8,11 @@ from pydantic import ValidationError
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import jq_worker
 from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
-from tai42_kit.utils.data.jq_library import build_library
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, build_library
 from tai42_kit.utils.data.jq_worker import (
     ComposedDef,
+    JqProgram,
     JqSource,
-    check_compile_job,
     compile_and_evaluate_job,
     compile_job,
     compile_jq,
@@ -43,6 +43,22 @@ def _all(program, data, variables=None):
 
 def _text(data, variables=None, count: int = 1) -> str:
     return json.dumps(envelope(data, variables, count))
+
+
+def _compile_job(key, program, library=NO_LIBRARY) -> None:
+    compile_job(library, key, program)
+
+
+def _evaluate(key, program, text):
+    """The values of a program sent with its evaluation, composed with no library."""
+    values, _files = compile_and_evaluate_job(NO_LIBRARY, key, program, text)
+    return values
+
+
+def _cached(key, text):
+    """The values of the program cached under ``key``, or ``None`` when none is."""
+    outcome = evaluate_cached_job(key, text)
+    return None if outcome is None else outcome[0]
 
 
 @pytest.fixture
@@ -128,7 +144,7 @@ class TestHaltBuiltins:
     )
     def test_halt_error_raises_an_evaluation_error(self, expression, message):
         with pytest.raises(JqEvaluationError) as exc:
-            compile_and_evaluate_job("k", JqSource(expression, "", ()), _text(None))
+            _evaluate("k", JqProgram(expression, "", ()), _text(None))
         assert str(exc.value) == message
 
     @pytest.mark.parametrize(
@@ -141,7 +157,7 @@ class TestHaltBuiltins:
         ],
     )
     def test_halt_ends_the_stream(self, expression, count, values):
-        assert compile_and_evaluate_job("k", JqSource(expression, "", ()), _text(None, count=count)) == values
+        assert _evaluate("k", JqProgram(expression, "", ()), _text(None, count=count)) == values
 
     def test_an_author_try_catches_halt_error(self):
         assert _all(_compile('try ("x" | halt_error) catch "caught"'), None) == ["caught"]
@@ -275,7 +291,10 @@ class TestBareThenBoundedCompile:
 
     def test_a_library_def_that_does_not_compile_is_named(self, compiles):
         prelude = 'def fine: "one\ntwo";\ndef broken: missing;'
-        library = (ComposedDef(1, 2, "lib/a.jq", "fine/0"), ComposedDef(3, 1, "lib/x.jq", "broken/0"))
+        library = (
+            ComposedDef(1, 2, "jq library file 'lib/a.jq'", "fine/0"),
+            ComposedDef(3, 1, "jq library file 'lib/x.jq'", "broken/0"),
+        )
         with pytest.raises(
             JqCompileError,
             match=r"missing/0 is not defined at jq library file 'lib/x\.jq', def broken/0, line 1, column",
@@ -285,16 +304,10 @@ class TestBareThenBoundedCompile:
 
     @pytest.mark.parametrize(("body", "message"), [("$ENV", r"\$ENV is disabled"), ("$__in", r"\$__in is reserved")])
     def test_a_library_def_naming_a_sealed_variable_is_refused_before_any_compile(self, compiles, body, message):
-        leak = ComposedDef(1, 1, "lib/x.jq", "leak/0")
+        leak = ComposedDef(1, 1, "jq library file 'lib/x.jq'", "leak/0")
         with pytest.raises(JqCompileError, match=message):
             compile_jq(JqSource("leak", f"def leak: {body};", (), (leak,)))
         assert compiles == []
-
-    def test_a_check_compile_proves_the_librarys_own_defs(self, compiles):
-        broken = ComposedDef(1, 1, "lib/x.jq", "broken/0")
-        with pytest.raises(JqCompileError, match=r"at jq library file 'lib/x\.jq', def broken/0, line 1, column"):
-            check_compile_job(JqSource("broken", "def broken: missing;", (), (broken,)))
-        assert len(compiles) == 1
 
     def test_a_trailing_comment_and_a_continued_comment_compile(self):
         for expression in (".a # c", ".a # c \\"):
@@ -468,54 +481,54 @@ class TestCompileErrorMessage:
 
 class TestJobs:
     def test_an_evaluation_under_an_unknown_digest_reports_the_miss(self):
-        assert evaluate_cached_job("k-unknown", _text({"a": 1})) is None
+        assert _cached("k-unknown", _text({"a": 1})) is None
 
     def test_a_miss_compiles_caches_and_evaluates(self, compiles):
-        assert compile_and_evaluate_job("k", JqSource(".a", "", ()), _text({"a": 1})) == [1]
-        assert evaluate_cached_job("k", _text({"a": 2})) == [2]
+        assert _evaluate("k", JqProgram(".a", "", ()), _text({"a": 1})) == [1]
+        assert _cached("k", _text({"a": 2})) == [2]
         assert len(compiles) == 2
 
     def test_same_names_different_values_reuse_one_compile(self, compiles):
-        source = JqSource(".a + $bump", "", ("bump",))
-        assert compile_and_evaluate_job("k", source, _text({"a": 1}, {"bump": 10})) == [11]
-        assert evaluate_cached_job("k", _text({"a": 5}, {"bump": 100})) == [105]
+        source = JqProgram(".a + $bump", "", ("bump",))
+        assert _evaluate("k", source, _text({"a": 1}, {"bump": 10})) == [11]
+        assert _cached("k", _text({"a": 5}, {"bump": 100})) == [105]
         assert len(compiles) == 2
 
     def test_a_cached_program_is_not_recompiled_when_its_source_arrives_again(self, compiles):
-        compile_job("k", JqSource(".hit", "", ()))
-        compile_job("k", JqSource(".hit", "", ()))
-        assert compile_and_evaluate_job("k", JqSource(".hit", "", ()), _text({"hit": 3})) == [3]
+        _compile_job("k", JqProgram(".hit", "", ()))
+        _compile_job("k", JqProgram(".hit", "", ()))
+        assert _evaluate("k", JqProgram(".hit", "", ()), _text({"hit": 3})) == [3]
         assert len(compiles) == 2
 
     def test_a_compile_job_raises_the_compile_error_and_caches_nothing(self):
         with pytest.raises(ValueError, match="syntax error"):
-            compile_job("k", JqSource("this is (not valid", "", ()))
-        assert evaluate_cached_job("k", _text(None)) is None
+            _compile_job("k", JqProgram("this is (not valid", "", ()))
+        assert _cached("k", _text(None)) is None
 
     def test_the_count_bounds_the_values_taken_lazily(self):
         # A 100M-value stream under count 2 yields two values without materializing the rest.
-        assert compile_and_evaluate_job("k", JqSource("range(100000000)", "", ()), _text(None, count=2)) == [0, 1]
+        assert _evaluate("k", JqProgram("range(100000000)", "", ()), _text(None, count=2)) == [0, 1]
 
     def test_a_run_that_stops_early_never_resumes_the_program(self):
         # The second value raises; a run that takes one value stops before the program reaches it.
-        source = JqSource('.[] | if . == 2 then error("boom") else . end', "", ())
-        assert compile_and_evaluate_job("k", source, _text([1, 2])) == [1]
+        source = JqProgram('.[] | if . == 2 then error("boom") else . end', "", ())
+        assert _evaluate("k", source, _text([1, 2])) == [1]
 
     def test_a_run_takes_every_value_up_to_the_count(self):
-        assert compile_and_evaluate_job("k", JqSource(".[]", "", ()), _text([1, 2, 3], count=5)) == [1, 2, 3]
+        assert _evaluate("k", JqProgram(".[]", "", ()), _text([1, 2, 3], count=5)) == [1, 2, 3]
 
     def test_an_empty_stream_is_the_empty_list(self):
-        assert compile_and_evaluate_job("k", JqSource(".[]", "", ()), _text([])) == []
+        assert _evaluate("k", JqProgram(".[]", "", ()), _text([])) == []
 
     def test_an_authored_error_is_an_evaluation_error_with_its_text(self):
         with pytest.raises(JqEvaluationError) as exc:
-            compile_and_evaluate_job("k", JqSource('error("boom")', "", ()), _text(None))
+            _evaluate("k", JqProgram('error("boom")', "", ()), _text(None))
         assert str(exc.value) == "boom"
 
     def test_a_runtime_type_error_is_an_evaluation_error_in_jqs_words(self):
-        compile_job("k", JqSource(".a", "", ()))
+        _compile_job("k", JqProgram(".a", "", ()))
         with pytest.raises(JqEvaluationError) as exc:
-            evaluate_cached_job("k", _text(1))
+            _cached("k", _text(1))
         assert str(exc.value) == 'Cannot index number with string ("a")'
 
 
@@ -525,10 +538,10 @@ def _bound_cache_to(monkeypatch, source_bytes: int) -> None:
     reset_all_settings()
 
 
-def _weight(source: JqSource) -> int:
+def _weight(source: JqProgram) -> int:
     """The weight ``source`` takes in a fresh compiled cache; the cache is dropped again after."""
     reset_all_settings()
-    compile_job("weighed", source)
+    _compile_job("weighed", source)
     weight = jq_worker._compiled_cache().currsize
     reset_all_settings()
     return int(weight)
@@ -538,48 +551,48 @@ class TestCompiledCacheBound:
     """The worker's compiled cache holds at most ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program source."""
 
     def test_a_programs_weight_is_the_utf8_length_of_its_bounded_text(self, compiles):
-        compile_job("k", JqSource('"héllo ✓"', "", ()))
+        _compile_job("k", JqProgram('"héllo ✓"', "", ()))
         bounded = compiles[-1]
         assert len(bounded.encode("utf-8")) > len(bounded)
         assert jq_worker._compiled_cache().currsize == len(bounded.encode("utf-8"))
 
     def test_the_least_recently_used_program_leaves_a_cache_over_its_bytes(self, monkeypatch, compiles):
-        a, b = JqSource('"a"', "", ()), JqSource('"b" | ascii_downcase', "", ())
+        a, b = JqProgram('"a"', "", ()), JqProgram('"b" | ascii_downcase', "", ())
         _bound_cache_to(monkeypatch, _weight(a) + _weight(b) - 1)
-        compile_job("a", a)
-        compile_job("b", b)
-        assert evaluate_cached_job("a", _text(None)) is None
-        assert evaluate_cached_job("b", _text(None)) == ["b"]
+        _compile_job("a", a)
+        _compile_job("b", b)
+        assert _cached("a", _text(None)) is None
+        assert _cached("b", _text(None)) == ["b"]
         compiles.clear()
-        assert compile_and_evaluate_job("a", a, _text(None)) == ["a"]
+        assert _evaluate("a", a, _text(None)) == ["a"]
         assert len(compiles) == 2
-        assert evaluate_cached_job("b", _text(None)) is None
+        assert _cached("b", _text(None)) is None
 
     def test_a_hit_makes_a_program_the_most_recently_used(self, monkeypatch):
-        a, b, c = JqSource('"a"', "", ()), JqSource('"b"', "", ()), JqSource('"c"', "", ())
+        a, b, c = JqProgram('"a"', "", ()), JqProgram('"b"', "", ()), JqProgram('"c"', "", ())
         _bound_cache_to(monkeypatch, _weight(a) + _weight(b) + _weight(c) - 1)
-        compile_job("a", a)
-        compile_job("b", b)
-        assert evaluate_cached_job("a", _text(None)) == ["a"]
-        compile_job("c", c)
-        assert evaluate_cached_job("b", _text(None)) is None
-        assert evaluate_cached_job("a", _text(None)) == ["a"]
-        assert evaluate_cached_job("c", _text(None)) == ["c"]
+        _compile_job("a", a)
+        _compile_job("b", b)
+        assert _cached("a", _text(None)) == ["a"]
+        _compile_job("c", c)
+        assert _cached("b", _text(None)) is None
+        assert _cached("a", _text(None)) == ["a"]
+        assert _cached("c", _text(None)) == ["c"]
 
     @pytest.mark.parametrize("job", ["compile", "compile_and_evaluate"])
     def test_a_program_heavier_than_the_whole_bound_is_refused_before_its_bounded_compile(
         self, monkeypatch, compiles, job
     ):
-        small, large = JqSource('"s"', "", ()), JqSource('"' + "x" * 4096 + '"', "", ())
+        small, large = JqProgram('"s"', "", ()), JqProgram('"' + "x" * 4096 + '"', "", ())
         large_weight = _weight(large)
         bound = _weight(small) + 1024
         _bound_cache_to(monkeypatch, bound)
-        compile_job("small", small)
+        _compile_job("small", small)
         held = jq_worker._compiled_cache().currsize
         compiles.clear()
         jobs = {
-            "compile": lambda: compile_job("large", large),
-            "compile_and_evaluate": lambda: compile_and_evaluate_job("large", large, _text(None)),
+            "compile": lambda: _compile_job("large", large),
+            "compile_and_evaluate": lambda: _evaluate("large", large, _text(None)),
         }
         with pytest.raises(JqCacheBoundError) as exc:
             jobs[job]()
@@ -590,39 +603,34 @@ class TestCompiledCacheBound:
         assert len(compiles) == 1
         assert "limit(" not in compiles[0]
         assert jq_worker._compiled_cache().currsize == held
-        assert evaluate_cached_job("large", _text(None)) is None
-        assert evaluate_cached_job("small", _text(None)) == ["s"]
-
-    def test_the_bound_leaves_the_bare_check_compile_unbounded(self, monkeypatch):
-        large = JqSource('"' + "x" * 4096 + '"', "", ())
-        _bound_cache_to(monkeypatch, 1024)
-        check_compile_job(large)
+        assert _cached("large", _text(None)) is None
+        assert _cached("small", _text(None)) == ["s"]
 
     def test_a_byte_bound_bounds_the_count_of_small_programs(self, monkeypatch):
-        sources = [JqSource(f'"{"p" * 200}" | {n} | tostring', "", ()) for n in range(1000, 1600)]
+        sources = [JqProgram(f'"{"p" * 200}" | {n} | tostring', "", ()) for n in range(1000, 1600)]
         weight = _weight(sources[0])
         bound = 64 * 1024
         _bound_cache_to(monkeypatch, bound)
         cache = None
         for n, source in enumerate(sources):
-            compile_job(f"k{n}", source)
+            _compile_job(f"k{n}", source)
             cache = jq_worker._compiled_cache()
             assert cache.currsize <= bound
             assert len(cache) <= bound // weight
         assert cache is not None
         assert len(cache) == bound // weight
-        assert evaluate_cached_job("k0", _text(None)) is None
-        assert evaluate_cached_job(f"k{len(sources) - 1}", _text(None)) == ["1599"]
+        assert _cached("k0", _text(None)) is None
+        assert _cached(f"k{len(sources) - 1}", _text(None)) == ["1599"]
 
     def test_the_cache_holds_8_mib_of_program_source_by_default(self):
-        compile_job("k", JqSource("1", "", ()))
+        _compile_job("k", JqProgram("1", "", ()))
         assert jq_worker._compiled_cache().maxsize == 8 * 1024 * 1024
 
     @pytest.mark.parametrize("size", ["0", "-1"])
     def test_a_non_positive_cache_bound_refuses_the_job(self, monkeypatch, size):
         monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", size)
         with pytest.raises(ValidationError, match="compiled_cache_source_bytes"):
-            compile_job("k", JqSource("1", "", ()))
+            _compile_job("k", JqProgram("1", "", ()))
 
 
 @pytest.fixture(scope="module")
@@ -634,18 +642,13 @@ def sized():
 class TestALargeLibrary:
     """Programs over a library of thousands of defs: what one worker compiles and holds, by the count of compiles."""
 
-    @staticmethod
-    def _source(library, program) -> JqSource:
-        composition = library.compose(program.text, "")
-        return JqSource(program.text, composition.prelude, (), composition.library, composition.own)
-
     def test_one_worker_holds_every_program_and_compiles_each_once(self, sized, compiles):
         library, programs = sized[0], sized[1].programs
-        sources = {f"k{n}": self._source(library, program) for n, program in enumerate(programs)}
+        sources = {f"k{n}": JqProgram(program.text, "", ()) for n, program in enumerate(programs)}
         for key, source in sources.items():
-            compile_job(key, source)
+            _compile_job(key, source, library)
         assert len(compiles) == 2 * len(sources)
         compiles.clear()
         for key, source in sources.items():
-            compile_job(key, source)
+            _compile_job(key, source, library)
         assert compiles == []

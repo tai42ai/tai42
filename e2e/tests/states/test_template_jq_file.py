@@ -1,7 +1,7 @@
 """A state template's jq file, driven end to end over ``core_stack``.
 
 A template installs as ``{"document", "jq"}`` through ``PUT /api/state-templates/{name}`` and reads
-back in that shape through ``GET``: its
+back in that shape through ``GET``, the jq file as the text it rendered to at the upload: its
 ``template_jq`` bodies are one-line calls of the defs its jq file defines, handing each def the
 variables its door provides as arguments. The file joins the jq library at the place the
 platform derives from the template's name, so the programs evaluate through
@@ -61,11 +61,13 @@ async def test_a_template_jq_file_installs_evaluates_and_leaves_with_its_templat
         },
     )
     saved = await api.put(f"/api/state-templates/{template}", json={"document": document, "jq": jq_file})
+    # A jq file is stored as it renders, and a render drops the text's last newline.
+    stored_jq = jq_file.removesuffix("\n")
     # The response is the document; the read answers the upload's shape, its jq file read from its derived place.
     assert saved["template_jq"]["add"]["jq"] == {"content": f"{prefix}_add($input)"}
     read = await api.get(f"/api/state-templates/{template}")
     assert read["document"]["template_jq"] == saved["template_jq"]
-    assert read["jq"] == jq_file
+    assert read["jq"] == stored_jq
 
     # -- the template's programs evaluate through the defs of its jq file -------
     await api.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
@@ -81,7 +83,7 @@ async def test_a_template_jq_file_installs_evaluates_and_leaves_with_its_templat
     assert f"{prefix}_" in refused.text
     assert "is not defined" in refused.text
     # Nothing was written: the file stays and the programs still evaluate through it.
-    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == jq_file
+    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == stored_jq
     assert (await api.get(f"{record}/template-jq/at_least?min=1"))["value"] is True
 
     # -- the template's delete removes its jq file with the document -------------

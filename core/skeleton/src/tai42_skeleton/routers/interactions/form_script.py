@@ -533,7 +533,11 @@ FORM_SUBMIT_SCRIPT = "".join(
     var focusTarget = steps[i].querySelector('[data-field]')
       || steps[i].querySelector('input, select, textarea')
       || steps[i].querySelector('h2');
-    if (focusTarget) { focusTarget.focus(); }
+    if (focusTarget) {
+      // WebKit types nothing into a date focused before its first layout; reading a size lays it out.
+      void focusTarget.offsetWidth;
+      focusTarget.focus();
+    }
   }
   function stepValid(i) {
     clearFieldErrors();

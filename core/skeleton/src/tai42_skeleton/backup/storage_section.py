@@ -1,8 +1,7 @@
 """The ``storage`` backup section: every stored file, its object and its ownership record.
 
 A row restores through the store's own acts, its record claimed or held through its object's write, so a row the
-store, a platform place or a holder refuses changes nothing and is reported. :func:`restored_texts` answers the texts
-the restore in progress writes, for the checks that judge against what the restore leaves.
+store, a platform place or a holder refuses changes nothing and is reported.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from tai42_skeleton.backup.registry import (
     _empty_report,
     current_import_mode,
     defer_to_import_end,
-    restored_view,
 )
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
@@ -144,12 +142,9 @@ async def _restore_storage_row(
     file holds it; an existing stored file is left untouched in skip mode and, outside it, takes
     the backup's object, then its record, while its record is held, so a row refused at its
     object write, or by a configuration holding the file, changes nothing.
-    A key on or under a platform place is refused, as is a key or content the provider refuses, and
-    content a stored object that uses the text refuses.
+    A key on or under a platform place is refused, as is a key or content the provider refuses.
     """
     from tai42_contract.storage import StoragePathConflictError
-
-    from tai42_skeleton.template.errors import StoredTextRefusedError
 
     resource_manager = tai42_app.storage.resource_manager
 
@@ -176,10 +171,6 @@ async def _restore_storage_row(
         return
     except StoragePathConflictError as exc:
         # A key colliding with stored objects: a directory still holding objects, or a file above it.
-        _reject_template(report, path, exc)
-        return
-    except StoredTextRefusedError as exc:
-        # A stored object that uses the text refuses this content for it.
         _reject_template(report, path, exc)
         return
     if replaced:
@@ -232,41 +223,9 @@ async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
     return report
 
 
-async def restored_texts() -> dict[str, str]:
-    """The UTF-8 texts the storage restore in progress writes, by path; ``{}`` outside one.
-
-    Under ``skip`` a path that is a stored file when the restore began is left out: the restore keeps
-    the stored file there.
-    """
-    return await restored_view(_STORAGE, _texts_written) or {}
-
-
-async def _texts_written(payload: Any) -> dict[str, str]:
-    if not isinstance(payload, dict):
-        return {}
-    rows: dict[str, bytes] = {}
-    for path, raw_entry in payload.items():
-        try:
-            rows[path] = _storage_row_content(path, raw_entry)[0]
-        except _StorageRowRefusedError:
-            continue  # Never written: the stored object stays.
-    if current_import_mode() == "skip":
-        for path in await stored_file_ownership().get_many(list(rows)):
-            del rows[path]
-    texts: dict[str, str] = {}
-    for path, data in rows.items():
-        try:
-            texts[path] = data.decode("utf-8")
-        except UnicodeDecodeError:
-            # Not text: its own write is refused by every template that reads it, so judging
-            # against what is stored there now reaches the same answer.
-            continue
-    return texts
-
-
 def register_storage_backup_section(registry: Any) -> None:
     """Register the ``storage`` section on ``registry``."""
     registry.register_section(_STORAGE, _export_storage, _import_storage)
 
 
-__all__ = ["register_storage_backup_section", "restored_texts"]
+__all__ = ["register_storage_backup_section"]

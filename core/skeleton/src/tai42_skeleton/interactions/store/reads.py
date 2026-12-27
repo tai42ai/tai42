@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import math
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -28,14 +29,18 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from . import serde, ttl
+from .address import AskAddress
 from .keys import _StoreKeys
 from .pending_order import PendingPosition, PendingQuestion
 from .records import (
+    AskHead,
     KillDue,
     KillTarget,
+    UnreadableQuestion,
     decode_kill_due,
     subjects_descriptor,
 )
@@ -44,12 +49,29 @@ if TYPE_CHECKING:
     from .writes import PruneResult
 
 
-def _raw_field(raw: dict[str | bytes, str | bytes], field: str) -> str | None:
-    """Read one field from a raw hash mapping, tolerant of a decode / no-decode redis client."""
-    for k, v in raw.items():
-        if serde.as_str(k) == field:
-            return serde.as_str(v)
-    return None
+logger = logging.getLogger(__name__)
+
+#: What reading a stored record raises where a field is missing or its model refuses it.
+_UNREADABLE = (KeyError, ValueError)
+
+
+def _text_fields(raw: dict[str | bytes, str | bytes]) -> dict[str, str]:
+    """A raw hash mapping as text, whether the client decodes or not."""
+    return {serde.as_str(k): serde.as_str(v) for k, v in raw.items()}
+
+
+def _pending_for_a_person(fields: dict[str, str]) -> bool:
+    """Whether a state hash holds a question a person has yet to answer; a caller ask is for the calling run."""
+    return fields.get("status") == "pending" and fields.get("to") != "caller"
+
+
+def _unreadable(interaction_id: str, group_id: str, fields: dict[str, str], exc: Exception) -> UnreadableQuestion:
+    """``interaction_id``'s question left out of a listing for ``exc``, logged."""
+    error = named_error_text(exc)
+    logger.warning("interactions: the stored question %s cannot be read and was left out: %s", interaction_id, error)
+    return UnreadableQuestion(
+        interaction_id=interaction_id, group_id=group_id, address=AskAddress.of_fields(fields), error=error
+    )
 
 
 # The read-only ``list_pending`` admin audit truncates each question to this many
@@ -83,9 +105,9 @@ class _StoreReads(_StoreKeys):
         r: Redis,
         *,
         now: datetime,
-        readable: Callable[[InteractionRequest], bool],
+        readable: Callable[[AskAddress], bool],
         limit: int = _PENDING_LIST_DEFAULT_LIMIT,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[UnreadableQuestion]]:
         """A read-only admin audit of the currently-parked async asks.
 
         Every member of the per-interaction expiry index (``pending:expiry``),
@@ -100,8 +122,9 @@ class _StoreReads(_StoreKeys):
         with :meth:`due_expiries` (the audit lists ALL parks, due or not, so it does
         not filter on it). For each id the state hash is fetched; an id whose state has
         vanished (answered/expired/pruned between the index read and the hash read) is
-        skipped, so a listed item always has live state, and a park ``readable`` refuses is skipped
-        after the bounded scan.
+        skipped, so a listed item always has live state, and a park whose address ``readable`` refuses is
+        skipped after the bounded scan. A park whose question cannot be read is left out of the items
+        and returned beside them.
 
         Per item: ``interaction_id``, ``group_id``, ``question`` (truncated to
         :data:`_PENDING_QUESTION_PREVIEW_CHARS`), ``channel``, ``recipient``,
@@ -110,38 +133,34 @@ class _StoreReads(_StoreKeys):
         ``expiry_at``, ``created_at``, ``mode``.
         """
         if limit <= 0:
-            return []
+            return [], []
         raw_ids = await r.zrange(self.pending_expiry_key, 0, limit - 1)
         items: list[dict[str, Any]] = []
+        unreadable: list[UnreadableQuestion] = []
         for raw_id in raw_ids:
             interaction_id = serde.as_str(raw_id)
             raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
-            state = serde.state_from_raw(raw)
-            if state is None or state.status != "pending":
-                # Vanished, or an answered member lingering in the index before the
-                # reaper reconciles it off: the index member is left untouched (that
+            fields = _text_fields(raw)
+            if not _pending_for_a_person(fields):
+                # Vanished, a caller ask, or an answered member lingering in the index before
+                # the reaper reconciles it off: the index member is left untouched (that
                 # stays the reaper's job) and the item is skipped, so a listed park is
-                # always live and still awaiting an answer.
+                # always live and still awaiting a person's answer.
                 continue
-            if _raw_field(raw, "to") == "caller":
-                # A caller ask never surfaces on a user-facing audit — it is addressed
-                # to the parent run, answered only by resuming it.
+            if not readable(AskAddress.of_fields(fields)):
                 continue
-            request = state.request
-            if not readable(request):
+            try:
+                request = InteractionRequest.model_validate_json(fields["request"])
+            except _UNREADABLE as exc:
+                unreadable.append(_unreadable(interaction_id, fields["group_id"], fields, exc))
                 continue
-            # ``thread_id`` is a denormalized hash field stamped only on an async park bound
-            # to a conversation thread, so it is read from the raw hash (absent → ``None``)
-            # rather than the parsed request (which never carries it). Normalize the key
-            # across a decode/no-decode redis client.
-            fields = {serde.as_str(k): serde.as_str(v) for k, v in raw.items()}
             question = request.question
             if len(question) > _PENDING_QUESTION_PREVIEW_CHARS:
                 question = question[:_PENDING_QUESTION_PREVIEW_CHARS]
             items.append(
                 {
                     "interaction_id": request.interaction_id,
-                    "group_id": state.group_id,
+                    "group_id": fields["group_id"],
                     "question": question,
                     "channel": request.channel,
                     "recipient": request.recipient,
@@ -152,7 +171,7 @@ class _StoreReads(_StoreKeys):
                     "mode": request.mode,
                 }
             )
-        return items
+        return items, unreadable
 
     async def parked_continuation_tools(self, r: Redis) -> list[str]:
         """Every currently-parked async interaction's ``continuation_tool``.
@@ -250,29 +269,25 @@ class _StoreReads(_StoreKeys):
         ``None`` when nothing live names this id. The ``delivery``/``run_delivery_id``/``subjects``
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
         self-contained so the kill's durable record, the keys it fires and its terminal delivery
-        survive the prune. ``continuation_tool`` is the continuation tool of the state hash's stored
-        request (a hash without a request is a torn record and raises) or the continuation-due
-        record's ``tool``.
+        survive the prune. ``continuation_tool`` is the state hash's own field or the continuation-due
+        record's ``tool``. A park's captured context that cannot be read is logged and left out: the
+        kill of a question never depends on reading it.
         """
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         if raw_state:
-            fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_state.items()}
+            fields = _text_fields(raw_state)
             raw_delivery = fields.get("delivery")
             raw_subjects = fields.get("subjects")
-            request = InteractionRequest.model_validate_json(fields["request"])
-            raw_park_context = fields.get("continuation_state_context")
             return KillTarget(
                 kind="park" if fields.get("status") == "pending" else "running",
                 group_id=fields.get("group_id"),
                 delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
                 run_delivery_id=fields.get("run_delivery_id"),
                 subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
-                continuation_tool=request.continuation_tool,
+                continuation_tool=fields.get("continuation_tool"),
                 identity=fields.get("continuation_identity"),
                 fingerprint=fields.get("continuation_fingerprint"),
-                state_context=(
-                    StateContext.model_validate_json(raw_park_context) if raw_park_context is not None else None
-                ),
+                state_context=self._park_context(interaction_id, fields),
             )
         raw_outcome = await cast(
             "Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(interaction_id))
@@ -325,6 +340,22 @@ class _StoreReads(_StoreKeys):
                 state_context=door.state_context,
             )
         return None
+
+    @staticmethod
+    def _park_context(interaction_id: str, fields: dict[str, str]) -> StateContext | None:
+        """The context a park captured; ``None`` where it captured none, and, logged, where it cannot be read."""
+        raw = fields.get("continuation_state_context")
+        if raw is None:
+            return None
+        try:
+            return StateContext.model_validate_json(raw)
+        except _UNREADABLE:
+            logger.exception(
+                "interactions: the captured context of %s cannot be read; its kill goes on without it, and what its "
+                "turn held for the reply stays parked",
+                interaction_id,
+            )
+            return None
 
     async def run_members(self, r: Redis, run_delivery_id: str) -> list[str]:
         """The park ids of the run ``run_delivery_id`` (``run_parks_key``), sorted.
@@ -441,8 +472,24 @@ class _StoreReads(_StoreKeys):
         raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         return serde.state_from_raw(raw)
 
-    async def pending(self, r: Redis) -> list[PendingQuestion]:
+    async def ask_head(self, r: Redis, interaction_id: str) -> AskHead | None:
+        """What the plain fields of ``interaction_id``'s state say of it; ``None`` where none is held."""
+        raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
+        if not raw:
+            return None
+        fields = _text_fields(raw)
+        return AskHead(
+            status=fields["status"],
+            group_id=fields["group_id"],
+            address=AskAddress.of_fields(fields),
+            session=fields.get("session"),
+            withdrawn_cause=fields.get("withdrawn_cause"),
+        )
+
+    async def pending(self, r: Redis) -> tuple[list[PendingQuestion], list[UnreadableQuestion]]:
         """The full pending-question set the paged list door serves, each with its place in the order.
+
+        Beside it, the pending questions whose stored record cannot be read.
 
         Ordered by ``pending_key`` score (the ``created_at`` of the question that
         made each group pending) then stream order within a group. Performs the same
@@ -463,6 +510,7 @@ class _StoreReads(_StoreKeys):
         """
         now = datetime.now(UTC)
         pending: list[PendingQuestion] = []
+        unreadable: list[UnreadableQuestion] = []
         for raw_group, group_score in await r.zrange(self.pending_key, 0, -1, withscores=True):
             group_id = serde.as_str(raw_group)
             group = SortedSetPosition(score=float(group_score), member=group_id)
@@ -472,33 +520,31 @@ class _StoreReads(_StoreKeys):
                 # the phantom from both so the badge/list don't count it.
                 await self._drop_phantom_group(r, group_id)
                 continue
-            requests = [
-                InteractionRequest.model_validate_json(serde.as_str(fields.get("request") or fields.get(b"request")))
-                for _entry_id, fields in entries
-            ]
-            places = [PendingPosition(group=group, entry_id=serde.as_str(entry_id)) for entry_id, _fields in entries]
+            ids = [_text_fields(entry)["interaction_id"] for _entry_id, entry in entries]
+            places = [PendingPosition(group=group, entry_id=serde.as_str(entry_id)) for entry_id, _entry in entries]
             # One pipeline for the whole group's state hashes — no N+1.
             pipe = r.pipeline()
-            for req in requests:
-                pipe.hgetall(self.state_key(req.interaction_id))
+            for interaction_id in ids:
+                pipe.hgetall(self.state_key(interaction_id))
             raw_states = await pipe.execute()
-            for place, req, raw in zip(places, requests, raw_states, strict=True):
-                state = serde.state_from_raw(raw)
-                if state is None or state.status != "pending":
+            for place, interaction_id, raw in zip(places, ids, raw_states, strict=True):
+                fields = _text_fields(raw)
+                if not _pending_for_a_person(fields):
                     continue
-                if _raw_field(raw, "to") == "caller":
-                    # A caller ask is addressed to the parent run and is answered only
-                    # by resuming it; it never appears on the user-facing pending list.
+                try:
+                    request = InteractionRequest.model_validate_json(fields["request"])
+                except _UNREADABLE as exc:
+                    unreadable.append(_unreadable(interaction_id, group_id, fields, exc))
                     continue
                 # An async park is NEVER pruned by this sync-deadline path: pruning
                 # it would drop its continuation on the floor. Its lifetime is
                 # governed by the expiry reaper (which fires the continuation) and
                 # the idle TTL — so it always shows in the inbox until then.
-                if state.request.mode != "async" and now >= state.request.timeout_at:
-                    await self.prune_pending(r, req.interaction_id, group_id)
+                if request.mode != "async" and now >= request.timeout_at:
+                    await self.prune_pending(r, interaction_id, group_id)
                     continue
-                pending.append(PendingQuestion(position=place, request=req))
-        return pending
+                pending.append(PendingQuestion(position=place, request=request))
+        return pending, unreadable
 
     async def _drop_phantom_group(self, r: Redis, group_id: str) -> None:
         """Take a group with no stream off both pending indexes; one a question joined meanwhile stays."""
@@ -523,7 +569,8 @@ class _StoreReads(_StoreKeys):
         matches. Each member is resolved to its full entry with a ``status``: ``asking`` (a pending
         caller/user ask), ``running`` (its continuation-due record stands — answered, resuming),
         ``finished``/``failed`` (a waiting outcome). A member whose backing record has vanished (a
-        resolved run's stale membership) is skipped. The caller resumes only ``asking`` caller
+        resolved run's stale membership) is skipped, and one whose question cannot be read is left out
+        and logged. The caller resumes only ``asking`` caller
         entries and takes ``finished``/``failed`` outcomes; the gate lives at the resume/take door.
 
         Oldest first: an ask by when it was asked, an outcome by when its run ended, an entry with
@@ -540,7 +587,13 @@ class _StoreReads(_StoreKeys):
                     members.append(member)
         dated: list[tuple[float, dict[str, Any]]] = []
         for member in members:
-            found = await self._parked_entry(r, member)
+            try:
+                found = await self._parked_entry(r, member)
+            except _UNREADABLE:
+                logger.exception(
+                    "interactions: the parked entry %s cannot be read and was left out of its subject's", member
+                )
+                continue
             if found is not None:
                 dated.append(found)
         dated.sort(key=lambda found: (found[0], found[1]["id"]))

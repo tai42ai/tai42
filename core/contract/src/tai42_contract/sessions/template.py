@@ -15,7 +15,7 @@ AGENT_TEMPLATE_DOCUMENT_KIND: Final = "agent"
 
 #: The template as an owned kind, a team thing.
 AGENT_TEMPLATE_KIND: Final = OwnedKind(
-    level=OwnershipLevel.TEAM, key="agents", noun=KindNoun(one="agent", many="agents")
+    level=OwnershipLevel.TEAM, key="agents", feature="agents", noun=KindNoun(one="agent", many="agents")
 )
 
 

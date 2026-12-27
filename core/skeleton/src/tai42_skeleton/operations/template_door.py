@@ -17,7 +17,6 @@ from tai42_skeleton.template.errors import (
     FilesNotConfiguredError,
     HolderUnreadableError,
     StoredObjectHeldError,
-    StoredTextRefusedError,
 )
 
 
@@ -25,17 +24,14 @@ from tai42_skeleton.template.errors import (
 async def template_door() -> AsyncIterator[None]:
     """Translate the template layer's typed refusals into the operation error the adapter maps to a status.
 
-    The one seam every operation runs a template-layer load, write or delete through: a held
-    object, and a stored text whose holders refuse its new content, are the ``409`` naming the
-    holders the caller may read; an unreadable holder the ``500`` with the same text, a missing
-    ``files`` extra the ``501`` carrying its code. Any other error passes through as it is.
+    The one seam every operation runs a template-layer load, write or delete through: a held object is the ``409``
+    naming the holders the caller may read; an unreadable holder the ``500`` with the same text, a missing ``files``
+    extra the ``501`` carrying its code. Any other error passes through as it is.
     """
     try:
         yield
     except StoredObjectHeldError as exc:
         raise await holders_refusal(exc.head, exc.holders, "remove those references first") from exc
-    except StoredTextRefusedError as exc:
-        raise await holders_refusal(exc.head, exc.holders, "store a text they accept") from exc
     except HolderUnreadableError as exc:
         raise OperationFailedError(str(exc)) from exc
     except FilesNotConfiguredError as exc:

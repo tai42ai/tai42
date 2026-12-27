@@ -41,6 +41,8 @@ def list_interactions(
 ) -> None:
     """List the questions waiting for your answer.
 
+    A question that cannot be read is named after them with why; ``tai interactions cancel`` ends it.
+
     Example: ``tai interactions list --page-size 50``
     """
     ctx_obj = app_context(ctx)
@@ -57,6 +59,8 @@ def list_interactions(
         ["interaction_id", "question", "answer_format", "format_payload", "payload", "created_at", "timeout_at"],
         items_key="items",
     )
+    if data.get("unreadable") and not ctx_obj.json_output:
+        emit_result(ctx_obj, {"unreadable": data["unreadable"]})
 
 
 @app.command("pending")

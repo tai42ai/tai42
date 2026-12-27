@@ -9,6 +9,7 @@ acting for itself, bound by the jobs it starts for itself; every check allows it
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -85,6 +86,15 @@ class CallerIdentity:
     principal_is_admin: bool = False
     key_fingerprint: str | None = None
     is_request: bool = False
+
+    @property
+    def acting_value(self) -> str:
+        """The opaque value a plugin reads through ``acting_identity``: equal for equal rights alone.
+
+        Encodes what the ownership and secret checks read of an identity. JSON keeps a missing name apart from
+        an empty one and a name's own characters apart from the separators.
+        """
+        return json.dumps([self.user_id, self.principal, self.is_internal, self.is_admin, self.principal_is_admin])
 
     def past_request(self) -> CallerIdentity:
         """The identity work that outlives the request acts as: the built one, before the request bound it.

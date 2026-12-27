@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from tai42_contract.app.facets.routing import RouteAction
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import (
     CARRY_FORWARD,
     CarryForward,
     PresetActivationCascade,
     PresetBody,
     PresetInputSchemaSupport,
+    PresetOwnership,
     PresetSeed,
     PresetStore,
     PresetWriteValidator,
@@ -217,6 +219,18 @@ class AppPresets(Protocol):
         rename/delete dependents pass. Raises
         :class:`~tai42_contract.presets.errors.PresetNotFoundError` for a name that is not a known
         preset.
+        """
+        ...
+
+    async def reached(self, name: str, act: OwnershipAct) -> PresetOwnership:
+        """Preset ``name``'s ownership record once the acting principal may do ``act`` on it.
+
+        For a plugin that keeps something of its own beside a preset, so its doors follow the
+        preset's owner and shares. Raises
+        :class:`~tai42_contract.ownership.RecordOutOfReachError` for an act the principal does
+        not reach, and the same for a name no preset holds, and
+        :class:`~tai42_contract.ownership.RecordDisabledError` for a use of a disabled preset
+        and a sharee's read of one.
         """
         ...
 

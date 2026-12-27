@@ -5,8 +5,8 @@ A def's call of itself (a ``recursive_call``: a def's own name inside its body, 
 no analysis knows. The call that enters a def whose body calls itself evaluates that body over a *context*: the input
 and the arguments of that call, widened by those of the calls of itself. Each call of itself yields the *summary*,
 what the evaluations of the body have yielded so far (nothing at first), and the body is evaluated again until neither
-the summary nor the context grows; the last evaluation's value is the call's value, and the findings of the evaluations
-before it are dropped. Its reads are those of every evaluation.
+the summary nor the context grows; the last evaluation's value is the call's value. Its reads are those of every
+evaluation.
 
 A call of itself is covered by the context when each alternative of its input and of each ``$x`` argument is one the
 context holds or a narrower one (the same read off the same data, of a category or a scalar the context's alternative
@@ -173,20 +173,15 @@ class Recursions:
         numbering: Callable[[], Numbering],
         advance: Callable[[Numbering], None],
         consume: Callable[[Value], None],
-        findings: Callable[[], tuple[int, ...]],
-        drop_findings: Callable[[tuple[int, ...]], None],
     ) -> None:
         """Fixpoints of one analysis.
 
-        ``numbering`` and ``advance`` are the analysis's numbering; ``consume`` reads a value whole; ``findings`` marks
-        the findings held so far and ``drop_findings`` drops those found after a mark.
+        ``numbering`` and ``advance`` are the analysis's numbering; ``consume`` reads a value whole.
         """
         self._memo = memo
         self._numbering = numbering
         self._advance = advance
         self._consume = consume
-        self._findings = findings
-        self._drop_findings = drop_findings
         self._open: dict[int, list[Summary]] = {}
         self._calls_itself: dict[int, bool] = {}
 
@@ -198,7 +193,6 @@ class Recursions:
         summary = Summary(closure, v, arguments, filters, self._numbering(), self._consume)
         summaries = self._open.setdefault(id(closure), [])
         summaries.append(summary)
-        mark = self._findings()
         try:
             with self._memo.unsettled(summary):
                 while True:
@@ -206,7 +200,6 @@ class Recursions:
                     value = body(summary.input, tuple(summary.arguments))
                     if not summary.used or not (summary.take(value) or summary.grown):
                         return value
-                    self._drop_findings(mark)
         finally:
             summaries.pop()
             if not summaries:

@@ -42,8 +42,6 @@ if TYPE_CHECKING:
     from tai42_contract.sessions import HandedInput, SessionInput
     from tai42_contract.states import StateBinding, StateSubject
 
-#: The role-gated feature the schedules' doors sit under.
-SCHEDULE_FEATURE = "schedules"
 
 #: The schedule door: every scheduled fire enters through it.
 SCHEDULE_DOOR = DoorDeclaration(

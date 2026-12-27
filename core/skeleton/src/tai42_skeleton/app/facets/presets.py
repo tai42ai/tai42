@@ -15,11 +15,13 @@ if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
     from tai42_contract.manifest import ExtensionElement
+    from tai42_contract.ownership import OwnershipAct
     from tai42_contract.presets import (
         CarryForward,
         PresetActivationCascade,
         PresetBody,
         PresetInputSchemaSupport,
+        PresetOwnership,
         PresetSeed,
         PresetStore,
         PresetWriteValidator,
@@ -317,6 +319,12 @@ class PresetsFacet(_Facet):
             raise PresetNotFoundError(name)
         _uses, used_by = await _reference_maps(bodies)
         return used_by[name]
+
+    async def reached(self, name: str, act: OwnershipAct) -> PresetOwnership:
+        """Preset ``name``'s ownership record once the one check lets the acting principal do ``act`` on it."""
+        from tai42_skeleton.operations.presets.ownership import reached_preset
+
+        return await reached_preset(name, act)
 
     async def set_version_tags(self, name: str, version: int, tags: list[str]) -> None:
         """Replace the per-version ``tags`` annotation of one preset version.

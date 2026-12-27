@@ -92,7 +92,7 @@ def _serve_caller_ask_after(platform: AskingPlatform, count: int) -> None:
 async def _assert_withdrawn(platform: AskingPlatform, interaction_id: str) -> None:
     """The question is out of every index and the answer door finds no interaction."""
     assert await platform.store.get_state(platform.redis, interaction_id) is None
-    assert await platform.store.pending(platform.redis) == []
+    assert await platform.store.pending(platform.redis) == ([], [])
     assert platform.indexes_naming(interaction_id) == []
     with subject_context(), pytest.raises(NotFoundError, match="Interaction not found"):
         await answer_interaction(interaction_id, "late")

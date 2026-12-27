@@ -58,6 +58,9 @@ class RoutingRowsManager(BaseConversationsManager):
     async def get_route(self, route_name):
         return self._routes.get(route_name)
 
+    async def route_ownership(self, route_name):
+        raise NotImplementedError
+
     async def delete_route(self, route_name):
         return False
 

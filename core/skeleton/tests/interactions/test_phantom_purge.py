@@ -204,7 +204,7 @@ async def test_the_pending_read_keeps_a_group_a_question_joined_while_it_was_rea
     await store.pending(fake_redis)
 
     assert "g" in fake_redis._zsets[store.pending_deadline_key]
-    assert [entry.request.interaction_id for entry in await store.pending(fake_redis)] == ["live"]
+    assert [entry.request.interaction_id for entry in (await store.pending(fake_redis))[0]] == ["live"]
 
 
 async def test_the_pending_read_takes_a_group_whose_stream_lapsed_off_both_lists(fake_redis):
@@ -212,7 +212,7 @@ async def test_the_pending_read_takes_a_group_whose_stream_lapsed_off_both_lists
     await store.add(fake_redis, _req("dead", "g", store, created_offset=-120, timeout_offset=-60), idle_ttl=100)
     fake_redis._drop(store.group_key("g"))
 
-    assert await store.pending(fake_redis) == []
+    assert await store.pending(fake_redis) == ([], [])
 
     assert "g" not in fake_redis._zsets.get(store.pending_key, {})
     assert "g" not in fake_redis._zsets.get(store.pending_deadline_key, {})

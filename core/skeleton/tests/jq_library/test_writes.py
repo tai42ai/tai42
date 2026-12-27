@@ -1,8 +1,7 @@
 """Every write of the stored jq library goes through one checked write, one writer at a time.
 
 Two writers of the library racing each other each see the library the other leaves, so no pair of writes that
-each verify alone stores a library that refuses; and a write that breaks a stored state template's program is
-refused naming it, with nothing changed. Driven through the doors over the installed place
+each verify alone stores a library that refuses. Driven through the doors over the installed place
 (:mod:`tests._fakes.jq_library_place`), with uploads held mid-write so the writers overlap.
 """
 
@@ -15,14 +14,17 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
-from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.compute import compute_pool
+from tai42_kit.utils.data import jq_util
+from tai42_kit.utils.data.jq_errors import JqCompileError
+from tai42_kit.utils.data.jq_util import run_jq_first
 
 import tai42_skeleton.jq_library.writes as writes_mod
 import tai42_skeleton.operations.state_templates as template_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
 from tai42_skeleton.backup.registry import BackupRegistry, import_mode
-from tai42_skeleton.jq_library import library_candidate, library_texts
+from tai42_skeleton.jq_library.holder import build_held_library, library_texts
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
@@ -61,9 +63,9 @@ async def _overlapped(place: LibraryPlace, *writes: Awaitable[object]) -> list[o
     return await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _stored_library_verifies() -> None:
+async def _stored_library_builds() -> None:
     manager = tai42_app.storage.resource_manager
-    await library_candidate(manager, await library_texts(manager, {}), instance.app.bus)
+    await build_held_library(await library_texts(manager, {}), [])
 
 
 def _one_refused(results: list[object]) -> ValidationRejectedError:
@@ -87,20 +89,7 @@ async def test_two_templates_bringing_one_def_at_once_store_one_and_refuse_the_o
     assert "helper" in str(refused)
     assert "jq-library/state-templates/one.jq" in str(refused)
     assert "jq-library/state-templates/two.jq" in str(refused)
-    await _stored_library_verifies()
-
-
-async def test_a_set_dropping_a_file_a_template_installing_at_once_calls_is_one_refusal(place: LibraryPlace) -> None:
-    place.store.items["jq-library/files/lib_x.jq"] = "def lib_x: 1;"
-
-    results = await _overlapped(
-        place,
-        put_jq_library_files({"base.jq": "def base: 6;"}),
-        template_ops.put_state_template("user", _PLAIN, jq="def user_x: lib_x + 1;"),
-    )
-
-    _one_refused(results)
-    await _stored_library_verifies()
+    await _stored_library_builds()
 
 
 async def test_two_sets_at_once_leave_exactly_the_later_set(place: LibraryPlace) -> None:
@@ -118,145 +107,116 @@ async def test_two_sets_at_once_leave_exactly_the_later_set(place: LibraryPlace)
     )
     later = next(result for result in results if isinstance(result, dict) and result["deleted"])
     assert later["deleted"] in (["a.jq"], ["b.jq"])
-    await _stored_library_verifies()
+    await _stored_library_builds()
 
 
-async def test_a_set_calling_a_def_a_template_delete_removes_at_once_is_one_refusal(place: LibraryPlace) -> None:
-    await template_ops.put_state_template("tpl", _PLAIN, jq="def tpl_def: 1;")
+async def test_a_set_compiles_its_own_files_and_no_other_stored_one(place: LibraryPlace) -> None:
+    place.store.items["jq-library/state-templates/broken.jq"] = "def broken: undefined_there;"
 
-    results = await _overlapped(
-        place,
-        put_jq_library_files({"base.jq": _BASE, "uses.jq": "def uses_tpl: tpl_def;"}),
-        template_ops.delete_state_template("tpl"),
-    )
+    result = await put_jq_library_files({"base.jq": _BASE, "a.jq": "def a: base + 1;"})
 
-    _one_refused(results)
-    await _stored_library_verifies()
+    assert result["written"] == ["a.jq"]
+    assert await run_jq_first("a", None) == 6
 
 
-# --------------------------------------------------------------------------- #
-# A stored template's programs against the library a write makes              #
-# --------------------------------------------------------------------------- #
-async def _installed_caller(place: LibraryPlace) -> None:
-    await template_ops.put_state_template("tee", _PLAIN, jq="def t_helper($p): $p + 1;")
-    await template_ops.put_state_template("user", _calling("t_helper(1) > 0"))
-    place.bus.publish_calls.clear()
+@pytest.fixture
+def asked_jobs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """The jobs over the library asked of the workers, one asked again with the library in hand counted once."""
+    asked: list[tuple[Any, ...]] = []
+    pool = compute_pool()
+
+    class _Asked:
+        async def run(self, run: Any, library: object, *job: Any, timeout: float) -> object:
+            if isinstance(library, str):
+                asked.append(job)
+            return await pool.run(run, library, *job, timeout=timeout)
+
+    monkeypatch.setattr(jq_util, "compute_pool", _Asked)
+    return asked
 
 
-def _names_the_broken_program(excinfo: pytest.ExceptionInfo[ValidationRejectedError]) -> None:
-    message = str(excinfo.value)
-    assert excinfo.value.status == 422
-    assert "state template 'user'" in message
-    assert "uses" in message
-    assert "t_helper/1 is not defined" in message
+@pytest.mark.usefixtures("place")
+async def test_the_defs_of_the_uploaded_files_are_compiled_many_in_one_job(asked_jobs: list[tuple[Any, ...]]) -> None:
+    files = {f"f{n}.jq": f"def f{n}($x): $x + base;\ndef g{n}: f{n}(1);" for n in range(50)}
+
+    await put_jq_library_files({"base.jq": _BASE, **files})
+
+    assert [job.__name__ for job, *_args in asked_jobs] == ["def_groups_job", "refused_defs_job"]
 
 
-async def test_a_replace_dropping_a_def_a_stored_template_calls_is_refused(place: LibraryPlace) -> None:
-    await _installed_caller(place)
-    before = dict(place.store.items)
+# -- a stored file that is no plain jq ----------------------------------------------------------------------------
 
-    with pytest.raises(ValidationRejectedError) as excinfo:
-        await template_ops.put_state_template("tee", _PLAIN, jq="def other: 1;", replace=True)
-
-    _names_the_broken_program(excinfo)
-    assert place.store.items == before
-    assert place.published() == []
+_INCLUDING = 'def {name}: {{% include "shared/words.txt" %}};'
 
 
-async def test_a_delete_of_a_template_whose_def_a_stored_template_calls_is_refused(place: LibraryPlace) -> None:
-    await _installed_caller(place)
-    before = dict(place.store.items)
-
-    with pytest.raises(ValidationRejectedError) as excinfo:
-        await template_ops.delete_state_template("tee")
-
-    _names_the_broken_program(excinfo)
-    assert place.store.items == before
-    assert await place.states.get_template("tee") is not None
-    assert place.published() == []
+@pytest.fixture
+def including(place: LibraryPlace) -> LibraryPlace:
+    """The place holding an uploaded file and a template's jq file, each with a def that includes a stored text."""
+    place.store.items["shared/words.txt"] = '["a", "b"]'
+    place.store.items["jq-library/files/words.jq"] = _INCLUDING.format(name="words")
+    place.store.items["jq-library/state-templates/tee.jq"] = _INCLUDING.format(name="t_words")
+    return place
 
 
-async def test_a_set_dropping_a_def_a_stored_template_calls_is_refused(place: LibraryPlace) -> None:
-    place.store.items["jq-library/files/helpers.jq"] = "def t_helper($p): $p + 1;"
-    await template_ops.put_state_template("user", _calling("t_helper(1) > 0"))
-    place.bus.publish_calls.clear()
-    before = dict(place.store.items)
+async def test_a_template_is_saved_beside_stored_files_that_are_no_plain_jq(including: LibraryPlace) -> None:
+    await template_ops.put_state_template("other", _calling("helper > base"), jq="def helper: base + 1;")
 
-    with pytest.raises(ValidationRejectedError) as excinfo:
-        await put_jq_library_files({"base.jq": _BASE})
-
-    _names_the_broken_program(excinfo)
-    assert place.store.items == before
-    assert place.published() == []
+    assert await run_jq_first("helper", None) == 6
 
 
-async def test_a_replace_dropping_a_def_only_its_own_old_document_called_is_accepted(place: LibraryPlace) -> None:
-    await template_ops.put_state_template("tee", _calling("t_helper(1) > 0"), jq="def t_helper($p): $p + 1;")
+async def test_each_door_mends_its_own_file_that_is_no_plain_jq(including: LibraryPlace) -> None:
+    await put_jq_library_files({"base.jq": _BASE, "words.jq": _INCLUDING.format(name="words")})
+    assert await run_jq_first("words", None) == ["a", "b"]
+    with pytest.raises(JqCompileError, match=r"^calls t_words/0 of jq library file .*, which cannot be read"):
+        await run_jq_first("t_words", None)
 
-    await template_ops.put_state_template("tee", _PLAIN, jq="def other: 1;", replace=True)
-
-    assert place.store.items["jq-library/state-templates/tee.jq"] == "def other: 1;"
-    await _stored_library_verifies()
+    await template_ops.put_state_template("tee", _calling("t_words"), jq=_INCLUDING.format(name="t_words"))
+    assert await run_jq_first("t_words", None) == ["a", "b"]
 
 
-async def test_a_replace_leaving_the_jq_file_as_stored_builds_and_referees_nothing(
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("def ok: 1;\n.a", r"file 'jq-library/files/bad\.jq' is not a run of top-level defs: an unexpected"),
+        ("def ok: 1;\ndef bad: other::f;", r"file 'jq-library/files/bad\.jq', def bad/0 cannot be read: a module"),
+        (
+            "def ok: 1;\ndef bad: ok + t_words;",
+            r"file 'jq-library/files/bad\.jq', def bad/0 does not compile: calls t_words/0 of jq",
+        ),
+        ("def one: two;\ndef two: one;", r"call each other in a cycle: one/0 .* -> two/0 .* -> one/0"),
+    ],
+    ids=["no-run-of-defs", "a-def-that-cannot-be-read", "a-call-of-a-stored-def-that-cannot", "a-cycle"],
+)
+async def test_an_uploaded_file_that_does_not_compile_is_refused_with_nothing_written(
+    including: LibraryPlace, text: str, message: str
+) -> None:
+    before = dict(including.store.items)
+
+    with pytest.raises(ValidationRejectedError, match=message):
+        await put_jq_library_files({"base.jq": _BASE, "bad.jq": text})
+
+    assert including.store.items == before
+
+
+async def test_a_replace_leaving_the_jq_file_as_stored_builds_nothing(
     place: LibraryPlace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await _installed_caller(place)
-    asked: list[object] = []
-
-    async def spy(changes: object) -> list[str]:
-        asked.append(changes)
-        return []
+    await template_ops.put_state_template("tee", _PLAIN, jq="def t_helper($p): $p + 1;")
+    place.bus.publish_calls.clear()
 
     async def no_candidate(*_args: object) -> None:
         raise AssertionError("a write changing no library file builds no candidate")
 
-    tai42_app.storage.register_jq_library_referee(spy)
-    monkeypatch.setattr(writes_mod, "library_candidate", no_candidate)
+    monkeypatch.setattr(writes_mod, "build_held_library", no_candidate)
 
     await template_ops.put_state_template(
         "tee", _PLAIN | {"description": "v2"}, jq="def t_helper($p): $p + 1;", replace=True
     )
 
-    assert asked == []
     assert place.published() == []
     stored = await place.states.get_template("tee")
     assert stored is not None
     assert stored.description == "v2"
-
-
-# --------------------------------------------------------------------------- #
-# The files a write names, against the referees                                #
-# --------------------------------------------------------------------------- #
-async def test_the_referees_are_asked_about_every_file_a_write_names(place: LibraryPlace) -> None:
-    await template_ops.put_state_template("tee", _PLAIN, jq="def t: 1;")
-    asked: list[object] = []
-
-    async def spy(changes: object) -> list[str]:
-        asked.append(changes)
-        return []
-
-    tai42_app.storage.register_jq_library_referee(spy)
-    changes = {"jq-library/files/u.jq": "def g: 1;", "jq-library/state-templates/tee.jq": "def t: 1;"}
-
-    async with writes_mod.checked_library_write(lambda _stored: changes) as write:
-        await write.commit()
-
-    assert asked == [changes]
-
-
-async def test_a_template_whose_file_the_write_names_is_not_compiled_against_it(place: LibraryPlace) -> None:
-    place.store.items["jq-library/files/u.jq"] = "def g: 1; def h: 2;"
-    await template_ops.put_state_template("tee", _calling("h > 0"), jq="def t: 1;")
-
-    async with writes_mod.checked_library_write(
-        lambda _stored: {"jq-library/files/u.jq": "def g: 1;", "jq-library/state-templates/tee.jq": "def t: 2;"}
-    ) as write:
-        await write.commit()
-
-    assert place.store.items["jq-library/files/u.jq"] == "def g: 1;"
-    assert place.store.items["jq-library/state-templates/tee.jq"] == "def t: 2;"
 
 
 # -- a forked job child: no member of the fleet, and a writer of the shared store like any other -----------------
@@ -365,21 +325,6 @@ async def test_without_a_storage_provider_a_template_with_a_jq_file_is_the_501(n
     assert await no_store.states_store.list_templates() == []
 
 
-async def test_without_a_storage_provider_the_library_changes_storing_a_text_are_the_501(
-    no_store: LibraryPlace,
-) -> None:
-    with pytest.raises(NoStorageProviderError):
-        await writes_mod.library_changes(lambda _stored: {"jq-library/files/new.jq": "def new: 1;"})
-
-
-async def test_without_a_storage_provider_a_change_storing_no_text_leaves_the_empty_library(
-    no_store: LibraryPlace,
-) -> None:
-    changes = await writes_mod.library_changes(lambda _stored: {"jq-library/files/base.jq": None})
-    assert await writes_mod.library_texts_after(changes) == {}
-    assert await writes_mod.library_after({}) is NO_LIBRARY
-
-
 @pytest.mark.usefixtures("door_context")
 async def test_a_library_file_whose_include_its_writer_cannot_read_is_the_422_naming_it(
     gated_library: GatedLibrary,
@@ -390,3 +335,15 @@ async def test_a_library_file_whose_include_its_writer_cannot_read_is_the_422_na
     assert excinfo.value.status == 422
     assert str(excinfo.value).startswith("jq library file 'jq-library/files/x.jq' does not render: ")
     assert "jq-library/files/x.jq" not in gated_library.provider.items
+
+
+@pytest.mark.usefixtures("door_context")
+async def test_a_library_file_is_stored_as_it_renders_for_its_writer_and_runs_for_everyone(
+    gated_library: GatedLibrary,
+) -> None:
+    stage_stored_file(gated_library.records, "a/secret", "hidden", owner="a")
+    with bound_caller_identity("a"):
+        await put_jq_library_files({"x.jq": 'def x: "{% include "a/secret" %}";'})
+    assert gated_library.provider.items["jq-library/files/x.jq"] == b'def x: "hidden";'
+    with bound_caller_identity("b"):
+        assert await run_jq_first("x", None) == "hidden"

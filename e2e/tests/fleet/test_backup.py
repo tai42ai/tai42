@@ -538,10 +538,11 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
     """The ``jq_library`` section carries every file under the library's place, the uploaded file
-    and the template's jq file, each by its key relative to the place; the ``states`` section the
-    template's document, the state and the attachment. Both are exported, the template and the
-    library file are removed, and a restore of the two sections brings the library back in one
-    checked write and the template's document after it, so the program evaluates again."""
+    and the template's jq file, each by its key relative to the place and as the text it rendered to
+    at its upload; the ``states`` section the template's document, the state and the attachment. Both
+    are exported, the template and the library file are removed, and a restore of the two sections
+    brings the library back in one checked write and the template's document after it, so the program
+    evaluates again."""
     stack = fresh_stack(build_backup_storage_stack)
     api = stack.api()
     prefix = uniq("rt")
@@ -576,9 +577,11 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     assert export.status_code == 200, export.text
     backup = export.json()
     assert backup["errors"] == {}, backup["errors"]
+    # A file is stored as it renders, and a render drops the text's last newline.
+    stored_jq = jq_file.removesuffix("\n")
     assert backup["sections"]["jq_library"]["files"] == {
-        f"files/{library_key}": f"def {prefix}_base: 40;\n",
-        f"state-templates/{template}.jq": jq_file,
+        f"files/{library_key}": f"def {prefix}_base: 40;",
+        f"state-templates/{template}.jq": stored_jq,
     }
     assert any(t["name"] == template for t in backup["sections"]["states"]["templates"])
 
@@ -595,5 +598,5 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     assert result["sections"]["jq_library"]["details"]["files"]["created"] == 2, result
     assert result["sections"]["states"]["details"]["templates"]["created"] == 1, result
 
-    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == jq_file
+    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == stored_jq
     assert (await api.get(program))["value"] == 42

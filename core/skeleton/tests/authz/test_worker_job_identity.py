@@ -16,7 +16,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, caller_may_read_secrets
+from tai42_contract.access_control import (
+    KEY_FINGERPRINT_CLAIM,
+    OWNER_USER_ID_CLAIM,
+    acting_identity,
+    caller_may_read_secrets,
+)
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRowError, StoredSchedule
 from tai42_contract.errors import ErrorKind, error_kind
@@ -57,10 +62,12 @@ class _Tools:
     def __init__(self) -> None:
         self.runs: list[tuple[str, Any, Any]] = []
         self.secret_capability_seen: list[bool] = []
+        self.acting_seen: list[str | None] = []
 
     async def run_tool(self, name: str, arguments: Any, *, offload_sync: bool = False) -> str:
         self.runs.append((name, get_execution_identity(), current_state_context()))
         self.secret_capability_seen.append(caller_may_read_secrets())
+        self.acting_seen.append(acting_identity())
         return "ran"
 
 
@@ -208,3 +215,28 @@ def test_gate_on_a_schedule_job_with_no_pair_is_refused_as_the_schedule_door_ont
     assert name == "nightly"
     assert error is not None
     assert error.message == "the schedule door's identity cannot be bound: it names no key"
+
+
+def test_gate_on_a_schedule_s_fire_and_a_worker_job_have_the_acting_value_of_their_key(
+    monkeypatch: pytest.MonkeyPatch, ac_env, worker_app
+) -> None:
+    set_execution_gate(monkeypatch, enable=True)
+    ac_env.add_policy("alice", scopes=["tools"])
+    for key in ("svc-a", "svc-b"):
+        ac_env.add_policy(
+            key, scopes=["tools"], policy_data={OWNER_USER_ID_CLAIM: "alice", KEY_FINGERPRINT_CLAIM: "fp-1"}
+        )
+    bind = worker_app.interactions.bound_execution_identity_for_fire
+
+    async def run() -> None:
+        for key in ("svc-a", "svc-b"):
+            async with bind(key, "fp-1", owner="alice"):
+                await worker_app.tools.run_tool("greet", {})
+        async with worker_app.interactions.continuation_job_frame("svc-a", "fp-1", _CONTEXT):
+            await worker_app.tools.run_tool("greet", {})
+        assert acting_identity() is None
+
+    asyncio.run(run())
+    first, second, continued = worker_app.tools.acting_seen
+    assert None not in (first, second)
+    assert first == continued != second

@@ -81,12 +81,12 @@ def _read(world: ActsWorld) -> Callable[[], Awaitable[OwnedRecord]]:
 
 async def _share(world: ActsWorld, write: Write) -> Any:
     with acting_as(world.maker):
-        return await share_record(GADGETS, _NAME, "*", feature=_FEATURE, read=_read(world), write=write)
+        return await share_record(GADGETS, _NAME, "*", read=_read(world), write=write)
 
 
 async def _edit(world: ActsWorld, write: Write) -> None:
     with acting_as(world.maker):
-        async with owners_write(GADGETS, _NAME, OwnershipAct.EDIT, feature=_FEATURE, read=_read(world)) as record:
+        async with owners_write(GADGETS, _NAME, OwnershipAct.EDIT, read=_read(world)) as record:
             await write(Gadget(**kept_ownership(record)))
 
 
@@ -95,7 +95,7 @@ async def _upsert(world: ActsWorld, write: Write) -> None:
         return world.gadgets.records.get(_NAME)
 
     with acting_as(world.maker):
-        async with upserted_ownership(GADGETS, _NAME, feature=_FEATURE, read=read) as fields:
+        async with upserted_ownership(GADGETS, _NAME, read=read) as fields:
             await write(Gadget(**fields))
 
 

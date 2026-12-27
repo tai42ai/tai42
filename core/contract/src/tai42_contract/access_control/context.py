@@ -13,6 +13,10 @@ anonymous caller, or code running where no identity is bound, is never treated a
 secret-capable. A plugin gates a host-secret-exposing primitive on it so the reach of that
 primitive is by construction identical to the reach of the secret fence.
 
+With that same identity the host binds an opaque value standing for its rights, read back
+through :func:`acting_identity`: what a plugin keeps a thing under when the thing was made with
+the rights of the run that made it.
+
 While the host validates a request's credential it binds the protected resource the
 request addresses, read back through :func:`get_request_resource`, so an identity
 provider can bind a token's audience to the endpoint it was issued for.
@@ -23,12 +27,15 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 
 __all__ = [
+    "acting_identity",
     "caller_may_read_secrets",
     "get_current_user_id",
     "get_request_resource",
+    "reset_acting_identity",
     "reset_request_resource",
     "reset_request_secret_capability",
     "reset_request_user_id",
+    "set_acting_identity",
     "set_request_resource",
     "set_request_secret_capability",
     "set_request_user_id",
@@ -36,6 +43,7 @@ __all__ = [
 
 _current_user_id: ContextVar[str | None] = ContextVar("tai42_current_user_id", default=None)
 _current_secret_capability: ContextVar[bool] = ContextVar("tai42_current_secret_capability", default=False)
+_current_acting_identity: ContextVar[str | None] = ContextVar("tai42_current_acting_identity", default=None)
 _current_request_resource: ContextVar[str | None] = ContextVar("tai42_current_request_resource", default=None)
 
 
@@ -87,6 +95,32 @@ def reset_request_secret_capability(token: Token[bool]) -> None:
     Pairs with the matching :func:`set_request_secret_capability` call.
     """
     _current_secret_capability.reset(token)
+
+
+def acting_identity() -> str | None:
+    """Return the opaque value of the identity the current run acts as, or ``None`` when none is bound.
+
+    Two runs whose values are equal are decided alike by every ownership and secret check the host
+    makes on who acts; a check it makes on another, such as the owner of a record the run uses, is no
+    part of it. ``None`` is a run no identity is bound for, which may read nothing while access
+    control is on. The host binds the value with every identity a run acts as, a request's or a
+    background run's. Compare it only: its text is the host's own and holds nothing to read.
+    """
+    return _current_acting_identity.get()
+
+
+def set_acting_identity(value: str | None) -> Token[str | None]:
+    """Bind ``value`` as the acting identity's and return the reset token.
+
+    The host calls this with each identity a run binds; pass the returned token to
+    :func:`reset_acting_identity` to restore the previous value.
+    """
+    return _current_acting_identity.set(value)
+
+
+def reset_acting_identity(token: Token[str | None]) -> None:
+    """Restore the acting identity to the value captured in ``token`` by the matching :func:`set_acting_identity`."""
+    _current_acting_identity.reset(token)
 
 
 def get_request_resource() -> str | None:

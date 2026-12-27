@@ -3,10 +3,11 @@
 Both sides of the seam use the program shape: the evaluation input every compiled program reads
 (:func:`envelope`) and the source a program is built from (:class:`JqSource`). The rest runs inside
 a worker process of
-:func:`tai42_kit.compute.compute_pool`: a program is built from a :class:`JqSource` with the process
-environment sealed out, compiled (:func:`compile_jq`), and cached in the worker under the digest the
-caller computed from that source; the caller sends the digest with every evaluation and the source
-only when the worker reports a miss, so a warm evaluation ships the digest and the input text alone.
+:func:`tai42_kit.compute.compute_pool`: a :class:`JqProgram` is composed with the jq library into a
+:class:`JqSource`, compiled with the process environment sealed out (:func:`compile_jq`), and cached in
+the worker under the digest the caller computed from the program and the library; the caller sends the
+digest with every evaluation and the program only when the worker reports a miss, so a warm evaluation
+ships the digest and the input text alone.
 The number of values an evaluation takes travels in the envelope and bounds the program itself, so a
 worker runs every program to its end and keeps no evaluation's input past it; a program that ends
 itself does so through the same end, ``halt`` ending its stream and ``halt_error`` raising.
@@ -15,21 +16,34 @@ program passes through keeps every digit it was written with, where the binding'
 each number a double; a number the program computes is the double jq prints, to 17 digits.
 A program that does not compile raises :class:`~tai42_kit.utils.data.jq_errors.JqCompileError`; one
 that raises while it runs, :class:`~tai42_kit.utils.data.jq_errors.JqEvaluationError`.
+
+A worker holds the last jq library it was handed, and a job that reads programs runs over it
+(:func:`library_job`): the caller names the library by its digest and hands it over only to a worker that answers
+:class:`~tai42_kit.utils.data.jq_errors.LibraryNeeded`.
 """
+
+from __future__ import annotations
 
 import json
 import math
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence, Set
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cachetools import LRUCache
+from tai42_contract.jq_library import FunctionText
 
 from tai42_kit.settings import register_settings_reset
-from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
+from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError, LibraryNeeded
+from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
+from tai42_kit.utils.data.jq_reads.free_calls import free_calls, jq_builtins
+from tai42_kit.utils.data.jq_reads.tokens import tokenize
 from tai42_kit.utils.data.jq_settings import jq_settings
+
+if TYPE_CHECKING:
+    from tai42_kit.utils.data.jq_library import JqLibrary
 
 # Two builtins the binding cannot observe, implemented in the generated line: libjq records
 # ``halt`` and ``halt_error`` as a halted state and ends the stream with no value and no
@@ -120,6 +134,19 @@ def envelope(payload: Any, variables: dict[str, Any] | None, count: int) -> dict
 
 
 @dataclass(frozen=True, slots=True)
+class JqProgram:
+    """A program as its caller names it: the author's expression, its prelude and the variable names it may read.
+
+    ``functions`` count as functions of the jq library for this program alone.
+    """
+
+    expression: str
+    prelude: str
+    variables: tuple[str, ...]
+    functions: tuple[FunctionText, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ComposedDef:
     """A jq library def composed into a prelude: where its text sits there, and which def it is."""
 
@@ -127,8 +154,8 @@ class ComposedDef:
     """The prelude line its text starts on, ``1`` for the prelude's first."""
     lines: int
     """How many lines its text spans."""
-    file: str
-    """The id of the library file that defines it."""
+    source: str
+    """Where it comes from, as a message names it: ``jq library file 'lib/a.jq'``."""
     key: str
     """Its ``name/arity``."""
 
@@ -153,7 +180,7 @@ class JqSource:
     tuple of variable NAMES the expression may read as ``$name`` (their values arrive per
     evaluation through the envelope). ``library`` holds the jq library defs the prelude opens
     with, in prelude order, each line after the last of the one before; a compile error on one of
-    their lines names that def's file and the def. ``own`` holds the caller's defs the prelude
+    their lines names that def's source and the def. ``own`` holds the caller's defs the prelude
     goes on with, in the same order, where the caller's prelude was split into its defs; a compile
     error on one of their lines names the def.
     """
@@ -200,7 +227,7 @@ def _author_message(message: str, prelude_lines: int, source: JqSource) -> str:
     The compiled text is one generated line followed by the author's text, so jq's snippet and
     caret already show the author's line and only the line number of each header moves: line
     ``L`` of the compiled text is the author's line ``L - 1``. On a line of a library def the
-    header names its file and def and the line within the def's text (``at jq library file
+    header names its source and def and the line within the def's text (``at jq library file
     'lib/a.jq', def name/0, line 1``); on one of the caller's own prelude lines after the library
     it is ``at <prelude>`` (numbered from the caller's first, or within the def where ``source.own``
     names it: ``at <prelude>, def name/0, line 1``), else ``at <top-level>`` on the expression's own
@@ -212,9 +239,7 @@ def _author_message(message: str, prelude_lines: int, source: JqSource) -> str:
         head, line, column = match.group(1), int(match.group(2)) - 1, match.group(3)
         if 1 <= line <= library_lines:
             definition, within = _def_at(library, line)
-            return (
-                f"{head} at jq library file {definition.file!r}, def {definition.key}, line {within}, column {column}:"
-            )
+            return f"{head} at {definition.source}, def {definition.key}, line {within}, column {column}:"
         if line <= prelude_lines and source.own:
             own, within = _def_at(source.own, line)
             return f"{head} at <prelude>, def {own.key}, line {within}, column {column}:"
@@ -263,15 +288,6 @@ def _author_text(source: JqSource) -> tuple[str, int]:
     return author_text, prelude.count("\n")
 
 
-def screen_source(source: JqSource) -> None:
-    """Raise the :class:`JqCompileError` :func:`compile_jq` raises for ``source`` before jq reads its text.
-
-    Those refusals name no line: ``$ENV`` or ``$__in`` in the text, a reserved or non-identifier
-    variable name, a NUL character, text that is not valid Unicode, an empty expression.
-    """
-    _author_text(source)
-
-
 def compile_jq(source: JqSource):
     """Compile ``source`` over the envelope with the process environment sealed out.
 
@@ -280,7 +296,7 @@ def compile_jq(source: JqSource):
     variable name that is not a jq identifier, a reference to ``$ENV`` / ``$__in``, a NUL
     character, text that is not valid Unicode, or an empty expression; jq's message names the
     author's own line and column, ``at <prelude>`` for an error inside the caller's prelude (with
-    the def where ``source.own`` names it) and the library file and def for an error inside a
+    the def where ``source.own`` names it) and the source and def for an error inside a
     library def of ``source.library``. Inside the program ``$__loc__`` reports the compiled text's
     line: one generated line, then the prelude (its library defs first), then the expression, so an
     author's line reports itself plus one plus ``source.library_lines``.
@@ -335,6 +351,8 @@ class _CompiledProgram:
     program: Any
     weight: int
     """The UTF-8 length of the text the program was compiled from."""
+    files: frozenset[str]
+    """The ids of the library files whose defs the program carries."""
 
 
 # This worker's compiled programs, keyed by the caller's digest of their source; it holds at most
@@ -358,27 +376,41 @@ def _compiled_cache() -> LRUCache[str, _CompiledProgram]:
     return cache
 
 
-def _cached(key: str) -> Any | None:
-    entry = _compiled_cache().get(key)
-    return None if entry is None else entry.program
+# The jq library this worker composes with: the last one it was handed.
+_library: JqLibrary | None = None
 
 
-def _compile_into_cache(key: str, source: JqSource) -> Any:
-    """Compile ``source`` and cache it under ``key``.
+def library_job[T](library: str | JqLibrary, job: Callable[..., T], *args: Any) -> T:
+    """What ``job`` gives for the jq library and ``args``.
 
-    Raises :class:`JqCacheBoundError`, before the bounded compile and with the cache unchanged, when the program's
-    text alone is larger than the cache's bound.
+    ``library`` is the library itself, held by this worker from then on, or the digest of the one to use: a worker
+    that holds another raises :class:`~tai42_kit.utils.data.jq_errors.LibraryNeeded`.
+    """
+    global _library
+    if not isinstance(library, str):
+        _library = library
+    elif _library is None or _library.digest != library:
+        raise LibraryNeeded(library)
+    return job(_library, *args)
+
+
+def _compile_into_cache(library: JqLibrary, key: str, program: JqProgram) -> _CompiledProgram:
+    """Compose ``program`` with ``library``, compile it and cache it under ``key``.
+
+    Raises :class:`JqCacheBoundError`, before the bounded compile and with the cache unchanged, when the program is
+    larger than the cache's bound.
     """
     cache = _compiled_cache()
+    bound = int(cache.maxsize)
+    source, files = composed_source(library, program)
     bounded = _bounded_text(source)
     # The bare compile accepted the text, so it encodes.
     weight = len(bounded.encode("utf-8"))
-    bound = int(cache.maxsize)
     if weight > bound:
         raise JqCacheBoundError.over_bound("program source", weight, bound)
-    program = _compile_bounded(bounded)
-    cache[key] = _CompiledProgram(program, weight)
-    return program
+    compiled = _CompiledProgram(_compile_bounded(bounded), weight, files)
+    cache[key] = compiled
+    return compiled
 
 
 def _run(program: Any, input_text: str) -> list[Any]:
@@ -414,46 +446,100 @@ def _parse_fraction(text: str) -> int | float:
     return int(number) if number.is_integer() else number
 
 
-def check_compile_job(source: JqSource) -> None:
-    """Accept or refuse ``source`` as :func:`compile_jq` does, by its bare compile alone, and keep nothing.
+def composed_source(library: JqLibrary, program: JqProgram) -> tuple[JqSource, frozenset[str]]:
+    """What ``program`` compiles from with the ``library`` defs it calls, and the ids of the files those come from."""
+    composition = library.with_functions(program.functions).compose(program.expression, program.prelude)
+    source = JqSource(program.expression, composition.prelude, program.variables, composition.library, composition.own)
+    return source, composition.files
 
-    Raises the compile's :class:`JqCompileError`.
-    """
-    _compile_bare(source)
 
-
-def compile_job(key: str, source: JqSource) -> None:
-    """Compile ``source`` into this worker's cache under ``key``.
+def compile_job(library: JqLibrary, key: str, program: JqProgram) -> frozenset[str]:
+    """Compose and compile ``program`` into this worker's cache under ``key``; the library files it carries defs of.
 
     Raises the compile's :class:`JqCompileError`, or :class:`JqCacheBoundError` for a program larger than
     ``JQ_COMPILED_CACHE_SOURCE_BYTES``.
     """
-    if _cached(key) is None:
-        _compile_into_cache(key, source)
+    compiled = _compiled_cache().get(key) or _compile_into_cache(library, key, program)
+    return compiled.files
 
 
-def evaluate_cached_job(key: str, input_text: str) -> list[Any] | None:
-    """Every value the program cached under ``key`` emits over the envelope ``input_text``.
+def evaluate_cached_job(key: str, input_text: str) -> tuple[list[Any], frozenset[str]] | None:
+    """Every value the program cached under ``key`` emits over the envelope ``input_text``, and its library files.
 
     The program emits at most the envelope's count of values (:func:`envelope`). ``None`` when
-    this worker holds no program under ``key``: the caller then sends the source through
+    this worker holds no program under ``key``: the caller then sends the program through
     :func:`compile_and_evaluate_job`. A program that raises while it runs raises
     :class:`JqEvaluationError` with jq's message, and so does a value that cannot be read
     (:func:`_parse_value`), with Python's.
     """
-    program = _cached(key)
-    if program is None:
+    compiled = _compiled_cache().get(key)
+    if compiled is None:
         return None
-    return _run(program, input_text)
+    return _run(compiled.program, input_text), compiled.files
 
 
-def compile_and_evaluate_job(key: str, source: JqSource, input_text: str) -> list[Any]:
-    """Compile ``source`` into this worker's cache under ``key``, then evaluate as :func:`evaluate_cached_job`.
+def compile_and_evaluate_job(
+    library: JqLibrary, key: str, program: JqProgram, input_text: str
+) -> tuple[list[Any], frozenset[str]]:
+    """Compile as :func:`compile_job` does, then evaluate as :func:`evaluate_cached_job` does.
 
-    Raises the compile's :class:`JqCompileError`, or :class:`JqCacheBoundError` for a program larger than
-    ``JQ_COMPILED_CACHE_SOURCE_BYTES``, before anything is evaluated.
+    What the compile raises, it raises before anything is evaluated.
     """
-    program = _cached(key)
-    if program is None:
-        program = _compile_into_cache(key, source)
-    return _run(program, input_text)
+    compiled = _compiled_cache().get(key) or _compile_into_cache(library, key, program)
+    return _run(compiled.program, input_text), compiled.files
+
+
+def def_groups_job(library: JqLibrary, files: Set[str], most: int) -> list[list[tuple[str, str, int]]]:
+    """:meth:`~tai42_kit.utils.data.jq_library.JqLibrary.groups`, each def as its file, name and arity."""
+    return [[(one.source, one.name, one.arity) for one in group] for group in library.groups(files, most)]
+
+
+def refused_defs_job(
+    library: JqLibrary, defs: Sequence[tuple[str, str, int]]
+) -> list[tuple[tuple[str, str, int], str]]:
+    """The first def of each file a call of which does not compile, with the refusal, as it follows the def's name.
+
+    ``defs`` are defs of ``library``, each its file, name and arity; the answer keeps their order. A call hands a def
+    its arguments alone, with no variable bound. The calls are compiled as one program, in halves where that is
+    refused, and the worker's cache is left as it is.
+    """
+    if not defs:
+        return []
+    calls = ", ".join(name if arity == 0 else f"{name}({'; '.join('.' * arity)})" for _file, name, arity in defs)
+    try:
+        _compile_bare(composed_source(library, JqProgram(calls, "", ()))[0])
+    except JqCompileError as exc:
+        if len(defs) == 1:
+            _file, name, arity = defs[0]
+            unread = library.unread_def(name, arity)
+            return [(defs[0], f"does not compile: {exc}" if unread is None else f"cannot be read: {unread}")]
+        half = len(defs) // 2
+        first = refused_defs_job(library, defs[:half])
+        refused = {one[0] for one, _message in first}
+        return first + refused_defs_job(library, [one for one in defs[half:] if one[0] not in refused])
+    return []
+
+
+def undefined_calls_job(
+    library: JqLibrary, texts: Sequence[str], functions: Sequence[FunctionText] = ()
+) -> list[frozenset[str] | None]:
+    """:func:`calls_nothing_defines` of each of ``texts``, over ``library`` with ``functions``."""
+    library = library.with_functions(functions)
+    return [calls_nothing_defines(library, text) for text in texts]
+
+
+def calls_nothing_defines(library: JqLibrary, text: str) -> frozenset[str] | None:
+    """The ``name/arity`` the program ``text`` calls that neither ``library`` nor jq defines.
+
+    ``None`` for a text that cannot be read for its calls.
+    """
+    try:
+        calls = free_calls(tokenize(text))
+    except (UnboundedProgramError, RecursionError):
+        return None
+    return frozenset(call for call in calls - jq_builtins() if not library.defines(*_name_and_arity(call)))
+
+
+def _name_and_arity(call: str) -> tuple[str, int]:
+    name, _, arity = call.rpartition("/")
+    return name, int(arity)

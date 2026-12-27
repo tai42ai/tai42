@@ -1,28 +1,41 @@
-"""The read set of one jq program under one typing: what it reads of its ``.``, of each declared field and variable.
+"""The read set of one jq program: the paths it reads of its ``.``, or of each field its caller names, and variable.
 
 The evaluator (:mod:`~tai42_kit.utils.data.jq_reads.evaluator`) tells this recorder each variable it evaluates
 (:meth:`ReadRecorder.record_variable`), each literal key step that reads (:meth:`ReadRecorder.record_key`), each
-read beyond literal key steps (:meth:`ReadRecorder.record_reach`) and each value read whole
-(:meth:`ReadRecorder.consume`); the recorder passes every one of them on to its listener.
+read beyond literal key steps (:meth:`ReadRecorder.record_reach`, :meth:`ReadRecorder.record_element`) and each value
+read whole (:meth:`ReadRecorder.consume`).
 
-Every source is one accumulator of keys and a whole flag, by a source id: ``()`` for the ``.`` of a typing that
-declares it a source, the field name for a declared field, ``$name`` for a variable.
+What is read of a source is a tree of literal keys. A key step opens the node of its key; a value used any other way
+closes its node, which is then read whole, whatever is read below it. Telling a read again changes nothing, and
+neither the iteration an element step is of nor the copy a read is off is part of what is recorded.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import TypeGuard
 
 from tai42_kit.utils.data.jq_reads.facts import ReadSet, SourceReads
-from tai42_kit.utils.data.jq_reads.listener import ReadListener
 from tai42_kit.utils.data.jq_reads.paths import ElementStep, PathSegment
-from tai42_kit.utils.data.jq_reads.typing import Typing
 from tai42_kit.utils.data.jq_reads.values import Alt, Origin, Value
 
 __all__ = ["ReadRecorder"]
 
-_Source = str | tuple[()]
 
-_DOCUMENT: tuple[()] = ()
+@dataclass
+class _Node:
+    """What is read of one value: whole, or the entries by key."""
+
+    children: dict[str, "_Node"] = field(default_factory=dict)
+    whole: bool = False
+
+    def close(self) -> None:
+        self.whole = True
+        self.children.clear()
+
+    def reads(self) -> SourceReads:
+        if self.whole:
+            return SourceReads(frozenset(), whole=True)
+        return SourceReads.of({key: child.reads() for key, child in self.children.items()})
 
 
 def _is_variable(head: object) -> TypeGuard[str]:
@@ -35,133 +48,107 @@ def _extends(origin: Origin, start: Origin) -> bool:
 
 
 class ReadRecorder:
-    """Records the reads of one program: the keys of each source, and which sources are read whole."""
+    """Records the reads of one program, by source and path."""
 
-    def __init__(self, typing: Typing, listener: ReadListener) -> None:
-        """Record nothing yet, of ``typing``'s sources; tell ``listener`` of every read."""
-        self._typing = typing
-        self._listener = listener
-        self._fields = tuple(name for name, declared in typing.fields.items() if declared.source)
-        sources: tuple[_Source, ...] = (*((_DOCUMENT,) if typing.document else ()), *self._fields)
-        self.keys: dict[_Source, set[str]] = {source: set() for source in sources}
-        self.whole: dict[_Source, bool] = dict.fromkeys(sources, False)
+    def __init__(self, fields: Iterable[str] | None) -> None:
+        """Record nothing yet: the sources are the ``fields`` of the ``.``, or the ``.`` itself for ``None``."""
+        self._document = _Node() if fields is None else None
+        self._fields = {name: _Node() for name in fields or ()}
+        self._variables: dict[str, _Node] = {}
 
     def read_set(self) -> ReadSet:
         """The ``.``, field and variable reads recorded."""
         return ReadSet(
-            document=self._reads(_DOCUMENT) if self._typing.document else None,
-            fields={name: self._reads(name) for name in self._fields},
-            variables={source[1:]: self._reads(source) for source in self.keys if _is_variable(source)},
+            document=self._document.reads() if self._document is not None else None,
+            fields={name: node.reads() for name, node in self._fields.items()},
+            variables={root[1:]: node.reads() for root, node in self._variables.items()},
             fallback_reason=None,
         )
 
-    def _reads(self, source: _Source) -> SourceReads:
-        return SourceReads(frozenset(self.keys[source]), self.whole[source])
-
     def record_variable(self, root: str) -> None:
-        """Record that the variable root ``root`` (``$name``) is evaluated; it is read for no key yet."""
-        self.keys.setdefault(root, set())
-        self.whole.setdefault(root, False)
+        """Record that the variable root ``root`` (``$name``) is evaluated; nothing of it is read yet."""
+        self._variables.setdefault(root, _Node())
 
-    def record_variable_reads(self, reads: Mapping[str, PathSegment]) -> None:
-        """Record a modelled call's reads of variable entries: a key, or the whole variable for an element step."""
-        for name, entry in reads.items():
-            root = f"${name}"
-            if isinstance(entry, str):
-                self._add_key(root, entry)
-            else:
-                self._read_whole(root)
+    def _source(self, origin: Origin) -> tuple[_Node, Origin] | None:
+        """The source the value read at ``origin`` is of, and the path below it; ``None`` when it is of none."""
+        if origin and _is_variable(origin[0]):
+            return self._variables.setdefault(origin[0], _Node()), origin[1:]
+        if self._document is not None:
+            return self._document, origin
+        node = self._fields.get(origin[0]) if origin and isinstance(origin[0], str) else None
+        return None if node is None else (node, origin[1:])
 
-    def _add_key(self, source: _Source, key: str) -> None:
-        self.keys.setdefault(source, set()).add(key)
-        self.whole.setdefault(source, False)
+    def _node(self, origin: Origin) -> _Node | None:
+        """The node of the value read at ``origin``; ``None`` when it is of no source or in a value read whole.
 
-    def _read_whole(self, source: _Source) -> None:
-        self.keys.setdefault(source, set())
-        self.whole[source] = True
-
-    def _source(self, origin: Origin | None) -> _Source | None:
-        """The source the value read at ``origin`` is, when it is one."""
-        if origin == () and self._typing.document:
-            return _DOCUMENT
-        if origin is None or len(origin) != 1:
+        An element step reads which elements the value it steps into holds, so it closes that value's node.
+        """
+        source = self._source(origin)
+        if source is None:
             return None
-        head = origin[0]
-        if _is_variable(head):
-            return head
-        if isinstance(head, str) and head in self._fields:
-            return head
-        return None
+        node, below = source
+        for step in below:
+            if node.whole:
+                return None
+            if isinstance(step, ElementStep):
+                node.close()
+                return None
+            node = node.children.setdefault(step, _Node())
+        return None if node.whole else node
 
-    def _followed(self, source: _Source) -> bool:
-        if source == _DOCUMENT:
-            return False
-        name = str(source)
-        declared = self._typing.variables.get(name[1:]) if _is_variable(name) else self._typing.fields.get(name)
-        return declared is not None and declared.followed
+    def _close(self, origin: Origin) -> None:
+        """The value read at ``origin`` is read whole; the ``.`` read whole reads every field whole."""
+        if not origin and self._document is None:
+            for node in self._fields.values():
+                node.close()
+            return
+        node = self._node(origin)
+        if node is not None:
+            node.close()
 
     def consume(self, value: Value) -> None:
-        """The ``.``, a field or a variable in ``value`` is read whole; the ``.`` reads every declared field whole."""
+        """Every value read that ``value`` may be is read whole."""
         for alt in value:
-            self.record_reach(alt.origin)
-            if alt.origin == ():
-                for name in self._fields:
-                    self.whole[name] = True
-            source = self._source(alt.origin)
-            if source is not None:
-                self._read_whole(source)
+            if alt.origin is not None:
+                self._close(alt.origin)
 
     def record_path_target(self, value: Value, path_input: Value) -> None:
         """Record ``value`` as a path expression's target over the input ``path_input``.
 
         jq rejects a path that does not start at the expression's input, assigning nothing, with an error that prints
         the value reached: a variable an alternative of ``value`` is read from, beyond what ``path_input`` is read
-        from, is read whole, and the path's steps on it are reads as any read's are: the key step that ends it is a
-        key read off its holder and the target is reached whole.
+        from, is read whole.
         """
         for alt in value:
             if not alt.origin or not _is_variable(alt.origin[0]):
                 continue
             if not any(_extends(alt.origin, start.origin) for start in path_input if start.origin):
-                self._read_whole(str(alt.origin[0]))
-                *holder, last = alt.origin
-                if holder and isinstance(last, str):
-                    self.record_key(tuple(holder), last)
-                self.record_reach(alt.origin)
+                self._close(alt.origin[:1])
 
     def record_reach(self, origin: Origin | None, *steps: PathSegment) -> None:
-        """Record a read beyond literal key steps of the value at ``origin``, then ``steps``.
-
-        A source read with no literal key below it (the source itself, or an element step first) is read whole.
-        """
-        if not origin:
-            return
-        self._listener.reach(origin, steps)
-        source = self._source(origin[:1])
-        below = (*origin[1:], *steps)
-        if source is not None and (not below or isinstance(below[0], ElementStep)):
-            self._read_whole(source)
+        """Record a read beyond literal key steps of the value at ``origin``, then ``steps``."""
+        if origin is not None:
+            self._close((*origin, *steps))
 
     def record_element(self, origin: Origin | None) -> None:
         """Record an index or an iteration of the value at ``origin``.
 
-        Of a source it reads which entries it holds (how many elements it yields, which one an index gives): that
-        source whole.
+        It reads which entries the value holds (how many elements it yields, which one an index gives): it whole.
         """
-        source = self._source(origin)
-        if source is not None:
-            self._read_whole(source)
+        if origin is not None:
+            self._close(origin)
 
     def is_whole_source(self, alt: Alt) -> bool:
-        """``alt`` is the ``.`` or a source not followed: a value a rewritten copy carries on."""
-        if alt.origin == ():
+        """``alt`` is the ``.`` or a source itself: a value a rewritten copy carries on."""
+        if alt.origin is None:
+            return False
+        if not alt.origin:
             return True
-        source = self._source(alt.origin)
-        return source is not None and not self._followed(source)
+        if len(alt.origin) != 1:
+            return False
+        head = alt.origin[0]
+        return _is_variable(head) or head in self._fields
 
     def record_key(self, origin: Origin, key: str) -> None:
         """Record the read of ``key`` off the value read at ``origin``, whatever that value's categories."""
-        self._listener.key(origin, key)
-        source = self._source(origin)
-        if source is not None:
-            self._add_key(source, key)
+        self._node((*origin, key))

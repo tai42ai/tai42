@@ -113,7 +113,7 @@ SCHEDULE_CADENCE_ADAPTER: Final[TypeAdapter[IntervalCadence | CrontabCadence]] =
 
 #: The schedule's owned kind: a team thing.
 SCHEDULE_KIND: Final = OwnedKind(
-    level=OwnershipLevel.TEAM, key="schedules", noun=KindNoun(one="schedule", many="schedules")
+    level=OwnershipLevel.TEAM, key="schedules", feature="schedules", noun=KindNoun(one="schedule", many="schedules")
 )
 
 

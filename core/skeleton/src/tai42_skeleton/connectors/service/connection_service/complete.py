@@ -32,7 +32,6 @@ from tai42_skeleton.ownership import owned_writes, owners_write
 
 from .connect_ask import complete_connect_ask
 from .listing import list_the_acts_entries
-from .ownership import CONNECTION_FEATURE
 from .persist import _persist, slot_of
 
 logger = logging.getLogger(__name__)
@@ -277,9 +276,7 @@ async def _complete_reconnect_or_toggle(
 
     try:
         async with (
-            owners_write(
-                CONNECTION_KIND, cid, OwnershipAct.EDIT, feature=CONNECTION_FEATURE, read=lambda: _svc.load_record(cid)
-            ),
+            owners_write(CONNECTION_KIND, cid, OwnershipAct.EDIT, read=lambda: _svc.load_record(cid)),
             _svc.connection_lock(cid),
         ):
             record, started_blob = await _svc.load_record_with_blob(cid)

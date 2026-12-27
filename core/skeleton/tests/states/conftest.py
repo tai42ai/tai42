@@ -49,6 +49,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.states.store as store_module
+from tai42_skeleton.jq_library import evictions as evictions_module
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox.predicates import DUE, HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
@@ -61,6 +62,7 @@ from .._fakes.client_ctx import serve_fake_postgres
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
+from .stored_programs import stored_programs
 
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
 
@@ -229,11 +231,16 @@ class FakeStatesPg:
         self.shared_advisory_locks: list[str] = []
         self.attachment_joins = 0
         self.transactions = 0
+        self.library_evictions = 0
         self._clock = 0
         self._write_id = 0
         # ``state_catalog_versions``: a sequence is not transactional, so a rollback (``restore``)
         # never rewinds it.
         self._catalog_version = 0
+
+    async def evict_library(self) -> None:
+        """Stand in for the jq library's fleet eviction."""
+        self.library_evictions += 1
 
     # -- clock + ids ---------------------------------------------------------
     def tick(self) -> datetime:
@@ -501,8 +508,8 @@ def _lock_apply_declaration(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT m\.template, m\.path, m\.parameters, m\.declarations, mo\.version AS template_version, mo\.body "
-    r"FROM state_attachments m JOIN state_templates mo ON mo\.name = m\.template WHERE m\.state = %s "
+    r"SELECT m\.template, m\.path, m\.parameters, m\.declarations, mo\.version AS template_version, mo\.body, "
+    r"mo\.programs FROM state_attachments m JOIN state_templates mo ON mo\.name = m\.template WHERE m\.state = %s "
     r"ORDER BY m\.template$"
 )
 def _apply_attach_rows(cur, pg, norm, params):
@@ -523,6 +530,7 @@ def _apply_attach_rows(cur, pg, norm, params):
                 "declarations": attach["declarations"],
                 "template_version": tpl["version"],
                 "body": tpl["body"],
+                "programs": stored_programs(tpl),
             }
         )
     rows.sort(key=lambda r: r["template"])
@@ -606,7 +614,9 @@ def _del_records_state(cur, pg, norm, params):
 @_on(r"DELETE FROM state_attachments WHERE state = %s$")
 def _del_attachments_state(cur, pg, norm, params):
     (state,) = params
-    pg.attachments = {k: v for k, v in pg.attachments.items() if v["state"] != state}
+    kept = {k: v for k, v in pg.attachments.items() if v["state"] != state}
+    cur.rowcount = len(pg.attachments) - len(kept)
+    pg.attachments = kept
 
 
 @_on(r"DELETE FROM state_declarations WHERE name = %s$")
@@ -650,10 +660,11 @@ def _field_stats_keys(cur, pg, norm, params):
 
 
 # -- templates -----------------------------------------------------------------
-@_on(r"SELECT name, body, shipped_hash, updated_at, version FROM state_templates WHERE name = %s$")
+@_on(r"SELECT name, body, programs, shipped_hash, updated_at, version FROM state_templates WHERE name = %s$")
 def _get_template(cur, pg, norm, params):
     (name,) = params
-    cur._one = pg.templates.get(name)
+    row = pg.templates.get(name)
+    cur._one = None if row is None else {**row, "programs": stored_programs(row)}
 
 
 @_on(r"SELECT version FROM state_templates WHERE name = %s$")
@@ -663,9 +674,9 @@ def _template_version(cur, pg, norm, params):
     cur._one = None if row is None else {"version": row["version"]}
 
 
-@_on(r"SELECT name, body, shipped_hash, updated_at, version FROM state_templates ORDER BY name$")
+@_on(r"SELECT name, body, programs, shipped_hash, updated_at, version FROM state_templates ORDER BY name$")
 def _list_templates(cur, pg, norm, params):
-    cur._all = [pg.templates[n] for n in sorted(pg.templates)]
+    cur._all = [{**row, "programs": stored_programs(row)} for _name, row in sorted(pg.templates.items())]
 
 
 @_on(r"SELECT template, count\(\*\) AS n FROM state_attachments GROUP BY template$")
@@ -676,11 +687,23 @@ def _attached_counts(cur, pg, norm, params):
     cur._all = [{"template": m, "n": n} for m, n in counts.items()]
 
 
-@_on(r"INSERT INTO state_templates \(name, body, shipped_hash, updated_at\)")
+@_on(
+    r"INSERT INTO state_templates \(name, body, programs, shipped_hash, updated_at\) "
+    r"VALUES \(%s, %s, %s, %s, now\(\)\) "
+    r"ON CONFLICT \(name\) DO UPDATE SET body = EXCLUDED\.body, programs = EXCLUDED\.programs, "
+    r"shipped_hash = EXCLUDED\.shipped_hash, updated_at = now\(\), "
+    r"version = nextval\('state_catalog_versions'\) RETURNING version$"
+)
 def _upsert_template(cur, pg, norm, params):
-    name, body, shipped_hash = params
+    name, body, programs, shipped_hash = params
     row = pg.templates.get(name)
-    values = {"name": name, "body": _unwrap(body), "shipped_hash": shipped_hash, "updated_at": pg.now()}
+    values = {
+        "name": name,
+        "body": _unwrap(body),
+        "programs": _unwrap(programs),
+        "shipped_hash": shipped_hash,
+        "updated_at": pg.now(),
+    }
     if row is None:
         pg.templates[name] = {**values, "version": pg.next_catalog_version()}
     else:
@@ -734,6 +757,27 @@ def _list_attachments_of_template(cur, pg, norm, params):
 )
 def _list_all_attachments(cur, pg, norm, params):
     cur._all = sorted(pg.attachments.values(), key=lambda r: (r["state"], r["template"]))
+
+
+@_on(
+    r"SELECT m\.state, m\.template, m\.path, m\.parameters, m\.declarations, mo\.body -> 'template_jq' AS template_jq, "
+    r"mo\.programs FROM state_attachments m JOIN state_templates mo ON mo\.name = m\.template "
+    r"ORDER BY m\.state, m\.template$"
+)
+def _attached_programs(cur, pg, norm, params):
+    cur._all = [
+        {
+            "state": state,
+            "template": template,
+            "path": attach["path"],
+            "parameters": attach["parameters"],
+            "declarations": attach["declarations"],
+            "template_jq": pg.templates[template]["body"].get("template_jq"),
+            "programs": stored_programs(pg.templates[template]),
+        }
+        for (state, template), attach in sorted(pg.attachments.items())
+        if template in pg.templates
+    ]
 
 
 @_on(r"INSERT INTO state_attachments \(state, template, path, parameters, declarations, updated_at\)")
@@ -1926,10 +1970,17 @@ def _outbox_unapplied_states(cur, pg, norm, params):
 
 
 def serve_fake_states_pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
-    """Serve the states store from a fresh in-memory Postgres through its pooled ``client_ctx``."""
+    """Serve the states store from a fresh in-memory Postgres through its pooled ``client_ctx``; the Postgres counts
+    the jq library's evictions."""
     fake = FakeStatesPg()
     serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
+    monkeypatch.setattr(evictions_module, "evict_library", fake.evict_library)
     return fake
+
+
+def serve_empty_states_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve the states store from an empty in-memory Postgres through its ``client_ctx``, and nothing else."""
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(_FakePool(FakeStatesPg())))
 
 
 def serve_states_store_to_any_client(monkeypatch: pytest.MonkeyPatch, fake: FakeStatesPg) -> None:
@@ -1965,6 +2016,11 @@ def check_resources_held(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake store's check resources served by the app's storage provider as held stored files, so a
     by-id body naming one renders."""
     install_held_stored_files(monkeypatch, InMemoryTextStorage.sharing(_CHECK_RESOURCES))
+
+
+@pytest.fixture(autouse=True)
+def _library_evictions_land(library_evictions_land: None) -> None:
+    """Every test here writes attachments with no worker bus."""
 
 
 @pytest.fixture

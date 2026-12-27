@@ -1,12 +1,12 @@
 """The template lifecycle, the version-keyed template entries and the rendered-template facet reads.
 
-Stores and serves template documents. A template is validated once per stored ``version`` (an
-inline fragment's validated template is held in the catalog snapshot; a by-id fragment is
-resolved through the resource manager on use, so it follows the stored resource). A save renders
-and compiles every ``check`` / ``template_jq`` / ``reconcile`` body as the runtime renders it — the
-point a stored resource can be fetched — re-validates every live attach, and writes the template with every
-attached declaration's version bump in one transaction. The rendered template (every body as jq
-text, the input programs ordered) is served from the rendered-template cache.
+Stores and serves template documents. A template is validated once per stored ``version`` (an inline fragment's
+validated template is held in the catalog snapshot; a by-id fragment is resolved through the resource manager on
+use, so it follows the stored resource). A save renders and compiles every ``check`` / ``template_jq`` /
+``reconcile`` body — the point a stored resource can be fetched — keeps the rendered ``template_jq`` texts beside
+the document, which are the ones run, re-validates every live attach, and writes the template with every attached
+declaration's version bump in one transaction. The rendered template (every body as jq text, the input programs
+ordered) is served from the rendered-template cache.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.compute import compute_pool
 from tai42_kit.states.schema_change_rules import SchemaChange
 from tai42_kit.states.template_jq import input_order, sibling_prelude
-from tai42_kit.states.template_refs import state_template_program_bodies, state_template_template_refs
+from tai42_kit.states.template_refs import state_template_template_refs
 from tai42_kit.states.templates import (
     StateTemplate,
     compile_programs,
@@ -49,36 +49,23 @@ from tai42_kit.states.templates import (
     effective_parameters,
     validate_template,
 )
-from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_settings import jq_settings
-from tai42_kit.utils.render import SchemaBodyError, resolve_schema_body
+from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import TemplateEntry
+from tai42_skeleton.states.service.functions import AttachedPrograms, input_programs
 from tai42_skeleton.states.service.migration import ProgramBinding, check_migration_program
 from tai42_skeleton.states.service.rendered import RenderedEntry, rendered_digest
 from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_state_schema
 from tai42_skeleton.storage.references import assert_templates_usable
-from tai42_skeleton.template.errors import NOT_UTF8_CONTENT
-from tai42_skeleton.template.out_of_reach import judged_at_use
 from tai42_skeleton.template.settings import template_cache_settings
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
 CANDIDATE_VERSION = "candidate"
-
-
-@dataclass(frozen=True)
-class ProgramBodyRefusal:
-    """A stored template that refuses a new content for a stored text its program bodies read.
-
-    ``sites`` are the program bodies of ``template`` that read the text; ``reason`` is the compile's refusal.
-    """
-
-    template: str
-    sites: tuple[str, ...]
-    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +91,15 @@ class _AttachmentRewrite:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class TemplateWrite:
+    """A validated template document as it is stored: its ``body`` and each program's rendered text, by name."""
+
+    template: StateTemplate
+    body: dict[str, Any]
+    programs: dict[str, str]
+
+
 class _TemplateMixin(_StatesServiceBase):
     async def _resolve_template_body(self, name: str, body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """Resolve a stored template body's fragment ``schema`` to the plain fragment dict callers work on.
@@ -124,18 +120,20 @@ class _TemplateMixin(_StatesServiceBase):
         fragment = await resolve_schema_body(f"template {name!r} schema", typed)
         return {**body, "schema": fragment}, True
 
-    async def _template_at(self, name: str, version: int, body: dict[str, Any]) -> StateTemplate:
-        """The validated template ``name`` stored at ``version`` with ``body``.
+    async def _template_at(
+        self, name: str, version: int, body: dict[str, Any], programs: dict[str, str]
+    ) -> StateTemplate:
+        """The validated template ``name`` stored at ``version`` with ``body`` and its rendered ``programs``.
 
         An inline-fragment template is validated once per version and held in the catalog
         snapshot; a by-id fragment is resolved and validated on every call, so it always tracks
         the stored resource it names. A body that does not validate raises loudly.
         """
-        template, _entry = await self._validated_entry(name, version, body)
+        template, _entry = await self._validated_entry(name, version, body, programs)
         return template
 
     async def _validated_entry(
-        self, name: str, version: int, body: dict[str, Any]
+        self, name: str, version: int, body: dict[str, Any], programs: dict[str, str]
     ) -> tuple[StateTemplate, TemplateEntry]:
         """The validated template ``name`` at ``version`` and the entry built for that version.
 
@@ -148,7 +146,8 @@ class _TemplateMixin(_StatesServiceBase):
         resolved_body, by_id = await self._resolve_template_body(name, body)
         template = validate_template(resolved_body)
         entry = self._catalog.insert_template(
-            name, TemplateEntry(version=version, body=body, template=None if by_id else template)
+            name,
+            TemplateEntry(version=version, body=body, programs=programs, template=None if by_id else template),
         )
         return template, entry
 
@@ -169,14 +168,14 @@ class _TemplateMixin(_StatesServiceBase):
         if row is None:
             self._catalog.drop_template(name)
             return None
-        _template, entry = await self._validated_entry(name, int(row["version"]), row["body"])
+        _template, entry = await self._validated_entry(name, int(row["version"]), row["body"], row["programs"])
         return entry
 
     async def _get_template_or_raise(self, name: str) -> StateTemplate:
         entry = await self._template_entry(name)
         if entry is None:
             raise StateNotFoundError(f"no template {name!r}")
-        return await self._template_at(name, entry.version, entry.body)
+        return await self._template_at(name, entry.version, entry.body, entry.programs)
 
     async def list_templates(self) -> list[StateTemplateDocument]:
         """A stored body the model refuses is a fault: the parse's ``ValidationError`` propagates."""
@@ -207,68 +206,17 @@ class _TemplateMixin(_StatesServiceBase):
         entry = await self._template_entry(name)
         if entry is None:
             return None
-        await self._template_at(name, entry.version, entry.body)  # loud on a corrupt stored body
+        await self._template_at(name, entry.version, entry.body, entry.programs)  # loud on a corrupt stored body
         return StateTemplateDocument.model_validate(entry.body)
 
-    async def program_body_refusals(
-        self,
-        template_id: str,
-        text: str | None,
-        *,
-        templates: Mapping[str, StateTemplateDocument],
-        standing_in: Mapping[str, str],
-    ) -> list[ProgramBodyRefusal]:
-        """Every template of ``templates`` that refuses ``text`` as the new text stored at ``template_id``, by name.
-
-        Judged on the store as the write leaves it: ``templates`` are the state templates as the
-        write leaves them, and each text of ``standing_in`` takes the place of the stored text at
-        its id, ``text`` at ``template_id`` among them; ``text`` is ``None`` when the new content is
-        not UTF-8 text. A template is judged when one of its program bodies reads ``template_id``:
-        as the body itself, or as an ``{% include %}``/``{% extends %}``/``{% import %}`` target at
-        any depth. It is compiled as its save compiles it (:func:`compile_programs`) by the acting
-        principal, every body rendered with those texts in place; a compile refusal is that
-        template's refusal. A body that meets a stored text out of the acting principal's reach is
-        not judged by this write (:func:`judged_at_use`): it is judged where it renders, as its
-        user. Content that is not UTF-8 text is refused by every such template. A text a body reads
-        that cannot be read raises.
-        """
-        self._ensure_available()
-        manager = tai42_app.storage.resource_manager
-        holders: list[tuple[StateTemplateDocument, tuple[str, ...]]] = []
-        for name in sorted(templates):
-            document = templates[name]
-            sites = tuple(
-                [
-                    site
-                    for site, body in state_template_program_bodies(document)
-                    if await manager.reads_text(body, template_id, standing_in)
-                ]
-            )
-            if sites:
-                holders.append((document, sites))
-        if text is None:
-            return [ProgramBodyRefusal(document.name, sites, NOT_UTF8_CONTENT) for document, sites in holders]
-
-        async def render(body: TemplatedText) -> str:
-            return await manager.render_standing_in(body, standing_in)
-
-        refusals: list[ProgramBodyRefusal] = []
-        for document, sites in holders:
-            try:
-                await compile_programs(document, render)
-            except TemplateValidationError as exc:
-                if judged_at_use(exc):
-                    continue
-                refusals.append(ProgramBodyRefusal(document.name, sites, str(exc)))
-        return refusals
-
-    async def _validated_template_write(self, doc: StateTemplateDocument) -> tuple[StateTemplate, dict[str, Any]]:
-        """Validate a template document for storing: ``(template, stored_body)``.
+    async def _validated_template_write(self, doc: StateTemplateDocument) -> TemplateWrite:
+        """Validate a template document for storing.
 
         The fragment ``schema`` is the ``TemplatedText | dict`` union: a by-id fragment is resolved
         for structural validation and every ``check`` / ``template_jq`` / ``reconcile`` body, by id
         or inline, is rendered and compiled here, the point a stored resource can be fetched (an id that cannot
-        be fetched or rendered fails loudly, naming the template). The stored body is the canonical
+        be fetched or rendered fails loudly, naming the template). A ``template_jq`` program's text rendered here,
+        as the writer, is the one stored and run. The stored body is the canonical
         document carrying the ORIGINAL union fragment, so a read serves a by-id reference back unchanged.
         Every id the document names that the store lacks raises :class:`TemplateValidationError` first.
         """
@@ -276,42 +224,18 @@ class _TemplateMixin(_StatesServiceBase):
         body = doc.model_dump(by_alias=True)
         resolved_body, _by_id = await self._resolve_template_body(doc.name, body)
         template = validate_template(resolved_body)
-        await compile_programs(template, tai42_app.storage.resource_manager.render_templated_text)
-        return template, {**template.to_document(), "schema": body["schema"]}
+        rendered: dict[int, str] = {}
 
-    async def jq_library_referee(self, changes: Mapping[str, str | None]) -> list[str]:
-        """The state store's jq library referee: one line per stored template a library write breaks.
+        async def render(text: TemplatedText) -> str:
+            rendered[id(text)] = await tai42_app.storage.resource_manager.render_templated_text(text)
+            return rendered[id(text)]
 
-        Called with the written library pinned as the current one, every stored template's programs compile again
-        as its save compiled them, by the acting principal, except the templates whose own jq file the write names:
-        the door that names a template's file installs or removes that template's document in the same write. A
-        template whose program the jq compile check refuses is one line naming it and its first refused program; a
-        template whose body or by-id ``schema`` fragment meets a stored text out of the acting principal's reach is not
-        judged by this write (:func:`judged_at_use`), but where it renders, as its user; any other failure raises.
-        ``[]`` when the states feature is off.
-        """
-        from tai42_skeleton.jq_library import template_name
-        from tai42_skeleton.states import service as _pkg
-
-        if not _pkg.states_store_configured():
-            return []
-        own = {template_name(file_id) for file_id in changes}
-        broken: list[str] = []
-        for row in await self._store.list_templates():
-            name, body = row["name"], row["body"]
-            if name in own:
-                continue
-            try:
-                resolved_body, _by_id = await self._resolve_template_body(name, body)
-                template = validate_template(resolved_body)
-                await compile_programs(template, tai42_app.storage.resource_manager.render_templated_text)
-            except (TemplateValidationError, SchemaBodyError) as exc:
-                if judged_at_use(exc):
-                    continue
-                if not isinstance(exc.__cause__, JqProgramError):
-                    raise
-                broken.append(f"state template {name!r}: {exc}")
-        return broken
+        await compile_programs(template, render)
+        return TemplateWrite(
+            template,
+            {**template.to_document(), "schema": body["schema"]},
+            {name: rendered[id(program.jq)] for name, program in template.template_jq.items()},
+        )
 
     async def put_template(
         self,
@@ -372,14 +296,13 @@ class _TemplateMixin(_StatesServiceBase):
         """The write :meth:`put_template` and :meth:`put_templates` share."""
         self._ensure_available()
         validated = await self._validated_template_set(docs)
-        written = {template.name: template for template, _body in validated}
-        template_docs = {
-            template.name: StateTemplateDocument.model_validate(stored_body) for template, stored_body in validated
-        }
+        written = {write.template.name: write.template for write in validated}
+        template_docs = {write.template.name: StateTemplateDocument.model_validate(write.body) for write in validated}
         preludes: dict[str, str] = {}
         if migration is not None:
-            for name, template in written.items():
-                preludes[name] = (await self._render_entry(template, None)).sibling_prelude
+            for write in validated:
+                name = write.template.name
+                preludes[name] = (await self._render_entry(write.template, write.programs, None)).sibling_prelude
                 await check_migration_program(
                     f"template {name!r}",
                     migration,
@@ -393,6 +316,7 @@ class _TemplateMixin(_StatesServiceBase):
             rewrites: list[_AttachmentRewrite] = []
             for name, template in written.items():
                 rewrites.extend(await self._attachment_rewrites(template, template_docs[name], written))
+            await self._refuse_functions_of(validated, rewrites)
             rewrites.sort(key=lambda item: (item.state, item.template))
             states = sorted({item.state for item in rewrites})
             deadline = time.monotonic() + states_settings().outbox_drain_timeout_seconds
@@ -405,9 +329,9 @@ class _TemplateMixin(_StatesServiceBase):
             # sees a new template with an attached declaration's old version.
             async with self._store.begin() as conn:
                 await self._store.lock_declarations(states, conn=conn)
-                for template, stored_body in validated:
-                    versions[template.name] = await self._store.upsert_template(
-                        template.name, stored_body, None, conn=conn
+                for write in validated:
+                    versions[write.template.name] = await self._store.upsert_template(
+                        write.template.name, write.body, None, programs=write.programs, conn=conn
                     )
                 for item in rewrites:
                     saved = await self.apply_schema_change(
@@ -436,13 +360,30 @@ class _TemplateMixin(_StatesServiceBase):
             for name in written
         ]
 
+    async def _refuse_functions_of(self, writes: Sequence[TemplateWrite], rewrites: list[_AttachmentRewrite]) -> None:
+        """Refuse the write when a program of it makes a jq function another attachment makes, naming both."""
+        inputs = {one.template.name: input_programs(one.body.get("template_jq"), one.programs) for one in writes}
+        attached = [
+            AttachedPrograms(
+                state=item.state,
+                template=item.template,
+                path=tuple(item.path),
+                parameters=item.parameters,
+                declarations=item.declarations,
+                programs=inputs[item.template],
+            )
+            for item in rewrites
+        ]
+        try:
+            await self._refuse_shared_functions(attached, replaced=inputs.keys())
+        except JqLibraryError as exc:
+            raise TemplateValidationError(str(exc)) from exc
+
     async def _write_attachment_parameters(self, item: _AttachmentRewrite, conn: AsyncConnection[Any]) -> None:
         """The attachment row a template replace writes: its effective parameters under the new body."""
         await self._store.update_attachment_parameters(item.state, item.template, item.parameters, conn=conn)
 
-    async def _validated_template_set(
-        self, docs: Sequence[StateTemplateDocument]
-    ) -> list[tuple[StateTemplate, dict[str, Any]]]:
+    async def _validated_template_set(self, docs: Sequence[StateTemplateDocument]) -> list[TemplateWrite]:
         """Every document of one write validated, or one :class:`TemplateValidationError` naming each refused one.
 
         A name given twice refuses the set; a set of one raises its document's own error.
@@ -450,7 +391,7 @@ class _TemplateMixin(_StatesServiceBase):
         repeated = sorted(name for name, count in Counter(doc.name for doc in docs).items() if count > 1)
         if repeated:
             raise TemplateValidationError(f"template(s) {repeated} appear more than once in one write")
-        validated: list[tuple[StateTemplate, dict[str, Any]]] = []
+        validated: list[TemplateWrite] = []
         refused: list[tuple[str, TemplateValidationError]] = []
         for doc in docs:
             try:
@@ -536,17 +477,17 @@ class _TemplateMixin(_StatesServiceBase):
         except TemplateRenderError as exc:
             raise TemplateValidationError(f"template {template.name!r} {where} {exc}") from exc
 
-    async def _render_entry(self, template: StateTemplate, version_prefix: str | None) -> RenderedEntry:
-        """Render every program body and the declarations check of ``template`` and order the input programs.
+    async def _render_entry(
+        self, template: StateTemplate, programs: Mapping[str, str], version_prefix: str | None
+    ) -> RenderedEntry:
+        """Render the declarations check of ``template`` and order its input programs.
 
+        ``programs`` is the rendered text of each of its programs, by name.
         A stored template's served ``version`` is ``"<version_prefix>:<digest>"``, the digest taken
         over everything this render produced; a candidate (``version_prefix`` ``None``) carries
         :data:`CANDIDATE_VERSION`.
         """
-        bodies = {
-            name: await self._render_body(template, f"template_jq {name!r}", program.jq)
-            for name, program in template.template_jq.items()
-        }
+        bodies = {name: programs[name] for name in template.template_jq}
         inputs = {name: bodies[name] for name, program in template.template_jq.items() if program.purpose == "input"}
         order = await compute_pool().run(input_order, inputs, timeout=jq_settings().timeout_seconds)
         check: str | None = None
@@ -591,8 +532,8 @@ class _TemplateMixin(_StatesServiceBase):
             cached_at=time.monotonic(),
         )
 
-    async def _rendered(self, template: StateTemplate, version: int) -> RenderedEntry:
-        """``template`` (stored at ``version``) rendered through the current resource manager.
+    async def _rendered(self, template: StateTemplate, programs: Mapping[str, str], version: int) -> RenderedEntry:
+        """``template`` (stored at ``version`` with its rendered ``programs``) as its uses read it.
 
         Served from the rendered-template cache keyed ``(name, version, manager epoch, manager
         generation)`` while fresh; nothing is cached while the manager's cache is off. The served
@@ -603,12 +544,12 @@ class _TemplateMixin(_StatesServiceBase):
         epoch, generation = manager.epoch, manager.generation
         prefix = f"{version}:{epoch}.{generation}"
         if not manager.cache_enabled:
-            return await self._render_entry(template, prefix)
+            return await self._render_entry(template, programs, prefix)
         key = (template.name, version, epoch, generation)
         cached = self._rendered_cache.get(key, template_cache_settings().ttl)
         if cached is not None:
             return cached
-        entry = await self._render_entry(template, prefix)
+        entry = await self._render_entry(template, programs, prefix)
         self._rendered_cache.put(key, entry)
         return entry
 
@@ -618,8 +559,8 @@ class _TemplateMixin(_StatesServiceBase):
         entry = await self._template_entry(name)
         if entry is None:
             return None
-        template = await self._template_at(name, entry.version, entry.body)
-        return (await self._rendered(template, entry.version)).served
+        template = await self._template_at(name, entry.version, entry.body, entry.programs)
+        return (await self._rendered(template, entry.programs, entry.version)).served
 
     async def rendered_attachments(self, state: str) -> list[RenderedAttachment]:
         """Every attachment on ``state`` with its rendered template, ordered by template name; loud when undeclared."""
@@ -629,8 +570,8 @@ class _TemplateMixin(_StatesServiceBase):
             raise StateNotFoundError(f"no state declared as {state!r}")
         out: list[RenderedAttachment] = []
         for a in entry.attachments:
-            template = await self._template_at(a.template, a.template_version, a.body)
-            rendered = await self._rendered(template, a.template_version)
+            template = await self._template_at(a.template, a.template_version, a.body, a.programs)
+            rendered = await self._rendered(template, a.programs, a.template_version)
             out.append(
                 RenderedAttachment(
                     state=state,
@@ -646,5 +587,5 @@ class _TemplateMixin(_StatesServiceBase):
     async def render_template(self, doc: StateTemplateDocument) -> RenderedStateTemplate:
         """Render a candidate document that is not stored, validated as a store would (never cached)."""
         self._ensure_available()
-        template, _stored_body = await self._validated_template_write(doc)
-        return (await self._render_entry(template, None)).served
+        write = await self._validated_template_write(doc)
+        return (await self._render_entry(write.template, write.programs, None)).served

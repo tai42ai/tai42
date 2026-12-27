@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, SourceReads, evaluator, parse
+from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, evaluator, parse
 from tai42_kit.utils.data.jq_reads.narrowing import Narrowing, Refinement
 
 _TERMS = 40
@@ -17,7 +17,7 @@ _CHAIN = 300
 
 
 def _read_set(text: str) -> ReadSet:
-    return parse(text).analyse(DocumentTyping()).reads
+    return parse(text).analyse()
 
 
 def _mixed_junctions(tests: list[str]) -> str:
@@ -68,9 +68,19 @@ def test_the_refinements_a_long_chain_of_junctions_copies_count_against_the_budg
     )
 
 
-@pytest.mark.parametrize("otherwise", ["else 0 ", ""], ids=["with-else", "without-else"])
+_BRANCH_KEYS = SourceReads.of({f"k{i}": SourceReads(frozenset(), whole=True) for i in range(_BRANCHES)})
+
+
+@pytest.mark.parametrize(
+    ("otherwise", "document"),
+    [
+        pytest.param("else 0 ", _BRANCH_KEYS, id="with-else"),
+        # The input itself is the result where no test holds.
+        pytest.param("", SourceReads(frozenset(), whole=True), id="without-else"),
+    ],
+)
 def test_the_refinements_of_a_long_elif_chain_grow_with_its_branches_not_their_square(
-    otherwise: str, monkeypatch: pytest.MonkeyPatch
+    otherwise: str, document: SourceReads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Each branch tests its own read: refining each part by what the earlier conditions ruled out must not carry the
     # reads of all of them into each later part.
@@ -88,6 +98,5 @@ def test_the_refinements_of_a_long_elif_chain_grow_with_its_branches_not_their_s
     monkeypatch.setattr(Narrowing, "within", counted)
     reads = _read_set(_elif_chain(_BRANCHES, otherwise))
     assert reads.fallback_reason is None
-    assert reads.document is not None
-    assert reads.document.keys == frozenset(f"k{i}" for i in range(_BRANCHES))
+    assert reads.document == document
     assert held <= 3 * _BRANCHES

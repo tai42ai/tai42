@@ -89,7 +89,7 @@ async def test_a_deeper_question_to_a_person_is_refused_and_the_pending_list_sti
         UnstorableJsonError, match=r"^the request of interaction '[^']+' cannot be stored and read back: "
     ):
         await _ask_a_person(230)
-    assert [entry.request.interaction_id for entry in await store.pending(fake_redis)] == [kept.interaction_id]
+    assert [entry.request.interaction_id for entry in (await store.pending(fake_redis))[0]] == [kept.interaction_id]
     assert await fake_redis.zcard(store.open_key) == 1
 
 

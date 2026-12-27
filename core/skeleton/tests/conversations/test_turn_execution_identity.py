@@ -13,7 +13,7 @@ import json
 import time
 
 import pytest
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, acting_identity
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -197,6 +197,35 @@ async def test_the_identity_is_bound_for_the_turn_and_released_when_it_ends(ac, 
     # ...and the moment the bound block exited, the turn's own context carried nothing —
     # the binding does not leak past the turn that opened it.
     assert released == [None]
+
+
+async def test_turns_of_two_routes_have_the_acting_value_of_their_own_key(ac, store, monkeypatch):
+    seen: list[tuple[str | None, str | None]] = []
+    released: list[str | None] = []
+    run_tool = type(app.tools).run_tool
+    complete_turn = ConversationRecordStore.complete_turn
+
+    async def _observe_then_run(self, *args, **kwargs):
+        identity = get_execution_identity()
+        seen.append((None if identity is None else identity.user_id, acting_identity()))
+        return await run_tool(self, *args, **kwargs)
+
+    async def _observe_then_complete(self, record):
+        released.append(acting_identity())
+        return await complete_turn(self, record)
+
+    monkeypatch.setattr(type(app.tools), "run_tool", _observe_then_run)
+    monkeypatch.setattr(ConversationRecordStore, "complete_turn", _observe_then_complete)
+    async with app.app_context(_manifest()):
+        for key in ("k-run", "k-runonly", "k-run"):
+            _wire_turn(monkeypatch, key, "shout", {"text": "hi there"})
+            assert (await _run_turn_answer(store))[0] == "answered"
+
+    assert [key for key, _value in seen] == ["k-run", "k-runonly", "k-run"]
+    first, second, again = (value for _key, value in seen)
+    assert None not in (first, second)
+    assert first == again != second
+    assert released == [None, None, None]
 
 
 def _probe_calls() -> list:

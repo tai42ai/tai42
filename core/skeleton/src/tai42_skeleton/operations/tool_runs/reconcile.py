@@ -16,7 +16,6 @@ import secrets
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
-from tai42_contract.access_control import reset_request_secret_capability, set_request_secret_capability
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import RunAttribution
 from tai42_contract.states import StateContext
@@ -194,7 +193,7 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     re-drive fail-closes loudly on any credential seam. An unreadable or missing arguments/extras/context blob is logged
     and the re-drive skipped, the same loud path the persisted input takes.
     """
-    from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+    from tai42_skeleton.authz.execution import execution_identity_scope
 
     tool_name = record["tool_name"]
     try:
@@ -211,22 +210,15 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     acted_as = record.get("key") or record.get("principal")
     identity = await _rebuild_crash_resume_identity(acted_as) if acted_as is not None else None
     logger.info("crash-resume: re-dispatching lost run %s (%s) from scratch", run_id, tool_name)
-    token = set_execution_identity(identity)
-    # Bind the secret-read capability of the ORIGINAL run key, NEVER the reader's: the reconcile
-    # runs on a read path under the reader's ambient context, so an unbound capability would leave
-    # the re-drive acting on the reader's ``action=secret`` fence. It is the admin status of the
-    # rebuilt identity (its standing's admin verdict, carried on ``is_admin``), and
-    # fail-closed ``False`` when the key no longer carries authority — mirroring
-    # ``bind_execution_identity``.
-    secret_token = set_request_secret_capability(identity.is_admin if identity is not None else False)
-    attribution_token = set_run_attribution(RunAttribution(user_id=acted_as) if acted_as is not None else None)
-    try:
-        with state_context(context), detached_submit_run():
-            await supervisor.run_recorded(tool_name, arguments, extras=extras, crash_resume_eligible=True)
-    finally:
-        reset_run_attribution(attribution_token)
-        reset_request_secret_capability(secret_token)
-        reset_execution_identity(token)
+    # The reconcile runs on a read path under the reader's context: a re-drive with no identity left
+    # binds none, or it would act with the reader's rights.
+    with execution_identity_scope(identity):
+        attribution_token = set_run_attribution(RunAttribution(user_id=acted_as) if acted_as is not None else None)
+        try:
+            with state_context(context), detached_submit_run():
+                await supervisor.run_recorded(tool_name, arguments, extras=extras, crash_resume_eligible=True)
+        finally:
+            reset_run_attribution(attribution_token)
 
 
 async def _rebuild_crash_resume_identity(key: str) -> CallerIdentity | None:

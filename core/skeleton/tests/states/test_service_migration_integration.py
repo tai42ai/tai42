@@ -332,11 +332,10 @@ async def test_the_write_beside_a_template_replace_reads_the_store_and_its_failu
     seen: list[dict[str, Any]] = []
 
     async def beside() -> None:
-        # Reads of the same declarations, attachments and templates on other connections, as a library write's
+        # Reads of the same declarations and attachments on other connections, as a library write's
         # checks make them: none waits for the open transaction.
         for state in states:
             seen.append(await svc.served_declaration(state))
-        await svc.jq_library_referee({})
         raise RuntimeError("the file store is down")
 
     replace = svc.put_template(

@@ -1,10 +1,9 @@
 """jq library writes are serialized across the fleet.
 
 Every write that changes the jq library (a state template's jq file, the library's own files)
-runs under one fleet-wide lock, checks the library it makes against the stored library and
-the stored programs, and only then writes. Two writes sent at once through two replicas that
-each bring the same def therefore store one and refuse the other: the second is checked
-against the library the first made.
+runs under one fleet-wide lock, checks the library it makes and only then writes. Two writes sent at
+once through two replicas that each bring the same def therefore store one and refuse the other: the
+second is checked against the library the first made.
 """
 
 from __future__ import annotations

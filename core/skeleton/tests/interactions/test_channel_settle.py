@@ -322,7 +322,7 @@ async def _answered_at_the_door(wired, state: InteractionState) -> None:
 
 
 async def _cancelled(wired, state: InteractionState) -> None:
-    assert await cancel_session_ask(wired.fake, wired.store, state) is True
+    assert await cancel_session_ask(wired.fake, wired.store, state.request.interaction_id, state.group_id) is True
 
 
 @pytest.mark.parametrize(
@@ -387,8 +387,8 @@ async def test_a_person_s_cancel_of_a_session_s_ask_settles_the_delivery_withdra
     state = await wired.store.get_state(wired.fake, "c1")
     assert state is not None
 
-    assert await cancel_session_ask(wired.fake, wired.store, state) is True
-    assert await cancel_session_ask(wired.fake, wired.store, state) is False
+    assert await cancel_session_ask(wired.fake, wired.store, state.request.interaction_id, state.group_id) is True
+    assert await cancel_session_ask(wired.fake, wired.store, state.request.interaction_id, state.group_id) is False
 
     assert settles == [_settled(request, "withdrawn")]
 

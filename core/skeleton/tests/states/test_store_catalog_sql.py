@@ -16,15 +16,15 @@ from .guarded_writes import guarded
 
 async def test_template_upsert_get_list_delete(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     assert await store.get_template("m") is None
-    await store.upsert_template("m", {"name": "m"}, "hash-1")
+    await store.upsert_template("m", {"name": "m"}, "hash-1", programs={})
     row = await store.get_template("m")
     assert row is not None
     assert row["shipped_hash"] == "hash-1"
-    await store.upsert_template("m", {"name": "m", "v": 2}, None)  # operator upload clears the hash
+    await store.upsert_template("m", {"name": "m", "v": 2}, None, programs={})  # operator upload clears the hash
     updated = await store.get_template("m")
     assert updated is not None
     assert updated["shipped_hash"] is None
-    await store.upsert_template("a", {"name": "a"}, None)
+    await store.upsert_template("a", {"name": "a"}, None, programs={})
     assert [r["name"] for r in await store.list_templates()] == ["a", "m"]
     assert await store.delete_template("m") is True
     assert await store.delete_template("m") is False
@@ -134,7 +134,7 @@ async def test_a_fetched_row_is_a_snapshot_a_later_write_leaves_unchanged(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     """A read returns the row as it stood when the statement ran, as a database read does."""
-    await store.upsert_template("m", {"name": "m", "v": 1}, None)
+    await store.upsert_template("m", {"name": "m", "v": 1}, None, programs={})
     states_pg.seed_declaration("alerts")
     template = await store.get_template("m")
     declaration = await store.get_declaration("alerts")
@@ -142,7 +142,7 @@ async def test_a_fetched_row_is_a_snapshot_a_later_write_leaves_unchanged(
     assert template is not None
     assert declaration is not None
     template_version, declaration_version = template["version"], declaration["version"]
-    await store.upsert_template("m", {"name": "m", "v": 2}, None)
+    await store.upsert_template("m", {"name": "m", "v": 2}, None, programs={})
     await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {}, {}, effective_schema={"type": "object"})
     assert template["body"] == {"name": "m", "v": 1}
     assert template["version"] == template_version

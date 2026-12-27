@@ -18,7 +18,7 @@ from ..._fakes.content_fixtures import FILES_INSTALL_LINE, LOCKED_PDF_MESSAGE, l
 from ..._fakes.memory_storage import InMemoryBytesStorage
 from ..._fakes.resource_loader import ScriptedResourceLoader
 from ..._fakes.stored_use import EveryStoredIdUsable
-from ..._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from ..._fakes.template_holders import app_held_templates
 
 
 class _Storage:
@@ -76,8 +76,6 @@ async def test_file_loader_rejects_traversal_id(bind_app) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     bind_app(SimpleNamespace(storage=SimpleNamespace(resource_manager=real_manager)))
@@ -94,8 +92,6 @@ def _bind_recording(bind_app, objects: dict[str, bytes]) -> InMemoryBytesStorage
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     bind_app(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

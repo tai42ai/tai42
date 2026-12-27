@@ -1,7 +1,7 @@
 """The jq library's files in and out of a backup archive.
 
 The library is one thing: its files — the uploaded files and every state template's jq file — are checked together
-and against every stored jq program before any is written. The storage section carries the stored files alone, and
+before any is written. The storage section carries the stored files alone, and
 the library's files are none. The backup section that carries the library reads its files with :func:`export_files`,
 each under its key relative to the library place, and restores them through the one checked library write, with
 :class:`ArchivedLibraryFiles` as that write's changes.

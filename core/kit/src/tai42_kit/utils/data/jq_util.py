@@ -14,26 +14,49 @@ transport failure. A failure of the pool to run it raises the pool's own error a
 catches ``JqProgramError``, never ``ValueError`` or ``TimeoutError``.
 """
 
+import asyncio
 import enum
-import hashlib
 import uuid
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Callable, Iterable, Sequence, Set
+from typing import Any, Final
+
+from tai42_contract.jq_library import FunctionText
 
 from tai42_kit.compute import compute_pool
-from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqNoOutputError
-from tai42_kit.utils.data.jq_library import compose_prelude
+from tai42_kit.compute.settings import compute_settings
+from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqLibraryError, JqNoOutputError, LibraryNeeded
+from tai42_kit.utils.data.jq_library import (
+    JqLibrary,
+    current_library,
+    joined_digest,
+    note_library_reads,
+    pinned,
+    sources_digest,
+)
 from tai42_kit.utils.data.jq_settings import JqSettings, jq_settings
 from tai42_kit.utils.data.jq_worker import (
-    JqSource,
+    JqProgram,
     compile_and_evaluate_job,
     compile_job,
+    def_groups_job,
     envelope,
     evaluate_cached_job,
+    library_job,
+    refused_defs_job,
+    undefined_calls_job,
 )
 from tai42_kit.utils.json_bytes import json_bytes
 
-__all__ = ["JqSettings", "compile_check", "jq_settings", "run_jq_bounded", "run_jq_first"]
+__all__ = [
+    "JqSettings",
+    "compile_check",
+    "jq_settings",
+    "library_refusals",
+    "run_jq_bounded",
+    "run_jq_first",
+    "run_with_library",
+    "undefined_calls",
+]
 
 
 def _to_json_base(o: Any) -> Any:
@@ -55,19 +78,10 @@ def _envelope_text(document: Any) -> str:
     return json_bytes(document, default=_to_json_base, any_int=True).decode()
 
 
-def _digest(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
-    """The digest a worker caches the program built from these three under.
-
-    sha256 over each part's length and bytes, so no two sources share a digest by concatenation.
-
-    Any ``str`` hashes, a lone surrogate included: whether the text is valid is the compile's to say.
-    """
-    digest = hashlib.sha256()
-    for part in (expression, prelude, *variables):
-        data = part.encode("utf-8", "surrogatepass")
-        digest.update(len(data).to_bytes(8, "big"))
-        digest.update(data)
-    return digest.hexdigest()
+def _digest(library_digest: str, program: JqProgram) -> str:
+    """The digest a worker caches ``program`` under, with its functions and the library ``library_digest`` names."""
+    library = joined_digest(library_digest, program.functions)
+    return sources_digest([(library, program.expression, program.prelude, *program.variables)])
 
 
 def _budget_exceeded(stage: str, timeout: float, expression: str) -> JqBudgetExceededError:
@@ -77,57 +91,141 @@ def _budget_exceeded(stage: str, timeout: float, expression: str) -> JqBudgetExc
     )
 
 
-async def compile_check(expression: str, *, prelude: str = "", variables: Iterable[str] = ()) -> None:
+async def _run_over[T](library: JqLibrary, job: Callable[..., T], *args: Any, timeout: float) -> T:
+    """What ``job(library, *args)`` gives in a compute worker; one that holds another library is handed it."""
+    pool = compute_pool()
+    try:
+        return await pool.run(library_job, library.digest, job, *args, timeout=timeout)
+    except LibraryNeeded:
+        return await pool.run(library_job, library, job, *args, timeout=timeout)
+
+
+async def run_with_library[T](job: Callable[..., T], *args: Any, timeout: float | None = None) -> T:
+    """What ``job(library, *args)`` gives in a compute worker, ``library`` the current jq library.
+
+    ``job`` is a module's function and ``args`` are values a worker process can be sent. The library is named by its
+    digest and handed over only to a worker that holds another. The job is killed with its worker past ``timeout``
+    seconds, ``JQ_TIMEOUT_SECONDS`` where none is given, and raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError`; what the job raises, and a failure of the pool,
+    propagate as they are.
+    """
+    budget = jq_settings().timeout_seconds if timeout is None else timeout
+    try:
+        return await _run_over(await current_library(), job, *args, timeout=budget)
+    except TimeoutError as exc:
+        raise JqBudgetExceededError(f"jq {job.__name__} exceeded {budget}s; its worker was killed") from exc
+
+
+async def undefined_calls(texts: Sequence[str], functions: Iterable[FunctionText] = ()) -> list[frozenset[str] | None]:
+    """Per jq program of ``texts``, every ``name/arity`` it calls that neither the jq library nor jq defines.
+
+    ``functions`` count as functions of the library for this call alone, refused as :func:`compile_check` refuses them.
+    ``None`` for a text that cannot be read for its calls. The texts are read in one job, through
+    :func:`run_with_library`; nothing is compiled.
+    """
+    if not texts:
+        return []
+    return await run_with_library(undefined_calls_job, texts, tuple(functions))
+
+
+# The most defs the calls of one compile job reach. jq's compile time grows faster than a program's count of defs, so a
+# job of this many ends well inside ``JQ_TIMEOUT_SECONDS`` on a loaded host.
+_JOB_DEFS: Final = 1000
+
+
+async def library_refusals(library: JqLibrary, files: Set[str]) -> list[JqLibraryError]:
+    """Why each of the ``files`` of ``library`` that does not compile is refused, one error a file.
+
+    A file that is not a run of top-level defs comes first, then each other in library order of its first def that does
+    not compile, which the error names. A def compiles with every def it calls and reads only its arguments. The defs
+    are compiled many in one job, whatever their files; a job past ``JQ_TIMEOUT_SECONDS`` refuses the file of its first.
+    """
+    # As many jobs at once as there are workers: a worker asks for the library with its first job alone.
+    places = asyncio.Semaphore(compute_settings().workers)
+
+    async def refused(group: Sequence[tuple[str, str, int]]) -> list[tuple[str, str]]:
+        """Each file refused for a def of ``group``, with the refusal."""
+        try:
+            async with places:
+                found = await run_with_library(refused_defs_job, group)
+        except JqBudgetExceededError as exc:
+            return [(group[0][0], f"jq library file {group[0][0]!r} does not compile: {exc}")]
+        return [
+            (file, f"jq library file {file!r}, def {name}/{arity} {message}") for (file, name, arity), message in found
+        ]
+
+    with pinned(library):
+        groups = await run_with_library(def_groups_job, files, _JOB_DEFS)
+        outcomes = await asyncio.gather(*map(refused, groups), return_exceptions=True)
+    refusals = {file: library.unread[file] for file in sorted(files & library.unread.keys())}
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        for file, message in outcome:
+            refusals.setdefault(file, message)
+    return [JqLibraryError(message) for message in refusals.values()]
+
+
+async def compile_check(
+    expression: str, *, prelude: str = "", variables: Iterable[str] = (), functions: Iterable[FunctionText] = ()
+) -> None:
     """Prove ``expression`` is a valid jq program, with ``variables`` predeclared as named ``$name`` bindings.
 
     jq resolves variable references at compile time, so an expression that will read a
     ``$name`` bound only at evaluation must have that name declared here or it fails to
     compile; the bound VALUES are irrelevant to a compile check. ``prelude`` is the run of
     ``def`` declarations the expression may call, as in :func:`run_jq_first`; the jq library defs
-    the expression calls are composed in front of the defs of it the expression reaches. Where the
-    expression and ``prelude`` together are over 128 KiB, or either cannot be read for its calls, the
-    whole ``prelude`` is compiled, with every library def their names reach. Raises
+    the expression calls are composed in front of the defs of it the expression reaches. Where either
+    cannot be read for its calls, the whole ``prelude`` is compiled, with every library def their names
+    reach. ``functions`` count as functions of the jq library for this call alone: its defs may call them, and they each
+    other; one the library or ``functions`` has already raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming both owners. Raises
     :class:`~tai42_kit.utils.data.jq_errors.JqCompileError` on a syntax error, a reference to a
     variable outside ``variables``, or a reserved name. The compile runs in a compute worker under
     ``JQ_TIMEOUT_SECONDS`` (:class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` past it)
     and leaves the program in that worker's cache. A program larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``
-    raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`, from the composition or from the worker.
+    raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
-    names = tuple(sorted(set(variables)))
-    composition = await compose_prelude(expression, prelude)
-    key = _digest(expression, composition.prelude, names)
-    source = JqSource(expression, composition.prelude, names, composition.library, composition.own)
+    library = await current_library()
+    program = JqProgram(expression, prelude, tuple(sorted(set(variables))), tuple(functions))
+    key = _digest(library.digest, program)
     timeout = jq_settings().timeout_seconds
     try:
-        await compute_pool().run(compile_job, key, source, timeout=timeout)
+        files = await _run_over(library, compile_job, key, program, timeout=timeout)
     except TimeoutError as exc:
         # The pool's timeout of a jq job is the author's program running past its budget.
         raise _budget_exceeded("compile", timeout, expression) from exc
+    note_library_reads(files)
 
 
-async def _evaluate(expression: str, payload: Any, prelude: str, variables: dict[str, Any], count: int) -> list[Any]:
+async def _evaluate(
+    expression: str,
+    payload: Any,
+    prelude: str,
+    variables: dict[str, Any],
+    count: int,
+    functions: Iterable[FunctionText] = (),
+) -> list[Any]:
     """The first ``count`` values ``expression`` emits over ``payload``, evaluated in a compute worker.
 
-    The prelude is composed as :func:`compile_check` says before the digest is taken. The worker is
-    sent the program's digest and the envelope text; only when it holds no program under that digest
-    is the source sent, compiled there and cached. Past
+    The worker is sent the program's digest and the envelope text; only when it holds no program under that
+    digest is the program sent, composed there as :func:`compile_check` says, compiled and cached. Past
     ``JQ_TIMEOUT_SECONDS`` raises :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError`; a program larger
-    than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`, from
-    the composition or from the worker.
+    than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
-    names = tuple(sorted(variables))
-    composition = await compose_prelude(expression, prelude)
-    key = _digest(expression, composition.prelude, names)
+    library = await current_library()
+    program = JqProgram(expression, prelude, tuple(sorted(variables)), tuple(functions))
+    key = _digest(library.digest, program)
     input_text = _envelope_text(envelope(payload, variables, count))
     timeout = jq_settings().timeout_seconds
-    pool = compute_pool()
     try:
-        values = await pool.run(evaluate_cached_job, key, input_text, timeout=timeout)
-        if values is None:
-            source = JqSource(expression, composition.prelude, names, composition.library, composition.own)
-            values = await pool.run(compile_and_evaluate_job, key, source, input_text, timeout=timeout)
+        outcome = await compute_pool().run(evaluate_cached_job, key, input_text, timeout=timeout)
+        if outcome is None:
+            outcome = await _run_over(library, compile_and_evaluate_job, key, program, input_text, timeout=timeout)
     except TimeoutError as exc:
         raise _budget_exceeded("evaluation", timeout, expression) from exc
+    values, files = outcome
+    note_library_reads(files)
     return values
 
 
@@ -178,12 +276,13 @@ async def run_jq_bounded(
     *,
     prelude: str = "",
     variables: dict[str, Any] | None = None,
+    functions: Iterable[FunctionText] = (),
 ) -> list[Any]:
     """Compile (cached per worker) and evaluate ``expression`` over ``payload`` in a compute worker.
 
     Bounded by ``JQ_TIMEOUT_SECONDS``; returns AT MOST ``limit + 1`` emitted values: the count
     travels in the evaluation envelope and the program itself stops its stream after that many
-    values. ``variables`` behaves exactly as in :func:`run_jq_first`.
+    values. ``variables`` behaves exactly as in :func:`run_jq_first`, ``functions`` as in :func:`compile_check`.
 
     For a caller that must enforce an exact emit count: it passes its allowed count as
     ``limit`` and reads ``len(result) > limit`` as "emitted too many". The extra slot
@@ -195,4 +294,4 @@ async def run_jq_bounded(
     """
     if limit < 1:
         raise ValueError(f"run_jq_bounded limit must be positive, got {limit}")
-    return await _evaluate(expression, payload, prelude, variables or {}, limit + 1)
+    return await _evaluate(expression, payload, prelude, variables or {}, limit + 1, functions)

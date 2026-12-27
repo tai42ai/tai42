@@ -9,7 +9,8 @@ import pytest
 
 from tai42_kit.compute import ComputePool
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
-from tai42_kit.utils.data.jq_worker import JqSource, compile_and_evaluate_job, envelope
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.utils.data.jq_worker import JqProgram, compile_and_evaluate_job, envelope
 
 _JOB_MODULES = Path(__file__).parent / "jq_worker_modules"
 
@@ -35,7 +36,7 @@ def test_a_first_value_run_keeps_no_input_alive(jobs: ModuleType) -> None:
     before = jobs.resident_kib()
     for i in range(_PROGRAMS):
         source = f".items[] | .k + {i}"
-        assert compile_and_evaluate_job(source, JqSource(source, "", ()), text) == [i]
+        assert compile_and_evaluate_job(NO_LIBRARY, source, JqProgram(source, "", ()), text)[0] == [i]
     assert jobs.resident_kib() - before < _KEPT_INPUT_BOUND_KIB
 
 
@@ -45,7 +46,7 @@ def test_an_error_before_the_first_value_raises_and_keeps_no_input(jobs: ModuleT
     for i in range(_PROGRAMS):
         source = f'.items[] | error("stop {i}")'
         with pytest.raises(JqEvaluationError, match=f"stop {i}"):
-            compile_and_evaluate_job(source, JqSource(source, "", ()), text)
+            compile_and_evaluate_job(NO_LIBRARY, source, JqProgram(source, "", ()), text)
     assert jobs.resident_kib() - before < _KEPT_INPUT_BOUND_KIB
 
 
@@ -54,7 +55,7 @@ def test_a_halting_program_keeps_no_input(jobs: ModuleType) -> None:
     before = jobs.resident_kib()
     for i in range(_PROGRAMS):
         source = f".items[] | if .k == {i} then halt else empty end"
-        assert compile_and_evaluate_job(source, JqSource(source, "", ()), text) == []
+        assert compile_and_evaluate_job(NO_LIBRARY, source, JqProgram(source, "", ()), text)[0] == []
     assert jobs.resident_kib() - before < _KEPT_INPUT_BOUND_KIB
 
 
@@ -64,7 +65,7 @@ def test_a_halt_error_raises_and_keeps_no_input(jobs: ModuleType) -> None:
     for i in range(_PROGRAMS):
         source = f".items[] | if .k == {i} then halt_error else empty end"
         with pytest.raises(JqEvaluationError) as exc:
-            compile_and_evaluate_job(source, JqSource(source, "", ()), text)
+            compile_and_evaluate_job(NO_LIBRARY, source, JqProgram(source, "", ()), text)
         assert '{"k":' in str(exc.value)
     assert jobs.resident_kib() - before < _KEPT_INPUT_BOUND_KIB
 

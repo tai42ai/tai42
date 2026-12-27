@@ -1,9 +1,8 @@
 """Writes and deletes of the template store that keep the render state consistent with it.
 
-Every write first refuses content a stored object that uses the written id does not accept, then
-evicts the render state of what it replaced, so the next render reads the new content; every
-delete first refuses an object a holder still names, directly or through a held text that
-includes, extends or imports it at any depth. Both checks read the holders' stored records
+Every write evicts the render state of what it replaced, so the next render reads the new content;
+every delete first refuses an object a holder still names, directly or through a held text that
+includes, extends or imports it at any depth. The check reads the holders' stored records
 under the holder fault mapping (:meth:`StoreWrites._gathered`) and everything else outside it, so
 a fault there propagates as itself.
 """
@@ -22,16 +21,9 @@ from tai42_skeleton.template.errors import (
     HolderUnreadableError,
     PartialDirectoryDeleteError,
     StoredObjectHeldError,
-    StoredTextRefusedError,
 )
 
 logger = logging.getLogger(__name__)
-
-#: A write's judgment, read from the store against the holder records read before it: the holders that refuse.
-type WriteJudgment = Callable[[], Awaitable[list[ReferenceHolder]]]
-
-#: The holders that hold each of a set of stored ids through the store, keyed by id; an id none holds is left out.
-type HeldThroughStore = Callable[[frozenset[str]], Awaitable[dict[str, list[ReferenceHolder]]]]
 
 
 def _file_delete_head(path: str) -> str:
@@ -43,24 +35,20 @@ class _Holds:
     """One read of what holds a set of stored ids, judged for any part of the set.
 
     ``held`` is every held stored id with its holders; ``reaching`` the held ids that reach each id
-    of the set through the texts the walk read; ``through_store`` the holders through the store of each id
-    of the set.
+    of the set through the texts the walk read.
     """
 
     held: dict[str, list[ReferenceHolder]]
     reaching: dict[str, frozenset[str]]
-    through_store: dict[str, list[ReferenceHolder]]
 
     def of(self, ids: frozenset[str]) -> list[ReferenceHolder]:
         """Each holder a delete of one of ``ids``, a part of the set read, breaks.
 
         The holders in ``held`` of one of them or of a held text reaching one, each once and in
-        ``held``'s order; then each id's holders through the store, in id order.
+        ``held``'s order.
         """
         reaching = frozenset().union(*(self.reaching.get(id_, frozenset()) for id_ in ids))
-        return [
-            holder for root, holders in self.held.items() if root in ids or root in reaching for holder in holders
-        ] + [holder for id_ in sorted(ids) for holder in self.through_store.get(id_, [])]
+        return [holder for root, holders in self.held.items() if root in ids or root in reaching for holder in holders]
 
 
 class StoreWrites:
@@ -70,13 +58,9 @@ class StoreWrites:
     ``held_templates`` answers every held stored id with its holders (the composition layer's
     referee gather); ``roots_reaching_each`` answers, for each of a set of ids, which of a set of
     stored texts include, extend or import it at any depth, never reading the ids of a third set,
-    those a check judges first; ``held_through_store`` answers the
-    holders that hold each of a set of ids through the store; ``write_referee`` reads the records of the holders of a
-    stored id and answers the :data:`WriteJudgment` of a new content for it (the composition
-    layer's write referee); ``evict_id`` drops the render state of one id and ``evict_dir`` of
-    everything under a directory. ``held_templates`` and ``write_referee`` read the holders' stored
-    records and run under the holder fault mapping; ``roots_reaching_each``, ``held_through_store`` and
-    the judgment run outside it.
+    those a check judges first; ``evict_id`` drops the render state of one id
+    and ``evict_dir`` of everything under a directory. ``held_templates`` reads the holders' stored
+    records and runs under the holder fault mapping; ``roots_reaching_each`` runs outside it.
     """
 
     def __init__(
@@ -87,21 +71,17 @@ class StoreWrites:
         roots_reaching_each: Callable[
             [frozenset[str], frozenset[str], frozenset[str]], Awaitable[dict[str, frozenset[str]]]
         ],
-        held_through_store: HeldThroughStore,
-        write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
         evict_id: Callable[[str], None],
         evict_dir: Callable[[str], None],
     ) -> None:
         """Write through the provider ``storage`` returns.
 
-        A write is checked against ``write_referee``'s judgment; a delete against ``held_templates``,
-        walked forward from the held ids through ``roots_reaching_each``, and against ``held_through_store``.
+        A delete is checked against ``held_templates``, walked forward from the held ids through
+        ``roots_reaching_each``.
         """
         self._storage = storage
         self._held_templates = held_templates
         self._roots_reaching_each = roots_reaching_each
-        self._held_through_store = held_through_store
-        self._write_referee = write_referee
         self._evict_id = evict_id
         self._evict_dir = evict_dir
 
@@ -134,52 +114,38 @@ class StoreWrites:
         The walk starts from every held id and never reads an id of ``judged_first``, as a root or as a
         text another root reaches: one of those is judged before any id its text could link, so its
         text changes no answer. The holders' records are
-        read under their fault mapping, ``head`` naming the refused change; the held texts, what they
-        include and the holders through the store are read after them and outside it, so a store fault
-        propagates as itself.
+        read under their fault mapping, ``head`` naming the refused change; the held texts and what they
+        include are read after them and outside it, so a store fault propagates as itself.
         """
         held = await self._gathered(self._held_templates(), head)
         reaching = await self._roots_reaching_each(frozenset(held), ids, judged_first)
-        return _Holds(held, reaching, await self._held_through_store(ids))
+        return _Holds(held, reaching)
 
     async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
         """Raise :class:`StoredObjectHeldError` under ``head`` naming every holder of ``ids``; nothing held passes."""
         self._refuse((await self._holds(ids, head, ids)).of(ids), head, StoredObjectHeldError)
-
-    async def _refuse_write(self, path: str, content: str | bytes) -> None:
-        """Raise :class:`StoredTextRefusedError` naming every holder of ``path`` that refuses ``content``.
-
-        The holders' records are read under their fault mapping; the judgment reads the store after
-        them and outside it, so a store fault propagates as itself.
-        """
-        head = f"stored text '{path}' cannot be written"
-        judgment = await self._gathered(self._write_referee(path, content), head)
-        self._refuse(await judgment(), head, StoredTextRefusedError)
 
     async def upload_template(self, path: str, content: str) -> None:
         """Store ``content`` at ``path`` and evict its compiled entry.
 
         Every write of a stored object goes through here or :meth:`upload_bytes`, save media
         ingest's, which stores each ingested object at a fresh random id no stored object can
-        name yet. Content a holder of ``path`` refuses raises :class:`StoredTextRefusedError` naming those holders
-        and writes nothing; a holder record that cannot be read raises :class:`HolderUnreadableError`.
+        name yet.
 
         The compiled-template cache keys entries by ``path`` and holds them until
         the cache TTL, so the single key is evicted after a successful upload to
         keep renders consistent with storage — the next render recompiles the new
         content.
         """
-        await self._refuse_write(path, content)
         await self._storage().upload(path, content)
         self._evict_id(path)
 
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         """Store raw ``data`` at ``path`` with ``content_type`` and evict its compiled entry.
 
-        The bytes twin of :meth:`upload_template`, refused the same way. A text-only provider
+        The bytes twin of :meth:`upload_template`. A text-only provider
         refuses bytes that are not UTF-8 with ``UnicodeDecodeError``, which propagates.
         """
-        await self._refuse_write(path, data)
         await self._storage().upload_bytes(path, data, content_type)
         self._evict_id(path)
 

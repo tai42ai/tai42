@@ -2,13 +2,12 @@
 
 import pytest
 
-from tai42_kit.utils.data.jq_reads import DocumentTyping, parse
+from tai42_kit.utils.data.jq_reads import parse
 from tai42_kit.utils.data.jq_reads.syntax import JqParser
 from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.tokens import tokenize
-from tai42_kit.utils.data.jq_reads.typing import Typing
 
-from ._panel import Panel
+from ._paths import FIELDS
 
 # Each pattern program and the same program with its pattern written out as plain bindings in jq's order of
 # matching: an array's elements last first, an object's entries in order.
@@ -49,8 +48,9 @@ _TWINS = [
         id="object-binds-the-entry-matched-first",
     ),
     pytest.param(
-        ".left.a as [$x, $x] | $x.q",
-        ".left.a as $t | $t[1] as $x | $t[0] as $other | $x.q",
+        ".left.a as [$x, $x] | if .left.a[1] != null then ($x | if . == null then $free else 0 end) else 0 end",
+        ".left.a as $t | $t[1] as $x | $t[0] as $other"
+        " | if .left.a[1] != null then ($x | if . == null then $free else 0 end) else 0 end",
         id="array-binds-the-element-matched-first",
     ),
     pytest.param(
@@ -85,11 +85,11 @@ _TWINS = [
 
 
 @pytest.mark.parametrize(("text", "twin"), _TWINS)
-@pytest.mark.parametrize("typing", [Panel(), DocumentTyping()], ids=["panel", "document"])
-def test_a_pattern_is_read_as_its_plain_bindings(text: str, twin: str, typing: Typing) -> None:
-    analysis = parse(text).analyse(typing)
-    assert analysis.reads.fallback_reason is None
-    assert analysis == parse(twin).analyse(typing)
+@pytest.mark.parametrize("fields", [FIELDS, None], ids=["fields", "document"])
+def test_a_pattern_is_read_as_its_plain_bindings(text: str, twin: str, fields: tuple[str, ...] | None) -> None:
+    reads = parse(text).analyse(fields)
+    assert reads.fallback_reason is None
+    assert reads == parse(twin).analyse(fields)
 
 
 def test_the_variable_a_destructured_value_is_bound_to_is_one_no_program_can_write() -> None:

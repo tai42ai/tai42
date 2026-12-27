@@ -9,7 +9,9 @@ from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, Ownership
 
 from tai42_kit.ownership import whole_store_registration
 
-_KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
+_KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
 
 
 class _Widget(OwnedRecord):

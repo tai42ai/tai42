@@ -11,6 +11,7 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
+from tai42_skeleton.hooks.runs.models import StartSpec
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
 from ..._refused_characters import refused_characters
@@ -46,13 +47,15 @@ async def test_the_start_marker_is_stored_before_the_tool_runs(backend, world, h
     assert run.id == run_id
     assert run.acted == "start"
     assert run.start is not None
-    assert run.start.tool == "probe"
-    assert run.start.input == {"n": 1}
-    assert run.start.extras == {"x": 1}
-    assert TOOL_EXTRA_IDEMPOTENCY_KEY not in run.start.extras
-    assert run.start.state_context is not None
-    assert run.start.state_context.candidates.by_kind == {"person": "pA"}
-    assert run.start.state_binding == _BINDING
+    start = StartSpec.from_json(run.start)
+    assert start.tool == "probe"
+    assert start.input == {"n": 1}
+    assert start.extras == {"x": 1}
+    assert TOOL_EXTRA_IDEMPOTENCY_KEY not in start.extras
+    assert start.state_context is not None
+    assert start.state_context.candidates is not None
+    assert start.state_context.candidates.by_kind == {"person": "pA"}
+    assert start.state_binding == _BINDING
 
 
 async def test_a_cancel_is_marked_before_the_park_is_killed(backend, world, hook_runs, clock) -> None:

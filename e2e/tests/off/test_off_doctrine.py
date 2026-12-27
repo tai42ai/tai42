@@ -80,6 +80,7 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
         "page_size": 50,
         "next_cursor": None,
         "truncated": False,
+        "unreadable": [],
     }
 
     # marketplace installed inventory + advisories.

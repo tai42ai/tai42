@@ -16,6 +16,7 @@ from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import attempt as attempt_module
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs.models import StartSpec
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
 from .conftest import blocked, get_run, held_run, hook, metric
@@ -114,7 +115,8 @@ async def test_a_drained_flagged_start_is_released_and_replayed_alone(
         None,
     )
     assert run.start is not None
-    assert run.start.tool == "probe"
+    start = StartSpec.from_json(run.start)
+    assert start.tool == "probe"
 
     gate.set()
     await sweep_tick()

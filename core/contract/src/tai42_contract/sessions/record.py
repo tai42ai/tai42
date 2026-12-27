@@ -12,7 +12,7 @@ from tai42_contract.sandbox.models import SandboxNetwork
 
 #: The session as an owned kind, a personal thing.
 SESSION_KIND: Final = OwnedKind(
-    level=OwnershipLevel.PERSONAL, key="sessions", noun=KindNoun(one="session", many="sessions")
+    level=OwnershipLevel.PERSONAL, key="sessions", feature="sessions", noun=KindNoun(one="session", many="sessions")
 )
 
 #: A session's own state; whether its compute is up is the sandbox ledger's.

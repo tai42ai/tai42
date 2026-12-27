@@ -50,7 +50,6 @@ from tai42_skeleton.authz.execution import (
     bind_execution_identity,
 )
 from tai42_skeleton.hooks.cache import get_hooks_manager
-from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_FEATURE
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.hooks.trigger_auth import TriggerAuth, link_trigger_auth
@@ -154,7 +153,10 @@ class TriggerLinkError(Exception):
 
 #: The trigger link's owned kind: a team thing.
 TRIGGER_LINK_KIND: Final = OwnedKind(
-    level=OwnershipLevel.TEAM, key="trigger-links", noun=KindNoun(one="trigger link", many="trigger links")
+    level=OwnershipLevel.TEAM,
+    key="trigger-links",
+    feature="hooks",
+    noun=KindNoun(one="trigger link", many="trigger links"),
 )
 
 
@@ -550,7 +552,7 @@ async def assert_link_dispatchable(record: TriggerLinkRecord, *, door: str) -> N
     async with bind_execution_identity(
         record.runs_as, bound_fingerprint=record.runs_as_fingerprint, door=door, owner=record.owner
     ):
-        await check_act(record, OwnershipAct.USE, name=record.name, feature=HOOK_FEATURE)
+        await check_act(record, OwnershipAct.USE, name=record.name)
 
 
 # -- Store reads shared with the backup seams --------------------------------

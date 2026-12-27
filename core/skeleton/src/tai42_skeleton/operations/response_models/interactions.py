@@ -43,11 +43,23 @@ class InteractionFrame(BaseModel):
     payload: dict[str, JsonValue] | None = None
 
 
+class UnreadableInteraction(BaseModel):
+    """A pending question whose stored record cannot be read, so no list shows it: ``error`` says why.
+
+    It is never answered, and its expiry does not end it: it stays until it is cancelled by its id.
+    """
+
+    interaction_id: str
+    group_id: str
+    error: str
+
+
 class InteractionWindow(BaseModel):
     """One page of pending questions.
 
     ``truncated`` is always false (the pending index is the whole set, sliced in
-    memory); ``next_cursor`` is ``null`` on the last page.
+    memory); ``next_cursor`` is ``null`` on the last page. ``unreadable`` names, on every page, the
+    pending questions left out of the items and the total because they cannot be read.
     """
 
     items: list[InteractionFrame]
@@ -55,6 +67,7 @@ class InteractionWindow(BaseModel):
     page_size: int
     next_cursor: str | None
     truncated: bool
+    unreadable: list[UnreadableInteraction] = []
 
 
 class PendingInteraction(BaseModel):
@@ -80,8 +93,9 @@ class PendingInteractionListing(BaseModel):
     """The parked-interactions audit body.
 
     The bounded (and, for a restricted caller, audience-filtered) slice plus its
-    ``count``.
+    ``count``; ``unreadable`` names the scanned parks left out of both because they cannot be read.
     """
 
     items: list[PendingInteraction]
     count: int
+    unreadable: list[UnreadableInteraction] = []

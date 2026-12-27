@@ -20,9 +20,6 @@ from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
-#: The role-gated feature the conversation routes' doors sit under.
-ROUTE_FEATURE = "conversations"
-
 
 @asynccontextmanager
 async def route_turn_identity(route: ConversationRoute) -> AsyncIterator[CallerIdentity]:
@@ -34,7 +31,7 @@ async def route_turn_identity(route: ConversationRoute) -> AsyncIterator[CallerI
     async with bind_execution_identity(
         route.runs_as, bound_fingerprint=route.runs_as_fingerprint, door=route.door, owner=route.owner
     ) as identity:
-        await check_act(route, OwnershipAct.USE, name=route.route_name, feature=ROUTE_FEATURE)
+        await check_act(route, OwnershipAct.USE, name=route.route_name)
         yield identity
 
 

@@ -1,35 +1,37 @@
 """The one checked write of the stored jq library: every door that changes a file under it writes through here.
 
 A write runs, one writer at a time across the fleet (the bus lock named :data:`LIBRARY_LOCK_NAME`), against the
-files stored when it starts: its changes are computed from a fresh listing, the library they make is built and
-verified as one, every registered jq library referee is asked whether a stored jq program breaks against that
-library, and every file it removes is checked deletable. Only then does the caller's block run, with that library
-pinned as the current one, and :meth:`LibraryWrite.commit` stores the changes under one fleet eviction of the whole
-library place. :func:`library_changes` answers the changes a write would make, :func:`library_texts_after` the
-files' texts they leave and :func:`library_after` the library those texts make, writing nothing, for a check that
-judges on the library a write is about to make.
+files stored when it starts: its changes are computed from a fresh listing, the library they make is built, the defs
+of the files it writes are compiled in it, and every file it removes is checked deletable. Only then does the
+caller's block run, with that library pinned as the current one, and :meth:`LibraryWrite.commit` stores the changes
+under one fleet eviction of the whole library place.
+
+A library file is stored as plain jq: a door whose writer may write a template renders it once, as the writer
+(:func:`rendered_library_files`), before the write.
 
 Lock order: the library lock (fleet, ``bus.exclusive("jq-library")``) is outer and the states attachments lock is
 inner; the set door and the backup library section take only the outer one; no code path takes the attachments
-lock and then the library lock. The library's proof lock (fleet, ``bus.exclusive("jq-library:proof")``) is taken
-inside the library lock while the candidate is proved, and is released before the attachments lock is taken.
+lock and then the library lock.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Final
 
 from tai42_contract.app import tai42_app
+from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, pinned
+from tai42_kit.utils.data.jq_library import pinned
+from tai42_kit.utils.data.jq_util import library_refusals
 
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.app.bus.ops import EvictTemplate
-from tai42_skeleton.jq_library.holder import library_candidate, library_texts
+from tai42_skeleton.jq_library.evictions import LIBRARY_EVICTION
+from tai42_skeleton.jq_library.holder import build_held_library, library_texts
 from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, template_file_id
 from tai42_skeleton.jq_library.reads import stored_ids, stored_text
 from tai42_skeleton.template.errors import NoStorageProviderError
@@ -41,9 +43,7 @@ __all__ = [
     "LibraryWrite",
     "checked_library_files",
     "checked_library_write",
-    "library_after",
-    "library_changes",
-    "library_texts_after",
+    "rendered_library_files",
     "template_library_file",
 ]
 
@@ -61,6 +61,8 @@ class LibraryWrite:
     manager: ResourceManager
     changes: JqLibraryChanges
     """What :meth:`commit` applies; a change that leaves a stored text as it is is not in it."""
+    refusals: tuple[str, ...] = ()
+    """Why each written file that does not compile is refused; only a write of files as archived holds any."""
 
     async def commit(self, *, on_stored: Callable[[str], None] | None = None) -> FleetResult | None:
         """Store :attr:`changes` under one fleet eviction of the library place; ``None`` when there is none.
@@ -87,7 +89,7 @@ class LibraryWrite:
                     on_stored(file_id)
 
         _, report = await broadcast_after_change(
-            EvictTemplate(op="evict_template", path=LIBRARY_DIR_ID, prefix=True),
+            LIBRARY_EVICTION,
             write,
             publish_on_failure=(Exception,),
         )
@@ -96,34 +98,30 @@ class LibraryWrite:
 
 @asynccontextmanager
 async def checked_library_write(
-    changes: Callable[[frozenset[str]], JqLibraryChanges],
+    changes: Callable[[frozenset[str]], JqLibraryChanges], *, as_archived: bool = False
 ) -> AsyncIterator[LibraryWrite]:
     """Hold the library lock and yield the checked write of the changes ``changes`` makes of the stored ids.
 
-    ``changes`` is called with every id stored under :data:`LIBRARY_DIR_ID` once the lock is held; every file it
-    names, one named with its stored text included, is what the referees are asked about. The candidate is the
-    library as the acting principal renders the files. Raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when the library the changes make refuses, when a file
-    does not render for the acting principal (naming it), or naming
-    every stored jq program a referee reports broken against it; a file to remove that a stored object holds raises
-    the template layer's :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` (or
+    ``changes`` is called with every id stored under :data:`LIBRARY_DIR_ID` once the lock is held; its texts are plain
+    jq. The candidate is the library the changed files make with the stored attachments' functions. Raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when it does not build, or when a def of a file
+    ``changes`` writes does not compile in it (naming the file and def); nothing else stored is compiled. With
+    ``as_archived`` a file that does not compile is written all the same, its refusal in :attr:`LibraryWrite.refusals`.
+    A file to remove that a stored object holds raises the template layer's
+    :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` (or
     :class:`~tai42_skeleton.template.errors.HolderUnreadableError`). The candidate stays pinned as the current library
     for the caller's block, and the lock is held until the block ends. Changes that leave every stored file as it is
-    build and check nothing and yield a write of nothing; the lock is still held for the caller's block, so a document
-    the block writes never interleaves with a library write's referees. With no storage provider there is no stored
-    library: a change that stores a text raises
+    build and check nothing and yield a write of nothing; the lock is still held for the caller's block. With no
+    storage provider there is no stored library: a change that stores a text raises
     :class:`~tai42_skeleton.template.errors.NoStorageProviderError`, and any other yields a write of nothing.
-
-    The candidate is proved under the library's proof lock, taken inside the library lock and released before the
-    referees run; a proof that ran out of budget raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError` and nothing is stored.
     """
     from tai42_skeleton.app import instance
 
     manager = tai42_app.storage.resource_manager
     async with instance.app.bus.exclusive(LIBRARY_LOCK_NAME):
         if not manager.has_provider:
-            _refuse_texts_without_store(changes(frozenset()))
+            if any(text is not None for text in changes(frozenset()).values()):
+                raise NoStorageProviderError
             yield LibraryWrite(manager, {})
             return
         stored = await stored_ids(manager, LIBRARY_DIR_ID)
@@ -132,63 +130,36 @@ async def checked_library_write(
         if not applied:
             yield LibraryWrite(manager, {})
             return
-        candidate = await library_candidate(manager, await library_texts(manager, applied), instance.app.bus)
+        candidate = await build_held_library(
+            await library_texts(manager, applied), await instance.app._states_service.attached_programs()
+        )
         with pinned(candidate):
-            broken = await instance.app.jq_library_referee_reports(named)
-            if broken:
-                raise JqLibraryError("the jq library this write makes breaks stored jq programs: " + "; ".join(broken))
+            refusals = await library_refusals(candidate, {id_ for id_, text in named.items() if text is not None})
+            if refusals and not as_archived:
+                raise refusals[0]
             await manager.refuse_held_objects(sorted(file_id for file_id, text in applied.items() if text is None))
-            yield LibraryWrite(manager, applied)
+            yield LibraryWrite(manager, applied, tuple(str(refusal) for refusal in refusals))
 
 
-async def library_changes(changes: Callable[[frozenset[str]], JqLibraryChanges]) -> JqLibraryChanges:
-    """The changes ``changes`` makes of the ids stored under :data:`LIBRARY_DIR_ID`; nothing stored.
+async def rendered_library_files(files: Mapping[str, str]) -> dict[str, str]:
+    """Each text of ``files``, by file id, rendered as the acting principal: the plain jq to store.
 
-    With no storage provider it is called with no id, and a change that stores a text raises
-    :class:`~tai42_skeleton.template.errors.NoStorageProviderError`.
+    Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the first file, in the order of ``files``,
+    that does not render; any other failure of a render propagates, the first in that order.
     """
-    manager = tai42_app.storage.resource_manager
-    if not manager.has_provider:
-        named = changes(frozenset())
-        _refuse_texts_without_store(named)
-        return named
-    return changes(await stored_ids(manager, LIBRARY_DIR_ID))
-
-
-async def library_texts_after(changes: JqLibraryChanges) -> dict[str, str]:
-    """The authored texts, by file id, of the files ``changes`` of the stored ids (:func:`library_changes`) leave.
-
-    Read as :func:`checked_library_write` reads them for the same changes; ``{}`` with no storage provider. Raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when a file the library is built from is not a ``.jq``
-    file, not stored or not UTF-8 text.
-    """
-    manager = tai42_app.storage.resource_manager
-    if not manager.has_provider:
-        return {}
-    return await library_texts(manager, changes)
-
-
-async def library_after(texts: Mapping[str, str], *, standing_in: Mapping[str, str] | None = None) -> JqLibrary:
-    """The verified library the library files' authored ``texts`` (:func:`library_texts_after`) make; nothing stored.
-
-    The library :func:`checked_library_write` pins for the same texts, built without its lock and without asking
-    its referees, and nothing read from the store but what the files render; given ``standing_in``, each of its texts
-    is read in place of the stored text at its id as the files render. Raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when that library refuses; with no storage provider it
-    is the empty library.
-    """
-    from tai42_skeleton.app import instance
-
-    manager = tai42_app.storage.resource_manager
-    if not manager.has_provider:
-        return NO_LIBRARY
-    return await library_candidate(manager, texts, instance.app.bus, standing_in=standing_in)
-
-
-def _refuse_texts_without_store(changes: JqLibraryChanges) -> None:
-    """Raise :class:`NoStorageProviderError` when ``changes`` stores a text; called with no storage provider."""
-    if any(text is not None for text in changes.values()):
-        raise NoStorageProviderError
+    render = tai42_app.storage.resource_manager.render_templated_text
+    outcomes = await asyncio.gather(
+        *(render(TemplatedText(content=text)) for text in files.values()),
+        return_exceptions=True,
+    )
+    rendered: dict[str, str] = {}
+    for file_id, outcome in zip(files, outcomes, strict=True):
+        if isinstance(outcome, TemplateRenderError):
+            raise JqLibraryError(f"jq library file {file_id!r} does not render: {outcome}") from outcome
+        if isinstance(outcome, BaseException):
+            raise outcome
+        rendered[file_id] = outcome
+    return rendered
 
 
 def checked_library_files(files: object) -> dict[str, str]:

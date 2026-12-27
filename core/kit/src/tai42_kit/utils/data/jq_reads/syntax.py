@@ -367,14 +367,14 @@ class JqParser:
             self._next()
             upper = self.parse_pipe()
             self._expect_op("]")
-            return SyntaxNode("slice", (target, upper), name="upper")
+            return SyntaxNode("slice", (target, upper))
         start = self._toks[self._i]
         index = self.parse_pipe()
         if self._at_op(":"):
             self._next()
             if self._at_op("]"):
                 self._next()
-                return SyntaxNode("slice", (target, index), name="lower")
+                return SyntaxNode("slice", (target, index))
             upper = self.parse_pipe()
             self._expect_op("]")
             return SyntaxNode("slice", (target, index, upper))

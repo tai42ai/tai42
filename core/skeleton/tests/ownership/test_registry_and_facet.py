@@ -31,8 +31,12 @@ from tai42_skeleton.ownership.registry import OwnershipRegistry
 
 from .._fakes.caller_identity import bound_caller_identity
 
-WIDGETS = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-GADGETS = OwnedKind(level=OwnershipLevel.TEAM, key="gadgets", noun=KindNoun(one="gadget", many="gadgets"))
+WIDGETS = OwnedKind(
+    level=OwnershipLevel.TEAM, key="widgets", feature="widgets", noun=KindNoun(one="widget", many="widgets")
+)
+GADGETS = OwnedKind(
+    level=OwnershipLevel.TEAM, key="gadgets", feature="gadgets", noun=KindNoun(one="gadget", many="gadgets")
+)
 
 
 class Widget(OwnedRecord):
@@ -110,16 +114,16 @@ async def test_the_facet_checks_a_registered_kind_through_the_one_check(monkeypa
     app.ownership.register(_registration(WIDGETS))
 
     with bound_caller_identity("alice"):
-        await app.ownership.check(Widget(owner="alice"), OwnershipAct.EDIT, name="w1", feature="f")
+        await app.ownership.check(Widget(owner="alice"), OwnershipAct.EDIT, name="w1")
     with bound_caller_identity("bob"), pytest.raises(RecordOutOfReachError):
-        await app.ownership.check(Widget(owner="alice"), OwnershipAct.EDIT, name="w1", feature="f")
+        await app.ownership.check(Widget(owner="alice"), OwnershipAct.EDIT, name="w1")
 
 
 async def test_the_facet_refuses_a_kind_never_registered():
     app = TaiMCP(name="ownership-facet")
 
     with pytest.raises(KeyError, match="unknown owned kind 'widgets'"):
-        await app.ownership.check(Widget(owner="alice"), OwnershipAct.READ, name="w1", feature="f")
+        await app.ownership.check(Widget(owner="alice"), OwnershipAct.READ, name="w1")
     with pytest.raises(KeyError, match="unknown owned kind 'widgets'"):
         app.ownership.registration("widgets")
 

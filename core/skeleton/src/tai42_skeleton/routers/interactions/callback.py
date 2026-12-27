@@ -230,7 +230,7 @@ async def _ended_reply(
     """
     if state is None:
         return await _unheld_reply(r, store, interaction_id)
-    withdrawn = withdrawn_refusal(state)
+    withdrawn = withdrawn_refusal(interaction_id, state)
     if withdrawn is not None:
         return callback_json({"error": withdrawn}, 409)
     if _closed_by_expiry(state):

@@ -27,6 +27,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance, tool_referees
 from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.interactions.store.reads import _PENDING_LIST_DEFAULT_LIMIT
 from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
 
@@ -35,7 +36,7 @@ from .._interactions_store import configure_interactions_store
 # -- registry ----------------------------------------------------------------
 
 
-def _every_park(_request: InteractionRequest) -> bool:
+def _every_park(_address: AskAddress) -> bool:
     return True
 
 
@@ -406,7 +407,8 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
     )
 
     # The capped audit misses the target (it is one rank past the ceiling).
-    listed = {item["interaction_id"] for item in await store.list_pending(fake_redis, now=now, readable=_every_park)}
+    items, _ = await store.list_pending(fake_redis, now=now, readable=_every_park)
+    listed = {item["interaction_id"] for item in items}
     assert "target" not in listed
     assert len(listed) == _PENDING_LIST_DEFAULT_LIMIT
 

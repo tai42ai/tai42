@@ -13,7 +13,6 @@ from tai42_skeleton.template.errors import (
     NoStorageProviderError,
     PartialDirectoryDeleteError,
     StoredObjectHeldError,
-    StoredTextRefusedError,
 )
 from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings, template_cache_settings
@@ -26,7 +25,6 @@ __all__ = [
     "PartialDirectoryDeleteError",
     "ResourceManager",
     "StoredObjectHeldError",
-    "StoredTextRefusedError",
     "TemplateCacheSettings",
     "template_cache_settings",
 ]

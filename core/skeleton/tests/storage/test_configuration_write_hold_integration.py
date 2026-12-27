@@ -50,7 +50,7 @@ from tai42_skeleton.storage.ownership import (
 )
 from tai42_skeleton.storage.stored_files import delete_stored_file, replace_stored_file_record, write_stored_file
 from tai42_skeleton.template import StoredObjectHeldError
-from tai42_skeleton.template.store_writes import StoreWrites, WriteJudgment
+from tai42_skeleton.template.store_writes import StoreWrites
 from tai42_skeleton.versioning.backup import import_versioned_documents
 
 from .._env_gated_tiers import require_real_pg
@@ -319,16 +319,8 @@ async def _reaching_none(
     return dict.fromkeys(ids, frozenset())
 
 
-async def _held_through_no_store(_ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    return {}
-
-
 async def _refusing_no_write() -> list[ReferenceHolder]:
     return []
-
-
-async def _no_write_referee(_path: str, _content: str | bytes) -> WriteJudgment:
-    return _refusing_no_write
 
 
 def _store_writes(objects: InMemoryBytesStorage, held_templates) -> StoreWrites:
@@ -337,8 +329,6 @@ def _store_writes(objects: InMemoryBytesStorage, held_templates) -> StoreWrites:
         lambda: objects,
         held_templates=held_templates,
         roots_reaching_each=_reaching_none,
-        held_through_store=_held_through_no_store,
-        write_referee=_no_write_referee,
         evict_id=lambda _path: None,
         evict_dir=lambda _path: None,
     )

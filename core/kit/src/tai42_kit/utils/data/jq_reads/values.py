@@ -1,4 +1,4 @@
-"""The value domain of the jq type analysis: a value is a set of alternatives, each a category and a read path.
+"""The value domain of the jq read analysis: a value is a set of alternatives, each a category and a read path.
 
 An alternative of a scalar the program spells as a literal also holds that scalar (:attr:`Alt.constant`), so a
 comparison of known values (:func:`equality`) and a known value as a condition (:func:`truth`) are decided.

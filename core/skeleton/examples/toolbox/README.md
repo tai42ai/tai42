@@ -25,9 +25,8 @@ pip install tai42-skeleton[toolbox]     # or, from a source checkout: uv sync --
 
 Toolbox keeps its base install light and gates heavier modules behind their own
 extras. The `chain` extension needs jq (`tai42-toolbox[chain]`); the skeleton
-already ships `tai42-kit[jq]`, so `chain` imports cleanly here. A module whose
-required extra is missing fails **loudly** at import with a
-`pip install 'tai42-toolbox[extra]'` hint — never a silent skip.
+already ships `tai42-kit[jq]`, so `chain` imports cleanly here. What needs a
+missing extra fails with a `pip install 'tai42-toolbox[extra]'` hint.
 
 ## Run it
 

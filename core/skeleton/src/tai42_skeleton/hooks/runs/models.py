@@ -139,7 +139,9 @@ class HookRun:
     """One hook-run job: one hook's run of one accepted event.
 
     ``reclaimed`` is not stored: a claim sets it when the job it claimed was ``running`` (a lease
-    that lapsed), so the attempt applies the interrupted-attempt rule first.
+    that lapsed), so the attempt applies the interrupted-attempt rule first. ``start`` is a
+    :class:`StartSpec`'s JSON as stored: only the attempt that replays it reads it, so one that cannot
+    be read fails its own run alone.
     """
 
     id: str
@@ -161,7 +163,7 @@ class HookRun:
     acted: HookRunActed = ""
     acted_ids: tuple[str, ...] = ()
     claim_intent: ClaimIntent | None = None
-    start: StartSpec | None = None
+    start: str | None = None
     last_error: str | None = None
     last_error_kind: str | None = None
     failed_at: float | None = None
@@ -194,7 +196,7 @@ class HookRun:
             "lease_until": None if self.lease_until is None else repr(self.lease_until),
             "acted_ids": json.dumps(list(self.acted_ids)) if self.acted_ids else None,
             "claim_intent": None if self.claim_intent is None else self.claim_intent.to_json(),
-            "start": None if self.start is None else self.start.to_json(),
+            "start": self.start,
             "last_error": self.last_error,
             "last_error_kind": self.last_error_kind,
             "failed_at": None if self.failed_at is None else repr(self.failed_at),
@@ -232,7 +234,7 @@ class HookRun:
             acted=cast("HookRunActed", acted),
             acted_ids=tuple(json.loads(fields["acted_ids"])) if "acted_ids" in fields else (),
             claim_intent=ClaimIntent.from_json(fields["claim_intent"]) if "claim_intent" in fields else None,
-            start=StartSpec.from_json(fields["start"]) if "start" in fields else None,
+            start=fields.get("start"),
             last_error=fields.get("last_error"),
             last_error_kind=fields.get("last_error_kind"),
             failed_at=float(fields["failed_at"]) if "failed_at" in fields else None,

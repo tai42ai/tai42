@@ -13,6 +13,7 @@ import asyncio
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import (
+    acting_identity,
     caller_may_read_secrets,
     get_current_user_id,
     reset_request_secret_capability,
@@ -25,6 +26,7 @@ from tai42_skeleton.authz.execution import (
     bind_execution_identity,
     bind_internal_identity,
     build_execution_identity,
+    execution_identity_scope,
     rebuild_door_identity,
     rebuild_execution_identity,
 )
@@ -271,6 +273,67 @@ def test_an_inner_binding_shadows_an_outer_one_for_its_task_only(ac_env, bound_a
             assert outer.user_id == "k-link"
 
     asyncio.run(run())
+
+
+# -- the acting value a plugin reads: one per set of rights --------------------
+
+_ALICE = CallerIdentity(user_id="alice", principal="alice", key_fingerprint="")
+
+
+def _acting_value(identity: CallerIdentity | None) -> str | None:
+    with execution_identity_scope(identity):
+        return acting_identity()
+
+
+def test_each_set_of_rights_has_its_own_acting_value() -> None:
+    identities = [
+        _ALICE,
+        CallerIdentity(user_id="bob", principal="bob", key_fingerprint=""),
+        CallerIdentity(user_id="alice-key", principal="alice", key_fingerprint="fp"),
+        # The same key once its owner is an administrator: it is restricted to its own records no more.
+        CallerIdentity(user_id="alice-key", principal="alice", principal_is_admin=True, key_fingerprint="fp"),
+        CallerIdentity(user_id="alice", principal="alice", is_admin=True, key_fingerprint=""),
+        DEPLOYMENT_IDENTITY,
+        INTERNAL_PRINCIPAL,
+        # No name and an empty one, and names holding what could separate two of them.
+        CallerIdentity(),
+        CallerIdentity(user_id=""),
+        CallerIdentity(principal=""),
+        CallerIdentity(user_id='a", "b', principal="c"),
+        CallerIdentity(user_id="a", principal='b", "c'),
+    ]
+    values = [_acting_value(identity) for identity in identities]
+
+    assert None not in values
+    assert len(set(values)) == len(identities)
+
+
+def test_the_acting_value_is_the_same_for_the_same_rights_however_the_run_began() -> None:
+    request = CallerIdentity(
+        user_id="alice", principal="alice", claims={"email": "a@site.example"}, key_fingerprint="", is_request=True
+    )
+
+    assert _acting_value(request) == _acting_value(_ALICE) is not None
+    # The acting value does not tell two mints of one key apart.
+    first, again = (CallerIdentity(user_id="k", principal="alice", key_fingerprint=mint) for mint in ("fp-1", "fp-2"))
+    assert _acting_value(first) == _acting_value(again)
+
+
+def test_a_nested_scope_restores_the_outer_acting_value() -> None:
+    assert acting_identity() is None
+    with execution_identity_scope(_ALICE):
+        outer = acting_identity()
+        with execution_identity_scope(None):
+            assert acting_identity() is None
+            assert get_execution_identity() is None
+            assert caller_may_read_secrets() is False
+        assert acting_identity() == outer is not None
+        with execution_identity_scope(INTERNAL_PRINCIPAL):
+            assert acting_identity() != outer
+        with pytest.raises(RuntimeError, match="boom"), execution_identity_scope(INTERNAL_PRINCIPAL):
+            raise RuntimeError("boom")
+        assert acting_identity() == outer
+    assert acting_identity() is None
 
 
 # -- the secret-read capability follows the firing KEY, never the triggerer -----
@@ -522,7 +585,9 @@ def test_a_gate_off_bind_binds_the_deployment_identity_whatever_it_names(monkeyp
             ) as identity:
                 assert identity is DEPLOYMENT_IDENTITY
                 assert get_execution_identity() is DEPLOYMENT_IDENTITY
+                assert acting_identity() == _acting_value(DEPLOYMENT_IDENTITY)
         assert get_execution_identity() is None
+        assert acting_identity() is None
 
     asyncio.run(run())
 
@@ -542,6 +607,7 @@ def test_the_internal_bind_binds_the_internal_principal_under_either_gate(
         async with bind_internal_identity() as identity:
             assert identity is INTERNAL_PRINCIPAL
             assert get_execution_identity() is INTERNAL_PRINCIPAL
+            assert acting_identity() == _acting_value(INTERNAL_PRINCIPAL)
             assert acting_principal() is None
             # Nothing of the platform's own job reads host secrets.
             assert caller_may_read_secrets() is False

@@ -80,7 +80,6 @@ from tai42_skeleton.operations.store_keys import checked_store_key, writable_sto
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.ownership import (
-    FILE_FEATURE,
     FILE_KIND,
     StoredFileOwnership,
     reached_file,
@@ -282,10 +281,7 @@ async def upload_resource(
     that is no stored file is a ``409``, writing nothing, as is the edit of a file shared with
     everyone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).
     An id under the platform's reserved prefix or the jq library's place is a ``400``, writing
-    nothing. A stored object that uses the text and refuses the new content (a state template whose
-    program body the writer reaches is the text or includes it at any depth, when the jq compile
-    check refuses the content there) refuses the write with a ``409`` naming it and why, storing
-    nothing; a holder that cannot be read fails it with a ``500``. The write runs under the owner's
+    nothing. The write runs under the owner's
     standing read; a create claims the record before its object and leaves none when the object
     write fails. A record's key the provider refuses is a ``500``, the object removed, nothing
     stored, the refusal in the log.
@@ -436,11 +432,15 @@ async def _share_file(resource_id: str, share_with: ShareWith | None) -> SharedR
         return ownership
 
     async def write(updated: StoredFileOwnership) -> None:
-        await replace_stored_file_record(
-            resource_id, as_read[-1], updated, act="unshare" if share_with is None else "share"
-        )
+        async def replace() -> None:
+            await replace_stored_file_record(
+                resource_id, as_read[-1], updated, act="unshare" if share_with is None else "share"
+            )
+            instance.app.storage.resource_manager.evict_compiled(resource_id)
 
-    return await share_record(FILE_KIND, resource_id, share_with, feature=FILE_FEATURE, read=read, write=write)
+        await broadcast_after_change(EvictTemplate(op="evict_template", path=resource_id), replace)
+
+    return await share_record(FILE_KIND, resource_id, share_with, read=read, write=write)
 
 
 @operation(

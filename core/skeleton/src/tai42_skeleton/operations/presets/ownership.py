@@ -29,9 +29,6 @@ from tai42_skeleton.operations.ownership_acts import (
 )
 from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_in_reach, records_permitting
 
-#: The feature a sharee's role must read to reach a preset shared with it.
-PRESET_FEATURE = "presets"
-
 
 class PresetOwnershipScope(Protocol):
     """How a create decides the new preset's ownership record: entered around the store write."""
@@ -65,7 +62,7 @@ async def stored_ownership(name: str) -> PresetOwnership:
 async def reached_preset(name: str, act: OwnershipAct) -> PresetOwnership:
     """Preset ``name``'s ownership record once the one check lets the acting principal do ``act`` on it."""
     ownership = await stored_ownership(name)
-    await check_act(ownership, act, name=name, feature=PRESET_FEATURE)
+    await check_act(ownership, act, name=name)
     return ownership
 
 
@@ -84,12 +81,12 @@ async def assert_dispatch_usable(tool_name: str) -> None:
 
 def preset_owner_write(name: str, act: OwnershipAct) -> AbstractAsyncContextManager[PresetOwnership]:
     """The owner's ``act`` on preset ``name``: its record read, decided and written under the record's lock."""
-    return owners_write(PRESET_KIND, name, act, feature=PRESET_FEATURE, read=lambda: stored_ownership(name))
+    return owners_write(PRESET_KIND, name, act, read=lambda: stored_ownership(name))
 
 
 async def presets_in_reach(ownership: Mapping[str, PresetOwnership]) -> set[str]:
     """The names among ``ownership``'s presets the acting principal reads in a list."""
-    return {name for name, _ in await records_in_reach(ownership.items(), feature=PRESET_FEATURE)}
+    return {name for name, _ in await records_in_reach(ownership.items())}
 
 
 def ownership_view(ownership: PresetOwnership) -> dict[str, Any]:
@@ -99,9 +96,7 @@ def ownership_view(ownership: PresetOwnership) -> dict[str, Any]:
 
 async def usable_preset_names() -> set[str]:
     """The names of every preset the acting principal may use, as the one check decides a use."""
-    return {
-        name for name, _ in await records_permitting(await _all_ownership(), OwnershipAct.USE, feature=PRESET_FEATURE)
-    }
+    return {name for name, _ in await records_permitting(await _all_ownership(), OwnershipAct.USE)}
 
 
 async def readable_preset_names() -> set[str]:
@@ -133,9 +128,7 @@ async def _share(name: str, share_with: ShareWith | None) -> SharedRecordView:
     async def write(ownership: PresetOwnership) -> None:
         await _rewrite_ownership(name, ownership)
 
-    return await share_record(
-        PRESET_KIND, name, share_with, feature=PRESET_FEATURE, read=lambda: stored_ownership(name), write=write
-    )
+    return await share_record(PRESET_KIND, name, share_with, read=lambda: stored_ownership(name), write=write)
 
 
 @operation(
@@ -162,7 +155,6 @@ async def unshare_preset(name: str) -> SharedRecordView:
 
 
 __all__ = [
-    "PRESET_FEATURE",
     "PresetOwnershipScope",
     "assert_dispatch_usable",
     "ownership_view",

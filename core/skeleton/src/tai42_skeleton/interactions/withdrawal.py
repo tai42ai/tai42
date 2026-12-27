@@ -8,6 +8,7 @@ cancel provenance, so the session reads the withdrawal on the path an answer tak
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,7 +24,9 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     fire_continuation_after_claim,
 )
 from tai42_skeleton.interactions.settings import interactions_settings
-from tai42_skeleton.interactions.store import InteractionStore, ttl
+from tai42_skeleton.interactions.store import AskHead, InteractionStore, ttl
+
+logger = logging.getLogger(__name__)
 
 #: The provenance a session records on the ask it withdraws itself: what the ask waited on ended.
 SESSION_WITHDRAWN_BY = f"{PLATFORM_PROVENANCE_PREFIX}session"
@@ -37,13 +40,13 @@ def ask_withdrawn_text(interaction_id: str, cause: str) -> str:
     return f"ask {interaction_id} was withdrawn ({cause})"
 
 
-def withdrawn_refusal(state: InteractionState) -> str | None:
-    """The refusal of an act on ``state``'s ask where it was withdrawn; ``None`` where it was not."""
+def withdrawn_refusal(interaction_id: str, state: InteractionState | AskHead) -> str | None:
+    """The refusal of an act on ``interaction_id`` where its ``state`` is withdrawn; ``None`` where it is not."""
     if state.status != "withdrawn":
         return None
     if state.withdrawn_cause is None:
         raise AssertionError("a withdrawn state names its cause")
-    return ask_withdrawn_text(state.request.interaction_id, state.withdrawn_cause)
+    return ask_withdrawn_text(interaction_id, state.withdrawn_cause)
 
 
 async def withdrawn_mark_refusal(r: Any, store: InteractionStore, interaction_id: str) -> str | None:
@@ -58,10 +61,10 @@ async def lost_claim_refusal(r: Any, store: InteractionStore, interaction_id: st
     The withdrawn refusal where a withdrawal won the claim, ``None`` where an answer won it; a state gone since the
     claim raises ``LookupError``.
     """
-    state = await store.get_state(r, interaction_id)
+    state = await store.ask_head(r, interaction_id)
     if state is None:
         raise LookupError(f"interaction {interaction_id} is gone")
-    return withdrawn_refusal(state)
+    return withdrawn_refusal(interaction_id, state)
 
 
 def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
@@ -96,18 +99,18 @@ async def withdraw_session_ask(interaction_id: str, cause: str, *, expiry_at: da
     return withdrawn
 
 
-async def cancel_session_ask(r: Any, store: InteractionStore, state: InteractionState) -> bool:
+async def cancel_session_ask(r: Any, store: InteractionStore, interaction_id: str, group_id: str) -> bool:
     """Withdraw a session's pending ask for a person's cancel and fire its continuation with the cancel provenance.
 
-    ``False`` where it was resolved between the read and the claim: nothing is written, fired or settled then.
+    ``False`` where it was resolved between the read and the claim: nothing is written, fired or settled then. An ask
+    whose question cannot be read is withdrawn too; its continuation is left to the withdrawal's due record.
     """
-    interaction_id = state.request.interaction_id
     response = _withdrawal(interaction_id, CANCEL_ANSWERED_BY)
     due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
     withdrawn = await store.record_withdrawal(
         r,
         response,
-        state.group_id,
+        group_id,
         cause=CANCELLED_CAUSE,
         continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
@@ -115,7 +118,17 @@ async def cancel_session_ask(r: Any, store: InteractionStore, state: Interaction
     if withdrawn:
         # The channel's hold ends before the run goes on, so its next question finds the conversation free.
         await complete_owed_settle(r, store, interaction_id)
-        await fire_continuation_after_claim(r, store, state.request, response)
+        try:
+            state = await store.get_state(r, interaction_id)
+        except (KeyError, ValueError):
+            logger.exception(
+                "ask %s is withdrawn, but its question cannot be read, so its session is not told now; its "
+                "continuation-due record stands",
+                interaction_id,
+            )
+            return withdrawn
+        if state is not None:
+            await fire_continuation_after_claim(r, store, state.request, response)
     return withdrawn
 
 

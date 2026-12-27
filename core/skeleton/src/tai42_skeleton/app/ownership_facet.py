@@ -43,28 +43,28 @@ class OwnershipFacet:
         """Every owned kind's registration, in key order."""
         return self._app._ownership_registry.registrations()
 
-    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
+    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str) -> None:
         """Assert the acting principal may do ``act`` on ``record`` (:meth:`AppOwnership.check`)."""
         self._app._ownership_registry.get(record.ownership_kind.key)
-        await check_act(record, act, name=name, feature=feature)
+        await check_act(record, act, name=name)
 
-    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
+    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
         """The pairs among ``keyed`` whose record the principal reads in a list (:meth:`AppOwnership.in_reach`)."""
-        return await records_in_reach(keyed, feature=feature)
+        return await records_in_reach(keyed)
 
     def owners_write[R: OwnedRecord](
-        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, read: Callable[[], Awaitable[R]]
     ) -> AbstractAsyncContextManager[R]:
         """Hold the owner's ``act`` on ``kind``'s record ``name`` under its lock (:meth:`AppOwnership.owners_write`)."""
         self._app._ownership_registry.get(kind.key)
-        return owners_write(kind, name, act, feature=feature, read=read)
+        return owners_write(kind, name, act, read=read)
 
     def owners_upsert[R: OwnedRecord](
-        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+        self, kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[R | None]]
     ) -> AbstractAsyncContextManager[UpsertDecision[R]]:
         """Hold a write naming ``kind``'s record ``name`` under its lock (:meth:`AppOwnership.owners_upsert`)."""
         self._app._ownership_registry.get(kind.key)
-        return owners_upsert(kind, name, feature=feature, read=read)
+        return owners_upsert(kind, name, read=read)
 
     def owned_create(self, kind: OwnedKind) -> AbstractAsyncContextManager[str]:
         """Hold a request's create of a ``kind`` record; yield its owner (:meth:`AppOwnership.owned_create`)."""

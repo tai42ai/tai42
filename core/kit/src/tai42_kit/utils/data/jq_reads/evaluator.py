@@ -1,32 +1,18 @@
-r"""What a jq program reads and where it fails: a type analysis of the program under its consumer's typing.
+r"""What a jq program reads: a conservative abstract evaluation of the program's syntax tree.
 
-A conservative abstract evaluation of the program's syntax tree under one
-:class:`~tai42_kit.utils.data.jq_reads.typing.Typing`. A value is a set of alternatives (:class:`Alt`), each a jq
-value category (``null``, ``boolean``, ``number``, ``string``, ``array``, ``object``, or ``any`` when nothing is
-known) and the read path from the program's input that reached it (``None`` when the value is computed). The program
-starts on its input object; a path step takes its categories from the typing
-(:mod:`~tai42_kit.utils.data.jq_reads.path_steps`). The empty set is a value no run produces.
+A value is a set of alternatives (:class:`Alt`), each a jq value category (``null``, ``boolean``, ``number``,
+``string``, ``array``, ``object``, or ``any`` when nothing is known) and the read path from the program's input that
+reached it (``None`` when the value is computed). The program starts on its input object; what a path step yields and
+which alternatives jq raises on: :mod:`~tai42_kit.utils.data.jq_reads.path_steps`. The empty set is a value no run
+produces.
 
-What the evaluation learns (:class:`~tai42_kit.utils.data.jq_reads.facts.Analysis`; the read set is recorded by
-:class:`~tai42_kit.utils.data.jq_reads.recorder.ReadRecorder`, which tells the consumer's listener every read):
-
-- the read set (:class:`~tai42_kit.utils.data.jq_reads.facts.ReadSet`): the literal keys read off the ``.`` (when
-  the typing declares it a source), off each declared field and off each variable the program evaluates, and whether
-  each may be read whole;
-- every step jq raises on (:class:`IndexFailure`): a key step on an ``array``, a ``string``, a ``number`` or a
-  ``boolean``, a number index on an ``object`` or a scalar (a comma of number literals, ``[0, 1]``, included: each of
-  its indexes raises where one would, and the elements it yields are several values, so they are not typed), a slice of
-  an ``object``, a ``number`` or a ``boolean``, an iteration of ``null`` or a scalar. A failing alternative is a failure
-  when every alternative of the same read (the same read path) that is not ``null`` fails the step — a ``//`` fallback
-  or another ``if`` arm is another value, not an alternative of the read — and it is dropped from the result, so nothing
-  downstream of a failure is typed from it. A ``null`` or an unknown alternative never fails a key step;
-- every ``==`` / ``!=`` against a scalar literal whose result is constant (:class:`ConstantComparison`, by the rule
-  of :mod:`~tai42_kit.utils.data.jq_reads.comparisons`). An operand with a second alternative (a ``//``
-  fallback, another ``if`` arm, a ``catch``) is no constant comparison.
+What the evaluation learns is the read set (:class:`~tai42_kit.utils.data.jq_reads.facts.ReadSet`), kept by
+:class:`~tai42_kit.utils.data.jq_reads.recorder.ReadRecorder`: the literal key paths read off the ``.``, or off each
+field of it the caller names, and off each variable the program evaluates, and where a value is read whole.
 
 A key step, a bracket string key, a pipe, an ``as`` alias, a ``//`` alternative, a ``try`` body, an ``if`` branch, a
 fold's accumulator, an assignment's path and a string's ``\(...)`` interpolations all carry the alternatives, so a read
-is typed however the program spells it. A scalar literal's alternative holds its value, and a variable bound to it
+is followed however the program spells it. A scalar literal's alternative holds its value, and a variable bound to it
 or a parameter given it carries it. An ``if`` condition narrows the branches it guards: ``type == "<category>"`` (or
 ``!=``) of a value, a comparison of a value with ``null``, and a value used as the condition itself (truthiness)
 restrict the alternatives that value may have, under the variable, the input ``.`` or the read path it is, in the
@@ -37,22 +23,19 @@ included; a left side of ``//`` that always yields an output jq takes as true ru
 ``and`` / ``or`` and of ``//`` are narrowed the same way by the left one, and the stages of a pipe (a condition's
 included) after an ``if`` stage with a branch that never yields, ``select(f)`` among them, by the branches that may.
 Each evaluation of an iteration binds its elements anew, so a test on the element a pipe or an ``as`` is on narrows
-that element and no other iteration of the same path. A part no run reaches finds no failure or comparison. The facts
-report read paths without bindings.
+that element and no other iteration of the same path.
 
-Soundness of the read set. Data reaches a program only as ``.`` at program start and as the variables it does not
-bind itself; each such variable is a source of its own (read path ``$name``). The functions a program calls are its
-own defs (the prelude defs it reaches are parsed with it, :mod:`~tai42_kit.utils.data.jq_reads.program`) or builtins.
-Every production of the subset either applies a recognised path step to a source or *consumes* it (marks the sources
-it may hold as read whole), and a value derived from a consumed value carries no data the analysis has not already
-accounted for. A path expression into a variable the program does not bind (an assignment's path, the argument of
-``path``, ``del`` or ``pick``), beyond what the expression's input is read from, reads that variable whole, its steps
-reads as any read's (the key step at its end included): jq may reject it with an error that prints the variable's
-value.
-A plain ``=`` reads nothing of the entries it replaces: the key step that ends each path of its target
-(:func:`~tai42_kit.utils.data.jq_reads.syntax_node.path_ends`) writes its key, reading the holder it steps off, whose
-category decides the failure as for any key step, and the target's old value is not consumed; an update (``|=``,
-``+=``, …, ``//=``) reads its path. A path that ends inside an expression the analysis does not follow (a call, a def's
+Soundness of the read set. Data reaches a program only as ``.`` at program start and as the variables it does not bind
+itself; each such variable is a source of its own (read path ``$name``). The functions a program calls are its own defs
+(the prelude defs it reaches are parsed with it, :mod:`~tai42_kit.utils.data.jq_reads.program`) or builtins. Every
+production of the subset either applies a recognised path step to a source or *consumes* it (marks the sources it may
+hold as read whole), and a value derived from a consumed value carries no data the analysis has not already accounted
+for. A path expression into a variable the program does not bind (an assignment's path, the argument of ``path``,
+``del`` or ``pick``), beyond what the expression's input is read from, reads that variable whole, its steps reads as any
+read's: jq may reject it with an error that prints the variable's value. A plain ``=`` reads nothing of the entries it
+replaces: the key step that ends each path of its target (:func:`~tai42_kit.utils.data.jq_reads.syntax_node.path_ends`)
+writes its key, reading the holder it steps off, and the target's old value is not consumed; an update (``|=``, ``+=``,
+…, ``//=``) reads its path. A path that ends inside an expression the analysis does not follow (a call, a def's
 parameter, an element step, ``..``) is read as any other. So a program's access to an entry of a source happens only
 through a recorded literal key step or inside a value already marked whole: deleting every unrecorded entry of a source
 not marked whole leaves the program's results unchanged and raises the same errors; the text of a jq error that prints a
@@ -83,17 +66,15 @@ stage of a pipe that may take one of two reads (an ``if`` whose branches step to
 doubles the alternatives of the value the next stage is given.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from typing import Final
 
 from tai42_kit.utils.data.jq_reads.builtin_calls import BuiltinCalls, argument_input
-from tai42_kit.utils.data.jq_reads.comparisons import constant_comparison
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
-from tai42_kit.utils.data.jq_reads.facts import Analysis, ConstantComparison, IndexFailure
+from tai42_kit.utils.data.jq_reads.facts import ReadSet
 from tai42_kit.utils.data.jq_reads.functions import Argument, Body, Closure, Scope, call, define
-from tai42_kit.utils.data.jq_reads.listener import ReadListener
-from tai42_kit.utils.data.jq_reads.memo import CallMemo, Numbering, TracedReads
+from tai42_kit.utils.data.jq_reads.memo import CallMemo, Numbering
 from tai42_kit.utils.data.jq_reads.narrowing import (
     EQUALITY_OPERATORS,
     EVERYWHERE,
@@ -116,7 +97,6 @@ from tai42_kit.utils.data.jq_reads.recorder import ReadRecorder
 from tai42_kit.utils.data.jq_reads.recursion import UNKNOWN_FILTER, Recursions
 from tai42_kit.utils.data.jq_reads.syntax import JqLiteral, literal_value
 from tai42_kit.utils.data.jq_reads.syntax_node import BINDING_STAGES, SyntaxNode, path_ends
-from tai42_kit.utils.data.jq_reads.typing import Typing
 from tai42_kit.utils.data.jq_reads.values import ANY, Alt, Value, alternatives, computed
 
 __all__ = ["TOO_DEEP", "evaluate"]
@@ -128,50 +108,41 @@ _STEP_BUDGET: Final = 2_000_000
 _TOO_MANY_STEPS: Final = "too many evaluation steps to analyse"
 
 
-def evaluate(node: SyntaxNode, typing: Typing, listener: ReadListener) -> Analysis:
-    """The facts of the parsed program ``node`` under ``typing``, every read told to ``listener``.
+def evaluate(node: SyntaxNode, fields: Iterable[str] | None) -> ReadSet:
+    """What the parsed program ``node`` reads of the ``fields`` of its ``.`` (of the ``.`` itself for ``None``).
 
     Raises :class:`UnboundedProgramError` when the program leaves the analysed subset, nests deeper than
     :data:`TOO_DEEP` allows or takes more than ``_STEP_BUDGET`` steps (module docstring).
     """
-    analysis = _Analysis(typing, listener)
+    analysis = _Analysis(fields)
     try:
         # The program's results leave it whole: whatever source data they carry is read.
         analysis.reads.consume(analysis.eval(node, frozenset({Alt("object", ())}), Scope({}, {})))
+        return analysis.reads.read_set()
     except RecursionError:
         raise UnboundedProgramError(TOO_DEEP) from None
-    return Analysis(
-        reads=analysis.reads.read_set(),
-        index_failures=tuple(analysis.index_failures),
-        constant_comparisons=tuple(analysis.constant_comparisons),
-    )
 
 
 # --- abstract evaluation ----------------------------------------------------------------------------------------
 
 
 class _Analysis:
-    def __init__(self, typing: Typing, listener: ReadListener) -> None:
-        self._typing = typing
-        self.index_failures: dict[IndexFailure, None] = {}
-        self.constant_comparisons: dict[ConstantComparison, None] = {}
+    def __init__(self, fields: Iterable[str] | None) -> None:
         self._narrowing = Narrowing()
         self._copies = 0
         self._steps = 0
         self._calls = CallMemo(self._narrowing, self._numbering, self._advance, self._charge)
-        self.reads = TracedReads(ReadRecorder(typing, listener), self._calls)
-        self._recursions = Recursions(
-            self._calls, self._numbering, self._advance, self.reads.consume, self._findings, self._drop_findings
-        )
-        self._path_steps = PathSteps(typing, self.reads, self._add_failure)
-        self._builtins = BuiltinCalls(self.eval, self.reads, typing, self._charge)
+        self.reads = ReadRecorder(fields)
+        self._recursions = Recursions(self._calls, self._numbering, self._advance, self.reads.consume)
+        self._path_steps = PathSteps(self.reads)
+        self._builtins = BuiltinCalls(self.eval, self.reads, self._charge)
         self._literals: dict[int, tuple[SyntaxNode, Value]] = {}
         """The value of each literal node evaluated, by the node's identity; the entry holds the node."""
         self._written: dict[int, SyntaxNode] = {}
         """The key steps that end the paths of each plain assignment's target evaluated, by the node's identity: each
         writes its key and records no read of it."""
 
-    # --- the numbering and the findings a call's trace replays --------------------------------------------------
+    # --- the numbering a call's trace replays -------------------------------------------------------------------
 
     def _numbering(self) -> Numbering:
         return Numbering(self._narrowing.bound, self._copies)
@@ -179,33 +150,6 @@ class _Analysis:
     def _advance(self, made: Numbering) -> None:
         self._narrowing.advance(made.bindings)
         self._copies += made.copies
-
-    def _add_failure(self, failure: IndexFailure) -> None:
-        """Record ``failure``, and where a run reaches hold it for the calls open (:meth:`CallMemo.finding`).
-
-        One found where no run reaches is dropped where that part ends (:meth:`_reached`), so it is no effect of the
-        call.
-        """
-        if self._narrowing.reaches:
-            self._calls.finding(self._add_failure, failure)
-        self.index_failures[failure] = None
-
-    def _findings(self) -> tuple[int, ...]:
-        """How many findings are recorded and held for the call open: a mark :meth:`_drop_findings` returns to."""
-        return len(self.index_failures), len(self.constant_comparisons), self._calls.held_findings()
-
-    def _drop_findings(self, mark: tuple[int, ...]) -> None:
-        """Drop the findings recorded since ``mark`` (:meth:`_findings`)."""
-        failures, comparisons, held = mark
-        _truncate(self.index_failures, failures)
-        _truncate(self.constant_comparisons, comparisons)
-        self._calls.drop_findings(held)
-
-    def _add_comparison(self, comparison: ConstantComparison) -> None:
-        """Record ``comparison``, held for the calls open as :meth:`_add_failure` holds a failure."""
-        if self._narrowing.reaches:
-            self._calls.finding(self._add_comparison, comparison)
-        self.constant_comparisons[comparison] = None
 
     # --- evaluation ---------------------------------------------------------------------------------------------
 
@@ -420,8 +364,6 @@ class _Analysis:
         self.reads.consume(right.tested.value)
         if node.name in EQUALITY_OPERATORS:
             self._charge(len(left.tested.value) * len(right.tested.value))
-            self._record_comparison(left.tested.value, right_node, node.name)
-            self._record_comparison(right.tested.value, left_node, node.name)
         return Condition(computed("boolean"), *Narrowing.comparison(node.name, (left, right), bound))
 
     def _operand(self, node: SyntaxNode, v: Value, env: Scope, name: TestedName = INPUT) -> Operand:
@@ -438,12 +380,6 @@ class _Analysis:
             return Operand(Tested(self._refined(tail.tested.value)), tail.type_subject)
         value = self.eval(node, v, env)
         return Operand(Tested(value, _name(node, env, name)), Tested(v, name) if computes_type(node) else None)
-
-    def _record_comparison(self, operand: Value, other: SyntaxNode, op: str) -> None:
-        """Record ``operand op <other>`` when its result is the same on every run."""
-        comparison = constant_comparison(operand, other, op, self._typing.declaration)
-        if comparison is not None:
-            self._add_comparison(comparison)
 
     def _eval_assign(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         """``path op value``: the result is ``v`` with the path rewritten.
@@ -523,13 +459,9 @@ class _Analysis:
 
     def _take_slice(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
         """A slice's bounds are evaluated before its target."""
-        bounds = node.children[1:]
-        for bound in bounds:
+        for bound in node.children[1:]:
             self.reads.consume(self.eval(bound, v, env))
-        texts = [bound.name if bound.kind == "number" else "" for bound in bounds]
-        lower, upper = ("", *texts) if node.name == "upper" else (*texts, "") if node.name == "lower" else texts
-        step = ElementStep(f"{lower}:{upper}")
-        return lambda target: self._path_steps.slice(target, step)
+        return self._path_steps.slice
 
     def _eval_recurse(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         self.reads.consume(v)
@@ -559,8 +491,7 @@ class _Analysis:
             return self._narrowing.variable(binding)
         root = f"${node.name}"
         self.reads.record_variable(root)
-        declared = self._typing.variables.get(node.name)
-        return alternatives(declared.categories if declared is not None else ANY, (root,))
+        return alternatives(ANY, (root,))
 
     def _eval_object(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         for entry in node.children:
@@ -650,19 +581,10 @@ class _Analysis:
     def _reached(self, refinement: Refinement) -> Iterator[bool]:
         """Evaluate, inside the block, where ``refinement`` holds; give whether any run reaches that part.
 
-        A part no run reaches finds no failure or comparison, and its value is never used; its reads still count, so
-        the run state keeps what it reads.
+        The value of a part no run reaches is never used; its reads still count.
         """
         with self._narrowing.within(refinement):
-            if self._narrowing.reaches:
-                yield True
-                return
-            failures, comparisons = len(self.index_failures), len(self.constant_comparisons)
-            try:
-                yield False
-            finally:
-                _truncate(self.index_failures, failures)
-                _truncate(self.constant_comparisons, comparisons)
+            yield self._narrowing.reaches
 
     def _eval_fold(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         source, init, update, *extract = node.children
@@ -674,8 +596,7 @@ class _Analysis:
         self.reads.consume(updated)
         if node.kind == "reduce":
             # An empty source leaves the initial value as the result; any other leaves the last update's state, null
-            # where that update gives no output. Whether it may is not always known, so that null is an unknown value,
-            # on which no step is said to fail.
+            # where that update gives no output. Whether it may is not always known, so that null is an unknown value.
             left = start | updated
             return left if yields(update) else left | computed("any")
         if extract:
@@ -690,12 +611,6 @@ def _guards(node: SyntaxNode) -> bool:
         any(never_yields(branch) for branch in node.children[1::2])
         or bool(node.extra and never_yields(node.extra[0][0]))
     )
-
-
-def _truncate[K](found: dict[K, None], size: int) -> None:
-    """Drop the entries recorded in ``found`` after its first ``size``, newest first."""
-    while len(found) > size:
-        found.popitem()
 
 
 def _known(literal: JqLiteral | None) -> Value:

@@ -65,18 +65,6 @@ def _references(ast: nodes.Template) -> TemplateReferences:
     return TemplateReferences(frozenset(key for key in keys if key is not None), None in names)
 
 
-def source_references(env: Environment, source: str) -> TemplateReferences:
-    """The templates ``source`` includes, extends or imports, parsed in ``env``.
-
-    A source that does not parse is the author's body fault
-    (:class:`~tai42_contract.template.TemplateBodyError`).
-    """
-    try:
-        return _references(env.parse(source))
-    except Exception as exc:
-        raise TemplateBodyError(str(exc)) from exc
-
-
 def compile_source(env: Environment, source: str) -> CompiledTemplate:
     """Compile ``source`` in ``env``.
 
@@ -110,10 +98,6 @@ class RenderCache:
         # condition/expr (e.g. a hook rendered on every fire) is re-parsed on
         # every render.
         self.inline: Callable[[str], CompiledTemplate] = lru_cache(maxsize=settings.max_size)(self._compile)
-        # Parse-only references of a source that is not stored (yet), such as a text a write judges.
-        self.references: Callable[[str], TemplateReferences] = lru_cache(maxsize=settings.max_size)(
-            self._source_references
-        )
 
         # Only cache if we have BOTH storage space (>0) AND retention time (>0).
         # If ttl is 0, items expire instantly, making caching useless.
@@ -153,9 +137,6 @@ class RenderCache:
     def _compile(self, source: str) -> CompiledTemplate:
         """Compile ``source`` in the manager's environment."""
         return compile_source(self._env, source)
-
-    def _source_references(self, source: str) -> TemplateReferences:
-        return source_references(self._env, source)
 
     def dependencies_of(self, name: str, source: str) -> frozenset[str]:
         """The store keys of the templates the stored template ``name`` whose text is ``source`` names by a literal.

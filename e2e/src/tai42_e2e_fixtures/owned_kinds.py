@@ -38,9 +38,14 @@ OWNED_KINDS_PATH_ENV = "E2E_FIXTURE_OWNED_KINDS_PATH"
 #: The role-gated feature the two kinds' tools sit under.
 _FEATURE = "e2e"
 
-BOARD_KIND = OwnedKind(level=OwnershipLevel.TEAM, key="e2e-boards", noun=KindNoun(one="board", many="boards"))
+BOARD_KIND = OwnedKind(
+    level=OwnershipLevel.TEAM, key="e2e-boards", feature=_FEATURE, noun=KindNoun(one="board", many="boards")
+)
 NOTEBOOK_KIND = OwnedKind(
-    level=OwnershipLevel.PERSONAL, key="e2e-notebooks", noun=KindNoun(one="notebook", many="notebooks")
+    level=OwnershipLevel.PERSONAL,
+    key="e2e-notebooks",
+    feature=_FEATURE,
+    noun=KindNoun(one="notebook", many="notebooks"),
 )
 
 
@@ -145,7 +150,7 @@ async def _create[R: _Titled](store: _FileStore[R], model: type[R], name: str, t
 
 
 async def _listed[R: _Titled](store: _FileStore[R]) -> list[dict[str, Any]]:
-    reached = await tai42_app.ownership.in_reach(store.read_all(), feature=_FEATURE)
+    reached = await tai42_app.ownership.in_reach(store.read_all())
     return [{"name": name, **record.model_dump(mode="json")} for name, record in reached]
 
 
@@ -153,7 +158,7 @@ async def _used[R: _Titled](store: _FileStore[R], kind: OwnedKind, name: str) ->
     record = store.get(name)
     if record is None:
         raise RecordOutOfReachError(kind, name)
-    await tai42_app.ownership.check(record, OwnershipAct.USE, name=name, feature=_FEATURE)
+    await tai42_app.ownership.check(record, OwnershipAct.USE, name=name)
     return {"name": name, "used": True, "title": record.title}
 
 

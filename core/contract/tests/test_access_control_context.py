@@ -1,6 +1,6 @@
 """Tests for the request-scoped caller-identity context: the default anonymous
 value, the set/get/reset round-trip, nested restore, and isolation across
-concurrent asyncio tasks — and the parallel secret-read capability.
+concurrent asyncio tasks — and the parallel secret-read capability and acting identity.
 """
 
 from __future__ import annotations
@@ -8,12 +8,15 @@ from __future__ import annotations
 import asyncio
 
 from tai42_contract.access_control.context import (
+    acting_identity,
     caller_may_read_secrets,
     get_current_user_id,
     get_request_resource,
+    reset_acting_identity,
     reset_request_resource,
     reset_request_secret_capability,
     reset_request_user_id,
+    set_acting_identity,
     set_request_resource,
     set_request_secret_capability,
     set_request_user_id,
@@ -97,6 +100,44 @@ def test_secret_capability_reset_restores_previous_value():
     assert caller_may_read_secrets() is True
     reset_request_secret_capability(outer)
     assert caller_may_read_secrets() is False
+
+
+def test_acting_identity_default_is_none():
+    assert acting_identity() is None
+
+
+def test_acting_identity_reset_restores_previous_value():
+    outer = set_acting_identity("outer")
+    inner = set_acting_identity(None)
+    assert acting_identity() is None
+    reset_acting_identity(inner)
+    assert acting_identity() == "outer"
+    reset_acting_identity(outer)
+    assert acting_identity() is None
+
+
+def test_acting_identity_is_isolated_across_tasks():
+    async def scenario() -> None:
+        seen: dict[str, str | None] = {}
+
+        async def worker(name: str) -> None:
+            set_acting_identity(name)
+            await asyncio.sleep(0)
+            seen[name] = acting_identity()
+
+        await asyncio.gather(worker("a"), worker("b"))
+        assert seen == {"a": "a", "b": "b"}
+        assert acting_identity() is None
+
+    asyncio.run(scenario())
+
+
+def test_acting_identity_accessors_are_exported_from_the_package():
+    import tai42_contract.access_control as package
+
+    for name in ("acting_identity", "set_acting_identity", "reset_acting_identity"):
+        assert name in package.__all__
+        assert getattr(package, name) is globals()[name]
 
 
 def test_request_resource_default_is_none():

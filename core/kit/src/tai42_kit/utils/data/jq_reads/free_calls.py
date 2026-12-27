@@ -9,12 +9,13 @@ of a parenthesised group or an argument list, a ``]`` or a slice's ``:``, a ``,`
 """
 
 from collections.abc import Sequence
+from functools import cache
 from typing import Final
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.tokens import Token
 
-__all__ = ["SYNTAX_CALLED_NAMES", "free_calls"]
+__all__ = ["SYNTAX_CALLED_NAMES", "free_calls", "jq_builtins"]
 
 SYNTAX_CALLED_NAMES: Final = frozenset(
     {
@@ -59,6 +60,14 @@ _CLOSERS: Final = frozenset(
 )
 _LITERALS: Final = frozenset({"true", "false", "null"})
 _KEY_TOKENS: Final = frozenset({"ident", "kw", "var", "num"})
+
+
+@cache
+def jq_builtins() -> frozenset[str]:
+    """Every ``name/arity`` jq itself defines, as jq lists them."""
+    import jq  # loaded where a program is read, as the binding is where one runs
+
+    return frozenset(jq.compile("builtins").input_value(None).first())
 
 
 def free_calls(definition: Sequence[Token]) -> frozenset[str]:

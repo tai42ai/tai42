@@ -26,9 +26,7 @@ class JqSettings(TaiBaseSettings):
         ge=1,
         description=(
             "The most bytes of jq program source (UTF-8) one compute worker process holds compiled, a program's text "
-            "with the library and prelude defs it calls, the least recently used program dropped first; the calling "
-            "process holds at most as many bytes of composed program text and split preludes, and a jq library "
-            "provider as many bytes of library source, or its newest library alone where that library is larger. A "
+            "with the library and prelude defs it calls, the least recently used program dropped first. A "
             "program larger than the bound is refused. A worker reads it from the environment it was started with, "
             "so a change converges through a process recycle."
         ),

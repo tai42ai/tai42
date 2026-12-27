@@ -1,4 +1,4 @@
-"""What names an owned kind: its level, its key and its noun."""
+"""What names an owned kind: its level, its key, its feature and its noun."""
 
 from __future__ import annotations
 
@@ -28,12 +28,17 @@ class KindNoun(BaseModel):
 
 
 class OwnedKind(BaseModel):
-    """An owned kind's level, its key — one slug, the kind's path segment — and its noun."""
+    """An owned kind's level, its key — one slug, the kind's path segment — its feature and its noun.
+
+    ``feature`` is the role-gated feature tag the kind's routes sit under: a principal a record is
+    shared with reaches it only while its role reads that feature.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     level: OwnershipLevel
     key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]*$")]
+    feature: Annotated[str, StringConstraints(min_length=1)]
     noun: KindNoun
 
 

@@ -21,7 +21,6 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.own_door_places import JQ_LIBRARY_PLACE
 from tai42_skeleton.storage.ownership import (
-    FILE_FEATURE,
     FILE_KIND,
     HeldStoredFileRecords,
     StoredFileOwnership,
@@ -246,9 +245,7 @@ async def write_stored_file[T](
     ``400``, nothing held. Answers the object's write.
     """
     _refuse_platform_place(resource_id)
-    async with owners_upsert(
-        FILE_KIND, resource_id, feature=FILE_FEATURE, read=lambda: stored_file_ownership().get(resource_id)
-    ) as decided:
+    async with owners_upsert(FILE_KIND, resource_id, read=lambda: stored_file_ownership().get(resource_id)) as decided:
         existing = decided.record
         if existing is None:
             ownership = StoredFileOwnership(owner=decided.owner)
@@ -258,7 +255,7 @@ async def write_stored_file[T](
                 )
             except StoredFileClaimedError as exc:
                 existing = exc.record
-                await check_act(existing, OwnershipAct.EDIT, name=resource_id, feature=FILE_FEATURE)
+                await check_act(existing, OwnershipAct.EDIT, name=resource_id)
         return await _edit_stored_file(resource_id, existing, write_object)
 
 
@@ -340,7 +337,7 @@ async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwners
         prefix = directory_prefix(directory)
     for resource_id, record in await stored_file_ownership().read_under(prefix):
         try:
-            await check_act(record, OwnershipAct.DELETE, name=resource_id, feature=FILE_FEATURE)
+            await check_act(record, OwnershipAct.DELETE, name=resource_id)
         except RecordOutOfReachError:
             continue
         deletable.append((resource_id, record))
@@ -367,7 +364,7 @@ async def delete_stored_files[T](
 
 async def stored_files_in_reach() -> list[tuple[str, StoredFileOwnership]]:
     """Every stored file the acting principal reads in a list, with its record, in key order."""
-    return await records_in_reach(await stored_file_ownership().read_all(), feature=FILE_FEATURE)
+    return await records_in_reach(await stored_file_ownership().read_all())
 
 
 class StoredFileUses:

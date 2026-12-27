@@ -34,7 +34,7 @@ class _FakeExportStore:
     """A store stand-in returning canned rows for the exporter's reads."""
 
     def __init__(self) -> None:
-        self._templates = [{"name": "m", "body": {"kind": "state-template", "name": "m"}}]
+        self._templates = [{"name": "m", "body": {"kind": "state-template", "name": "m"}, "programs": {"count": ".n"}}]
         self._declarations = [
             {
                 "name": "alerts",
@@ -87,8 +87,9 @@ async def test_export_states_reads_the_whole_store(monkeypatch: pytest.MonkeyPat
     payload = await export_states()
     # Each state's pending saves land before its records are read; a held save raises.
     assert facet.drained == [("alerts", "raise", "backup export")]
-    assert payload["version"] == 2
+    assert payload["version"] == 3
     assert payload["templates"] == [{"kind": "state-template", "name": "m"}]
+    assert payload["template_programs"] == {"m": {"count": ".n"}}
     assert payload["declarations"][0]["name"] == "alerts"
     assert payload["declarations"][0]["retention_days"] == 30
     assert payload["declarations"][0]["effective_schema"] == {
@@ -177,7 +178,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, facet: _FakeStatesFacet) -> None:
 
 def _payload(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "version": 2,
+        "version": 3,
         "templates": [{"name": "m"}],
         "declarations": [{"name": "alerts", "subject_kinds": ["thread"], "default_subject_kind": "thread"}],
         "attachments": [{"state": "alerts", "template": "m", "path": ["a"], "parameters": {}, "declarations": {}}],
@@ -293,7 +294,7 @@ async def test_import_groups_alias_and_record_rows_by_state(monkeypatch: pytest.
 async def test_import_tolerates_absent_sections(monkeypatch: pytest.MonkeyPatch) -> None:
     facet = _FakeStatesFacet()
     _wire(monkeypatch, facet)
-    report = await import_states({"version": 2})
+    report = await import_states({"version": 3})
     assert report.details["templates"] == {"created": 0, "updated": 0, "skipped_existing": 0, "failed": 0}
     assert report.errors == []
 
@@ -376,7 +377,7 @@ async def test_a_row_that_names_no_state_is_refused_alone(monkeypatch: pytest.Mo
     good = _row_of(entity, "alerts")
     stateless = {key: value for key, value in good.items() if key != "state"}
     rows = [stateless, "not an object", {**good, "state": 7}, good]
-    report = await import_states({"version": 2, entity: rows})
+    report = await import_states({"version": 3, entity: rows})
     assert report.details[entity] == {"restored": 1, "skipped_existing": 0, "failed": 3}
     assert [error.split(":")[0] for error in report.errors] == [f"{entity} row {index}" for index in range(3)]
 
@@ -388,7 +389,7 @@ async def test_a_person_being_erased_refuses_its_state_and_the_next_state_lands(
     facet = _FakeStatesFacet(fail={"alerts"}, error=lambda what: PersonErasingError("p1", what))
     _wire(monkeypatch, facet)
     rows = [_row_of(entity, "alerts"), _row_of(entity, "alerts"), _row_of(entity, "status")]
-    report = await import_states({"version": 2, entity: rows})
+    report = await import_states({"version": 3, entity: rows})
     assert report.details[entity] == {"restored": 1, "skipped_existing": 0, "failed": 2}
     assert len(report.errors) == 1
     assert report.errors[0].startswith(f"{entity} for state 'alerts': conversation person 'p1' is being erased")
@@ -401,7 +402,7 @@ async def test_a_row_the_restore_refuses_alone_is_reported_and_the_others_count(
     facet = _FakeStatesFacet(refuse_last={"alerts"}, stored_rows={"alerts"})
     _wire(monkeypatch, facet)
     rows = [_row_of(entity, "alerts"), _row_of(entity, "alerts"), _row_of(entity, "status")]
-    report = await import_states({"version": 2, entity: rows})
+    report = await import_states({"version": 3, entity: rows})
     assert report.details[entity] == {"restored": 1, "skipped_existing": 1, "failed": 1}
     assert report.errors == [f"{entity} for state 'alerts': the last row"]
 

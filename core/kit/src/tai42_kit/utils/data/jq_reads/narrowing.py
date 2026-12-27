@@ -1,4 +1,4 @@
-r"""Narrowing of the jq type analysis: what an ``if`` condition tells about a value in the branches it guards.
+r"""Narrowing of the jq read analysis: what an ``if`` condition tells about a value in the branches it guards.
 
 A refinement (:class:`Refinement`) maps a tested value's names to the categories the value may have, or says that no
 run reaches the part of the program it holds in. The evaluator evaluates a condition once and hands each part's value

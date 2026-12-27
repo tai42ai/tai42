@@ -14,7 +14,7 @@ from tai42_skeleton.operations.holders import holders_preview, holders_refusal
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.access_control_gate import set_access_control
-from .._fakes.caller_reach import CALLER, bound_caller
+from .._fakes.caller_reach import CALLER, bound_caller, level_route
 from .._fakes.owned_records import FixtureRecord, registered_records
 
 _HEAD = "file jq/gate cannot be deleted"
@@ -224,3 +224,45 @@ async def test_a_holder_of_an_owned_kind_no_store_registered_raises(monkeypatch:
     registered_records(monkeypatch, {})
     with bound_caller(monkeypatch, {"hooks": "read"}), pytest.raises(KeyError, match="unknown owned kind 'hooks'"):
         await holders_preview("delete", [_HOOK])
+
+
+@pytest.mark.usefixtures("gate_on")
+@pytest.mark.parametrize(
+    ("grants", "shown"),
+    [
+        ({"relay": "read", "presets": "read"}, True),
+        ({"relay": "read"}, False),
+        ({"presets": "read"}, False),
+    ],
+    ids=["both", "the holder's tag alone", "the kind's feature alone"],
+)
+async def test_a_shared_record_held_under_another_tag_is_read_with_its_kind_s_feature_and_the_tag(
+    monkeypatch: pytest.MonkeyPatch, grants: dict[str, str], shown: bool
+) -> None:
+    record = FixtureRecord(owner="someone-else", visibility="shared", shared_with=[CALLER])
+    registered_records(monkeypatch, {"presets": {"greeter": record}})
+    holder = ReferenceHolder(
+        kind="relay step", tag="relay", name="greeter", summary="step of 'greeter'", owned_kind="presets"
+    )
+    with level_route("relay"), bound_caller(monkeypatch, grants):
+        preview = await holders_preview("delete", [holder])
+    assert ("greeter" in repr(preview)) is shown
+    assert len(preview["holders"]) == 1
+
+
+@pytest.mark.usefixtures("gate_on")
+async def test_a_holder_the_caller_reads_is_named_beside_the_count_of_its_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    others = FixtureRecord(owner="someone-else")
+    registered_records(monkeypatch, {"hooks": {"nightly": _OWN, "hourly": others, "weekly": others}})
+    holders = [
+        holder_kinds.HOOK.holder(name=name, summary=f"hook {name!r}") for name in ("hourly", "nightly", "weekly")
+    ]
+    with bound_caller(monkeypatch, {"hooks": "read"}):
+        refused = await holders_refusal(_HEAD, holders, _TAIL)
+    assert str(refused) == (
+        f"{_HEAD} — held by:\n"
+        "- hook: 2 you may not read\n"
+        "- hook 'nightly'\n"
+        "remove those references first; the others need their owners"
+    )
+    assert refused.extra == {"holders": [_hidden(holder_kinds.HOOK, 2).model_dump(), holders[1].model_dump()]}

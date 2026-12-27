@@ -1,7 +1,7 @@
 """Stored program texts under a REAL :class:`ResourceManager` and a :class:`StatesService`, installed on the app.
 
 :func:`install_stored_programs` puts an in-memory provider holding the given texts behind a real
-manager whose delete and write checks are the app's own, with the platform's delete referees, every
+manager whose delete checks are the app's own, with the platform's delete referees, every
 stored text a stored file of the deployment (access control off), and a
 states service over the fake states store, where the template, storage, states and backup doors read
 them. :func:`restore_backup` drives
@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.utils.data import jq_library
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
@@ -29,11 +30,12 @@ from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 
 from ..states.fake_service_store import FakeStatesStore
+from ..states.stored_programs import archived_programs
 from .bus import FakeBus
 from .memory_storage import InMemoryBytesStorage
 from .stored_file_ownership import install_held_stored_files
 from .stored_use import EveryStoredIdUsable
-from .template_holders import app_held_templates, app_held_through_store, app_write_referee, fresh_referees
+from .template_holders import app_held_templates, fresh_referees
 
 
 class InstalledPrograms(SimpleNamespace):
@@ -53,8 +55,6 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=app_held_templates,
-        held_through_store=app_held_through_store,
-        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     install_held_stored_files(monkeypatch, store)
@@ -66,6 +66,7 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
     states_store = FakeStatesStore()
     service = StatesService(store=states_store)  # type: ignore[arg-type]
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
+    monkeypatch.setattr(jq_library, "_provider", instance.app._jq_library)
     referees = fresh_referees(monkeypatch)
     for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
         referees.register(referee)
@@ -105,21 +106,25 @@ def storage_rows(texts: dict[str, str]) -> dict[str, dict[str, Any]]:
 
 
 def template_sections(
-    *templates: tuple[dict[str, Any], str | None], files: dict[str, str] | None = None
+    *templates: tuple[dict[str, Any], str | None],
+    files: dict[str, str] | None = None,
+    programs: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The ``jq_library`` and ``states`` sections' payloads.
 
     They hold ``files`` and each ``(document, jq)`` of ``templates``.
 
     The documents are the ``states`` section's; the uploaded files and each template's jq file the ``jq_library``
-    section's, keyed relative to the library's place.
+    section's, keyed relative to the library's place. ``programs`` are the rendered texts of the templates whose
+    programs are not all inline.
     """
     library = {f"files/{key}": text for key, text in (files or {}).items()}
     library.update({f"state-templates/{document['name']}.jq": jq for document, jq in templates if jq is not None})
     return {
         "jq_library": {"version": 3, "files": library},
         "states": {
-            "version": 2,
+            "version": 3,
+            "template_programs": archived_programs(document for document, _jq in templates) | (programs or {}),
             "templates": [{"kind": "state-template", **document} for document, _jq in templates],
             "declarations": [],
             "attachments": [],

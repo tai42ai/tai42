@@ -2035,7 +2035,7 @@
     "tests/storage/test_storage_variant.py::test_resource_stored_on_a_loads_on_b_through_real_storage": 13.805,
     "tests/storage/test_template_dir_delete.py::test_delete_template_dir_root_is_400[.]": 3.423,
     "tests/storage/test_template_dir_delete.py::test_delete_template_dir_root_is_400[a/..]": 3.835,
-    "tests/storage/test_template_eviction.py::test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_every_worker": 5.715,
+    "tests/storage/test_template_eviction.py::test_a_template_program_by_id_runs_as_saved_until_the_template_s_next_save_on_every_worker": 5.715,
     "tests/storage/test_template_eviction.py::test_a_template_created_through_the_storage_door_is_rendered_next_on_a_sibling": 6.302,
     "tests/storage/test_template_eviction.py::test_a_template_deleted_through_the_storage_door_is_not_rendered_on_a_sibling": 5.125,
     "tests/storage/test_template_eviction.py::test_template_dir_delete_evicts_prefix_fleet_wide": 6.927,

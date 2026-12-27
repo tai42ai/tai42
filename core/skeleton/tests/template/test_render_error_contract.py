@@ -24,7 +24,7 @@ from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 from tai42_skeleton.template.render_locale import LOCALE_CONTEXT_KEY
 
 from .._fakes.stored_use import EveryStoredIdUsable
-from ._manager_fixtures import _held_through_no_store, _manager, _no_holders, _no_write_referee
+from ._manager_fixtures import _manager, _no_holders
 
 
 def _faulty_manager(items: dict[str, str], *, faulty: str = "", fault: Exception | None = None) -> ResourceManager:
@@ -169,8 +169,6 @@ async def test_an_unconfigured_manager_rendering_an_include_raises_its_own_error
         None,
         on_evicted=lambda _eviction: None,
         held_templates=_no_holders,
-        held_through_store=_held_through_no_store,
-        write_referee=_no_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
