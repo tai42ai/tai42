@@ -9,6 +9,7 @@ replaces it. Driven against the in-memory ``FakeStatesStore`` (no live database)
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +21,7 @@ from tai42_contract.states.errors import TemplateInUseError, TemplateValidationE
 from tai42_contract.states.models import AttachBody
 from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
+from tai42_skeleton.access_control import feature_reach
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools import binding_save, programs_attach_guard
 from tai42_skeleton.tools.programs_attach_guard import (
@@ -34,7 +36,7 @@ from ._binding_save_fixtures import TEMPLATE as _TEMPLATE
 from ._binding_save_fixtures import Stored as _Stored
 from ._binding_save_fixtures import binding as _binding
 from ._binding_save_fixtures import door_app as _door_app
-from ._binding_save_fixtures import guarded_service
+from ._binding_save_fixtures import guarded_service, readable_holders
 from ._binding_save_fixtures import template as _template
 
 
@@ -64,6 +66,41 @@ async def test_an_attach_of_a_programs_template_is_refused_while_a_stored_bindin
         f"template(s) ['rows-view'], read and changed only through its template's programs; use a template_jq {slot}"
     )
     assert await svc.list_attachments(_STATE.name) == []
+
+
+async def test_a_holder_the_caller_may_not_read_is_told_to_exist_and_not_named(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _Stored(monkeypatch, [(hook_holder("status-hook"), _binding(custom="injection"))])
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_template("programs"), replace=False)
+
+    async def refusal() -> str:
+        with pytest.raises(TemplateValidationError) as refused:
+            await svc.attach(_STATE.name, _TEMPLATE, AttachBody(path=[_TEMPLATE]))
+        return str(refused.value)
+
+    rule = (
+        "injection jq on state 'alerts' is refused: the state holds the programs template(s) ['rows-view'], "
+        "read and changed only through its template's programs; use a template_jq injection"
+    )
+    assert await refusal() == f"hook 'status-hook' state binding {rule}"
+    readable_holders(monkeypatch, lambda name: name != "status-hook")
+    assert await refusal() == f"a stored state binding you may not read: its {rule}"
+
+
+async def test_a_holder_of_a_feature_the_callers_role_may_not_read_is_not_named(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def none_readable(_tags: Collection[str]) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(feature_reach, "readable_feature_tags", none_readable)
+    _Stored(monkeypatch, [(conversation_config_holder("tool", "lookup"), _binding(custom="update"))])
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_template("programs"), replace=False)
+    with pytest.raises(TemplateValidationError, match=r"^a stored state binding you may not read: its update jq"):
+        await svc.attach(_STATE.name, _TEMPLATE, AttachBody(path=[_TEMPLATE]))
 
 
 async def test_a_template_replace_to_programs_is_refused_while_a_stored_binding_holds_a_custom_slot(

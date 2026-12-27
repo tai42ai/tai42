@@ -22,6 +22,7 @@ from tai42_kit.utils.data import load_manifest
 from tests._deployment_env import recapture_deployment_env
 from tests._fakes.rebuild import no_rebuild
 
+from tai42_skeleton.app.applied_env import apply_stored_env
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.instance import app, register_cli_process_state
 from tai42_skeleton.config.deployment_env import (
@@ -42,12 +43,6 @@ mcp:
 
 
 pytestmark = pytest.mark.usefixtures("process_env_restored")
-
-
-@pytest.fixture(autouse=True)
-def _bus_of_its_own(monkeypatch):
-    """The boot bridge builds the app's worker bus; the bus a test's bridge built goes with the test."""
-    monkeypatch.setattr(app, "_bus", None)
 
 
 def _patch_store(monkeypatch, *, env: dict[str, str], manifest_yaml: str) -> None:
@@ -73,11 +68,11 @@ def test_store_only_var_is_bridged_and_the_marker_resolves(monkeypatch):
 
 def test_boot_refuses_an_unknown_nested_key_naming_it(monkeypatch):
     """A misspelled key inside a manifest block fails the boot read loudly, naming the key."""
-    from pydantic import ValidationError
+    from tai42_skeleton.manifest.refusals import InvalidManifestError
 
     _patch_store(monkeypatch, env={}, manifest_yaml="default_routers: none\napi_tools:\n  expose_destrutive: false\n")
 
-    with pytest.raises(ValidationError, match=r"api_tools\.expose_destrutive\n  Extra inputs are not permitted"):
+    with pytest.raises(InvalidManifestError, match=r"unknown field api_tools\.expose_destrutive"):
         asyncio.run(app.lifecycle.read_boot_manifest())
 
 
@@ -224,6 +219,24 @@ def test_absent_store_is_an_empty_store_not_a_boot_fault(monkeypatch):
     manifest = asyncio.run(app.lifecycle.read_boot_manifest())
 
     assert isinstance(manifest, Manifest)
+
+
+def test_a_command_s_apply_keeps_the_deployment_value_and_takes_an_absent_store_as_empty(monkeypatch):
+    monkeypatch.setenv("BRIDGE_DEPLOYED", "deployment")
+    reset_deployment_env()
+
+    def absent() -> dict[str, str]:
+        raise FileNotFoundError("no .env")
+
+    manager = app.config.config_manager
+    monkeypatch.setattr(manager, "read_env", absent)
+    before = dict(os.environ)
+    apply_stored_env(manager)
+    assert dict(os.environ) == before
+
+    monkeypatch.setattr(manager, "read_env", lambda: {"BRIDGE_DEPLOYED": "stored", "BRIDGE_STORED": "stored"})
+    apply_stored_env(manager)
+    assert (os.environ["BRIDGE_DEPLOYED"], os.environ["BRIDGE_STORED"]) == ("deployment", "stored")
 
 
 _LATE_SETTINGS_MODULE = "tests.app._fixtures.late_settings"

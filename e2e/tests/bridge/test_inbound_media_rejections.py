@@ -58,9 +58,14 @@ pytestmark = [
 
 @asynccontextmanager
 async def _worded_route(
-    bridge: BridgeHarness, uniq: Callable[[str], str], *, channel: str, our_identity: str, reply_texts: dict[str, str]
+    bridge: BridgeHarness,
+    uniq: Callable[[str], str],
+    *,
+    channel: str,
+    our_identity: str,
+    reply_texts: dict[str, dict[str, str]],
 ) -> AsyncIterator[None]:
-    """A channel route on ``our_identity`` carrying ``reply_texts``, for the span of one leg.
+    """An English channel route on ``our_identity`` carrying ``reply_texts``, for the span of one leg.
 
     A receiving identity may hold one route, and the built-in notice legs of this module run with
     none, so the route goes when the leg ends."""
@@ -75,6 +80,7 @@ async def _worded_route(
         our_identity=our_identity,
         start_expr='{key: "mrej-unused", value: .message}',
         reply_texts=reply_texts,
+        locale="en",
     )
     try:
         yield
@@ -173,7 +179,7 @@ async def test_telegram_oversize_image_reads_the_routes_too_large_notice(
         uniq,
         channel="telegram",
         our_identity=media_bridge.telegram_our_identity,
-        reply_texts={"rejected_too_large": notice},
+        reply_texts={"rejected_too_large": {"en": notice}},
     ):
         await assert_rejected(
             media_bridge,
@@ -207,7 +213,7 @@ async def test_whatsapp_html_under_image_reads_the_routes_unsupported_type_notic
         uniq,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
-        reply_texts={"rejected_unsupported_type": notice},
+        reply_texts={"rejected_unsupported_type": {"en": notice}},
     ):
         await assert_rejected(
             media_bridge,
@@ -240,7 +246,7 @@ async def test_twilio_permanent_miss_reads_the_routes_could_not_receive_notice(
         uniq,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
-        reply_texts={"rejected_could_not_receive": notice},
+        reply_texts={"rejected_could_not_receive": {"en": notice}},
     ):
         await assert_rejected(
             media_bridge,

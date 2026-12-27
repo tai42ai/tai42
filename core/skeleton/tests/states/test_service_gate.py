@@ -407,7 +407,7 @@ async def test_write_provenance_completed_per_door(
     await _attach_traced(unbound_svc, store)
     ops = [{"op": "set", "path": ["a", "obj"], "value": {"k": 1}}]
     with state_context(ctx):
-        await unbound_svc.apply(
+        result = await unbound_svc.apply(
             "alerts",
             _subject(),
             ops,
@@ -423,7 +423,8 @@ async def test_write_provenance_completed_per_door(
     assert origin.inbound_id == exp_inbound
     assert (origin.consumer, origin.meta, origin.run_id) == ("consumer-x", {"source": "source1"}, "run2")
     # a traced attach stamps ``_trace`` end to end carrying the SAME door's fields
-    stamp = ops[0]["value"]["_trace"]
+    assert result.data is not None
+    stamp = result.data["a"]["obj"]["_trace"]
     assert stamp["meta"] == {"source": "source1"}
     assert stamp["run"] == "run2"
     assert stamp["turn"] == exp_turn

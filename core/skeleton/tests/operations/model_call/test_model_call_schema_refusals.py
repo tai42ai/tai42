@@ -7,10 +7,9 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from tai42_kit.llm import models
+from tai42_kit.llm import call_model, models
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.model_call import prepare
 
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ._rig import DURABLE, Rig, rig_bound
@@ -122,8 +121,8 @@ async def test_a_reasoning_effort_the_model_does_not_declare_is_refused(
 ) -> None:
     model = ScriptedChatModel([])
     model.profile = {"reasoning_effort_levels": ["low", "high"]}  # type: ignore[typeddict-unknown-key]
-    monkeypatch.setattr(models, "_cached_llm", lambda _provider, _key: model)
-    monkeypatch.setattr(prepare, "get_llm_async", models.get_llm_async)
+    monkeypatch.setattr(models, "_build_llm", lambda _provider, **_settings: model)
+    monkeypatch.setattr(call_model, "get_llm_async", models.get_llm_async)
     refusal = await _refusal(rig, llm_kwargs={"reasoning_effort": "extreme"})
     assert refusal.startswith("reasoning_effort 'extreme' is not a declared level for model ")
     assert refusal.endswith("; declared levels: ['low', 'high']")
@@ -131,7 +130,7 @@ async def test_a_reasoning_effort_the_model_does_not_declare_is_refused(
 
 
 async def test_a_provider_the_platform_does_not_build_is_refused(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(prepare, "get_llm_async", models.get_llm_async)
+    monkeypatch.setattr(call_model, "get_llm_async", models.get_llm_async)
     assert await _refusal(rig, llm_provider="nowhere") == "Unsupported chat model provider: 'nowhere'"
 
 

@@ -10,8 +10,8 @@ callback doors + static Studio UI assets; everything carrying data stays authed)
   realpath-under-root traversal defense, the served path checked against the
   plugin's SRI-pinned served URLs (an unlisted, un-scanned file 404s), explicit
   content-type mapping (never OS guessing, never ``text/html``), the
-  ``studio-manifest.json`` file excluded on the realpath basename, long-lived
-  caching for content-hashed filenames.
+  ``studio-manifest.json`` file excluded on the realpath basename, and
+  ``Cache-Control: no-cache``: a plugin's file may keep its name when its bytes change.
 - ``GET /{path}`` (PUBLIC, SPA history fallback) — serves the built Studio SPA:
   static files as-is; an extensionless GET (a history-API route) falls back to
   ``index.html`` with the security headers, the per-response CSP nonce, and the
@@ -195,7 +195,7 @@ async def serve_studio_asset(request: Request) -> Response:
     return Response(
         target.read_bytes(),
         media_type=asset_content_type(target.name),
-        headers={"cache-control": _HASHED_ASSET_CACHE},
+        headers={"cache-control": _REVALIDATE_CACHE},
     )
 
 

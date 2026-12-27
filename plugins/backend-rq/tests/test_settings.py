@@ -60,11 +60,16 @@ def test_boot_pinned_dispatch_fields_are_recycle_class():
     assert fields["task_timeout"].reload_class == "recycle"
 
 
+def test_the_queue_name_is_recycle_class():
+    """A worker serves the queue it was built on, so it follows a new name only through a respawn."""
+    fields = {field.name: field for field in _rq_group().fields}
+    assert fields["queue_name"].reload_class == "recycle"
+
+
 def test_broker_defaults():
     settings = RqSettings()
     assert isinstance(settings.redis, RqRedisSettings)
     assert settings.redis.redis_url == "redis://localhost:6379/0"
-    assert settings.rq_prefix == "rq:"
 
 
 def test_env_overrides(monkeypatch):
@@ -108,6 +113,12 @@ def test_key_helpers():
     assert settings.rq_queues_key == "rq:queues"
     assert settings.rq_queue_key("default") == "rq:queue:default"
     assert settings.rq_scheduled_registry_key("default") == "rq:scheduled:default"
+
+
+def test_the_key_prefix_is_rq_s_own_whatever_the_environment_sets(monkeypatch):
+    monkeypatch.setenv("RQ_RQ_PREFIX", "other:")
+    assert RqSettings().rq_job_key("j1") == "rq:job:j1"
+    assert "rq_prefix" not in {field.name for field in _rq_group().fields}
 
 
 def test_settings_accessor_is_cached():

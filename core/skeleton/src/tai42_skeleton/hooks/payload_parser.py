@@ -2,12 +2,26 @@
 
 import base64
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 import xmltodict
 from starlette.requests import Request
 
 logger = logging.getLogger(__name__)
+
+
+def _payload_fields(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
+    """The fields of a form or an address: one given once is its value, a repeated one the list of its values."""
+    given: dict[str, list[Any]] = {}
+    for name, value in items:
+        given.setdefault(name, []).append(value)
+    return {name: values if len(values) > 1 else values[0] for name, values in given.items()}
+
+
+def _is_json_type(media_type: str) -> bool:
+    """Whether the lower-cased ``media_type`` is a JSON type: ``application/json``, ``text/json`` or ``…+json``."""
+    return media_type in ("application/json", "text/json") or media_type.endswith("+json")
 
 
 async def _parse_json_body(request: Request) -> dict[str, Any]:
@@ -49,7 +63,7 @@ async def _parse_xml_body(request: Request) -> dict[str, Any]:
 
 
 async def _parse_form_body(request: Request) -> dict[str, Any]:
-    """Parse a urlencoded/multipart form body into a dict of its text fields.
+    """Parse a urlencoded/multipart form body into its text fields, a repeated one the list of its values.
 
     A malformed body raises ``ValueError``. A multipart file part also raises ``ValueError``
     naming its fields: an upload lives only as long as the request, so no kept hook run can
@@ -63,7 +77,7 @@ async def _parse_form_body(request: Request) -> dict[str, Any]:
         file_fields = [name for name, value in form_data.multi_items() if not isinstance(value, str)]
         if file_fields:
             raise ValueError(f"file parts are not supported: {', '.join(file_fields)}")
-        return dict(form_data)
+        return _payload_fields(form_data.multi_items())
     finally:
         await form_data.close()
 
@@ -88,7 +102,8 @@ async def parse_any_payload(request: Request, include_query: bool = True) -> dic
     A body that contradicts its declared Content-Type raises ``ValueError`` —
     firing hooks on a partially-salvaged payload would run tools on wrong
     data. Bodies with no declared type pass through explicitly: text as
-    ``raw_body``, binary as ``raw_body_base64`` — never dropped.
+    ``raw_body``, binary as ``raw_body_base64`` — never dropped. A field repeated in
+    a form or in the query string is the list of its values.
 
     ``include_query=False`` drops the query string from the payload. A
     body-signature verifier authenticates the raw body only; folding the
@@ -99,15 +114,15 @@ async def parse_any_payload(request: Request, include_query: bool = True) -> dic
     data: dict[str, Any] = {}
 
     if include_query and request.query_params:
-        data.update(dict(request.query_params))
+        data.update(_payload_fields(request.query_params.multi_items()))
 
-    content_type = request.headers.get("Content-Type", "").lower()
+    media_type = request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
 
-    if "application/json" in content_type:
+    if _is_json_type(media_type):
         data.update(await _parse_json_body(request))
-    elif "application/xml" in content_type or "text/xml" in content_type:
+    elif media_type in ("application/xml", "text/xml"):
         data.update(await _parse_xml_body(request))
-    elif "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
+    elif media_type in ("application/x-www-form-urlencoded", "multipart/form-data"):
         data.update(await _parse_form_body(request))
     else:
         data.update(await _parse_raw_body(request))

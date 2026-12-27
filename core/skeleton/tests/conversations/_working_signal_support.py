@@ -7,7 +7,7 @@ import contextlib
 import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Protocol
+from typing import Any, Protocol
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
@@ -210,14 +210,15 @@ def install_store(monkeypatch, store) -> None:
 
 
 def install_run_target(monkeypatch, *, gate: asyncio.Event | None = None, fail: bool = False) -> None:
-    """Resolve every thread to ``USER_ADDRESS``, after ``gate`` is set when one is given."""
+    """Resolve every participant to ``USER_ADDRESS``, after ``gate`` is set when one is given."""
 
-    async def _resolve(thread_id: str):
+    async def _resolve(route_name: str, client_address: str):
         if gate is not None:
             await park_until(gate)
         if fail:
-            raise CompletionDeliveryError(f"no route for {thread_id}")
-        return SimpleNamespace(door=channel_door(CHANNEL), our_identity=OUR_IDENTITY), USER_ADDRESS
+            raise CompletionDeliveryError(f"no route {route_name}")
+        route: Any = SimpleNamespace(door=channel_door(CHANNEL), our_identity=OUR_IDENTITY)
+        return completion_delivery.CompletionTarget(route, USER_ADDRESS)
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _resolve)
 

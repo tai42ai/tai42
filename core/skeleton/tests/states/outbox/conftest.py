@@ -27,14 +27,13 @@ from tai42_contract.states.models import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.db.discovery import skeleton_entry
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.context import current_state_context, state_context
-from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
@@ -45,6 +44,7 @@ from tai42_skeleton.states.service import StatesService
 from ..._env_gated_tiers import require_real_pg
 from ..._fakes.mcp_surface import remove_every_surface_tool
 from ..._held_door import held_door
+from ..._platform_chains import apply_platform_chains
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
 
@@ -141,7 +141,7 @@ def set_states_env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
 async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
     require_real_pg("advisory locks, row locks and lock timeouts")
     reset_all_settings()
-    await apply_migrations([states_entry()])
+    await apply_platform_chains()
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     state = f"st_{uuid.uuid4().hex[:12]}"
@@ -167,8 +167,7 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
 
 @pytest.fixture
 async def surface(bed: OutboxBed) -> AsyncIterator[None]:
-    """The runs index's tables, and the app's server with no tool before and after."""
-    await apply_migrations([skeleton_entry()])
+    """The app's server with no tool before and after."""
     await remove_every_surface_tool()
     yield
     await remove_every_surface_tool()

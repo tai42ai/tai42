@@ -92,6 +92,12 @@ queue `<CELERY_QUEUE_NAME>.<label>` alone (one label, letters, digits, `_` or
 `-Q`/`--queues` option, and `CELERY_WORKER_QUEUES` in the environment, are
 refused: the queue a worker consumes comes from its label.
 
+`beat` runs on the host's thread like the worker: it joins the fleet's census, takes
+a reload and a recycle, makes its first tick once the app is ready, and stops on the
+host's stop signal at its next tick, within `--max-interval`. `flower` runs Flower's
+command whole: the process is no member of the fleet (no census row, no reload or
+recycle), and a change of what it was started with is a restart by its supervisor.
+
 ### Green pools
 
 ```bash
@@ -205,7 +211,7 @@ shortly before the budget: unless it handles the cut it fails there with a
 pool cancels the job's work at it, and on every in-process pool a job still
 running a tick past the budget stops the worker's liveness reports, see
 [Liveness](#liveness)). Task options exposed on every branch: `queue` (a worker
-queue label; see below), `countdown`, `priority`, `retry`, `routing_key`,
+queue label; see below), `countdown`, `priority`, `retry`,
 `expires`, `eta`, and `callback_kwargs` — a callback schema chained via a
 Celery `link` that runs `celery.callback_task` on the result (jq condition
 gate, jq expression transform, optional follow-up tool). The callback runs only
@@ -234,6 +240,10 @@ crontab with `kind: "crontab"`). The backend maps the cadence to RedBeat's own
 stored shape, so RedBeat's entries are unchanged. A schedule name starting with
 `:` is refused: RedBeat keeps its own keys under such names. Beat must run with
 the RedBeat scheduler, which `launch("beat")` configures automatically.
+
+A scheduled run whose send fails (the broker is unreachable, say) stays due: the
+beat sends it once the broker is back, and until then the schedule's row carries
+the failure as its `error`.
 
 Worker fork safety: every child the worker process forks (the pool children and
 the `-B` beat child among them) evicts the monitoring vendor client through the
@@ -298,23 +308,21 @@ Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those o
 nor change them, and refuse a new schedule of such a name.
 
 Schedule tools (RedBeat): `backend_list_schedules` (the contract's
-`ScheduleListRow`: `name` / `tool` / `cadence` / `paused` / `next_run_at_ts` /
-`next_run_at_iso` / `error`, the schedule's ownership fields `enabled` / `owner` /
-`visibility` / `shared_with` / `runs_as` / `runs_as_fingerprint` / `transferred_by` /
-`transferred_at`, never the stored arguments), `backend_get_schedule`
+`ScheduleListRow`: `name` / `target_kind` / `target_name` / `cadence` / `paused` /
+`next_run_at_ts` / `next_run_at_iso` / `error`, the schedule's ownership fields
+`enabled` / `owner` / `visibility` / `shared_with` / `runs_as` / `runs_as_fingerprint` /
+`transferred_by` / `transferred_at`, never the stored arguments), `backend_get_schedule`
 (the contract's `ScheduleDetail`: the row plus `args` and `kwargs`),
-`backend_schedule_exists`, `backend_pause_schedule`,
-`backend_resume_schedule`, `backend_run_schedule_now`,
-`backend_update_schedule`, `backend_delete_schedule`, plus the backup round
-trip `backend_export_schedules` / `backend_import_schedules` (the contract's
-`ScheduleRecord` rows, the fired `tool` split out of the stored kwargs; a
-`ScheduleImportReport` with skip/overwrite import mode keyed by name; per-row
-errors surfaced as `{"index", "name", "error"}`, never swallowed; the export is
-entered by the platform's own export and the import by its backup restore, which
-decides each row first; a direct call to either is refused). A status
-reply is `{"status", "name"}` (`not_found` when no schedule has the name); an
-update given no change replies `skipped` with `No changes provided; nothing
-updated.`
+`backend_schedule_exists`, `backend_pause_schedule`, `backend_resume_schedule`,
+`backend_run_schedule_now`, `backend_update_schedule`, `backend_delete_schedule`, plus
+the backup round trip `backend_export_schedules` / `backend_import_schedules` (the
+contract's `ScheduleRecord` rows, what a schedule fires split out of the stored kwargs
+as `target_kind` / `target_name`; a `ScheduleImportReport` with skip/overwrite import
+mode keyed by name; per-row errors surfaced as `{"index", "name", "error"}`, never
+swallowed; the export is entered by the platform's own export and the import by its
+backup restore, which decides each row first; a direct call to either is refused). A
+status reply is `{"status", "name"}` (`not_found` when no schedule has the name); an
+update given no change replies `skipped` with `No changes provided; nothing updated.`
 
 ## Configuration
 
@@ -325,7 +333,7 @@ Settings are read from the `CELERY_` environment group (see `CelerySettings`):
 | `CELERY_BROKER_URL` | `amqp://localhost:5672//` | Celery broker URL — task queue and Celery pool control |
 | `CELERY_RESULT_BACKEND` | `redis://localhost:6379/0` | Celery result backend URL |
 | `CELERY_REDBEAT_REDIS_URL` | `redis://localhost:6379/0` | Redis URL for the RedBeat schedule store |
-| `CELERY_REDBEAT_KEY_PREFIX` | `redbeat:` | RedBeat key prefix (schedule zset is `redbeat::schedule`) |
+| `CELERY_REDBEAT_KEY_PREFIX` | `redbeat:` | Prefix of every Redis key RedBeat writes, the beat's lock among them (the schedule zset is `redbeat::schedule`). Stacks sharing one Redis set distinct values, none the beginning of another's, as well as distinct `CELERY_QUEUE_NAME` values. A change restarts the workers and the beat |
 | `CELERY_REDBEAT_REDIS_MAX_CONNECTIONS` | — | Caps the RedBeat store's connection pool; uncapped when unset |
 | `CELERY_REDBEAT_RETRY_ATTEMPTS` | `0` | Times a failed RedBeat Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is raised at once, never retried |
 | `CELERY_REDBEAT_RETRY_ON_TIMEOUT` | `false` | With `CELERY_REDBEAT_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once |
@@ -340,11 +348,11 @@ Settings are read from the `CELERY_` environment group (see `CelerySettings`):
 | `CELERY_BROKER_SOCKET_TIMEOUT` | — | A Redis broker: seconds a command may wait on its socket; kombu's default when unset |
 | `CELERY_BROKER_SOCKET_CONNECT_TIMEOUT` | — | A Redis broker: seconds a connect may take; kombu's default when unset |
 | `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat scheduler ticks. A schedule made for, or moved to, a time nearer than the beat's current sleep can run up to this much late |
-| `CELERY_QUEUE_NAME` | `celery` | The Celery queue the host sends to, beat fires on, and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<CELERY_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one broker set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
+| `CELERY_QUEUE_NAME` | `celery` | The Celery queue the host sends to, beat fires on, and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<CELERY_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one broker set distinct values, and no stack's value is another stack's value followed by `.<label>`. Stacks sharing one Redis for their schedules set distinct `CELERY_REDBEAT_KEY_PREFIX` values as well. A change restarts the workers and the beat. |
 | `CELERY_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg name the dispatch injects the target tool into |
 | `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker (`task_time_limit`), and how long a `sync_task` branch waits for the result. The run is cut shortly before it, to handle its own failure. |
 | `CELERY_MANIFEST_KEY` | `MANIFEST_KEY` | Env var carrying the live manifest JSON (prefork inheritance) |
-| `CELERY_WORKER_CONCURRENCY` | `1` | Prefork pool size — one child by default |
+| `CELERY_WORKER_CONCURRENCY` | `1` | Prefork pool size — one child by default. A live change replaces every idle child at once and a busy one after its job, whatever the size |
 
 `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CELERY_REDBEAT_REDIS_URL` and
 `CELERY_REDBEAT_REDIS_MAX_CONNECTIONS` fall back to the shared
@@ -404,15 +412,16 @@ post-apply hook receives the op's `effects`), the backend re-forks
 this worker's prefork pool so its children re-inherit the parent's updated tool
 registry, and it CONFIRMS the restart rather than assuming it: it polls `stats` and
 `active` until every idle pre-restart child PID is gone and the pool is back to full
-size. Celery's `pool_restart` arms a per-child restart sentinel, and a child checks it
-before taking each task: an idle child recycles on its ~1s poll wakeup, while a child
-busy with a task finishes that task, exits after it and takes no new one, so it is not
-waited for (the confirmation logs its PID at INFO). That includes a task that published
-the very op being applied, which is itself waiting on this worker's reply. A pool whose
-idle pre-restart children do not leave, or that does not refill, fails the op loudly,
-naming the worker — turning this worker's bus reply into `failed` rather than
-reporting an applied op behind stale children. A query op such as `list_failed_mcps`
-declares no effect, so it never re-forks the pool.
+size. The restart (the worker's own control command, `tai42_recycle_pool`) arms every
+child and wakes each of them, and a child checks it before taking each task: an idle
+child ends at once, whatever the pool's size, while a child busy with a task finishes
+that task, exits after it and takes no new one, so it is not waited for (the
+confirmation logs its PID at INFO). That includes a task that published the very op
+being applied, which is itself waiting on this worker's reply. A pool whose idle
+pre-restart children do not leave, or that does not refill, fails the op loudly, naming
+the worker — turning this worker's bus reply into `failed` rather than reporting an
+applied op behind stale children. A query op such as `list_failed_mcps` declares no
+effect, so it never re-forks the pool.
 
 The turnover runs inside the op apply, before this worker's terminal reply is sent, and
 the publisher waits only its bus apply window (`TAI_BUS_APPLY_TIMEOUT`, default `90s`) for

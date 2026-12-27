@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
+from typing import cast
 
+import pytest
 from tai42_kit.utils.data import run_jq_first
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
-from tai42_skeleton.access_control.role_gate import served_methods
+from tai42_skeleton.access_control.role_gate import role_reach, served_methods
 from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry import RouteMetadata, load_all_routes
 
 _HAND_WRITTEN_EDITOR_CARVE = (
     '((.request.path | startswith("/api/auth")) | not) '
@@ -88,6 +91,17 @@ def test_the_comparison_covers_the_control_plane() -> None:
     assert ("/api/auth/scopes", "GET") in pairs
     assert ("/api/auth/scopes", "POST") in pairs
     assert ("/api/auth/roles", "GET") in pairs
+
+
+@pytest.mark.parametrize(
+    ("path", "outside"),
+    [("/api/auth", False), ("/api/auth/x", False), ("/api/auth0/x", True), ("/api/authors", True), ("/api/x", True)],
+)
+async def test_the_ceiling_text_and_the_role_gate_fence_the_same_addresses(path: str, outside: bool) -> None:
+    for jq in (editor_jq(), viewer_jq()):
+        assert await _verdict(jq, path, "GET") is outside
+    meta = cast(RouteMetadata, SimpleNamespace(path=path, authed=True, action="read", self_service=False))
+    assert (role_reach(meta) == "level") is outside
 
 
 async def test_derived_ceilings_match_the_hand_written_text() -> None:

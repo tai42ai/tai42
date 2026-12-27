@@ -127,7 +127,7 @@ def _routes() -> list[Route]:
 
 
 @pytest.fixture
-def guarded_client(monkeypatch):
+def guarded_client(monkeypatch, bound_app):
     _wire_router(monkeypatch)
     return boundary_client(monkeypatch, _routes(), _STANCES)
 
@@ -207,17 +207,22 @@ def test_webhook_ingress_reachable_unauthenticated(guarded_client):
     assert resp.json() == {"status": "accepted", "topic": "events"}
 
 
+#: The header each locked topic's secret rides in.
+_LOCKED_TOPICS = {"locked": "X-Secret", "locked-by-authorization": "Authorization"}
+
+
 class _LockedManager(_Manager):
-    """A manager that binds the ``shared_secret`` verifier to the ``locked`` topic (every
+    """A manager that binds the ``shared_secret`` verifier to each of ``_LOCKED_TOPICS`` (every
     other topic is unbound); its accept (inherited) treats every delivery id as fresh."""
 
     async def get_topic_verifier(self, topic: str) -> TopicVerifierBinding | None:
-        if topic == "locked":
-            return TopicVerifierBinding(
-                verifier="shared_secret",
-                config={"header": "X-Secret", "secret_env": "E2E_HOOK_SECRET", "id_header": "X-Id"},
-            )
-        return None
+        header = _LOCKED_TOPICS.get(topic)
+        if header is None:
+            return None
+        return TopicVerifierBinding(
+            verifier="shared_secret",
+            config={"header": header, "secret_env": "E2E_HOOK_SECRET", "id_header": "X-Id"},
+        )
 
 
 @pytest.fixture
@@ -261,6 +266,23 @@ def test_unsigned_post_is_refused_by_the_topic_verifier_not_access_control(locke
     unbound = locked_webhook_client.post("/universal_webhook/other", json={"any": "payload"})
     assert unbound.status_code == 200
     assert unbound.json() == {"status": "accepted", "topic": "other"}
+
+
+def test_a_topic_locked_by_the_authorization_header_is_opened_by_its_secret_alone(locked_webhook_client):
+    # The secret in ``Authorization`` is the verifier's to judge, never read as a platform credential.
+    def deliver(authorization: str):
+        return locked_webhook_client.post(
+            "/universal_webhook/locked-by-authorization",
+            headers={"Authorization": authorization, "X-Id": "abc"},
+            json={"any": "payload"},
+        )
+
+    accepted = deliver("s3cret")
+    assert accepted.status_code == 200
+    assert accepted.json() == {"status": "accepted", "topic": "locked-by-authorization"}
+    refused = deliver("Bearer garbage")
+    assert refused.status_code == 401
+    assert refused.json() == {"error": "webhook verification failed"}
 
 
 def test_create_trigger_link_rejected_without_auth(guarded_client):
@@ -354,10 +376,8 @@ def test_topic_verifier_routes_are_fenced_at_every_grant_level():
 
 
 def test_trigger_door_validates_a_presented_credential(guarded_client):
-    # The trigger route is declared-public (not always-public), so the auth layer
-    # still validates any PRESENTED credential and 401s a garbage one — the correct,
-    # consistent posture with universal_webhook (a presented credential is never
-    # silently ignored on a scope-resolved public route).
+    # The trigger route is public but no pre-auth surface: a link may require a key, so the auth
+    # layer validates any PRESENTED credential and 401s a garbage one.
     resp = guarded_client.get("/trigger/some-token", headers={"Authorization": "Bearer garbage"})
     assert resp.status_code in (401, 403)
 

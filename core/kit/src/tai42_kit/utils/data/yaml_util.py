@@ -3,17 +3,22 @@
 Manifests are hand-authored AND machine-edited, so writes must keep comments,
 key ordering, and formatting intact. The helpers here use a ruamel.yaml
 round-trip (``rt``) pipeline for exactly that, while keeping ``!ENV`` tags alive
-as ``"!ENV <value>"`` marker strings so a resolved value never bakes to disk.
+as ``"!ENV <value>"`` marker strings so a resolved value never bakes to disk. The run-time
+read, which resolves the tags, stands beside them.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from io import StringIO
+from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedBase, CommentedMap, merge_attrib
 from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
+from ruamel.yaml.scalarstring import PlainScalarString
 from ruamel.yaml.tokens import CommentToken
 
 from tai42_kit.utils.data.env_markers import ENV_MARKER_PREFIX
@@ -23,6 +28,35 @@ from tai42_kit.utils.data.env_markers import ENV_MARKER_PREFIX
 # ---------------------------------------------------------------------------
 
 _ENV_TAG = "!ENV"
+
+
+_TEXT_TAG = "tag:yaml.org,2002:str"
+
+
+@cache
+def _runtime_tag_reader() -> Callable[[str], str]:
+    """The run-time read's own rule for the type of a text written without quotes.
+
+    PyYAML reads the manifest at run time and follows YAML 1.1; ruamel.yaml, which writes it, follows
+    YAML 1.2. PyYAML is imported with the first manifest: a process that handles none never pays for it.
+    """
+    import yaml
+
+    resolver = yaml.resolver.Resolver()
+    return lambda plain: resolver.resolve(yaml.ScalarNode, plain, (True, False))
+
+
+def _runtime_reads_as_text(plain: str) -> bool:
+    """Whether the run-time read of ``plain``, written without quotes, is text and not ``NO`` -> ``False``."""
+    return _runtime_tag_reader()(plain) == _TEXT_TAG
+
+
+def _construct_text(constructor: RoundTripConstructor, node: ScalarNode) -> str:
+    """Read a text scalar, marking an unquoted one the run-time read takes as another type to stay unquoted."""
+    value = constructor.construct_yaml_str(node)
+    if type(value) is str and not node.style and not _runtime_reads_as_text(value):
+        return PlainScalarString(value)
+    return value
 
 
 def _construct_env_marker(constructor: RoundTripConstructor, node: ScalarNode) -> str:
@@ -36,10 +70,13 @@ def _represent_env_marker(representer: RoundTripRepresenter, data: str) -> Scala
 
     A string of the form ``"!ENV <value>"`` becomes an ``!ENV``-tagged scalar
     (``key: !ENV <value>``) so it reloads through :func:`load_manifest` as the
-    same marker. Every other string uses the default round-trip representation.
+    same marker. A string the run-time read would take as another type is quoted, so it
+    reads back as the same text. Every other string uses the default round-trip representation.
     """
     if data.startswith(ENV_MARKER_PREFIX):
         return representer.represent_scalar(_ENV_TAG, data[len(ENV_MARKER_PREFIX) :])
+    if not _runtime_reads_as_text(data):
+        return representer.represent_scalar(_TEXT_TAG, data, style="'")
     return RoundTripRepresenter.represent_str(representer, data)
 
 
@@ -52,6 +89,7 @@ class _ManifestRepresenter(RoundTripRepresenter):
 
 
 _ManifestConstructor.add_constructor(_ENV_TAG, _construct_env_marker)
+_ManifestConstructor.add_constructor(_TEXT_TAG, _construct_text)
 _ManifestRepresenter.add_representer(str, _represent_env_marker)
 
 
@@ -61,19 +99,27 @@ def _make_yaml() -> YAML:
     An engine keeps its reader, scanner, parser and emitter state between the calls it
     serves, so every load and dump builds its own: concurrent threads never share one.
     """
-    yaml = YAML(typ="rt")
-    yaml.Constructor = _ManifestConstructor
-    yaml.Representer = _ManifestRepresenter
+    engine = YAML(typ="rt")
+    engine.Constructor = _ManifestConstructor
+    engine.Representer = _ManifestRepresenter
     # Two-space block sequences indented under their parent key (``  - item``),
     # matching the hand-authored manifest style so round-trip diffs stay minimal.
-    yaml.indent(mapping=2, sequence=4, offset=2)
-    yaml.preserve_quotes = True
-    return yaml
+    engine.indent(mapping=2, sequence=4, offset=2)
+    engine.preserve_quotes = True
+    return engine
 
 
 # ---------------------------------------------------------------------------
 # Load / dump
 # ---------------------------------------------------------------------------
+
+
+def _empty_document(text: str) -> CommentedMap:
+    """The empty mapping of a manifest ``text`` that holds no value, carrying the comment lines of ``text``."""
+    kept = [line for line in text.splitlines() if not line.strip() or line.lstrip().startswith("#")]
+    if not any(line.strip() for line in kept):
+        return CommentedMap()
+    return _make_yaml().load("\n".join([*kept, "{}\n"]))
 
 
 def load_manifest(text: str) -> CommentedMap:
@@ -86,17 +132,49 @@ def load_manifest(text: str) -> CommentedMap:
         text: The manifest YAML source.
 
     Returns:
-        The round-trip mapping. An empty document yields an empty mapping.
+        The round-trip mapping. An empty document yields an empty mapping, which keeps the
+        comments of a text that holds nothing else.
 
     Raises:
         TypeError: If the top-level document is not a mapping.
     """
     data = _make_yaml().load(text)
     if data is None:
-        return CommentedMap()
+        return _empty_document(text)
     if not isinstance(data, CommentedMap):
         raise TypeError(f"Manifest must be a mapping, got {type(data).__name__}.")
     return data
+
+
+class ManifestTagError(ValueError):
+    """A manifest value its YAML tag does not take, named by the fault the tag's own type raised."""
+
+    def __init__(self, fault: Exception) -> None:
+        """Name the type of ``fault`` alone: its words quote the value."""
+        super().__init__(f"a value its YAML tag does not take ({type(fault).__name__})")
+
+
+def parse_manifest_expanded(text: str) -> Any:
+    """Parse manifest YAML with its ``!ENV`` tags expanded to their resolved values — the runtime view.
+
+    A text that holds no value, an empty file included, is an empty manifest. A document of another type
+    than a mapping is returned as it is, for the caller to refuse.
+
+    Raises:
+        yaml.YAMLError: If the text is not YAML.
+        ManifestTagError: If a value is one its YAML tag does not take.
+    """
+    import yaml
+    from pyaml_env import parse_config
+
+    try:
+        # ``parse_config`` takes an empty text for a missing one and raises.
+        parsed = parse_config(data=text) if text else None
+    except yaml.YAMLError:
+        raise
+    except Exception as exc:
+        raise ManifestTagError(exc) from None
+    return {} if parsed is None else parsed
 
 
 def _comment_tokens(slot: object) -> list[CommentToken]:

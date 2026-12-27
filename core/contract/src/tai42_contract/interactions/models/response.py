@@ -153,14 +153,15 @@ class SuspendedInteraction(BaseModel):
     # default); a driver that surfaces a whole step at one tool face MERGES the
     # per-ask sentinels' lists here.
     interaction_ids: list[str] = Field(default_factory=list)
-    # The subset of ``interaction_ids`` addressed to the CALLER (``to="caller"``). Empty for
-    # a park of only user asks; a driver merges the per-ask subsets when it surfaces a step.
+    # The asks addressed to the CALLER (``to="caller"``), a nested run's among them, which
+    # ``interaction_ids`` may not name. Empty for a park of only user asks; a driver merges the
+    # per-ask lists when it surfaces a step.
     caller_interaction_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _default_interaction_ids(self) -> SuspendedInteraction:
         # A sentinel always represents at least its own ask, so an unset ``interaction_ids``
-        # defaults to the single id; ``caller_interaction_ids`` stays a caller-only subset.
+        # defaults to the single id; ``caller_interaction_ids`` stays as given.
         if not self.interaction_ids:
             self.interaction_ids = [self.interaction_id]
         return self

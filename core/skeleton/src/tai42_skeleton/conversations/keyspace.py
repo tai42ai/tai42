@@ -239,6 +239,14 @@ class ConversationsKeyspace:
         _require_key_segment("thread_id", thread_id)
         return f"{self.prefix}:mode:{thread_id}"
 
+    def thread_locale_key(self, thread_id: str) -> str:
+        """Per-thread key of the language the thread's run last stated → its BCP 47 tag.
+
+        Absent = none stated. The ``thread_id`` carries ``:`` of its own and so sits LAST.
+        """
+        _require_key_segment("thread_id", thread_id)
+        return f"{self.prefix}:locale:{thread_id}"
+
     def thread_memories_key(self, thread_id: str) -> str:
         """Per-thread SET of the checkpoint threads a thread's turns were kept in (no TTL).
 

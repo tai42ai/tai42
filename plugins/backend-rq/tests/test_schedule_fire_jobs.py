@@ -8,7 +8,9 @@ from rq's failed registry (``rq requeue``, the dashboard's requeue) runs under t
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,10 +18,12 @@ import pytest
 from rq import Queue, SimpleWorker
 from rq.job import Job, JobStatus
 from rq.registry import FailedJobRegistry
+from rq_scheduler import scheduler as vendor_scheduler
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
 from tai42_contract.sessions import HandedInput
 from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_INPUT_ARG,
@@ -29,8 +33,9 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from tai42_backend_rq import fire_scheduler, schedule_store, schedules
-from tai42_backend_rq.fire_scheduler import latest_fire_id
+from tai42_backend_rq.beat import HostedScheduler
 from tai42_backend_rq.job_loop import PrivateLoopJob
+from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.schedule_store import RqScheduleStore
 from tai42_backend_rq.schedules import apply_normalized_schedule, scheduler_for
 from tai42_backend_rq.settings import rq_settings
@@ -303,6 +308,36 @@ def test_a_cron_schedule_s_first_run_is_its_re_arm_from_the_same_instant(
     assert first_run == re_armed
 
 
+@pytest.mark.parametrize("seconds", [1, 60])
+def test_an_interval_schedule_fires_at_the_pass_one_interval_on(
+    rq_server: Any, monkeypatch: pytest.MonkeyPatch, seconds: int
+) -> None:
+    first_pass = datetime(2026, 3, 8, 1, 30, 0, 700_000, tzinfo=UTC)
+    reading = [first_pass]
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return reading[0].astimezone(tz)
+
+        @classmethod
+        def utcnow(cls) -> datetime:
+            return reading[0].replace(tzinfo=None)
+
+    monkeypatch.setattr(fire_scheduler, "datetime", _Clock)
+    monkeypatch.setattr(vendor_scheduler, "datetime", _Clock)
+    scheduler = scheduler_for(rq_server)
+    scheduler.schedule(first_pass, "os.getpid", interval=seconds, id=_SCHEDULE)
+
+    fires: list[int] = []
+    for passed in (0, seconds, 2 * seconds):
+        reading[0] = first_pass + timedelta(seconds=passed)
+        scheduler.enqueue_jobs()
+        fires.append(_queue(rq_server).count)
+
+    assert fires == [1, 2, 3]
+
+
 # --- the store's run by hand and its new cadence, over the real scheduler ---------------
 
 
@@ -346,7 +381,7 @@ async def test_a_run_by_hand_queues_one_job_and_keeps_the_next_run(
 
     (fire_id,) = _queue(rq_server).job_ids
     assert _next_run(rq_server) == before
-    assert latest_fire_id(rq_server, _SCHEDULE) == fire_id
+    assert Job.fetch(fire_id, connection=rq_server).func_name == Job.fetch(_SCHEDULE, connection=rq_server).func_name
 
 
 async def test_a_run_by_hand_of_an_overdue_schedule_keeps_its_failure_one_interval(
@@ -371,3 +406,42 @@ async def test_a_new_interval_alone_first_runs_one_interval_on(rq_server: Any, s
     assert 7199 <= ahead <= 7205
     scheduler_for(rq_server).enqueue_jobs()
     assert _queue(rq_server).job_ids == []
+
+
+@pytest.fixture
+def renamed_queue(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
+    """Sets the queue name the settings give, as a changed ``RQ_QUEUE_NAME`` does."""
+
+    def _rename(name: str) -> None:
+        monkeypatch.setenv("RQ_QUEUE_NAME", name)
+        reset_all_settings()
+
+    yield _rename
+    monkeypatch.undo()
+    reset_all_settings()
+
+
+@pytest.mark.filterwarnings("ignore:datetime.datetime.utcnow:DeprecationWarning")
+@pytest.mark.parametrize("by_hand", [False, True], ids=["by-the-beat", "by-hand"])
+async def test_a_schedule_stored_under_another_queue_name_fires_onto_the_current_queue(
+    rq_server: Any, store: RqScheduleStore, renamed_queue: Callable[[str], None], by_hand: bool
+) -> None:
+    renamed_queue("before")
+    await _written(store, IntervalCadence(every=60))
+    renamed_queue("after")
+
+    if by_hand:
+        await store.run_now(_SCHEDULE)
+    else:
+        await store.update(_SCHEDULE, cadence=None, next_run_at_ts=datetime.now(UTC).timestamp())
+        HostedScheduler(
+            connection=rq_server,
+            interval=1.0,
+            queue_class=TaskBudgetQueue,
+            report_progress=lambda *, next_within: None,
+            stop=threading.Event(),
+        ).enqueue_jobs()
+
+    assert Queue("before", connection=rq_server).job_ids == []
+    (fire_id,) = Queue("after", connection=rq_server).job_ids
+    assert Job.fetch(fire_id, connection=rq_server).origin == "after"

@@ -32,15 +32,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def platform_llm() -> BaseChatModel:
-    """The platform's own configured default chat model — the sampling fallback.
+async def platform_llm(*, max_tokens: int, temperature: float | None) -> BaseChatModel:
+    """The platform's own configured default chat model — the sampling fallback — limited to one sample's settings.
 
-    Built from the provider + LLM settings, the same construction the platform's LLM middleware uses.
+    ``max_tokens`` and a given ``temperature`` are settings of the build, since the build alone knows each
+    provider's name for them.
     """
-    from tai42_kit.llm.models import get_llm
-    from tai42_kit.llm.settings import llm_provider_settings, llm_settings
+    from tai42_kit.llm.call_model import chat_model_for_call
 
-    return get_llm(llm_provider_settings().llm, **llm_settings().model_dump(exclude_none=True))
+    given: dict[str, Any] = {"max_tokens": max_tokens}
+    if temperature is not None:
+        given["temperature"] = temperature
+    _, llm = await chat_model_for_call(None, given)
+    return llm
 
 
 def _to_langchain_messages(
@@ -66,6 +70,24 @@ def _to_langchain_messages(
             )
         lc.append(AIMessage(content=content.text) if item.role == "assistant" else HumanMessage(content=content.text))
     return lc
+
+
+def _answer_text(content: str | list[Any]) -> str:
+    """The text of a model's answer, given as a string or as text blocks; any other block is refused.
+
+    A non-text block cannot stand in for the plain-text sample the caller expects.
+    """
+    if isinstance(content, str):
+        return content
+    texts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            texts.append(block)
+        elif block.get("type") == "text":
+            texts.append(block["text"])
+        else:
+            raise TypeError(f"platform LLM returned non-text content ({block.get('type')}) for a text sample")
+    return "".join(texts)
 
 
 async def platform_sample(
@@ -109,19 +131,10 @@ async def platform_sample(
             "(TAI_SAMPLING_MAX_TOKENS_PER_CALL)"
         )
 
-    model = platform_llm()
-    bind_kwargs: dict[str, Any] = {"max_tokens": max_tokens}
-    if temperature is not None:
-        bind_kwargs["temperature"] = temperature
-    bound = model.bind(**bind_kwargs)
+    model = await platform_llm(max_tokens=max_tokens, temperature=temperature)
 
     logger.info("ctx.sample(): caller advertised no sampling capability — falling back to the platform LLM")
     # Bound like every chat-model call: its usage reaches the dispatch, its record the run's lineage.
     config: Any = bind_run_trace(None, resolve_trace_context())
-    result = await bound.ainvoke(_to_langchain_messages(messages, system_prompt), config)
-    text = result.content
-    if not isinstance(text, str):
-        # A multimodal/structured content list from the model cannot stand in for
-        # the plain-text sample the caller expects; surface it rather than coerce.
-        raise TypeError(f"platform LLM returned non-text content ({type(text).__name__}) for a text sample")
-    return text
+    result = await model.ainvoke(_to_langchain_messages(messages, system_prompt), config)
+    return _answer_text(result.content)

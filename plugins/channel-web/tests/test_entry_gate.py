@@ -136,3 +136,30 @@ async def test_throttle_is_per_bucket(fake_redis: FakeRedis):
     assert await entry_attempt_allowed("net-a") is False
     # A different bucket has its own budget.
     assert await entry_attempt_allowed("net-b") is True
+
+
+async def test_a_connection_lost_during_the_count_leaves_no_counter_without_an_end(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    async def lost(*args: object, **kwargs: object) -> bool:
+        raise ConnectionError("connection lost")
+
+    monkeypatch.setattr(fake_redis, "expire", lost)
+    with pytest.raises(ConnectionError, match="connection lost"):
+        await entry_attempt_allowed("net-a")
+    assert set(fake_redis.store) == set(fake_redis.ttls)
+
+
+async def test_a_counter_left_without_an_end_gets_one_at_the_next_attempt(fake_redis: FakeRedis):
+    key = "channel:web:entry_throttle:net-a"
+    fake_redis.store[key] = "31"
+    assert await entry_attempt_allowed("net-a") is False
+    assert fake_redis.ttls[key] == 300
+
+
+async def test_a_later_attempt_does_not_move_the_end_of_the_window(fake_redis: FakeRedis):
+    key = "channel:web:entry_throttle:net-a"
+    await entry_attempt_allowed("net-a")
+    fake_redis.ttls[key] = 60
+    await entry_attempt_allowed("net-a")
+    assert fake_redis.ttls[key] == 60

@@ -11,6 +11,8 @@ nowhere else:
 - Requests send ``Accept: application/vnd.github+json`` and pin ``X-GitHub-Api-Version`` so the
   response shape cannot drift with GitHub's default (docs.github.com/rest/overview/api-versions);
   auth is ``Authorization: Bearer <token>``.
+- Every request names its caller in ``User-Agent``; GitHub refuses one that does not
+  (docs.github.com/rest/using-the-rest-api/getting-started-with-the-rest-api#user-agent).
 - Create is ``POST /repos/{owner}/{repo}/hooks`` with ``config`` ``{url, content_type, secret}`` and
   an ``events`` list; the response carries ``id``, ``config.url``, ``events`` and ``active`` and
   never the secret (docs.github.com/rest/repos/webhooks#create-a-repository-webhook).
@@ -41,6 +43,9 @@ GITHUB_API_VERSION = "2022-11-28"
 
 # The media type GitHub's REST v3 responses are negotiated under.
 GITHUB_ACCEPT = "application/vnd.github+json"
+
+# The caller name every request sends.
+GITHUB_USER_AGENT = "tai42-tools-github"
 
 # ``owner/name``: a non-empty owner and a non-empty name, one slash, no whitespace anywhere. Path
 # segments are percent-encoded per part, so this guards shape, not character set.
@@ -99,6 +104,7 @@ def _headers(connection: ResolvedConnection, *, json_body: bool) -> dict[str, st
         "Authorization": f"Bearer {_token(connection)}",
         "Accept": GITHUB_ACCEPT,
         "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "User-Agent": GITHUB_USER_AGENT,
     }
     if json_body:
         headers["Content-Type"] = "application/json"
@@ -109,11 +115,14 @@ def _split_repo(repo: str) -> tuple[str, str]:
     """Validate ``repo`` as exactly ``owner/name`` and return ``(owner, name)``.
 
     Any other shape -- empty side, extra slash, whitespace, non-string -- raises loudly naming the
-    value, so a malformed repo can never be interpolated into a request path.
+    value, so a malformed repo can never be interpolated into a request path. ``.`` and ``..`` are
+    refused on either side: percent-encoding leaves them as path steps.
     """
     if not (isinstance(repo, str) and _REPO_RE.match(repo)):
         raise ValueError(f"repo must be 'owner/name'; got {repo!r}")
     owner, name = repo.split("/")
+    if owner in (".", "..") or name in (".", ".."):
+        raise ValueError(f"repo must be 'owner/name'; got {repo!r}")
     return owner, name
 
 

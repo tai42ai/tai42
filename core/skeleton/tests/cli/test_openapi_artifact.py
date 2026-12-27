@@ -88,3 +88,17 @@ def test_the_spec_states_its_scope() -> None:
     assert build_openapi_spec()["info"]["description"].endswith(
         "The platform's core routes. Plugin routes are published by each plugin."
     )
+
+
+def test_the_record_writes_say_the_whole_body_is_the_document_or_the_patch() -> None:
+    record = build_openapi_spec()["paths"]["/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"]
+    assert "whole body is the document itself" in record["put"]["description"]
+    assert "whole body is the patch itself" in record["patch"]["description"]
+
+
+def test_the_resource_read_says_which_method_renders() -> None:
+    doors = build_openapi_spec()["paths"]["/api/resources/get"]
+    for method in ("get", "post"):
+        text = " ".join(doors[method]["description"].split())
+        assert "The ``POST /api/resources/get`` door renders." in text
+        assert "answers the loaded content unrendered. Text is what the loader reads from the stored file" in text

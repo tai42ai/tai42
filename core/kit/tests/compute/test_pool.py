@@ -3,20 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import importlib
 import operator
 import os
 import re
 import signal
+import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pebble import ProcessFuture, ProcessPool
+from pebble.common.process import stop_process
+from pebble.pool import process as pebble_process
+from pebble.pool.channel import WorkerChannel
+from pebble.pool.process import TaskManager
 
 from tai42_kit.compute import (
     ComputeJobFailedError,
@@ -29,6 +37,7 @@ from tai42_kit.process_existence import process_exists
 from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
+from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
 from .forked import fork_child
 from .gil_holding import BRIEF_SUBJECT, ENDLESS_SUBJECT, GIL_HOLDING_PATTERN
 from .held_job import a_job_holding_its_worker
@@ -166,6 +175,69 @@ async def test_cancelling_the_caller_terminates_the_worker(pool: ComputePool, tm
     assert await pool.run(os.getpid) != first_worker
 
 
+class _SweepOfTwo:
+    """The library's sweep over the jobs to end, held until ``begins`` is set.
+
+    Between its first end of a worker and its next step, the second job is let finish and its worker takes the third.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, finish_second: Callable[[], None], third: Path) -> None:
+        self.begins = threading.Event()
+        self.third_end: int | None = None
+        first_ended = threading.Event()
+        lock = WorkerChannel.lock
+
+        def held(to_end: Callable[[TaskManager], tuple[Any, ...]]) -> Callable[[TaskManager], tuple[Any, ...]]:
+            return lambda manager: to_end(manager) if self.begins.is_set() else ()
+
+        def locked(channel: WorkerChannel, *args: Any, **kwargs: Any) -> AbstractContextManager[bool]:
+            if first_ended.is_set() and self.third_end is None:
+                finish_second()
+                self.third_end = asyncio.run(hold_the_reader(third))
+            return lock(channel, *args, **kwargs)
+
+        def stopped(worker: Any) -> None:
+            stop_process(worker)
+            first_ended.set()
+
+        monkeypatch.setattr(TaskManager, "timeout_tasks", held(TaskManager.timeout_tasks))
+        monkeypatch.setattr(TaskManager, "cancelled_tasks", held(TaskManager.cancelled_tasks))
+        monkeypatch.setattr(WorkerChannel, "lock", locked)
+        monkeypatch.setattr(pebble_process, "stop_process", stopped)
+
+
+@pytest.mark.parametrize("ended_by", ["cancel", "timeout"])
+async def test_a_job_a_worker_takes_while_other_jobs_are_being_ended_gives_its_answer(
+    two_worker_pool: ComputePool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ended_by: str
+) -> None:
+    fifos = [tmp_path / name for name in ("first", "second", "third")]
+    for fifo in fifos:
+        os.mkfifo(fifo)
+    timeout = 0.01 if ended_by == "timeout" else None
+    ends: list[int] = []
+    sweep = _SweepOfTwo(monkeypatch, finish_second=lambda: os.close(ends[1]), third=fifos[2])
+    ended: list[asyncio.Future[int]] = []
+    for fifo in fifos[:2]:
+        ended.append(asyncio.ensure_future(two_worker_pool.run(subprocess.call, ["cat", str(fifo)], timeout=timeout)))
+        ends.append(await hold_the_reader(fifo))
+    waiting = asyncio.ensure_future(two_worker_pool.run(subprocess.call, ["cat", str(fifos[2])]))
+    await asyncio.sleep(0)
+
+    if ended_by == "cancel":
+        for job in ended:
+            job.cancel()
+    sweep.begins.set()
+    # A job ended after them, so the sweep that ended the first is over.
+    with pytest.raises(TimeoutError):
+        await two_worker_pool.run(time.sleep, 30, timeout=0.01)
+    os.close(ends[0])
+    assert sweep.third_end is not None
+    os.close(sweep.third_end)
+
+    assert await asyncio.wait_for(waiting, WAIT_TIMEOUT_S) == 0
+    await asyncio.gather(*ended, return_exceptions=True)
+
+
 async def test_a_worker_that_ends_mid_job_raises_worker_lost_and_is_replaced(pool: ComputePool) -> None:
     with pytest.raises(ComputeWorkerLostError, match="ended with exit code 7"):
         await pool.run(os._exit, 7)
@@ -256,6 +328,11 @@ async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to
 
 
 @pytest.mark.filterwarnings(_FORK_WARNING)
+# A send cut off by the worker's death leaves its error holding the payload's view: the interpreter's collector names
+# the buffer under it as it frees both.
+@pytest.mark.filterwarnings(
+    r"ignore:Exception ignored in. <_io\.BytesIO object:pytest.PytestUnraisableExceptionWarning"
+)
 async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_from_its_process_lives() -> None:
     pool = ComputePool(1, max_tasks=10_000)
     pool.start()
@@ -284,6 +361,7 @@ async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_
         os.close(gate_read)
     assert child.result() == 0
     pool.stop()
+    gc.collect()
 
 
 async def test_a_job_its_caller_cancels_as_the_pool_ends_is_cancelled_and_the_end_fails_the_others(

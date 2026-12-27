@@ -8,7 +8,8 @@ waits on it (:func:`current_admission`). A call of an MCP session served on a lo
 stream (the SSE transport, where every call answers on the session's stream) is admitted as
 work of its own (:func:`admit_session_call`), counted until its task has ended and the stream
 has written its reply or ended (:func:`track_current_stream_replies`). A backend job running
-on the serving loop is admitted as work of its own for its run (:func:`admitted_job`).
+on the serving loop is admitted as work of its own for its run (:func:`admitted_job`). Each
+unit of work holds the monitoring backend it was admitted under until it ends.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Literal
 from fastmcp.server.dependencies import get_http_request
 
 from tai42_skeleton.app.stream_replies import StreamReplies
+from tai42_skeleton.monitoring.registry import BackendHold, backend_held_for_run, hold_backend_for_run
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
@@ -54,10 +56,12 @@ class Admission:
     ``long_lived`` marks a served request whose long-lived stream is exempt from the drain
     (:func:`mark_current_request_drain_exempt`), and ``replies`` is set on the record of a
     long-lived stream that carries its session's replies (:func:`track_current_stream_replies`).
+    ``monitoring`` is the hold on the backend the work writes its trace to, ended with the work.
     """
 
     epoch: Epoch
     kind: AdmissionKind
+    monitoring: BackendHold = field(default_factory=hold_backend_for_run)
     slot_released: bool = False
     long_lived: bool = False
     finished: asyncio.Event = field(default_factory=asyncio.Event)
@@ -68,6 +72,7 @@ class Admission:
     def finish(self) -> None:
         """Record that the work ended: it drives nothing any more and its slot is released."""
         self.epoch.driving.discard(self)
+        self.monitoring.release()
         self.release_slot()
         self.finished.set()
 
@@ -215,25 +220,27 @@ def admitted_job() -> Iterator[None]:
     drain budget before it closes the generation's loop-bound resources; its record is the
     current admission, so a recorded wait or a reload the job drives is recorded as the job's.
     A job on any other event loop, or with no serving loop bound, records nothing: it is not
-    the serving generation's work, and its own loop's end releases what it kept.
+    the serving generation's work, and its own loop's end releases what it kept. Every job holds
+    one monitoring backend for its run.
     """
     # The epoch and the app instance import this module as they load, so both are imported at call time.
     from tai42_skeleton.app.epoch import current_epoch
     from tai42_skeleton.app.instance import bound_serving_loop
 
     serving = bound_serving_loop()
-    if serving is None or serving is not asyncio.get_running_loop():
-        yield
-        return
-    epoch = current_epoch()
-    epoch.admit()
-    record = Admission(epoch=epoch, kind="job")
-    token = _admission.set(record)
-    try:
-        yield
-    finally:
-        _admission.reset(token)
-        record.finish()
+    with backend_held_for_run() as monitoring:
+        if serving is None or serving is not asyncio.get_running_loop():
+            yield
+            return
+        epoch = current_epoch()
+        epoch.admit()
+        record = Admission(epoch=epoch, kind="job", monitoring=monitoring)
+        token = _admission.set(record)
+        try:
+            yield
+        finally:
+            _admission.reset(token)
+            record.finish()
 
 
 class EpochAdmissionApp:
@@ -260,14 +267,15 @@ class EpochAdmissionApp:
         # long-lived stream can exempt itself from the retire drain and the reload gate can
         # record the request that drives or waits on it (``current_admission``). The record is
         # a shared object, so a slot released by the request's own work is seen here.
-        state = Admission(epoch=self._epoch, kind="served_request")
-        scope[_ADMISSION_SCOPE_KEY] = state
-        admission_token = _admission.set(state)
-        try:
-            await self._app(scope, receive, send)
-        finally:
-            _admission.reset(admission_token)
-            state.finish()
+        with backend_held_for_run() as monitoring:
+            state = Admission(epoch=self._epoch, kind="served_request", monitoring=monitoring)
+            scope[_ADMISSION_SCOPE_KEY] = state
+            admission_token = _admission.set(state)
+            try:
+                await self._app(scope, receive, send)
+            finally:
+                _admission.reset(admission_token)
+                state.finish()
 
 
 def mark_current_request_drain_exempt() -> None:
@@ -294,6 +302,7 @@ def mark_current_request_drain_exempt() -> None:
     reload.
 
     Releases this request's in-flight slot NOW so ``_drain_in_flight`` no longer waits on it,
+    and its hold on its monitoring backend, which a stream that never ends would keep running,
     and marks the record ``long_lived``; the record releases the slot exactly once, so the
     admission wrapper does not release it a SECOND time at request end. A no-op when the current
     work is not a served request (none, a session call or a backend job): only a request's own
@@ -304,4 +313,5 @@ def mark_current_request_drain_exempt() -> None:
     state = current_admission()
     if state is not None and state.kind == "served_request":
         state.long_lived = True
+        state.monitoring.release()
         state.release_slot()

@@ -2,7 +2,7 @@
 
 ``get_resource_by_id`` backs both methods of ``/api/resources/get`` (the GET fetch
 door and the POST render door) and carries the route's typed error surface: it maps
-``FileNotFoundError`` / ``ContentNotLoadableError`` / ``UnsafeTemplatePathError`` to
+``FileNotFoundError`` / ``ContentNotLoadableError`` / ``SourceRefusedError`` / ``UnsafeTemplatePathError`` to
 ``NotFoundError`` (404) and ``BadRequestError`` (400). A READ door: not destructive,
 projects normally.
 """
@@ -125,7 +125,7 @@ async def test_broken_jinja_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> N
     manager = ScriptedResourceLoader(loaded="{{ oops")
     _bind(monkeypatch, manager)
 
-    async def _broken(text, locale=None) -> str:
+    async def _broken(text, locales=()) -> str:
         raise TemplateBodyError("is not a renderable template: unexpected end of template")
 
     monkeypatch.setattr(manager, "render_templated_text", _broken)
@@ -174,6 +174,23 @@ async def test_text_that_is_not_utf8_is_bad_request(monkeypatch: pytest.MonkeyPa
     _bind_real(monkeypatch)
     with pytest.raises(BadRequestError, match=rf"{resource_id!r}.*not UTF-8"):
         await get_resource_by_id(resource_id)
+
+
+@pytest.mark.parametrize(
+    ("address", "reason"),
+    [
+        ("file:///etc/hosts", "only http(s) URLs, data URIs, and bare storage ids are supported"),
+        ("data:text/plain", "Malformed data URI"),
+        ("http://10.0.0.1/x", "Set TAI_URL_GUARD_ALLOW_CIDRS"),
+    ],
+)
+async def test_an_address_the_loader_refuses_is_bad_request_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, address: str, reason: str
+) -> None:
+    _bind_real(monkeypatch)
+    with pytest.raises(BadRequestError) as refused:
+        await get_resource_by_id(address)
+    assert reason in refused.value.message
 
 
 async def test_unsupported_type_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> None:

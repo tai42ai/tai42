@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import pytest
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.testclient import TestClient
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
+from tests._deep_json import deepest_json_array
 
+from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, ValidationRejectedError
+from tai42_skeleton.routers import hooks as hooks_router
 
 from .conftest import all_runs, fail_times, held_run, hook, operator
 
@@ -61,6 +67,44 @@ async def test_list_filters_pages_and_never_shows_the_payload(backend, world, ho
     rest = await ops.list_hook_runs(status="outstanding", page_size=2, cursor=first["next_cursor"])
     assert [item["id"] for item in rest["items"]] == pending[2:]
     assert rest["next_cursor"] is None
+
+
+async def test_an_event_too_deep_to_be_read_back_is_refused_at_each_door_and_the_list_still_answers(
+    memory_backend, world, hook_runs, monkeypatch
+) -> None:
+    manager = hook_runs.use(memory_backend.manager())
+    await manager.register(hook("a"))
+    hook_runs.off_serving_loop()
+    kept = (await manager.on_event("t", {"n": 1})).run_ids[0]
+
+    async def link_of(token: str) -> TriggerLinkRecord:
+        return TriggerLinkRecord(
+            owner="deployment",
+            name="l1",
+            created_at="2026-01-01T00:00:00+00:00",
+            topic="t",
+            runs_as=None,
+            runs_as_fingerprint=None,
+            require_api_key=False,
+        )
+
+    monkeypatch.setattr(hooks_router, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(hooks_router, "resolve_trigger_token", link_of)
+    client = TestClient(
+        Starlette(
+            routes=[
+                Route("/universal_webhook/{topic}", hooks_router.universal_webhook, methods=["POST"]),
+                Route("/trigger/{token}", hooks_router.trigger_link, methods=["POST"]),
+            ]
+        )
+    )
+    for door in ("/universal_webhook/t", "/trigger/tok"):
+        response = client.post(door, content=deepest_json_array(), headers={"Content-Type": "application/json"})
+        assert response.status_code == 400
+        assert "cannot be stored and read back" in response.json()["error"]
+
+    listed = await operator(monkeypatch, manager).list_hook_runs()
+    assert [item["id"] for item in listed["items"]] == [kept]
 
 
 async def test_a_run_listed_ahead_between_pages_repeats_no_run_and_skips_none(

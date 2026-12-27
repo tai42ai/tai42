@@ -10,9 +10,10 @@ acting for itself, bound by the jobs it starts for itself; every check allows it
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import get_current_user_id
 
 from tai42_skeleton.access_control.request_scopes import (
@@ -35,20 +36,21 @@ class CallerIdentity:
 
     ``effective_scopes`` is the HTTP auth backend's already-decided scope set for
     this caller (owner-attenuated for an owned/delegated key), carried from the
-    guard middleware so the tool-edge check enforces the SAME scopes the HTTP edge
+    HTTP edge so the tool-edge check enforces the SAME scopes the HTTP edge
     did rather than re-deriving an owned key's unattenuated policy scopes. ``None``
     means no attenuation decision was carried — the check then falls back to the
     caller's own policy scopes, which for a non-owned key ARE the effective scopes.
-    A request-scope identity always carries it (the guard binds it with the id); a built
+    A request-scope identity always carries it (bound with the id); a built
     identity carries NONE, so the check re-derives its attenuation live from the key's and
     the owner's current policies at every dispatch.
 
     ``claims`` on an authenticated request is the caller's verified token claims,
-    carried from the same guard binding, so the tool-edge check builds its jq context
+    bound with the scopes, so the tool-edge check builds its jq context
     with the SAME ``.identity.*`` the HTTP backend uses, and asserts the owner reference
     (under ``OWNER_USER_ID_CLAIM``) equals the owner the caller's stored policy names. A
     built identity presents no token and carries a SYNTHETIC claim set from the key's
-    stored ``policy_data`` — the owner reference alone, or ``{}`` when ownerless.
+    stored ``policy_data`` — the owner reference alone, or ``{}`` when ownerless — until an
+    authenticated request binds it, with the request's verified claims in their place.
     ``None`` means no caller was bound (read as an empty identity), the deployment's own
     identity, or the internal principal.
 
@@ -68,6 +70,10 @@ class CallerIdentity:
     a capability dispatch's mid-turn liveness re-read asserts the SAME equality, and the mark
     the tool-edge check reads a built identity by. NEVER a jq-context claim, so it stays out
     of the ``.identity.*`` a condition sees. ``None`` otherwise.
+
+    ``is_request`` marks a built identity an authenticated request bound: its ``claims`` are
+    the request's verified ones, so a policy condition may read a sign-in detail. A built
+    identity without the mark is a background run's.
     """
 
     user_id: str | None = None
@@ -78,6 +84,18 @@ class CallerIdentity:
     is_admin: bool = False
     principal_is_admin: bool = False
     key_fingerprint: str | None = None
+    is_request: bool = False
+
+    def past_request(self) -> CallerIdentity:
+        """The identity work that outlives the request acts as: the built one, before the request bound it.
+
+        The mark and the verified sign-in claims go; the owner reference, which the request's claims were
+        asserted to share with the stored policy, stays. An identity no request bound is answered as it is.
+        """
+        if not self.is_request:
+            return self
+        claims = {name: value for name, value in (self.claims or {}).items() if name == OWNER_USER_ID_CLAIM}
+        return replace(self, claims=claims, is_request=False)
 
 
 # The platform-internal principal — always allowed.

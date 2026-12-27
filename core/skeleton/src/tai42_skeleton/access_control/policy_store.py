@@ -34,7 +34,11 @@ from tai42_contract.versioning import VersionedStore
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
+from tai42_skeleton.versioning.restore_checks import register_history_only
+
 _KIND = "ac_policy"
+
+register_history_only(_KIND)
 
 
 class AcPolicyStore:

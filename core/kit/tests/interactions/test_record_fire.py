@@ -71,7 +71,7 @@ async def test_a_store_failure_while_the_start_program_renders_raises_as_itself(
 ) -> None:
     outage = ConnectionError("the store is unreachable")
 
-    async def unreachable(text: TemplatedText, locale: str | None = None) -> str:
+    async def unreachable(text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         raise outage
 
     monkeypatch.setattr(tai42_app.storage.resource_manager, "render_templated_text", unreachable)

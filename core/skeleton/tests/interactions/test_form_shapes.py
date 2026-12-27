@@ -15,7 +15,7 @@ from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeK
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
-from tai42_skeleton.interactions.form_shapes import form_shape_errors
+from tai42_skeleton.interactions.form_shapes import form_shape_errors, scan_form_shapes
 
 
 def _form(schema: dict[str, Any], **payload: Any) -> QuestionFormat:
@@ -347,3 +347,85 @@ def test_a_neutral_surface_checks_a_stepped_form_through_the_facet_alone():
     assert submitted["qty"] == (FormShapeKind.MINIMUM, {"minimum": 1})
     assert submitted["end"] == (FormShapeKind.RANGE_SPAN, {"minDays": 2, "maxDays": 5, "days": 11})
     assert len(submitted) == len(_EVERY_KIND["properties"]) - 1
+
+
+def test_a_required_name_the_form_declares_no_property_for_is_demanded():
+    schema = {"type": "object", "properties": {"size": {"type": "string"}}, "required": ["sizes", "size"]}
+    missing = (FormShapeKind.REQUIRED, {}, shape_sentence(FormShapeKind.REQUIRED, {}))
+    assert _kinds(form_shape_errors(_form(schema), {})) == {"size": missing, "sizes": missing}
+    assert _kinds(form_shape_errors(_form(schema), {"size": "m"})) == {"sizes": missing}
+    allowed = {**schema, "additionalProperties": {"type": "string"}}
+    assert _kinds(form_shape_errors(_form(allowed), {"size": "m"})) == {"sizes": missing}
+    assert form_shape_errors(_form(allowed), {"size": "m", "sizes": "m, l"}) == []
+
+
+def test_a_part_of_a_form_does_not_ask_for_an_undeclared_required_name():
+    schema = {"type": "object", "properties": {"size": {"type": "string"}}, "required": ["sizes"]}
+    assert form_shape_errors(_form(schema), {"size": "m"}, fields=["size"]) == []
+    assert form_shape_errors(_form(schema), {"size": "m"}, partial=True) == []
+
+
+_DRAFT = "http://json-schema.org/{}/schema#".format
+
+
+def test_an_answer_is_judged_by_the_version_the_form_names():
+    schema = {
+        "type": "object",
+        "properties": {"card": {"type": "string"}, "holder": {"type": "string"}},
+        "dependencies": {"card": ["holder"]},
+    }
+    old = _form({**schema, "$schema": _DRAFT("draft-07")})
+    assert [fault.validator for fault in scan_form_shapes(old, {"card": "1"}).unowned_faults] == ["dependencies"]
+    assert scan_form_shapes(old, {"card": "1", "holder": "a"}).unowned_faults == []
+    assert scan_form_shapes(_form(schema), {"card": "1"}).unowned_faults == []
+
+
+def test_a_draft_03_field_required_on_its_own_property_is_demanded_when_shown():
+    schema = {
+        "$schema": _DRAFT("draft-03"),
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "required": True},
+            "email": {"type": "string", "required": True, "visibleWhen": {"field": "mode", "equals": "mail"}},
+        },
+    }
+    assert [(error.field, error.kind) for error in form_shape_errors(_form(schema), {})] == [
+        ("mode", FormShapeKind.REQUIRED)
+    ]
+    assert form_shape_errors(_form(schema), {}, partial=True) == []
+    assert form_shape_errors(_form(schema), {"mode": "none"}) == []
+    assert _kinds(form_shape_errors(_form(schema), {"mode": "mail"})).keys() == {"email"}
+
+
+@pytest.mark.parametrize("offset", ["+02:00", "-02:00"])
+def test_a_range_ending_at_the_calendar_s_edge_is_judged(offset: str):
+    schema = {
+        "type": "object",
+        "properties": {
+            "start": {"type": "string", "format": "date-time"},
+            "end": {"type": "string", "format": "date-time", "rangeStart": "start", "maxDays": 5},
+        },
+    }
+    late = {"start": f"9999-12-30T10:00:00{offset}", "end": "9999-12-31T23:59:59Z"}
+    assert form_shape_errors(_form(schema), late) == []
+    early = {"start": f"2026-01-01T00:00:00{offset}", "end": "9999-12-31T23:59:59Z"}
+    assert _kinds(form_shape_errors(_form(schema), early)).keys() == {"end"}
+    first = {"start": f"0001-01-02T00:00:00{offset}", "end": "0001-01-01T00:00:00Z"}
+    assert _kinds(form_shape_errors(_form(schema), first))["end"][:2] == (
+        FormShapeKind.RANGE_ORDER,
+        {"rangeStart": "start", "by": "date"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "step"),
+    [
+        ({}, "multipleOf"),
+        ({"$schema": "http://json-schema.org/draft-07/schema#"}, "multipleOf"),
+        ({"$schema": "http://json-schema.org/draft-03/schema#"}, "divisibleBy"),
+    ],
+)
+def test_a_decimal_step_is_judged_by_the_number_as_written(dialect: dict[str, str], step: str):
+    schema = {**dialect, "type": "object", "properties": {"amount": {"type": "number", step: 0.01}}}
+    assert form_shape_errors(_form(schema), {"amount": 19.99}) == []
+    assert _kinds(form_shape_errors(_form(schema), {"amount": 19.995})).keys() == {"amount"}

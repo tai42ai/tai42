@@ -25,17 +25,19 @@ from tai42_sandbox_docker.netfilter import (
 )
 from tai42_sandbox_docker.provider import DockerSandbox
 
-from .conftest import FakeContainer, FakeDocker, HelperAnswer, answer_helper, docker_sandbox, session_spec
+from .conftest import (
+    FakeContainer,
+    FakeDocker,
+    HelperAnswer,
+    answer_helper,
+    answer_helper_of_a_restarted_engine,
+    docker_sandbox,
+    session_spec,
+)
 
 _ENGINE = "tcp://engine:2376"
 _OPEN_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
 _WAY_HOSTS = ("192.0.2.1", "2001:db8::1")
-_JUMPS_LISTING = (
-    "-A DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE\n-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n"
-    "-A DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
-    "-P INPUT ACCEPT\n-A INPUT -i tai-sbx-none0 -j TAI-SBX-NONE-IN\n-A INPUT -i tai-sbx-int0 -j TAI-SBX-INT-IN\n"
-    "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR-IN\n"
-)
 
 
 def _provider(fake_docker: FakeDocker) -> DockerSandbox:
@@ -79,11 +81,30 @@ async def test_a_create_with_the_filter_not_installed_installs_it_before_its_con
     assert (await installed_filter(_ENGINE)).installed_reach == _OPEN_REACH
 
 
-async def test_a_create_over_the_installed_filter_runs_no_helper(fake_docker: FakeDocker) -> None:
+async def test_a_create_over_the_installed_filter_asks_the_engine_and_writes_nothing(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     await sandbox.create_session(session_spec(workspace_key="ws1"))
     await sandbox.create_session(session_spec(workspace_key="ws2"))
-    assert len(fake_docker.helpers) == 2
+    assert fake_docker.helper_scripts[2:] == [JUMPS_SCRIPT]
+
+
+async def test_a_create_over_a_restarted_engine_installs_the_filter_before_its_container(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _provider(fake_docker)
+    await sandbox.create_session(session_spec(workspace_key="ws1"))
+    fake_docker.helper_answer = answer_helper_of_a_restarted_engine()
+    scripts_at_start: list[list[str]] = []
+    start = FakeContainer.start
+
+    async def _recorded(container: FakeContainer) -> None:
+        scripts_at_start.append(fake_docker.helper_scripts[2:])
+        await start(container)
+
+    monkeypatch.setattr(FakeContainer, "start", _recorded)
+    await sandbox.create_session(session_spec(workspace_key="ws2"))
+
+    assert scripts_at_start == [[JUMPS_SCRIPT, RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]]
 
 
 async def test_a_create_whose_install_fails_makes_no_container_and_raises_the_helper_s_error(
@@ -101,7 +122,6 @@ async def test_a_create_in_a_forked_process_takes_a_standing_filter_as_it_is(
 ) -> None:
     sandbox = _provider(fake_docker)
     monkeypatch.setattr(os, "getpid", lambda: -1)
-    fake_docker.helper_answer = lambda script: (0, f"{_JUMPS_LISTING}--\n{_JUMPS_LISTING}", "")
     await sandbox.create_session(session_spec())
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT]
 

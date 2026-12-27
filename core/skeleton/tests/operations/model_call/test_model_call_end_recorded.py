@@ -20,9 +20,10 @@ from tai42_kit.interactions import park_wait
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import fire_terminal_chain
 from tai42_kit.interactions.park_index import ResolutionRecord
-from tai42_kit.time_testing import park_until, poll_until, wait_reached
+from tai42_kit.time_testing import STAYS_CLEAR_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.interactions import continuation
+from tai42_skeleton.operations.model_call.pause import resume
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from ..._fakes.scripted_chat import answer
@@ -331,3 +332,38 @@ async def test_a_resumer_whose_answer_ends_a_held_call_reads_its_end_where_the_h
     assert await platform.live_steps("n") == []
     assert [end.value for end in await platform.ends("n")] == ["nested done"]
     assert not await platform.store.continuation_due_present(platform.redis, question)
+
+
+async def test_a_resume_cancelled_again_while_its_end_is_recorded_still_records_it(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    question, _chain = await _holding_a_nested_question(platform, "slow", to="caller")
+    platform.stores.script(step(tool_call("slow", "n2")))
+    settle, recording, released = resume.settled_end, asyncio.Event(), asyncio.Event()
+
+    async def _held_settle(*given: Any) -> Any:
+        recording.set()
+        await park_until(released)
+        return await settle(*given)
+
+    monkeypatch.setattr(resume, "settled_end", _held_settle)
+    resuming = asyncio.create_task(platform.resume(question, "blue"))
+    await wait_reached(held.running, "the resumed run's tool call")
+    resuming.cancel()
+    await wait_reached(recording, "the recording of its end")
+    for _again in range(2):
+        resuming.cancel()
+        ended, _ = await asyncio.wait({resuming}, timeout=STAYS_CLEAR_S)
+        assert not ended
+    released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await resuming
+
+    [nested_end] = await platform.ends("n")
+    assert (nested_end.resolution, nested_end.value) == (
+        "aborted",
+        RunFailed(outcome={"status": "aborted", "reason": "CancelledError"}),
+    )
+    assert await platform.live_steps("n") == []

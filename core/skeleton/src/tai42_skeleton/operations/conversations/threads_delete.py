@@ -226,9 +226,11 @@ async def _delete_thread_memories(thread_id: str) -> None:
     """Delete every checkpoint thread ``thread_id``'s own record names, on the store recorded with it.
 
     The record is the only evidence: the route may since be gone, point at another target or be another owner's. It
-    names the store the route's target kept, never one a turn's ``start_expr`` chose: such a turn's thread stands
-    until that store's retention ends. It stands until the thread's indexes are dropped, so a retry finds every memory
-    again. A store that cannot forget, or that the deployment no longer registers, is a loud 501.
+    names the store the route's target kept, never one a turn's ``start_expr`` chose, and such a turn's thread
+    stays there: on redis until its keys expire, on memory until the process ends, on postgres or sqlite until
+    someone removes it or a deployment configured on that store sweeps it. The record stands until the thread's
+    indexes are dropped, so a retry finds every memory again. A store that cannot forget, or that the deployment
+    no longer registers, is a loud 501.
 
     A model call still running on a memory is waited for up to the platform's redelivery horizon, then refused as a
     409 ``still busy``; one this delete runs inside is a 409 at once; a hold lost while deleting is a 503.
@@ -286,7 +288,9 @@ async def _tear_down_thread(
     response_model=ThreadDeleteResult,
 )
 async def delete_conversation_thread(route_name: str, thread_id: str, force: bool = False) -> dict[str, Any]:
-    """Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.
+    """Forget ONE conversation thread: its checkpoint, its answer records, its thread indexes and its settings.
+
+    Its settings are its mode override and the language stated for the conversation.
 
     A later message on the same address starts a memory the deleted turns never touched. A LINKED
     person's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it
@@ -305,9 +309,10 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
 
     The conversations the thread's model-call turns were kept in are deleted from the thread's own record of
     them, whatever the route targets now, each on the store the route's target kept at that turn. A turn whose
-    ``start_expr`` chose another store keeps its conversation there until that store's retention ends. A store
-    that cannot forget, or that the deployment no longer registers, is a loud 501 and the record stands for a
-    retry.
+    ``start_expr`` chose another store keeps its conversation there: on redis until its keys expire, on memory
+    until the process ends, on postgres or sqlite until someone removes it or a deployment configured on that
+    store sweeps it. A store that cannot forget, or that the deployment no longer registers, is a loud 501 and
+    the record stands for a retry.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -653,11 +658,12 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
       an existing session closes nothing: the erase waits for that session's turn on the thread's message;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
       the conversations its model-call turns were kept in, each on the store the route's target kept
-      (a turn whose ``start_expr`` chose another store keeps its conversation there until that
-      store's retention ends), and across EVERY route the person wrote
+      (a turn whose ``start_expr`` chose another store keeps its conversation there: on redis until
+      its keys expire, on memory until the process ends, on postgres or sqlite until someone removes it or
+      a deployment configured on that store sweeps it), and across EVERY route the person wrote
       under (its addresses' routes and the routes its thread's writes recorded) its answer records,
-      per-thread transcript indexes, route-thread index memberships and per-thread mode override (the
-      thread-delete machinery, reused);
+      per-thread transcript indexes, route-thread index memberships, per-thread mode override and the
+      language stated for the conversation (the thread-delete machinery, reused);
     - for every person it absorbed by a ``/link`` (a chain flattened into it): that person's
       aggregated thread the same way;
     - every route-keyed thread, on any route, that only the person and the persons it absorbed

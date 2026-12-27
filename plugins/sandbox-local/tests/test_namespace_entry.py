@@ -3,16 +3,21 @@ command that enters them."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import shutil
+import signal
 import subprocess
 from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.process_testing import process_is_gone
 from tai42_kit.sandbox import ComputeHolder
 from tai42_kit.sandbox.capability_drop import command_without_capabilities
 from tai42_kit.sandbox.host_compute_record import current_boot_id
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_sandbox_local.computes import RecordedHolder
 from tai42_sandbox_local.namespace_entry import NamespaceEntry, NamespaceFiles
@@ -120,5 +125,36 @@ def test_the_command_enters_every_namespace_by_its_descriptor_and_runs_argv_with
         "--pid=/proc/self/fd/10",
         "--wdns=/workspace/sub dir",
         "--",
-        *command_without_capabilities("/bin/sp", argv),
+        "/bin/sp",
+        "--pdeathsig=KILL",
+        *command_without_capabilities("/bin/sp", argv)[1:],
     ]
+
+
+# The tool as it runs a command in a pid namespace: in a child, whose end it waits for.
+_FORKING_NSENTER = """#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+"$@" &
+wait "$!"
+"""
+
+
+async def test_a_command_does_not_outlive_the_process_that_entered_the_namespaces(tmp_path: Path) -> None:
+    nsenter = tmp_path / "nsenter"
+    nsenter.write_text(_FORKING_NSENTER)
+    nsenter.chmod(0o755)
+    setpriv = shutil.which("setpriv")
+    assert setpriv is not None
+    entry = NamespaceEntry(owner="session a", holder=own_holder(), nsenter=str(nsenter), setpriv=setpriv)
+    process = await entry.spawn(
+        ["sh", "-c", 'echo "$$ $PPID"; exec sleep 60'], cwd="/", env={"PATH": os.environ["PATH"]}, stdin=False
+    )
+    try:
+        started = await asyncio.wait_for(process.next_output(), WAIT_TIMEOUT_S)
+        assert started is not None
+        command, entering = map(int, started.data.split())
+        os.kill(entering, signal.SIGKILL)
+        assert await process_is_gone(command)
+    finally:
+        await process.kill()

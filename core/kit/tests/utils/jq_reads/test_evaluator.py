@@ -67,6 +67,18 @@ NOTHING = (set(), False, set(), False, None)
         pytest.param(
             "reduce empty as $x (.left; .) | .a", ({"a"}, True, set(), False, None), id="reduce-initial-passes-on"
         ),
+        pytest.param(
+            ". as $d | reduce .left.a[] as $x ({}; $x.k[]? | {b: .}) | if . == null then $d.right else 1 end",
+            ({"a"}, False, set(), True, None),
+            id="reduce-whose-update-may-give-no-output-may-be-null",
+        ),
+        pytest.param(
+            ". as $d | reduce .left.a[] as $x ({}; {b: $x}) | if . == null then $d.right else 1 end",
+            ({"a"}, False, set(), False, None),
+            id="reduce-whose-update-always-yields-is-its-state",
+        ),
+        pytest.param("[.left.a]? // .right", ({"a"}, False, set(), True, None), id="optional-left-side-may-be-empty"),
+        pytest.param("[.left.a] // .right", ({"a"}, False, set(), False, None), id="true-left-side"),
         pytest.param('"value \\(.left.a)"', ({"a"}, False, set(), False, None), id="interpolation"),
         pytest.param('@base64 "\\(.right.k)"', (set(), False, {"k"}, False, None), id="format-string"),
         pytest.param("@json", (set(), True, set(), True, None), id="bare-format-on-root"),
@@ -110,10 +122,55 @@ NOTHING = (set(), False, set(), False, None)
         pytest.param("$__loc__ | .line", NOTHING, id="location"),
         pytest.param(".left.a | limit(1; .x)", ({"a"}, False, set(), False, None), id="call-two-arguments"),
         pytest.param("limit(1; .left.a)", ({"a"}, True, set(), True, None), id="call-on-root"),
-        pytest.param(".left.a = 1", ({"a"}, True, set(), True, None), id="assignment-result-is-the-root"),
+        pytest.param(".left.a = 1", (set(), True, set(), True, None), id="assignment-result-is-the-root"),
         pytest.param(".left.a |= .x", ({"a"}, True, set(), True, None), id="update-assignment"),
         pytest.param(".a += .left.b", ({"b"}, True, set(), True, None), id="arithmetic-assignment"),
-        pytest.param(".left.a = 1 | .left.b", ({"a", "b"}, False, set(), False, None), id="assigned-copy-read"),
+        pytest.param(".left.a = 1 | .left.b", ({"b"}, False, set(), False, None), id="assigned-copy-read"),
+        pytest.param(
+            ".left | (.a | .b) = 1 | .c", ({"a", "c"}, False, set(), False, None), id="assigned-pipe-reads-the-holder"
+        ),
+        pytest.param(".left | (.a, .b) = 1 | .c", ({"c"}, False, set(), False, None), id="assigned-comma"),
+        pytest.param(
+            ".left | (if .ok then .a else .b end) = 1 | .c",
+            ({"ok", "c"}, False, set(), False, None),
+            id="assigned-branches-read-the-condition",
+        ),
+        pytest.param(
+            ".left | (.a // .b) = 1 | .c",
+            ({"a", "c"}, False, set(), False, None),
+            id="assigned-alternative-reads-the-tested-operand",
+        ),
+        pytest.param(
+            ".left | .a[0] = 1 | .c", ({"a", "c"}, False, set(), False, None), id="assigned-element-reads-its-array"
+        ),
+        pytest.param(".left | .a? = 1 | .c", ({"c"}, False, set(), False, None), id="assigned-optional"),
+        pytest.param(".left | (try .a catch .b) = 1 | .c", ({"c"}, False, set(), False, None), id="assigned-try"),
+        pytest.param(
+            ".left | .a.p = 1 | .c", ({"a", "c"}, False, set(), False, None), id="assigned-nested-key-reads-the-holder"
+        ),
+        pytest.param(".left | .a = .b | .c", ({"b", "c"}, False, set(), False, None), id="assigned-value-is-read"),
+        pytest.param(
+            ".left | (.a | select(. > 1)) = 0 | .c",
+            ({"a", "c"}, False, set(), False, None),
+            id="assigned-tested-key-is-read",
+        ),
+        pytest.param(
+            ".left | (.a as $v | .b) = 1 | .c", ({"a", "c"}, False, set(), False, None), id="assigned-after-a-binding"
+        ),
+        pytest.param(
+            ".left | def s(p): p = 1; s(.a) | .c",
+            ({"a", "c"}, False, set(), False, None),
+            id="assigned-through-a-parameter",
+        ),
+        pytest.param(".left | .a |= 1 | .c", ({"a", "c"}, False, set(), False, None), id="update-reads-its-path"),
+        pytest.param(
+            ".left | .a += 1 | .c", ({"a", "c"}, False, set(), False, None), id="arithmetic-update-reads-its-path"
+        ),
+        pytest.param(
+            ".left | .a //= 1 | .c", ({"a", "c"}, False, set(), False, None), id="alternative-update-reads-its-path"
+        ),
+        pytest.param(".left | .a = 1", (set(), True, set(), False, None), id="assigned-copy-handed-on"),
+        pytest.param(".left | .a = 1 | .[]", (set(), True, set(), False, None), id="assigned-copy-iterated"),
         pytest.param("{v: .right.k} | .v = .left.a", (set(), False, {"k"}, False, None), id="assign-on-object"),
         pytest.param(
             'if (.left.a | type) == "array" then 1 else .left.b end',
@@ -135,6 +192,7 @@ def test_each_construct_reads_its_source_keys(
     ("text", "expected"),
     [
         pytest.param(".left | empty", NOTHING, id="empty"),
+        pytest.param(".left | now", NOTHING, id="now"),
         pytest.param('.left | error("fixed")', NOTHING, id="error-with-a-fixed-message"),
         pytest.param(".left | error(.a)", ({"a"}, False, set(), False, None), id="error-with-a-read-message"),
         pytest.param('try (.left | error("fixed")) catch .', NOTHING, id="caught-error-with-a-fixed-message"),
@@ -147,7 +205,7 @@ def test_each_construct_reads_its_source_keys(
         pytest.param("[.left.a[] | select(.k) // empty]", ({"a"}, False, set(), False, None), id="empty-fallback"),
     ],
 )
-def test_empty_and_an_error_with_a_message_read_nothing_of_their_input(
+def test_empty_now_and_an_error_with_a_message_read_nothing_of_their_input(
     text: str, expected: tuple[set[str], bool, set[str], bool, str | None]
 ) -> None:
     assert _reads(text) == expected
@@ -291,6 +349,57 @@ def test_a_declared_entry_types_its_key_step() -> None:
     assert parse(".right.list.x").analyse(Panel()).index_failures == (IndexFailure(("right", "list"), "x", "array"),)
 
 
+def test_a_written_key_fails_on_its_holder_as_a_read_does() -> None:
+    assert parse(".right.list.x = 1").analyse(Panel()).index_failures == (
+        IndexFailure(("right", "list"), "x", "array"),
+    )
+
+
+def test_a_written_key_is_told_to_the_listener_as_no_read() -> None:
+    listener = Recorder()
+    parse(".left.a.p = 1 | .left.b").analyse(Panel(), listener)
+    assert listener.keys == [((), "left"), (("left",), "a"), ((), "left"), (("left",), "b")]
+    assert not [origin for origin, _ in listener.reaches if origin[:3] == ("left", "a", "p")]
+
+
+@pytest.mark.parametrize(
+    ("text", "keys", "told", "targets"),
+    [
+        pytest.param("$table = 1", set(), set(), [()], id="variable"),
+        pytest.param("$table.a.k = 1", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="nested-key"),
+        pytest.param("$table.a = 1", {"a"}, {("a",)}, [("a",)], id="entry"),
+        pytest.param("$table.a as $x | $x.k = 1", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="bound-entry"),
+        pytest.param("$table as $x | $x.a = 1", {"a"}, {("a",)}, [("a",)], id="bound-variable"),
+        pytest.param("($table.a | .k) = 1", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="pipe"),
+        pytest.param(
+            "($table.a, $table.b.k) = 1", {"a", "b"}, {("a",), ("b",), ("b", "k")}, [("a",), ("b", "k")], id="comma"
+        ),
+        pytest.param(
+            "(if .left.c then .left.a else $table.a.k end) = 1", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="branch"
+        ),
+        pytest.param("(.left.a // $table.a.k) = 1", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="alternative"),
+        pytest.param("(try $table.a.k catch .) = 1", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="try-body"),
+        pytest.param("def s(p): p = 1; s($table.a.k)", {"a"}, {("a",), ("a", "k")}, [("a", "k")], id="parameter"),
+    ],
+)
+def test_the_target_of_an_assignment_into_a_variable_is_told_to_the_listener(
+    text: str, keys: set[str], told: set[tuple[str, ...]], targets: list[tuple[str, ...]]
+) -> None:
+    listener = Recorder()
+    reads = parse(text).analyse(Panel(), listener).reads.variables["table"]
+    assert {(*holder, key) for holder, key in listener.keys if holder[:1] == ("$table",)} == {
+        ("$table", *path) for path in told
+    }
+    assert {(("$table", *target), ()) for target in targets} <= set(listener.reaches)
+    assert reads == SourceReads(frozenset(keys), whole=True)
+
+
+def test_an_assignment_run_inside_its_own_path_writes_its_keys() -> None:
+    """The def's body runs again inside the path of its own assignment, in the filter the call gives it."""
+    text = "def g(p): (if p then .a else .b end) = 1; .left | g(g(.c) | .d) | .e"
+    assert _reads(text) == ({"c", "d", "e"}, False, set(), False, None)
+
+
 def test_an_element_is_typed_by_the_typing() -> None:
     assert parse(".right.list[0][0]").analyse(Panel()).index_failures == (
         IndexFailure(("right", "list", ElementStep("0")), ElementStep("0"), "object"),
@@ -351,3 +460,8 @@ def test_a_union_of_read_sets_reads_what_either_reads() -> None:
     }
     fallen = first.union(_read_set("label $o | 1"))
     assert (fallen.variables, fallen.fallback_reason, fallen.fields["left"].whole) == ({}, "'label'", True)
+
+
+def test_a_fold_whose_update_may_give_no_output_fails_no_step_on_the_null_it_may_leave() -> None:
+    text = "def rows($r): $r.k; reduce .left.a[] as $r (.left.b; rows($r)) | .[]"
+    assert parse(text).analyse(Panel()).index_failures == ()

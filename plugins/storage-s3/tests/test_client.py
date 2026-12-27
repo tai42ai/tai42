@@ -173,22 +173,64 @@ async def test_create_prefixes_schemeless_host_starting_with_http(
 
 
 def test_disconnection_predicate_matches_botocore_network_errors() -> None:
-    from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+    from botocore.exceptions import (
+        ClientError,
+        ConnectionClosedError,
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        ReadTimeoutError,
+    )
 
     client = S3Client()
 
     # botocore's network-level errors evict the pooled client...
     assert client._is_disconnection_error(EndpointConnectionError(endpoint_url="https://s3.local"))
     assert client._is_disconnection_error(ConnectTimeoutError(endpoint_url="https://s3.local"))
-    assert client._is_disconnection_error(ReadTimeoutError(endpoint_url="https://s3.local"))
+    assert client._is_disconnection_error(ConnectionClosedError(endpoint_url="https://s3.local"))
     # ...as does the loop-bound RuntimeError a dead aiohttp transport surfaces.
     assert client._is_disconnection_error(RuntimeError("Event loop is closed"))
 
+    # A read timeout is one request's own failure.
+    assert not client._is_disconnection_error(ReadTimeoutError(endpoint_url="https://s3.local"))
     # An API error over a healthy connection and unrelated caller errors do not.
     api_error = ClientError({"Error": {"Code": "NoSuchKey", "Message": "missing"}}, "GetObject")
     assert not client._is_disconnection_error(api_error)
     assert not client._is_disconnection_error(RuntimeError("caller bug"))
     assert not client._is_disconnection_error(ValueError("caller bug"))
+
+
+async def test_a_read_timeout_leaves_the_shared_client_and_a_lost_connection_evicts_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from botocore.exceptions import ConnectionClosedError, ReadTimeoutError
+    from tai42_contract.errors import ClientDisconnectedError
+
+    created: list[AsyncMock] = []
+
+    async def _create(self: S3Client, **kwargs: Any) -> AsyncMock:
+        created.append(AsyncMock())
+        return created[-1]
+
+    monkeypatch.setattr(S3Client, "_create", _create)
+    pool = S3Client()
+
+    async def _fail(error: Exception) -> None:
+        async with pool.current():
+            raise error
+
+    async with pool.current() as healthy:
+        with pytest.raises(ReadTimeoutError):
+            await _fail(ReadTimeoutError(endpoint_url="https://s3.local"))
+        healthy.close.assert_not_awaited()
+
+        with pytest.raises(ClientDisconnectedError):
+            await _fail(ConnectionClosedError(endpoint_url="https://s3.local"))
+        healthy.close.assert_awaited_once_with()
+        assert len(created) == 1
+
+    async with pool.current() as fresh:
+        assert fresh is created[1]
+    await pool.close()
 
 
 async def test_close_closes_the_client_it_is_handed() -> None:

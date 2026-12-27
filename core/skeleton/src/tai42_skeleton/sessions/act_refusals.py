@@ -11,4 +11,14 @@ class LeftToNextHolderError(ActRefusedError):
     """The act came once its holder had ended, or was waiting when it ended: it is left to the next holder."""
 
 
-__all__ = ["ActRefusedError", "LeftToNextHolderError"]
+def turn_ended_text(turn: int) -> str:
+    """The refusal of an act of turn ``turn``, which has ended."""
+    return f"turn {turn} ended"
+
+
+def work_not_open_text(work_id: str) -> str:
+    """The refusal of an act of the work ``work_id``, which is not open."""
+    return f"work {work_id} is not open"
+
+
+__all__ = ["ActRefusedError", "LeftToNextHolderError", "turn_ended_text", "work_not_open_text"]

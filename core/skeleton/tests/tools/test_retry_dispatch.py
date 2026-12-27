@@ -15,9 +15,12 @@ from unittest.mock import MagicMock
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.monitoring import Monitoring
 from tai42_contract.tools import ToolRetryPolicy
 
 from tai42_skeleton.app import server as server_module
+from tai42_skeleton.monitoring import NoOpMonitoring, get_monitoring, init_monitoring
+from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
@@ -63,6 +66,28 @@ async def test_declared_policy_retries_the_dispatch_to_success(sleeps):
     assert await binding.run_tool("flaky", {"x": 7}) == 14
     assert calls["n"] == 3
     assert sleeps == [0.5, 1.0]
+
+
+@pytest.mark.usefixtures("monitoring_registry_cleared")
+async def test_the_attempts_of_a_dispatch_over_a_reload_write_to_the_backend_it_started_on(sleeps):
+    first, second = NoOpMonitoring(), NoOpMonitoring()
+    init_monitoring(first)
+    seen: list[Monitoring] = []
+
+    def reloads_and_fails_once() -> str:
+        seen.append(get_monitoring())
+        if len(seen) > 1:
+            return "done"
+        monitoring_registry.begin_staging()
+        init_monitoring(second)
+        monitoring_registry.commit_staging()
+        monitoring_registry.shut_down_backends(monitoring_registry.take_replaced_backends())
+        raise ChannelDeliveryError("medium 503", retryable=True)
+
+    binding = _binding_for(reloads_and_fails_once, policies={"reloads_and_fails_once": retry_policy()})
+    assert await binding.run_tool("reloads_and_fails_once", {}) == "done"
+    assert seen == [first, first]
+    assert get_monitoring() is second
 
 
 async def test_no_policy_dispatch_fails_on_the_first_attempt(sleeps):

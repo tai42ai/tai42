@@ -179,7 +179,7 @@ async def check_route_rows_canonical() -> None:
 async def check_always_public_routes() -> None:
     """Enumerate the pre-auth surface and refuse an authenticated route on it.
 
-    After routes are registered, walk the route registry: every route declaring
+    After routes are registered, walk the generation being built: every route declaring
     ``pre_auth=True`` and every route under an operator's ``always_public_path_prefixes`` is
     named in ONE info line (so the surface whose presented credentials are never verified is
     VISIBLE at every boot). The boot FAILS CLOSED — raises — when a route under an
@@ -196,7 +196,7 @@ async def check_always_public_routes() -> None:
     public_routes = []
     authed_offenders = []
     pre_auth_offenders = []
-    for meta in route_registry.routes():
+    for meta in route_registry.pending_routes():
         under_operator_prefix = _under_prefixes(meta.path, prefixes)
         if meta.pre_auth and not meta.public:
             pre_auth_offenders.append(meta.path)

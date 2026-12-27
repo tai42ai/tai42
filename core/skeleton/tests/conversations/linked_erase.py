@@ -32,7 +32,12 @@ from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget, _address_key_of
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
-from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.conversations.thread_ids import (
+    RouteThreadId,
+    parse_thread_id,
+    person_thread_id,
+    route_thread_id,
+)
 from tai42_skeleton.conversations.turn import api_door as api_door_module
 from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
 from tai42_skeleton.conversations.turn import event_door as event_door_module
@@ -593,11 +598,15 @@ async def answer_newest_turn(world: World, scheduled: list[ConversationRecord]) 
 
 
 async def complete_parked_turn(world: World, monkeypatch: pytest.MonkeyPatch, thread: str, completion_id: str) -> str:
-    """The completion of the turn parked in ``thread``, its delivery held; answers its record id."""
+    """The completion of the turn parked in the route thread ``thread``, its delivery held; answers its record id."""
+    parked = parse_thread_id(thread)
+    assert isinstance(parked, RouteThreadId)
     monkeypatch.setattr(completion_delivery_module, "spawn_delivery", lambda message_id: None)
     with delivery_fire(completion_id):
         out = await completion_delivery_module.deliver_tool_completion(
             thread_id=thread,
+            route_name=parked.route_name,
+            client_address=parked.client_address,
             inbound_kind="message",
             target_name=TARGET.target_name,
             result="done",

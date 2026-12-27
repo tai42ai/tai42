@@ -24,7 +24,8 @@ are queries: they never raise.
 MASKING
 -------
 A writer renders every ``SecretValue`` found anywhere in a record's input, output or
-metadata as ``SECRET_PLACEHOLDER``; callers never mask for monitoring.
+metadata as ``SECRET_PLACEHOLDER``, and records a pydantic URL value with that placeholder
+for its password; callers never mask for monitoring.
 
 RESERVED MARKERS
 ----------------

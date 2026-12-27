@@ -7,6 +7,7 @@ and Postgres in the ``integration`` pass. Each assertion goes through the seam a
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -152,6 +153,63 @@ async def test_deleting_the_thread_deletes_its_values(store: Store) -> None:
     assert await saver.aget_tuple(_config(thread_id)) is None
 
 
+async def test_a_save_as_its_thread_is_deleted_ends_whole_or_gone(store: Store) -> None:
+    """A write that lands after a delete lands with every value it references."""
+    saver = await store.open("true")
+    thread_id = f"contract-{uuid.uuid4().hex}"
+    version = _version(saver)
+    try:
+        for turn in range(40):
+            await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC, "n": 0}, {"doc": version, "n": version})
+
+            async def _delete(waits: int = turn % 20) -> None:
+                for _ in range(waits):
+                    await asyncio.sleep(0.0002)
+                await saver.adelete_thread(thread_id)
+
+            await asyncio.gather(
+                put_checkpoint(saver, _config(thread_id), None, {"doc": DOC, "n": 1}, {"doc": version, "n": version}),
+                _delete(),
+            )
+            listed = [tup.checkpoint["channel_values"] async for tup in saver.alist(_config(thread_id))]
+            assert listed in ([], [{"doc": DOC, "n": 1}])
+            if not listed:
+                assert await store.held(thread_id) == set()
+    finally:
+        await saver.adelete_thread(thread_id)
+
+
+@pytest.mark.integration
+async def test_a_redis_save_whose_values_a_delete_took_before_it_landed_reads_back_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete runs whole at the one moment it can take the values and miss the checkpoint."""
+    store = Store("redis", checkpoint_store_conn_string("redis", tmp_path), monkeypatch)
+    thread_id = f"contract-{uuid.uuid4().hex}"
+    try:
+        saver = await store.open("true")
+        version = _version(saver)
+        await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC, "n": 0}, {"doc": version, "n": version})
+        own = saver.inner.inner
+        land = own.aput
+
+        async def _land_after_a_delete(*args: Any, **kwargs: Any) -> Any:
+            await saver.adelete_thread(thread_id)
+            assert await store.held(thread_id) == set()
+            return await land(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(own, "aput", _land_after_a_delete)
+            await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC, "n": 1}, {"doc": version, "n": version})
+
+        listed = [tup.checkpoint["channel_values"] async for tup in saver.alist(_config(thread_id))]
+        assert listed == [{"doc": DOC, "n": 1}]
+        await saver.adelete_thread(thread_id)
+        assert await store.held(thread_id) == set()
+    finally:
+        await store.close()
+
+
 async def test_a_value_the_store_no_longer_holds_fails_the_read_loudly(store: Store) -> None:
     saver = await store.open("true")
     thread_id = f"contract-{uuid.uuid4().hex}"
@@ -254,7 +312,7 @@ async def test_a_sqlite_conversation_stores_less_with_its_values_shared(
                 saved, previous = await put_checkpoint(
                     saver, saved, previous, {"docs": docs, "n": step}, {"n": step + 1}
                 )
-            conn = opened.resource.handle
+            conn = opened.resource.handle.conn
             total = 0
             for query in (
                 "SELECT coalesce(sum(length(checkpoint)), 0) FROM checkpoints WHERE thread_id = ?",

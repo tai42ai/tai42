@@ -12,7 +12,11 @@ from pathlib import Path
 import pytest
 from tests._fakes.plugin_environment_dists import install_fake_server_dist
 
-from tai42_skeleton.marketplace.environments.console_scripts import ScriptOwner, server_script_owners
+from tai42_skeleton.marketplace.environments.console_scripts import (
+    ScriptOwner,
+    script_interpreter,
+    server_script_owners,
+)
 from tai42_skeleton.marketplace.environments.layout import server_dir
 from tai42_skeleton.marketplace.environments.swap import point_current
 from tai42_skeleton.marketplace.errors import PluginsDirError
@@ -58,3 +62,24 @@ def test_one_script_two_server_packages_declare_raises_naming_both(tmp_path: Pat
         "server packages tai42-fixture-a and tai42-fixture-b both declare the console script 'shared-mcp'; "
         "a bare mcp command names one package's script — uninstall one of them"
     )
+
+
+@pytest.mark.parametrize(
+    ("head", "interpreter"),
+    [
+        ("#!/opt/env/bin/python\nimport sys\n", "/opt/env/bin/python"),
+        ("#!/opt/env/bin/python -I\nimport sys\n", "/opt/env/bin/python"),
+        ("#!/bin/sh\n'''exec' /opt/env/bin/python \"$0\" \"$@\"\n' '''\n", "/opt/env/bin/python"),
+        ("#!/bin/sh\n'''exec' \"/opt/my env/bin/python\" \"$0\" \"$@\"\n' '''\n", "/opt/my env/bin/python"),
+        ("#!/bin/sh\nexit 0\n", None),
+        ("\x7fELF", None),
+        ("", None),
+    ],
+)
+def test_the_interpreter_a_script_starts_is_read_from_its_first_lines(
+    tmp_path: Path, head: str, interpreter: str | None
+) -> None:
+    script = tmp_path / "srv-mcp"
+    script.write_text(head, encoding="utf-8")
+
+    assert script_interpreter(script) == (None if interpreter is None else Path(interpreter))

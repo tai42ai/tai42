@@ -464,29 +464,29 @@ class ResourceManager:
         return self._render_cache.info()
 
     async def render_by_id(
-        self, template_id: str, kwargs: dict[str, Any] | None = None, locale: str | None = None
+        self, template_id: str, kwargs: dict[str, Any] | None = None, locales: tuple[str, ...] = ()
     ) -> str:
-        """Render the stored template ``template_id`` for ``locale`` with ``kwargs`` as its context.
+        """Render the stored template ``template_id`` for the languages ``locales`` with ``kwargs`` as its context.
 
-        Every id of the locale probe chain is recorded as read before it resolves, so a later
+        Every id it tries, a variant per language and the bare one, is recorded as read before it resolves, so a later
         write of a variant that is missing now is seen by a reads recorder too. A template that
         cannot be rendered as authored raises a :class:`TemplateRenderError` whose text names
         ``template_id``; every other failure propagates as itself.
         """
         try:
             guarded = _guarded_id(template_id)
-            probes = [guarded] if locale is None else locale_variant_ids(guarded, locale)
+            probes = locale_variant_ids(guarded, locales)
             for candidate in probes:
                 record_template_read(candidate)
             uses = self._stored_uses()
             await uses.read(self._render_cache.closure(frozenset(probes)))
             compiled = await compiled_for_locale(
-                template_id, locale, lambda candidate: self._checked_compiled(candidate, uses)
+                template_id, locales, lambda candidate: self._checked_compiled(candidate, uses)
             )
         except TemplateRenderError as exc:
             raise _refusal(template_id, exc, rendering=False) from exc
         try:
-            context = with_locale(kwargs or {}, locale)
+            context = with_locale(kwargs or {}, locales)
             return await self._render(compiled, context, uses)
         except TemplateRenderError as exc:
             raise _refusal(template_id, exc, rendering=True) from exc
@@ -536,7 +536,7 @@ class ResourceManager:
         except TemplateRenderError as exc:
             raise _refusal(text.id, exc, rendering=False) from exc
         try:
-            return await self._render(compiled, with_locale(text.kwargs, None), uses)
+            return await self._render(compiled, with_locale(text.kwargs, ()), uses)
         except TemplateRenderError as exc:
             raise _refusal(text.id, exc, rendering=True) from exc
 
@@ -605,7 +605,7 @@ class ResourceManager:
         """
         return await reached_from(frozenset(roots), lambda template_id: self._references_of(template_id, roots))
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         """Render ``text`` — its stored resource by ``id``, else its inline ``content``.
 
         Rendered with its own ``kwargs`` as the render context.
@@ -614,11 +614,11 @@ class ResourceManager:
         cannot be rendered as authored raises a :class:`TemplateRenderError` (a missing id or
         include, a stored item that is not text, a body that does not parse or render) whose text
         names the stored id or says the text is inline; every other failure (storage, the network,
-        an unconfigured manager) propagates as itself. ``locale`` also reaches an inline render, as
-        the language the ``list_format`` filter formats in.
+        an unconfigured manager) propagates as itself. ``locales`` also reaches an inline render,
+        its first the language the ``list_format`` filter formats in.
         """
         if text.id is not None:
-            return await self.render_by_id(text.id, text.kwargs, locale=locale)
+            return await self.render_by_id(text.id, text.kwargs, locales=locales)
 
         content = text.content
         # A templated text carries exactly one source, so with no id the content is a real
@@ -626,7 +626,7 @@ class ResourceManager:
         if content is None:
             raise AssertionError
         try:
-            context = with_locale(text.kwargs, locale)
+            context = with_locale(text.kwargs, locales)
             loop = asyncio.get_running_loop()
             compiled = await loop.run_in_executor(self._render_threads, self._render_cache.inline, content)
             return await self._render(compiled, context, self._stored_uses())

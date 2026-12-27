@@ -106,12 +106,14 @@ def print_result(data: Any, *, json_output: bool, file: IO[str] | None = None) -
     """Render a single result.
 
     Under ``--json`` the raw value is emitted; the human form is a two-column
-    key/value table for a mapping, else the stripped string form.
+    key/value table for a mapping, a text as it stands, else the value on one line.
     """
     if json_output:
         print_json(data, file=file)
     elif isinstance(data, Mapping):
         rows = [{"field": str(key), "value": value} for key, value in data.items()]
         write_text(render_table(rows, ["field", "value"]), file=file)
+    elif isinstance(data, str):
+        write_text(data, file=file)
     else:
         write_text(_cell(data), file=file)

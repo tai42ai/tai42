@@ -602,17 +602,18 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
         steps.append("build_serving_core")
         return build_serving_core()
 
-    async def serve_until_the_row_is_up_then_stop() -> None:
+    async def serve_until_the_resync_is_done_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
             async with asyncio.timeout(WAIT_TIMEOUT_S):
-                while not any(r.name == bus.identity.name for r in await bus.census()):
+                # The resync of the first connect builds a serving core of its own.
+                while not any(r.name == bus.identity.name and r.state == WorkerState.ready for r in await bus.census()):
                     await asyncio.sleep(0.01)
             monkeypatch.setattr(app, "_teardown_resources", a_teardown_whose_pool_close_fails)
             monkeypatch.setattr(epoch_module, "clear_epoch", recorded_clear_epoch)
             monkeypatch.setattr(app, "_build_serving_core", recorded_build_serving_core)
 
     with pytest.raises(ExceptionGroup) as raised:
-        await serve_until_the_row_is_up_then_stop()
+        await serve_until_the_resync_is_done_then_stop()
 
     # The teardown failed, and the serving generation was still dropped and the scaffold rebuilt.
     assert steps == ["teardown_resources", "clear_epoch", "build_serving_core"]

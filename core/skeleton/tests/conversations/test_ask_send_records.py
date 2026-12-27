@@ -18,6 +18,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -729,8 +730,9 @@ async def test_a_sync_ask_answered_through_the_door_frames_the_answers_message(l
     channel = CountingChannel()
     install_app(monkeypatch, channel)
 
-    async def _target(thread_id: str):
-        return SimpleNamespace(door=channel_door("twilio"), our_identity=_IDENTITY), _ADDRESS
+    async def _target(route_name: str, client_address: str):
+        route: Any = SimpleNamespace(door=channel_door("twilio"), our_identity=_IDENTITY)
+        return completion_delivery.CompletionTarget(route, _ADDRESS)
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _target)
     await _ask(lua_env, interactions, _AskChannel("ok"))
@@ -748,7 +750,7 @@ async def test_a_sync_ask_answered_through_the_door_frames_the_answers_message(l
         working_signal.question_answered("run-1", _INTERACTION)
 
     try:
-        with working_signal.hold("run-1", thread_id=route_thread_id("line", _ADDRESS)):
+        with working_signal.hold("run-1", route_name="line", client_address=_ADDRESS):
             working_signal.question_sent("run-1", _INTERACTION)
             waiter = asyncio.create_task(_sync_ask())
             await settle()

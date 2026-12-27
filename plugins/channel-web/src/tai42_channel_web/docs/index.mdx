@@ -14,7 +14,7 @@ session cookie alone.
 
 ```yaml manifest.yml
 channel_modules:
-  - tai42_channel_web
+  - tai42_channel_web.register
 ```
 
 The only backing store is a plugin-owned Redis holding the session
@@ -386,7 +386,8 @@ the words model is refused at the member that holds it, without its own name. A 
 sets nothing is refused too: an empty object, an empty `page` or `transport` object, or a
 refusal page with neither `heading` nor `text`. To go back to the built-in English, clear the words. The words are part of the platform backup
 as the `channel_web_words` section: an import validates the whole section before it
-writes anything, then replaces each listed route's words.
+writes anything, then stores each listed route's words. Words already set are left as
+they are under the import mode `skip`, the default, and replaced under `overwrite`.
 
 ## Message ids and addresses
 

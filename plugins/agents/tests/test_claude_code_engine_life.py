@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_kit.process_stat import process_stat_fields
 from tai42_kit.process_testing import process_has_ended
 
 from tai42_agents.claude_code.engine import engine_log, life
@@ -204,7 +205,7 @@ def test_a_stop_sent_to_the_guard_and_the_daemon_together_frees_the_home_once_th
 ) -> None:
     daemon_home.start(child="stays")
     daemon, left = daemon_home.pids()
-    guard = int(Path(f"/proc/{daemon}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    guard = int(process_stat_fields(daemon)[1])
 
     os.kill(guard, signal.SIGTERM)
     os.kill(daemon, signal.SIGTERM)

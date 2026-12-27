@@ -83,8 +83,8 @@ def _kept_on_the_turn(held: HeldSession, message: str) -> bool:
 
     Read again in the report's write: a ``turn.started`` committed while the report waited on it makes it the turn's.
     """
-    turn = held.held_turn()
-    if turn is None or turn.end_writing:
+    turn = held.turn_before_its_end()
+    if turn is None:
         return False
     turn.engine_gone_message = message
     return True

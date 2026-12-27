@@ -164,7 +164,14 @@ class StubConversations:
         return self.accept_result
 
     async def notify_inbound_rejected(
-        self, *, channel_id: str, recipient: str, sender_identity: str | None, kind: str, reason: Any
+        self,
+        *,
+        channel_id: str,
+        recipient: str,
+        sender_identity: str | None,
+        kind: str,
+        reason: Any,
+        locale: str | None = None,
     ) -> None:
         """Record the rejection notice."""
         self.rejected_calls.append(
@@ -174,6 +181,7 @@ class StubConversations:
                 "sender_identity": sender_identity,
                 "kind": kind,
                 "reason": reason,
+                "locale": locale,
             }
         )
 

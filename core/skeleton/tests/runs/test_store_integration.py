@@ -30,11 +30,11 @@ from tai42_contract.agent_kinds import BridgeCallResult
 from tai42_contract.monitoring import TokenUsage
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import runs as run_operations
 from tai42_skeleton.operations.adapter import _render_envelope
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
@@ -45,6 +45,7 @@ from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, end_bridge_call
 
 from .._env_gated_tiers import require_real_pg
 from .._nested_values import nested_dict, nested_list
+from .._platform_chains import apply_platform_chains
 from .._refused_characters import refused_characters
 
 pytestmark = pytest.mark.integration
@@ -60,7 +61,7 @@ def _iso(offset_seconds: int) -> str:
 async def store() -> AsyncIterator[tuple[PostgresRunIndexStore, str]]:
     require_real_pg("the CHECK constraint + COALESCE + timestamptz semantics")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     token = f"it-{uuid.uuid4().hex[:12]}"
     await execute_store_sql("DELETE FROM run_index WHERE preset_name = %s", (token,))
     yield PostgresRunIndexStore(), token

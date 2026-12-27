@@ -4,7 +4,8 @@ Every reach is probed from inside a session through the config's
 :class:`~tai42_kit.sandbox.conformance_harness.NetworkProbe`. The suite builds and applies the reach
 itself, through :func:`~tai42_kit.sandbox.reach_in_force.apply_reach`, from the settings and from
 agent kinds of its own whose engine hosts are the probe's; an apply that ends a session fails the
-check. Each check leaves in force the reach of the settings as it found them and of no kind. A tier,
+check. Each check runs under the allow-list it sets itself, none where it sets none, and leaves in force the
+reach of the settings as it found them and of no kind. A tier,
 an allow-list or an ``internal`` tier the provider cannot hold is asserted refused with the
 contract's text.
 """
@@ -105,12 +106,15 @@ def tier_refusal(sandbox: ManagedSandbox, config: SandboxConformanceConfig, tier
 
 @contextlib.asynccontextmanager
 async def engine_kind_installed(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> AsyncIterator[None]:
-    """Run the block with the reach of the suite's engine kind in force, where the config gives a network probe."""
+    """Run the block with the reach of the suite's engine kind and of no allow-list in force.
+
+    Where the config gives no network probe the block runs under the reach as it is.
+    """
     probe = config.network_probe
     if probe is None:
         yield
         return
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, _engine_kind(probe))
         yield
 
@@ -123,7 +127,7 @@ async def expect_tier_reach(session: SandboxSession, probe: NetworkProbe, tier: 
 async def check_each_tier_s_reach(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A session of each tier the provider holds reaches what the tier means; one it cannot hold is refused."""
     probe = _network_probe(config)
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, _engine_kind(probe))
         for tier in get_args(SandboxNetwork):
             spec = _spec(config, f"conf-net-{tier}", tier, engine_hosts=[probe.engine_host.host])
@@ -143,7 +147,7 @@ async def check_egress_allow_list(sandbox: ManagedSandbox, config: SandboxConfor
     """A reload to an allow-list reaches a running ``egress`` session and every new one, or the list is refused."""
     probe = _network_probe(config)
     allowed = [probe.allow_host.host]
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, _engine_kind(probe))
         if not config.supports.egress_allow_list:
             with overridden_settings(sandbox, egress_allow=allowed):
@@ -197,7 +201,7 @@ async def _reload_with_an_unbuilt_entry(
 ) -> None:
     allowed = probe.allow_host.host
     what = f"a list naming {label}"
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         with overridden_settings(sandbox, egress_allow=[allowed]):
             await _apply(sandbox, _engine_kind(probe))
             running = await sandbox.create_session(_spec(config, "conf-net-unbuilt-running", "egress"))
@@ -232,7 +236,7 @@ async def check_an_engine_host_that_does_not_resolve(sandbox: ManagedSandbox, co
     late = probe.deny_host
     kinds: _Kinds = {**_engine_kind(probe), _LATE_KIND: lambda: [_LATE_NAME]}
     tiers = _creatable_tiers(sandbox, config)
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, kinds)
         error = next((entry.error for entry in reach_in_force().engine_hosts if entry.name == _LATE_NAME), None)
         if error is None:
@@ -289,7 +293,7 @@ async def check_a_kind_whose_engine_hosts_raise(sandbox: ManagedSandbox, config:
 
     kinds: _Kinds = {**_engine_kind(probe), _RAISING_KIND: declaration}
     tiers = _creatable_tiers(sandbox, config)
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, kinds)
         for tier in tiers:
             await expect_refusal(
@@ -312,7 +316,7 @@ async def check_a_kind_whose_engine_hosts_raise(sandbox: ManagedSandbox, config:
 async def check_a_session_s_own_way_hosts(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A ``none`` session reaches its own spec's way host and another does not, before a reload and after it."""
     probe = _network_probe(config)
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, _engine_kind(probe))
         refused = tier_refusal(sandbox, config, "none")
         if refused is not None:
@@ -342,7 +346,7 @@ async def check_a_woken_session_s_own_way_hosts(sandbox: ManagedSandbox, config:
     probe = _network_probe(config)
     key = "conf-net-way-wake"
     way_host = (("way_host", True),)
-    async with _reach_restored(sandbox):
+    async with _own_reach(sandbox):
         await _apply(sandbox, _engine_kind(probe))
         named = _spec(config, key, "none", durability="persistent", way_hosts=[probe.way_host.host])
         refused = tier_refusal(sandbox, config, "none")
@@ -486,9 +490,10 @@ async def _apply(sandbox: ManagedSandbox, kinds: _Kinds, *, tick: bool = False) 
 
 
 @contextlib.asynccontextmanager
-async def _reach_restored(sandbox: ManagedSandbox) -> AsyncIterator[None]:
-    """Run the block, then apply the reach of the settings as they are then and of no kind."""
+async def _own_reach(sandbox: ManagedSandbox) -> AsyncIterator[None]:
+    """Run the block under settings of no allow-list, then apply the reach of the settings as found and of no kind."""
     try:
-        yield
+        with overridden_settings(sandbox, egress_allow=[]):
+            yield
     finally:
         await _apply(sandbox, {})

@@ -20,7 +20,12 @@ from tai42_kit.interactions import media_ingest_cap_settings
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
-from tai42_skeleton.interactions.media_ingest import MediaOverCapError, MediaTypeRefusedError, ingest_principal_media
+from tai42_skeleton.interactions.media_ingest import (
+    MediaOverCapError,
+    MediaTypeDisagreesError,
+    MediaTypeRefusedError,
+    ingest_principal_media,
+)
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.operations.sessions.session_views import caller
@@ -105,6 +110,8 @@ async def upload_media(request: Request) -> Response:
         )
     except MediaOverCapError as exc:
         return _error(_over_bound(exc.cap), 413)
+    except MediaTypeDisagreesError as exc:
+        return _error(f"the file is stated as {exc.declared}, but its content is {exc.mime}", 415)
     except MediaTypeRefusedError as exc:
         return _error(f"{exc.mime} is not an accepted media type", 415)
     except MediaStoreUnavailableError as exc:

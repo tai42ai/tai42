@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from redis import exceptions as redis_exceptions
 from redis.asyncio import Redis as AsyncRedis
 from redis.asyncio.connection import (
     AbstractConnection,
@@ -161,6 +162,38 @@ async def test_a_reconnect_of_a_pooled_connection_keeps_no_context_of_its_caller
             assert marker() is None
         finally:
             await redis.aclose()
+
+
+async def test_more_callers_than_the_cap_are_each_served_once_a_connection_is_returned() -> None:
+    async with _tcp_stub() as stub:
+        redis = async_redis_from_url(stub.url, max_connections=2)
+        try:
+            assert await asyncio.gather(*(redis.ping() for _ in range(9))) == [True] * 9
+        finally:
+            await redis.aclose()
+        assert stub.connections == 2
+
+
+async def test_a_wait_for_a_connection_that_runs_out_is_a_connection_error() -> None:
+    async with _tcp_stub() as stub:
+        redis = async_redis_from_url(stub.url, max_connections=1)
+        pool = cast("EmptyContextConnectionPool", redis.connection_pool)
+        assert pool.timeout == 20
+        pool.timeout = 0
+        held = await pool.get_connection()
+        try:
+            with pytest.raises(redis_exceptions.MaxConnectionsError, match=r"^No connection available\.$"):
+                await redis.ping()
+        finally:
+            await pool.release(held)
+        assert await redis.ping() is True
+        await redis.aclose()
+
+
+def test_a_pool_given_no_cap_has_none() -> None:
+    capped = ConnectionPool()
+    assert EmptyContextConnectionPool().max_connections == capped.max_connections
+    assert EmptyContextConnectionPool(max_connections=None).max_connections == capped.max_connections
 
 
 @pytest.mark.parametrize(

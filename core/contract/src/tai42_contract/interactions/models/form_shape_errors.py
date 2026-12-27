@@ -14,8 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 #: The form-schema keywords that declare a SHAPE a field's value can break — the JSON-Schema string,
 #: number and array bounds, ``pattern`` and ``format``, the platform date constraints, and the
-#: ``timeOf`` of a range end's time (the END's time can break the range order). A field carrying
-#: none of them (on itself or on an array's ``items``) has no shape to word an error for.
+#: ``timeOf`` of a range end's time (the END's time can break the range order).
 SHAPE_KEYWORDS: tuple[str, ...] = (
     "pattern",
     "format",

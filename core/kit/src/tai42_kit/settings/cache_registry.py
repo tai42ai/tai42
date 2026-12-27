@@ -22,8 +22,7 @@ import types
 import weakref
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import cast
+from typing import Any, cast
 
 from pydantic_settings import BaseSettings
 
@@ -73,6 +72,8 @@ _stamp_roster: "list[weakref.ref[BaseSettings]]" = []
 # during the ``append`` in ``_stamp_settings`` (a gc triggered on the same thread
 # while the lock is held), which a non-reentrant Lock would deadlock.
 _roster_lock = threading.RLock()
+# How often every cached settings was dropped, serialized under ``_roster_lock`` too.
+_generation = 0
 
 
 def _key(fn: Callable) -> str:
@@ -167,13 +168,37 @@ def _registered(key: str, fn: Callable, *, keyed: bool) -> _Accessor | None:
     return existing
 
 
+class _Values:
+    """A cached accessor's constructor and the values it built.
+
+    ``drop`` replaces ``kept`` rather than emptying it, so a value whose build began before the
+    drop lands in the replaced one and is never served. A build takes ``kept`` before it takes
+    ``build``, and ``rebind`` sets them the other way round, so no kept value is of an earlier
+    constructor.
+    """
+
+    __slots__ = ("build", "kept")
+
+    def __init__(self, build: Callable) -> None:
+        self.build = build
+        self.kept: dict[Any, Any] = {}
+
+    def drop(self) -> None:
+        self.kept = {}
+
+    def rebind(self, build: Callable) -> None:
+        self.build = build
+        self.drop()
+
+
 def settings_cache[F: Callable](fn: F) -> F:
     """Cache a zero-arg settings accessor, register it for reset, and epoch-stamp it.
 
     Stamping happens on the CONSTRUCTION path (cache miss), so the stamp records
     the epoch the instance was born under; a cached hit returns the same stamped
     instance, and a reset clears the cache so the next call rebuilds and re-stamps
-    under the then-current epoch.
+    under the then-current epoch. A value whose build began before a reset is returned to its
+    caller and not kept.
 
     One accessor exists per qualified name: decorating a function whose name is already
     registered (a module re-import) re-binds that accessor to the new function, clears its
@@ -183,20 +208,25 @@ def settings_cache[F: Callable](fn: F) -> F:
     existing = _registered(key, fn, keyed=False)
     if existing is not None:
         return cast(F, existing.wrapper)
-    constructor: list[Callable] = [fn]
+    values = _Values(fn)
 
-    def _construct():
-        value = constructor[0]()
+    @functools.wraps(fn)
+    def cached() -> Any:
+        kept = values.kept
+        if None in kept:
+            return kept[None]
+        value = values.build()
         _stamp_settings(value)
+        kept[None] = value
         return value
 
-    cached = lru_cache(maxsize=1)(_construct)
+    cast(Any, cached).cache_clear = values.drop
 
     def _rebind(new_fn: Callable) -> None:
-        constructor[0] = new_fn
-        cached.cache_clear()
+        functools.update_wrapper(cached, new_fn)
+        values.rebind(new_fn)
 
-    _CACHE_CLEARS[key] = _Accessor(key=key, wrapper=cached, clear=cached.cache_clear, rebind=_rebind, keyed=False)
+    _CACHE_CLEARS[key] = _Accessor(key=key, wrapper=cached, clear=values.drop, rebind=_rebind, keyed=False)
     return cast(F, cached)
 
 
@@ -212,7 +242,8 @@ def keyed_settings_cache[K: Hashable, V](fn: Callable[[K], V]) -> Callable[[K], 
     was built; the env file is the one settings read
     (:func:`~tai42_kit.settings.env_file.env_file_in_effect`), so a file they do not read,
     such as the stored env, rebuilds nothing. ``reset_all_settings()`` drops every entry. A settings instance is
-    epoch-stamped on construction like :func:`settings_cache`'s. A build that raises
+    epoch-stamped on construction like :func:`settings_cache`'s, and one whose build began before
+    a reset is not kept. A build that raises
     stores nothing, so the next call builds again. One accessor exists per qualified name,
     re-bound by a re-import exactly as :func:`settings_cache`'s.
     """
@@ -220,27 +251,26 @@ def keyed_settings_cache[K: Hashable, V](fn: Callable[[K], V]) -> Callable[[K], 
     existing = _registered(registry_key, fn, keyed=True)
     if existing is not None:
         return existing.wrapper
-    constructor: list[Callable[[K], V]] = [fn]
-    entries: dict[K, tuple[EnvFileIdentity | None, V]] = {}
+    values = _Values(fn)
 
     @functools.wraps(fn)
     def cached(key: K) -> V:
+        kept: dict[K, tuple[EnvFileIdentity | None, V]] = values.kept
         token = _env_file_token()
-        entry = entries.get(key)
+        entry = kept.get(key)
         if entry is not None and entry[0] == token:
             return entry[1]
-        value = constructor[0](key)
+        value = values.build(key)
         _stamp_settings(value)
-        entries[key] = (token, value)
+        kept[key] = (token, value)
         return value
 
     def _rebind(new_fn: Callable) -> None:
-        constructor[0] = new_fn
         functools.update_wrapper(cached, new_fn)
-        entries.clear()
+        values.rebind(new_fn)
 
     _CACHE_CLEARS[registry_key] = _Accessor(
-        key=registry_key, wrapper=cached, clear=entries.clear, rebind=_rebind, keyed=True
+        key=registry_key, wrapper=cached, clear=values.drop, rebind=_rebind, keyed=True
     )
     return cached
 
@@ -251,8 +281,17 @@ def register_settings_reset(fn: Callable[[], None]) -> Callable[[], None]:
     return fn
 
 
+def settings_generation() -> int:
+    """How often every cached settings was dropped; two equal readings mean no reload fell between them."""
+    with _roster_lock:
+        return _generation
+
+
 def reset_all_settings() -> None:
     """Drop every registered settings cache, then run the reset hooks."""
+    global _generation
+    with _roster_lock:
+        _generation += 1
     for accessor in list(_CACHE_CLEARS.values()):
         accessor.clear()
     for hook in list(_RESET_HOOKS.values()):

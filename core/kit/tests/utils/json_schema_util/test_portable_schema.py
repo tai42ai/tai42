@@ -22,6 +22,8 @@ from tai42_kit.utils.data.json_schema_util import (
     NonPortableSchemaError,
     adapt_native_schema,
     check_native_representable,
+    find_ref_cycle,
+    iter_schema_nodes,
     native_representability_reason,
     to_portable_schema,
     validate_against_json_schema,
@@ -279,3 +281,146 @@ def test_anthropic_transform_accepts_the_portable_form() -> None:
     portable = to_portable_schema(_turn_intake_schema())
     # The Anthropic native converter accepts the portable form (no assert_never on a list type).
     transform.transform_schema(portable)
+
+
+@pytest.mark.parametrize("rewrite", [adapt_native_schema, to_portable_schema])
+@pytest.mark.parametrize("keyword", ["$defs", "definitions"])
+def test_definitions_are_carried_and_rewritten_under_both_names(rewrite: Any, keyword: str) -> None:
+    rewritten = rewrite({"$ref": f"#/{keyword}/N", keyword: {"N": {"type": ["integer", "null"]}}})
+    assert rewritten == {
+        "$ref": f"#/{keyword}/N",
+        keyword: {"N": {"anyOf": [{"type": "integer"}, {"type": "null"}]}},
+    }
+
+
+def test_a_recursive_definition_is_found_under_both_names() -> None:
+    for keyword in ("$defs", "definitions"):
+        node = {"type": "object", "properties": {"next": {"$ref": f"#/{keyword}/N"}}}
+        assert find_ref_cycle({"$ref": f"#/{keyword}/N", keyword: {"N": node}}) == f"$.{keyword}.N"
+
+
+@pytest.mark.parametrize("rewrite", [adapt_native_schema, to_portable_schema])
+@pytest.mark.parametrize(
+    ("schema", "accepted", "rejected"),
+    [
+        (
+            {
+                "type": "object",
+                "properties": {"a": {"type": "string"}, "b": {"type": "integer"}},
+                "anyOf": [{"type": "object", "required": ["a"]}, {"type": "object", "required": ["b"]}],
+            },
+            [{"a": "x"}, {"b": 1}],
+            [{}, {"b": "x"}, "text"],
+        ),
+        (
+            {
+                "properties": {"a": {"type": "string"}},
+                "required": ["a"],
+                "allOf": [{"type": "object", "properties": {"b": {"type": "integer"}}, "required": ["b"]}],
+            },
+            [{"a": "x", "b": 1}],
+            [{"b": 1}, {"a": "x"}],
+        ),
+        (
+            {
+                "type": ["object", "null"],
+                "properties": {"a": {"type": "string"}},
+                "required": ["a"],
+                "oneOf": [{"type": "object"}, {"type": "null"}],
+            },
+            [{"a": "x"}, None],
+            [{}, 1],
+        ),
+        (
+            {
+                "type": "object",
+                "required": ["a"],
+                "allOf": [{"$ref": "#/$defs/Base"}],
+                "$defs": {"Base": {"type": "object", "properties": {"a": {"type": "string"}}}},
+            },
+            [{"a": "x"}],
+            [{}, 1],
+        ),
+        (
+            {"additionalProperties": False, "allOf": [{"type": "object"}]},
+            [{}],
+            [{"a": 1}],
+        ),
+        (
+            {"type": "string", "maxLength": 2, "anyOf": [{"type": "string"}, {"type": "null"}]},
+            ["ab"],
+            ["abc", None],
+        ),
+        (
+            {"minimum": 2, "enum": [1, 2, "a"], "anyOf": [{"type": "integer"}, {"type": "string"}]},
+            [2, "a"],
+            [1, 3, "b"],
+        ),
+        (
+            {"type": ["string", "null"], "maxLength": 2, "oneOf": [{"type": "string"}, {"type": "null"}]},
+            ["ab", None],
+            ["abc"],
+        ),
+        (
+            {"$ref": "#/$defs/Base", "required": ["a"], "$defs": {"Base": {"type": "object"}}},
+            [{"a": 1}],
+            [{}, 1],
+        ),
+        (
+            {"$ref": "#/$defs/Text", "type": "string", "maxLength": 2, "$defs": {"Text": {"type": "string"}}},
+            ["ab"],
+            ["abc", 1],
+        ),
+        (
+            {
+                "$ref": "#/$defs/Any",
+                "type": ["integer", "null"],
+                "minimum": 2,
+                "$defs": {"Any": {"anyOf": [{"type": "number"}, {"type": "null"}]}},
+            },
+            [2, None],
+            [1, 2.5],
+        ),
+    ],
+    ids=[
+        "any-of",
+        "all-of",
+        "list-of-types",
+        "required-alone",
+        "closed-alone",
+        "text",
+        "no-type",
+        "limited-list-of-types",
+        "reference",
+        "reference-of-a-type",
+        "reference-of-a-list-of-types",
+    ],
+)
+def test_what_stands_beside_a_combinator_or_a_reference_is_kept(
+    rewrite: Any, schema: dict[str, Any], accepted: list[Any], rejected: list[Any]
+) -> None:
+    rewritten = rewrite(schema)
+    assert not any(isinstance(node.get("type"), list) for node, _ in iter_schema_nodes(rewritten))
+    for form in (schema, rewritten):
+        assert [value for value in accepted if _rejects(form, value)] == []
+        assert [value for value in rejected if not _rejects(form, value)] == []
+
+
+@pytest.mark.parametrize("rewrite", [adapt_native_schema, to_portable_schema])
+@pytest.mark.parametrize(
+    ("schema", "accepted", "rejected"),
+    [
+        ({"type": "number", "enum": [1, 1.5, 2]}, [1, 1.5, 2], [9]),
+        ({"type": ["number", "null"], "enum": [1, 2, None]}, [1, 2, None], [9]),
+        ({"enum": [1, 1.5, 2]}, [1, 1.5, 2], [9]),
+        ({"type": "integer", "enum": [1.0, 2.5]}, [1], [2]),
+        ({"type": "number", "const": 1}, [1], [9]),
+    ],
+)
+def test_a_whole_number_stays_a_choice_of_a_number_field(
+    rewrite: Any, schema: dict[str, Any], accepted: list[Any], rejected: list[Any]
+) -> None:
+    rewritten = rewrite(schema)
+    for form in (schema, rewritten):
+        assert [value for value in accepted if _rejects(form, value)] == []
+        assert [value for value in rejected if not _rejects(form, value)] == []

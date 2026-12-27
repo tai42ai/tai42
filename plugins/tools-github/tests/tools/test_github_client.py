@@ -33,13 +33,30 @@ from tai42_tools_github._internal.tools.github_client import (
     [
         ("octo/hello", ("octo", "hello")),
         ("octo-org/repo.name", ("octo-org", "repo.name")),
+        ("octo/.github", ("octo", ".github")),
     ],
 )
 def test_split_repo_accepts_owner_name(repo: str, expected: tuple[str, str]) -> None:
     assert _split_repo(repo) == expected
 
 
-@pytest.mark.parametrize("repo", ["", "no-slash", "a/b/c", "/name", "owner/", "own er/repo", "owner/re po", 123])
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "",
+        "no-slash",
+        "a/b/c",
+        "/name",
+        "owner/",
+        "own er/repo",
+        "owner/re po",
+        123,
+        "./name",
+        "../name",
+        "owner/.",
+        "owner/..",
+    ],
+)
 def test_split_repo_rejects_bad_shape(repo: Any) -> None:
     with pytest.raises(ValueError, match="repo"):
         _split_repo(repo)
@@ -78,6 +95,26 @@ def test_create_url_uses_encoded_segments(github_env: Callable[..., None], monke
     monkeypatch.setattr(github_client, "_http_request", fake)
     asyncio.run(create_webhook(call_connection(), "own#er/re?po", "https://h", ["push"], "s"))
     assert captured["url"] == "https://api.github.test/repos/own%23er/re%3Fpo/hooks"
+
+
+# --- request headers ----------------------------------------------------------------------
+
+
+def test_every_call_says_who_is_calling(github_env: Callable[..., None], monkeypatch: pytest.MonkeyPatch) -> None:
+    github_env(api_base="https://api.github.test")
+    agents: dict[str, str | None] = {}
+
+    async def fake(method: str, _url: str, *, headers: dict[str, str], **_kwargs: Any) -> tuple[int, dict, str]:
+        agents[method] = headers.get("User-Agent")
+        if method == "DELETE":
+            return 204, {}, ""
+        return 200, {}, "[]" if method == "GET" else '{"id": 1, "config": {"url": "u"}, "events": [], "active": true}'
+
+    monkeypatch.setattr(github_client, "_http_request", fake)
+    asyncio.run(create_webhook(call_connection(), "octo/hello", "https://h", ["push"], "s"))
+    asyncio.run(list_webhooks(call_connection(), "octo/hello"))
+    asyncio.run(delete_webhook(call_connection(), "octo/hello", 7))
+    assert agents == {"POST": "tai42-tools-github", "GET": "tai42-tools-github", "DELETE": "tai42-tools-github"}
 
 
 # --- Link header parsing ------------------------------------------------------------------

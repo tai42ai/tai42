@@ -20,7 +20,6 @@ import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.accounts.errors import LastAdminError
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -28,9 +27,9 @@ from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -43,7 +42,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Postgres
     # operator-provided TAI_DATABASE_DEFAULT_PG_* is honored — rebuild the cached settings to
     # read it.
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     token = f"it_{uuid.uuid4().hex[:12]}"
     await _wipe(token)
     yield PostgresAccessControlStore(), token
@@ -89,6 +88,26 @@ async def test_list_minted_policies_selects_only_fingerprinted_rows(
     got = {uid: body for uid, body in await s.list_minted_policies() if uid in (minted, account, null_fp)}
     assert set(got) == {minted}
     assert got[minted]["policy_data"] == {KEY_FINGERPRINT_CLAIM: "fp-1"}
+
+
+async def test_delete_policy_deletes_only_the_row_of_the_named_key(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    key, account, null_fp = f"{token}-key", f"{token}-account", f"{token}-null-fp"
+    await s.create_policy(key, ["*"], {KEY_FINGERPRINT_CLAIM: "new"})
+    await s.create_policy(account, [], {ROLE_POINTER_KEY: "reader"})
+    await s.create_policy(null_fp, [], {KEY_FINGERPRINT_CLAIM: None})
+
+    # ``IS NOT DISTINCT FROM`` over the extracted claim: another key's fingerprint and none at all both spare
+    # the row, and a missing claim and a JSON ``null`` are both the row no key has.
+    assert await s.delete_policy(key, fingerprint="old") is False
+    assert await s.delete_policy(key, fingerprint=None) is False
+    assert await s.get_policy_body(key) is not None
+    assert await s.delete_policy(key, fingerprint="new") is True
+    assert await s.delete_policy(account, fingerprint="new") is False
+    assert await s.delete_policy(account, fingerprint=None) is True
+    assert await s.delete_policy(null_fp, fingerprint=None) is True
 
 
 async def test_route_url_unique_upsert_repoints_in_place(store: tuple[PostgresAccessControlStore, str]) -> None:

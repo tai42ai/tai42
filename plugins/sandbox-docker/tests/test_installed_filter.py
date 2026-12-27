@@ -28,6 +28,7 @@ from .conftest import (
     FakeHelperContainer,
     HelperAnswer,
     answer_helper,
+    answer_helper_of_a_restarted_engine,
     docker_sandbox,
 )
 
@@ -37,12 +38,6 @@ _LISTED_REACH = ReachPolicy(
     allow_list=(ReachEntry("203.0.113.0/24", addresses=(ip_network("203.0.113.0/24"),)),),
     engine_hosts=(),
     unread_kinds=(),
-)
-_JUMPS_LISTING = (
-    "-N DOCKER-USER\n-A DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE\n-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n"
-    "-A DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
-    "-P INPUT ACCEPT\n-A INPUT -i tai-sbx-none0 -j TAI-SBX-NONE-IN\n-A INPUT -i tai-sbx-int0 -j TAI-SBX-INT-IN\n"
-    "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR-IN\n"
 )
 
 
@@ -337,12 +332,28 @@ async def _ensure(fake_docker: FakeDocker, held: InstalledFilter, sandbox: Docke
         )
 
 
-async def test_a_start_over_an_installed_filter_runs_no_helper(fake_docker: FakeDocker) -> None:
+async def test_a_start_over_an_installed_filter_asks_the_engine_and_writes_nothing(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
     await _install(fake_docker, held, sandbox)
     await _ensure(fake_docker, held, sandbox, forked=False)
-    assert len(fake_docker.helpers) == 2
+    assert fake_docker.helper_scripts[2:] == [JUMPS_SCRIPT]
+    assert held.installed_reach == _OPEN_REACH
+
+
+async def test_a_start_over_a_restarted_engine_whose_event_stream_is_silent_installs_again(
+    fake_docker: FakeDocker,
+) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    fake_docker.helper_answer = answer_helper_of_a_restarted_engine()
+    await _ensure(fake_docker, held, sandbox, forked=False)
+    assert held.stream_open
+    install = [RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]
+    assert fake_docker.helper_scripts[2:] == [JUMPS_SCRIPT, *install]
+    await _ensure(fake_docker, held, sandbox, forked=False)
+    assert fake_docker.helper_scripts[5:] == [JUMPS_SCRIPT]
 
 
 async def test_a_start_with_no_installed_reach_installs(fake_docker: FakeDocker) -> None:
@@ -355,7 +366,6 @@ async def test_a_start_with_no_installed_reach_installs(fake_docker: FakeDocker)
 
 async def test_a_forked_process_takes_a_standing_filter_as_it_is(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
-    fake_docker.helper_answer = lambda script: (0, f"{_JUMPS_LISTING}--\n{_JUMPS_LISTING}", "")
     held = await installed_filter(_ENGINE)
     await _ensure(fake_docker, held, sandbox, forked=True)
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT]
@@ -365,11 +375,7 @@ async def test_a_forked_process_takes_a_standing_filter_as_it_is(fake_docker: Fa
 
 async def test_a_forked_process_installs_a_filter_that_does_not_stand(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
-
-    def no_jumps(script: str) -> HelperAnswer:
-        return (0, "-N DOCKER-USER\n--\n-N DOCKER-USER\n", "") if script == JUMPS_SCRIPT else answer_helper(script)
-
-    fake_docker.helper_answer = no_jumps
+    fake_docker.helper_answer = answer_helper_of_a_restarted_engine()
     held = await installed_filter(_ENGINE)
     await _ensure(fake_docker, held, sandbox, forked=True)
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT, RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]

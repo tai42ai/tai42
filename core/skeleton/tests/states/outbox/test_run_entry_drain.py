@@ -22,6 +22,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
+from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from ..conftest import REAL_POSTGRES_FIXTURES
 from ..guarded_writes import guarded
@@ -193,16 +194,21 @@ async def test_the_entry_waits_for_a_running_call_and_proceeds_when_it_is_delete
     assert entered.is_set()
 
 
-async def test_a_running_call_past_the_deadline_times_out_naming_it(
+async def test_a_running_call_past_the_deadline_times_out_naming_it_and_the_wait_is_measured(
     bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, probe: Any
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
     with _door("A"):
         row = await bed.enqueue(calls=(("echo", {}),))
     await execute("UPDATE state_outbox SET status = 'running', claimed_by = 'other' WHERE id = %s", (row,))
+    metrics = outbox_metrics()
+    waits, seconds = metrics.drain_waits.labels("run_entry"), metrics.drain_wait_seconds.labels("run_entry")
+    before = (waits._value.get(), seconds._sum.get())
     with _door("A"), pytest.raises(StatePendingSaveTimeoutError, match=f"still has pending save {row} after 0.3s"):
         async with run_entry_drain():
             pass
+    assert waits._value.get() == before[0] + 1
+    assert seconds._sum.get() >= before[1] + 0.3
 
 
 # -- a save awaiting its reply's outcome -----------------------------------------------------------

@@ -25,6 +25,7 @@ import tai42_skeleton.versioning as versioning_module
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
+from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.principal_lifecycle import (
     SkeletonAccountsAdminServices,
     create_principal,
@@ -1040,6 +1041,27 @@ async def test_a_restore_holds_every_file_its_roles_name_once_and_answers_each_r
     assert [d["name"] for d in backup_pg.documents] == ["gated", "inline"]
 
 
+async def test_a_restore_that_writes_a_role_moves_the_policy_version_once_it_is_committed(
+    redis: FakeRedis, backup_pg: FakeVersioningBackupPg, held_files: HeldStoredFiles
+) -> None:
+    first, first_version = _role_row(1, "wide", {"content": "true"})
+    second, second_version = _role_row(2, "other", {"content": "true"})
+    payload = {"documents": [first, second], "versions": [first_version, second_version]}
+    before = redis.policy_version()
+
+    await import_versioned_documents(payload)
+    restored = redis.policy_version()
+    assert restored == before + 1
+
+    await import_versioned_documents(payload)
+    await import_versioned_documents(payload, "overwrite")
+    assert redis.policy_version() == restored
+
+    first_version["body"] = first_version["body"] | {"scopes": ["read"]}
+    await import_versioned_documents(payload, "overwrite")
+    assert redis.policy_version() == restored + 1
+
+
 async def test_a_restore_after_the_lowering_landed_rejects_the_role(
     monkeypatch: pytest.MonkeyPatch, backup_pg: FakeVersioningBackupPg, held_files: HeldStoredFiles
 ) -> None:
@@ -1206,17 +1228,23 @@ async def test_an_assignment_whose_hold_fails_on_entry_writes_nothing(
     assert redis.policy_version() == before
 
 
-async def test_an_assignment_whose_hold_s_release_raises_after_its_commit_raises_after_the_bump(
-    mem: MemoryVersionedStore, pg: FakeAccessControlPg, redis, monkeypatch, held_files: HeldStoredFiles
+async def test_an_assignment_whose_hold_s_release_raises_after_its_commit_is_logged_and_its_history_written(
+    mem: MemoryVersionedStore,
+    pg: FakeAccessControlPg,
+    redis,
+    monkeypatch,
+    held_files: HeldStoredFiles,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     await _role_naming_the_file(mem, monkeypatch, held_files, "gated")
     install_stored_file_ownership(monkeypatch, FailingHolds(held_files, "exit"))
     before = redis.policy_version()
 
-    with pytest.raises(ConnectionError, match="lost at its commit"):
-        await apply_role("bob", "gated")
+    await apply_role("bob", "gated")
 
+    assert FailingHolds.EXIT_ERROR in caplog.text
     assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert await ac_policy_store().get_active_body("bob") == pg.policy_body("bob")
     assert redis.policy_version() == before + 1
 
 
@@ -1283,16 +1311,22 @@ async def test_a_create_lands_the_principal_and_its_role_and_bumps_once(
     assert not held_files._locks["jq/acl"].locked()
 
 
-async def test_a_create_whose_hold_s_release_raises_after_its_commit_raises_with_both_rows_landed(
-    mem: MemoryVersionedStore, pg: FakeAccessControlPg, redis: FakeRedis, monkeypatch, held_files: HeldStoredFiles
+async def test_a_create_whose_hold_s_release_raises_after_its_commit_is_logged_and_the_principal_answered(
+    mem: MemoryVersionedStore,
+    pg: FakeAccessControlPg,
+    redis: FakeRedis,
+    monkeypatch,
+    held_files: HeldStoredFiles,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     await _role_naming_the_file(mem, monkeypatch, held_files, "gated")
     install_stored_file_ownership(monkeypatch, FailingHolds(held_files, "exit"))
     before = redis.policy_version()
 
-    with pytest.raises(ConnectionError, match=FailingHolds.EXIT_ERROR):
-        await _create_bob()
+    principal = await _create_bob()
 
+    assert principal["user_id"] == "bob"
+    assert FailingHolds.EXIT_ERROR in caplog.text
     assert pg.principal("bob") is not None
     assert pg.policy_body("bob") == {"scopes": ["*"], "policy_data": {"role": "gated"}, "condition": {"id": "jq/acl"}}
     assert redis.policy_version() == before + 1

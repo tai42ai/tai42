@@ -51,24 +51,27 @@ Or from source:
 
 ```bash
 git clone https://github.com/tai42ai/tai42
-cd core/skeleton
-uv venv --python 3.13
-uv pip install --no-sources --editable .
+cd tai42/core/skeleton
+uv sync --locked
 ```
+
+The packages of this repository share one environment, `.venv` at its root:
+`uv sync` fills it, with the sibling `tai42-*` packages taken from the checkout, and
+`uv run` uses it.
 
 Add the `toolbox` extra for batteries — it pulls in the `tai42-toolbox` contrib
 package, whose composition tool extensions (`chain`, `batch`) and generic tool
 collection load from the manifest (see [`examples/toolbox`](examples/toolbox)):
 
 ```bash
-uv add "tai42-skeleton[toolbox]"                      # from PyPI
-uv pip install --no-sources --editable ".[toolbox]"   # from a source checkout
+uv add "tai42-skeleton[toolbox]"   # from PyPI
+uv sync --locked --extra toolbox   # from core/skeleton of a source checkout
 ```
 
 ## Run it
 
 The hello-world app in [`examples/hello`](examples/hello) registers one local
-`greet` tool and needs no services to stand up. From the repo root:
+`greet` tool and needs no services to stand up. From `core/skeleton` of a source checkout:
 
 ```bash
 ACCESS_CONTROL_ENABLE=false \
@@ -76,8 +79,8 @@ PYTHONPATH=examples/hello \
 uv run --no-sync tai serve --manifest-path examples/hello/manifest.yml --port 8765
 ```
 
-The MCP endpoint is then `http://127.0.0.1:8765/mcp`, and it lists 94 tools, not
-one: alongside `greet` the server projects 93 **operation tools** from its own
+The MCP endpoint is then `http://127.0.0.1:8765/mcp`, and it lists more than one
+tool: alongside `greet` the server projects **operation tools** from its own
 management operations, because the manifest's `api_tools` block is on by
 default. Set `api_tools: {enabled: false}` to switch that projection off and
 leave `greet` on its own. The server also polls the marketplace for security
@@ -175,7 +178,8 @@ close wait (30 s, for a refresh to finish its write-back), the states outbox
 `TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS`: 100 s at the defaults. A `tai serve` worker announces
 its graceful-shutdown cap plus those bounds (110 s at the defaults); a `tai backend` worker
 announces its backend's own drain bound — for the shipped backends, its task timeout (arq:
-its job-completion wait) plus a 30 s grace — plus the same bounds. The leaving worker's
+its job-completion wait) plus a 30 s grace, and for a standalone scheduler the sleep between
+its passes plus that grace — plus the same bounds. The leaving worker's
 census row reads `recycling` with that announced drain from its departure decision, or the
 first stop signal, `SIGTERM` or `SIGINT`, of a stop decided outside it, until the stop
 deletes the row once its shutdown handlers are over (before it tears down its resources), so
@@ -389,25 +393,26 @@ the built-in line, and the opaque outcome rides the record's `error` detail. A r
 PARKS (returns a `SuspendedInteraction`) is neither mapped nor failed: the turn ends
 silently and the reply delivers out of band when the run resumes past the pause.
 
-A route's `reply_texts` catalogue carries its own words, in the line's language, for the
+A route's `reply_texts` catalogue carries its own words, one text per language, for the
 platform's fixed participant replies: `error` (a failed turn with no target reply),
 `slow_down` (an address over the turn cap), the pairing replies `pairing_linked`,
 `pairing_unlinked`, `pairing_not_linked`, `pairing_code_invalid` and `pairing_code` (the
 `/link` reply, a template that must reference `{pairing_code}` and may reference
 `{expires_at}`), and the inbound refusal notices `rejected_unsupported_type`,
 `rejected_too_large`, `rejected_could_not_receive`, `rejected_unreadable` and
-`rejected_choice_unavailable`. An unset
-member sends the built-in English reply.
+`rejected_choice_unavailable`. The conversation's language picks the text: the one its run
+last stated (`state_conversation_language`), else the person's stored `locale`, the message's
+own hint, the route's `locale`. An unset member, and one with no text in any of them, sends
+the built-in English reply.
 
 ## Development
 
-Set up the dev venv and run the gates. `--no-sources` ignores the workspace-source
-overrides in `[tool.uv.sources]`, so the dev deps come from PyPI and the clone stands
-alone; `--no-sync` runs each gate against that environment instead of re-resolving:
+From `core/skeleton` of a source checkout, install the package with its dev tools into the
+repository's one environment and run the gates; `--no-sync` runs each gate against that
+environment as it is installed:
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev]"
+uv sync --locked --extra dev
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

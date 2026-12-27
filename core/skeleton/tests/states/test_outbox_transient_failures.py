@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from psycopg.errors import AdminShutdown
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import CompletionOwedError, ErrorKind
 from tai42_contract.states.errors import ValueValidationError
 
 from tai42_skeleton.states.outbox.apply import is_transient
@@ -21,3 +21,4 @@ def test_transient_failures_are_the_timeouts_the_unavailable_and_lost_connection
     assert is_transient(_KindError(ErrorKind.TIMED_OUT))
     assert not is_transient(ValueValidationError("refused"))
     assert not is_transient(_KindError(ErrorKind.CONFLICT))
+    assert not is_transient(CompletionOwedError("landed", "owed", ValueError("x")))

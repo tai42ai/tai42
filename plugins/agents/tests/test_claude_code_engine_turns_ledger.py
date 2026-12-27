@@ -35,6 +35,7 @@ def test_a_home_with_no_file_holds_no_turn(ledger: TurnsLedger, tmp_path: Path) 
 
     assert recorded.first_message(1) is None
     assert recorded.unopened == ()
+    assert recorded.newest_turn is None
     assert list(tmp_path.iterdir()) == []
 
 
@@ -47,6 +48,7 @@ def test_a_read_answers_each_kind_of_line(ledger: TurnsLedger, tmp_path: Path) -
     assert recorded.first_message(2) is None
     assert recorded.first_message(5) == "e"
     assert recorded.unopened == ("f", "g")
+    assert recorded.newest_turn == 5
 
 
 def test_a_read_is_what_the_file_held_then(ledger: TurnsLedger) -> None:

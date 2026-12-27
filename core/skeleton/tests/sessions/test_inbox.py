@@ -1,7 +1,8 @@
 """A turn's files written into its inbox: one file per attachment, whatever names they carry, its lines' among them.
 
 A line's file the platform no longer holds, and a line's image for a kind that reads none, is left out with a log line,
-the line's text standing; a line left with neither is not handed.
+the line's text standing; a line left with neither is not handed. A name longer than a file system takes is cut, its
+ending and its number kept.
 """
 
 from __future__ import annotations
@@ -183,3 +184,49 @@ async def test_a_line_with_no_text_left_with_no_file_is_not_handed_logged(
 async def test_an_input_s_own_file_the_platform_does_not_hold_raises() -> None:
     with pytest.raises(MediaNotFoundError):
         await inbox.resolve_attachments(_held(_Sandbox()), 4, ShapedInput(attachments=["gone"]))
+
+
+@pytest.mark.parametrize("letter", ["\u05d0", "\u20ac", "a"], ids=["two bytes", "three bytes", "one byte"])
+async def test_a_name_past_255_bytes_is_cut_to_whole_characters_its_ending_and_its_number_kept(
+    monkeypatch: pytest.MonkeyPatch, letter: str
+) -> None:
+    long = {
+        media_id: ServedMediaRecord(
+            mime="application/pdf",
+            data=media_id.encode(),
+            kind=MediaKind.DOCUMENT,
+            filename=f"{letter * 300}{ending}",
+            expires_in=60,
+        )
+        for media_id, ending in (("l1", "x.pdf"), ("l2", "y.pdf"))
+    }
+
+    async def load(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord:
+        return long[media_id]
+
+    monkeypatch.setattr(inbox, "load_served_media", load)
+    sandbox = _Sandbox()
+
+    resolved = await inbox.resolve_attachments(_held(sandbox), 3, ShapedInput(attachments=["l1", "l2"]))
+
+    first, second = (attachment.path.removeprefix(".inbox/3/") for attachment in resolved.attachments)
+    size = len(letter.encode())
+    assert first == letter * ((255 - len(".pdf")) // size) + ".pdf"
+    assert second == letter * ((255 - len("-2.pdf")) // size) + "-2.pdf"
+    assert sorted(sandbox.files.values()) == [b"l1", b"l2"]
+
+
+async def test_a_name_whose_ending_alone_passes_255_bytes_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def load(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord:
+        return ServedMediaRecord(
+            mime="text/plain", data=b"x", kind=MediaKind.DOCUMENT, filename="a." + "b" * 300, expires_in=60
+        )
+
+    monkeypatch.setattr(inbox, "load_served_media", load)
+    sandbox = _Sandbox()
+
+    await inbox.resolve_attachments(_held(sandbox), 3, ShapedInput(attachments=["l1", "l2"]))
+
+    names = [path.removeprefix(".inbox/3/") for path in sandbox.files]
+    assert len(names) == 2
+    assert max(len(name.encode()) for name in names) <= 255

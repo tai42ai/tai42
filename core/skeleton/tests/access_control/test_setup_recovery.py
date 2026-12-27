@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 
 import pytest
+from fakeredis import FakeAsyncRedis
 from pydantic import SecretStr
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -32,12 +33,12 @@ from .conftest import SETUP_TOKEN, FakeAccessControlPg, FakeRedis, SpyApiKeyProv
 
 
 @pytest.fixture
-def setup_redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
-    """The AC Redis the gate's throttle counters and mint mutex live on."""
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(setup_gate_mod, "client_ctx", client_ctx_yielding(fake))
-    install_access_control_redis(monkeypatch, fake)
-    return fake
+def setup_redis(monkeypatch: pytest.MonkeyPatch) -> FakeAsyncRedis:
+    """The AC Redis the gate's throttle counters and mint mutex live on, its scripts run as Lua."""
+    gate = FakeAsyncRedis(decode_responses=True)
+    monkeypatch.setattr(setup_gate_mod, "client_ctx", client_ctx_yielding(gate))
+    install_access_control_redis(monkeypatch, FakeRedis(strings={}))
+    return gate
 
 
 async def _seed_the_deployment_s_own() -> None:
@@ -69,7 +70,7 @@ def _fail_key() -> str:
 
 
 async def test_recover_not_initialized_points_at_setup(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     with pytest.raises(SetupRecoveryError, match="not initialized; run `tai setup`"):
         await recover_owner_key(SETUP_TOKEN, key_user_id=None, key_description="recovered")
@@ -77,7 +78,7 @@ async def test_recover_not_initialized_points_at_setup(
 
 
 async def test_recover_on_a_deployment_holding_only_its_own_principal_points_at_setup(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_the_deployment_s_own()
     with pytest.raises(SetupRecoveryError, match="not initialized; run `tai setup`"):
@@ -86,7 +87,7 @@ async def test_recover_on_a_deployment_holding_only_its_own_principal_points_at_
 
 
 async def test_recover_on_a_set_up_deployment_resolves_the_owner_beside_the_deployment_s_own(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
@@ -98,21 +99,42 @@ async def test_recover_on_a_set_up_deployment_resolves_the_owner_beside_the_depl
 
 
 async def test_recover_wrong_token_is_forbidden_and_counts_a_local_failure(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
     with pytest.raises(SetupRecoveryError, match="Forbidden"):
         await recover_owner_key("nope", key_user_id=None, key_description="recovered")
     # The failure counter is bucketed under the ``local`` source, and nothing is minted.
-    assert setup_redis._strings.get(_fail_key()) == "1"
+    assert await setup_redis.get(_fail_key()) == "1"
     assert provider.identities == {}
+
+
+async def test_recover_with_no_setup_token_anywhere_says_so_and_how_to_give_one(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeAsyncRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setup_settings(), "token", None)
+    monkeypatch.setattr(setup_settings(), "open", False)
+    await _seed_owner(pg)
+    _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
+    with pytest.raises(SetupRecoveryError) as refused:
+        await recover_owner_key(SETUP_TOKEN, key_user_id=None, key_description="recovered")
+    assert str(refused.value) == (
+        "there is no setup token: TAI_SETUP_TOKEN is not set and the access-control Redis holds no generated one "
+        "(it may have been flushed). Set TAI_SETUP_TOKEN and give that value, or restart the deployment, which "
+        "generates a token and logs it"
+    )
+    assert provider.identities == {}
+    assert await setup_redis.get(_fail_key()) is None
 
 
 async def test_recover_over_threshold_throttles_before_compare(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -130,7 +152,7 @@ async def test_recover_over_threshold_throttles_before_compare(
 
 
 async def test_recover_refuses_when_owner_has_a_live_key(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
@@ -143,12 +165,12 @@ async def test_recover_refuses_when_owner_has_a_live_key(
 
 
 async def test_recover_remints_the_sole_orphan_owner_key(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
     # A pre-existing failure counter proves the success path clears it.
-    setup_redis._strings[_fail_key()] = "1"
+    await setup_redis.set(_fail_key(), "1")
     row_before = copy.deepcopy(pg.policy_body("owner-key"))
 
     result = await recover_owner_key(SETUP_TOKEN, key_user_id=None, key_description="recovered")
@@ -163,13 +185,13 @@ async def test_recover_remints_the_sole_orphan_owner_key(
     # The policy row is byte-equal: scopes, condition, fingerprint and owner claim all intact.
     assert pg.policy_body("owner-key") == row_before
     # Failures for the ``local`` source are cleared after a successful recovery.
-    assert _fail_key() not in setup_redis._strings
+    assert await setup_redis.get(_fail_key()) is None
 
 
 async def test_recover_whose_counter_reset_fails_still_returns_the_key(
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    setup_redis: FakeRedis,
+    setup_redis: FakeAsyncRedis,
     operator_token: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -190,7 +212,7 @@ async def test_recover_whose_counter_reset_fails_still_returns_the_key(
 
 
 async def test_recover_lists_both_when_several_owner_keys(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-k1", owner="owner", fingerprint="fp-1")
@@ -201,7 +223,7 @@ async def test_recover_lists_both_when_several_owner_keys(
 
 
 async def test_recover_key_user_selects_one_owner_key(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-k1", owner="owner", fingerprint="fp-1")
@@ -213,7 +235,7 @@ async def test_recover_key_user_selects_one_owner_key(
 
 
 async def test_recover_key_user_not_an_owner_key_is_refused(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
@@ -223,7 +245,7 @@ async def test_recover_key_user_not_an_owner_key_is_refused(
 
 
 async def test_recover_never_touches_another_principals_orphan_key(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
@@ -240,7 +262,7 @@ async def test_recover_never_touches_another_principals_orphan_key(
 
 
 async def test_recover_refuses_when_no_surviving_owner_key(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)  # owner exists, but no minted key row survives
     with pytest.raises(SetupRecoveryError, match="no surviving key policy row to re-mint"):
@@ -249,7 +271,7 @@ async def test_recover_refuses_when_no_surviving_owner_key(
 
 
 async def test_recover_refuses_on_ambiguous_owner_marker(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     pg.add_principal("owner-a", kind="human", display_name="A", created_by=None)
     pg.add_principal("owner-b", kind="human", display_name="B", created_by=None)
@@ -259,7 +281,7 @@ async def test_recover_refuses_on_ambiguous_owner_marker(
 
 
 async def test_recover_refuses_when_gate_is_off(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(access_control_settings(), "enable", False)
     monkeypatch.setattr(setup_settings(), "token", SecretStr(SETUP_TOKEN))
@@ -268,7 +290,7 @@ async def test_recover_refuses_when_gate_is_off(
 
 
 async def test_recover_refuses_when_no_provider_can_mint(
-    pg: FakeAccessControlPg, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     install_sole_identity_provider(NoIdentityProvider())
     await _seed_owner(pg)
@@ -277,12 +299,12 @@ async def test_recover_refuses_when_no_provider_can_mint(
 
 
 async def test_recover_refuses_when_mint_lock_is_contended(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeAsyncRedis, operator_token: None
 ) -> None:
     await _seed_owner(pg)
     _seed_orphan_key(pg, "owner-key", owner="owner", fingerprint="fp-1")
     # A concurrent setup already holds the mint mutex.
-    setup_redis._strings[access_control_settings().setup_lock_key] = "held"
+    await setup_redis.set(access_control_settings().setup_lock_key, "held")
     with pytest.raises(SetupRecoveryError, match="a concurrent setup holds the mint lock; retry"):
         await recover_owner_key(SETUP_TOKEN, key_user_id=None, key_description="recovered")
     assert provider.identities == {}

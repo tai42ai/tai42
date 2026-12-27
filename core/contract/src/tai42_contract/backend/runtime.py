@@ -31,10 +31,14 @@ class ExecutionMode(StrEnum):
     """The run body is a coroutine driven by the serving loop."""
 
     worker_thread = "worker_thread"
-    """The run body blocks; the host runs it on a dedicated daemon thread."""
+    """The run body blocks; the host runs it on a dedicated daemon thread and the serving loop runs on."""
 
     inline = "inline"
-    """The run body blocks the serving loop deliberately; the host wires nothing."""
+    """The run body blocks the serving loop and the host wires nothing.
+
+    Nothing of the host runs while it does, so the process holds no census row, takes no reload or
+    recycle, and stops as its engine stops on the process's signals. A runtime that must be a fleet
+    member declares ``worker_thread``."""
 
 
 CONSUMING_RUNTIME: Final[str] = "worker"
@@ -136,10 +140,11 @@ class BackendRuntime(ABC):
     """ONE launchable runtime of an execution backend, named by its launch subcommand.
 
     The vendor binding answers only "how MY engine starts, drains, and
-    recycles"; readiness gating, signal wiring, drain-on-cancellation and pool
-    turnover belong to the host base that drives this object. The liveness
-    signal is the host's too: the runtime declares which kind it has
-    (:attr:`liveness`), and a progress runtime reports from its own loop.
+    recycles"; readiness gating, signal wiring, the drain on cancellation, pool
+    turnover and the liveness signal belong to the host base that drives this
+    object, for every runtime that does not block the loop. The runtime declares
+    which liveness it has (:attr:`liveness`), and a progress runtime reports from
+    its own loop.
 
     A runtime runs only on the objects its :meth:`build` produced. The host re-imports the
     package a runtime comes from on every config reload, so that the package's registrations
@@ -166,8 +171,9 @@ class BackendRuntime(ABC):
     """How the host must drive the run body."""
 
     consumes_work: ClassVar[bool] = False
-    """True when this runtime pulls queued work. Only a consuming runtime is
-    readiness-gated, drain-wired, and turnover-wired."""
+    """True when this runtime pulls queued work: the host exports the manifest to the
+    runtime named :data:`CONSUMING_RUNTIME`, its liveness is its loop, and a
+    persisting pool belongs to one."""
 
     pool_turnover_required: bool = False
     """True when work executes in worker processes that PERSIST ACROSS JOBS and
@@ -267,7 +273,10 @@ class BackendRuntime(ABC):
     # -- stopping ------------------------------------------------------------
 
     def request_drain(self) -> None:
-        """Stop accepting new work, let in-flight work finish, and make the run body RETURN once drained.
+        """Make the run body RETURN.
+
+        A consumer stops taking work and lets in-flight work finish; a scheduler
+        ends at its next pass; a server stops serving.
 
         Called from the loop thread — while a ``worker_thread`` body runs on
         another thread — so it MUST NOT block and MUST NOT touch
@@ -278,9 +287,24 @@ class BackendRuntime(ABC):
         cancellation path. Escalation belongs to :meth:`request_terminate`,
         never to a second ``request_drain``.
 
-        REQUIRED iff ``consumes_work``.
+        REQUIRED iff ``mode`` is not ``inline``. An inline body is never asked: its
+        engine owns its stop.
         """
-        raise NotImplementedError(f"{type(self).__name__} consumes work but implements no request_drain")
+        raise NotImplementedError(
+            f"{type(self).__name__} implements no request_drain: the host cannot ask its run body to return"
+        )
+
+    @property
+    def drain_window(self) -> float:
+        """The longest the run body may take to return after :meth:`request_drain`, in seconds.
+
+        Beyond the host's own margin: a consumer's job budget, a scheduler's longest
+        sleep between passes. Read at call time, so a settings change applies to the
+        next stop.
+
+        REQUIRED iff ``mode`` is not ``inline``.
+        """
+        raise NotImplementedError(f"{type(self).__name__} implements no drain_window: the host cannot bound its stop")
 
     def request_terminate(self) -> None:
         """Cold stop: abandon in-flight work now. Called on a repeated signal.
@@ -320,10 +344,10 @@ class BackendRuntime(ABC):
         Always awaited, on every exit path. Default: nothing to release.
 
         The run body has normally LEFT by then, but there is one exception the
-        binding has to survive: a blocking body cannot be cancelled, so a
-        cancellation that arrives while it is still on its thread abandons it
-        there (the host reports this) and teardown runs anyway. Release what can
-        be released without assuming the body let go.
+        binding has to survive: a body that has not returned within its
+        :attr:`drain_window` and the host's margin is abandoned where it is (the
+        host reports this) and teardown runs anyway. Release what can be released
+        without assuming the body let go.
 
         Concrete rather than abstract: a runtime that owns no resource must not
         be forced to declare an empty override.

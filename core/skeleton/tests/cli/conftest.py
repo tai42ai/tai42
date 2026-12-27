@@ -24,6 +24,7 @@ from tai42_kit.logging import redaction as kit_redaction
 from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 import tai42_skeleton.cli.mcp_app as mcp_app
+from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
 from tai42_skeleton.cli.openapi import (
@@ -240,21 +241,75 @@ class _FakeUvicorn:
         self.config_kwargs: dict | None = None
         self.loaded_app: object | None = None
         self.served = False
+        self.sockets: list[socket.socket] | None = None
 
     def Config(self, **kwargs):
         self.config_kwargs = kwargs
         return ("config", kwargs)
 
-    def Server(self, config):
+    def Server(self, config, bound):
         outer = self
         _, kwargs = config
 
         class _Server:
-            async def serve(self) -> None:
+            async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+                outer.sockets = sockets
                 outer.loaded_app = kwargs["app"]() if kwargs.get("factory") else kwargs["app"]
                 outer.served = True
 
         return _Server()
+
+
+@pytest.fixture
+def own_multiproc_dir(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Point the multiproc dir at this test's own tmp dir.
+
+    The serve paths run the launcher's real wipe, which deletes the configured
+    multiproc dir. Aimed at the test process's own dir, it would delete the per-pid
+    files the counters this process already opened keep writing to, so their
+    later increments would reach no file a scrape or the health watch reads.
+    """
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path / "prometheus"))
+    reset_all_settings()
+    try:
+        yield
+    finally:
+        reset_all_settings()
+
+
+@pytest.fixture
+def bus_configured(monkeypatch: pytest.MonkeyPatch):
+    """These serve-path tests exercise multi-worker runs, which the boot rules require
+    the worker bus for. Report it configured so the launch wiring under test runs
+    (nothing here opens a real bus — the servers are faked).
+    The worker count a run stamps is restored after each test, so no later test counts
+    this test's workers."""
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setenv(SERVE_WORKERS_VAR, "")
+    monkeypatch.delenv(SERVE_WORKERS_VAR)
+    reset_all_settings()
+    try:
+        yield
+    finally:
+        reset_all_settings()
+
+
+@pytest.fixture
+def free_default_port(monkeypatch: pytest.MonkeyPatch, bus_configured: None) -> None:
+    """The default port is one the system picks, so no server of this host makes a start refused."""
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setenv("APP_ARGS_PORT", "0")
+    reset_all_settings()
+
+
+def _defaults() -> tuple[str, int]:
+    settings = mcp_app.app_args_settings()
+    return settings.host, settings.port
 
 
 def _stale_uds_socket(path: str) -> None:

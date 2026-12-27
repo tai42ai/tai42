@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=40.1,<41",
     "typer>=0.27.2",
-    # Imported directly (TyperGroup plumbing, click.shell_completion).
+    # Imported directly, beside typer.
     "click>=8.3",
     # The one HTTP client the remote commands talk through.
     "httpx>=0.28",

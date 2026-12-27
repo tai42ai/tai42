@@ -62,6 +62,7 @@ from tai42_skeleton.operations.model_call.prepare import LoopFields, build_loop_
 from tai42_skeleton.operations.model_call.run import drive_call
 from tai42_skeleton.operations.model_call.thread_lease import WaitBound, held_for_drive
 from tai42_skeleton.operations.model_call.thread_store import CallThread
+from tai42_skeleton.presets.secret_refs import put_back_secrets
 from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
@@ -180,11 +181,11 @@ async def _run_resumed(
     A pause of the drive is written over the step resumed.
 
     A raise of the resumed run is its failed end, but those that leave the step standing, the write of its next pause
-    over it among them.
+    over it among them, and a cancel where the platform delivers the answer again.
     """
     questions: Iterable[str] = ()
     try:
-        parts = await build_loop_parts(LoopFields.model_validate(entry["call"]))
+        parts = await build_loop_parts(LoopFields.model_validate(put_back_secrets(entry["call"], entry["secrets"])))
         questions = parts.tools.questions
         thread = CallThread(
             provider=entry["provider"],
@@ -200,6 +201,7 @@ async def _run_resumed(
                     pause=pause,
                     dispatched_under=entry["dispatched_under"],
                     resume=resume_map,
+                    requests_made=entry["requests_made"],
                 )
     except _LEFT_STANDING_FOR_ANOTHER:
         raise
@@ -209,7 +211,7 @@ async def _run_resumed(
             raise
         return _Resumed(_raised_end(exc), pause, questions)
     except asyncio.CancelledError as exc:
-        if pause.replacing:
+        if pause.replacing or drive_is_redelivered():
             raise
         return _Resumed(aborted_outcome(type(exc).__name__), pause, questions, aborted=True, cancelled=exc)
     except TurnSupersededError as exc:
@@ -266,13 +268,11 @@ async def _drive_step(entry: Mapping[str, Any]) -> Any:
             resumed = await _run_resumed(entry, barrier, resume_map, DrivePause(resumed=(lease, barrier)))
         if resumed.pause.replacing:
             return resumed.end
-        recording = finish_through_cancellation(
+        record = await finish_through_cancellation(
             _record_end(lease, barrier, entry, resumed), what="recording the resumed run's end"
         )
         if resumed.cancelled is not None:
-            await asyncio.shield(recording)
             raise resumed.cancelled
-        record = await recording
     return await deliver_end(index, record)
 
 

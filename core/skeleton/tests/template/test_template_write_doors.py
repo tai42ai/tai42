@@ -106,12 +106,14 @@ _CREATING_DOORS: dict[str, tuple[Callable[[pytest.MonkeyPatch], Awaitable[None]]
 async def test_a_variant_created_through_the_door_is_rendered_next(monkeypatch: pytest.MonkeyPatch, door: str) -> None:
     bus = FakeBus(remotes=["serve-w1"])
     manager, _store = _install(monkeypatch, {"welcome": "default"}, bus)
-    assert await manager.render_by_id("welcome", locale="he-IL") == "default"  # the variants are remembered absent
+    assert (
+        await manager.render_by_id("welcome", locales=("he-IL", "he")) == "default"
+    )  # the variants are remembered absent
 
     write, fleet_op = _CREATING_DOORS[door]
     await write(monkeypatch)
 
-    assert await manager.render_by_id("welcome", locale="he-IL") == "shalom"
+    assert await manager.render_by_id("welcome", locales=("he-IL", "he")) == "shalom"
     # Every other worker is told to drop the same state.
     assert [call[0] for call in bus.publish_calls] == [fleet_op]
 
@@ -214,10 +216,10 @@ async def test_the_storage_upload_door_applies_locally_then_broadcasts(monkeypat
 
 async def test_a_sibling_applying_the_fleet_op_renders_the_created_variant(monkeypatch: pytest.MonkeyPatch) -> None:
     manager, store = _install(monkeypatch, {"welcome": "default"}, FakeBus())
-    assert await manager.render_by_id("welcome", locale="he") == "default"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
 
     # Another worker wrote the store through a door and broadcast the op this worker applies.
     store.items["welcome@he"] = b"shalom"
     await instance.app._apply_bus_op({"op": "evict_template", "path": "welcome@he"}, deadline=1e9)
 
-    assert await manager.render_by_id("welcome", locale="he") == "shalom"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"

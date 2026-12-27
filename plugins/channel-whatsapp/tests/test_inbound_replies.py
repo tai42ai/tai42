@@ -149,6 +149,7 @@ def _unreadable_notice(kind: str) -> dict:
         "sender_identity": PHONE_NUMBER_ID,
         "kind": kind,
         "reason": InboundRejectionReason.UNREADABLE,
+        "locale": None,
     }
 
 
@@ -550,6 +551,7 @@ async def test_interactive_subtype_without_a_reader_gets_one_unsupported_notice(
             "sender_identity": PHONE_NUMBER_ID,
             "kind": kind,
             "reason": InboundRejectionReason.UNSUPPORTED_TYPE,
+            "locale": None,
         }
     ]
     assert _SEEN_KEY in fake_redis.store

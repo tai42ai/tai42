@@ -97,6 +97,17 @@ def drop_package_modules(
             sys.modules.pop(name, None)
 
 
+def _resolves(name: str) -> bool:
+    """Whether the module ``name`` can be found; ``False`` too when a package holding it is gone or is one no more."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError as exc:
+        # Finding a submodule imports its package, which may itself miss another module.
+        if exc.name is None or not _within(name, (exc.name,)):
+            raise
+        return False
+
+
 def import_package_modules(
     root_pkg_name: str,
     extra_modules: Iterable[str] = (),
@@ -130,7 +141,7 @@ def import_package_modules(
     for name in extra_modules:
         if name in managed or _within(name, left_out):
             continue
-        if importlib.util.find_spec(name) is None:
+        if not _resolves(name):
             # A stale route-sibling of ``root_pkg_name``: notable but expected across a
             # plugin update, so log the skip rather than pass it silently.
             logger.info("dropping stale route-sibling extra %s of %s: no longer resolves", name, root_pkg_name)

@@ -2,8 +2,9 @@
 
 A :class:`Finding` reads the same for ``tai doctor``, for ``tai marketplace rebuild`` and as a
 refusal to start. The fix it names is one of two tails: :data:`REBUILD_DEPLOYMENT` when the
-directory does not match the deployment's install store or holds a build that does not read,
-:data:`REBUILD_IMAGE` when it does not suit the running image.
+directory does not match the deployment's install store, or holds a build that does not read,
+is incomplete or was made in another folder; :data:`REBUILD_IMAGE` when it does not suit the
+running image.
 """
 
 from __future__ import annotations

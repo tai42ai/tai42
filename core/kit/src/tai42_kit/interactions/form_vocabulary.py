@@ -55,8 +55,9 @@ RADIO_OPTION_THRESHOLD: Final = 5
 #: pattern is anchored (``^``/``$``) and written in the syntax ECMAScript and Python regexes share
 #: (``[0-9]`` rather than ``\d``), so a browser's ``new RegExp(pattern).test(value)``, a vendor
 #: control's ``pattern`` and the server's ``re.fullmatch`` decide the same shape. ``email`` is one
-#: ``@`` between a non-empty local part and a domain with a dot, no whitespace. The answer door
-#: additionally checks that a ``date``/``time``/``date-time`` names a real calendar value.
+#: ``@`` between a non-empty local part and a domain with a dot, no whitespace; it names the domain's
+#: first dot past its first character, so a text is judged in time proportional to its length. The
+#: answer door additionally checks that a ``date``/``time``/``date-time`` names a real calendar value.
 FORMAT_PATTERNS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "date": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
@@ -64,7 +65,7 @@ FORMAT_PATTERNS: Final[Mapping[str, str]] = MappingProxyType(
         "date-time": (
             r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$"
         ),
-        "email": r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+        "email": r"^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$",
     }
 )
 

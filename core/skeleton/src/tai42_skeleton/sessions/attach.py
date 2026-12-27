@@ -206,9 +206,10 @@ class _Attach:
             return frames, False
         entries = await read_stream(self.stream, self.position, block)
         if not entries:
+            # Read before the replay: the log of a session read closed holds its close already.
+            current = await read_record(self.session_id)
             frames += [frame async for frame in self.replay()]
             frames.append(KEEPALIVE_FRAME)
-            current = await read_record(self.session_id)
             return frames, current is None or current.state == "closed"
         for entry_id, fields in entries:
             self.position = entry_id

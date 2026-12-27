@@ -251,8 +251,6 @@ def test_boot_refuses_an_unknown_name_in_the_stored_env_of_a_non_file_manager(
     from tai42_skeleton.manifest import Manifest
 
     monkeypatch.setattr(app, "_config_manager", _StandInManager({"ACCESS_CONTROL_ENABEL": "true"}))
-    # The boot env bridge builds the process's bus; it is dropped again after the test.
-    monkeypatch.setattr(app, "_bus", None)
 
     async def boot() -> None:
         await app._apply_stored_env_at_boot(kind=WorkerKind.serve)

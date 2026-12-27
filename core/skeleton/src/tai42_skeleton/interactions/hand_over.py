@@ -5,8 +5,8 @@ is one input of a session, written through the input seam under the fire's door 
 state binding the fire built where it built them: its turn is handed that input and applies that binding's updates at
 its end. A ``session`` target names its session; an ``agent`` target's is the one the map gives the record's key,
 opened on its first fire, or one opened for a fire that takes no entry; one that ended between its look-up and the
-write is looked up once more. One fire is one input: a fire handed over again under the input id it was first handed
-over under answers the input it delivered.
+write is looked up once more. An input the session would refuse is refused before one is opened for it. One fire is
+one input: a fire handed over again under the input id it was first handed over under answers the input it delivered.
 """
 
 from __future__ import annotations
@@ -17,14 +17,22 @@ from typing import Any, overload
 from tai42_contract.interactions import ToolHandOver, VisitOutcome
 from tai42_contract.sessions import HandedInput, SessionInput
 
+from tai42_skeleton.interactions.record_media_claims import claim_record_media, drop_record_claims
 from tai42_skeleton.interactions.visit import visit
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
-from tai42_skeleton.operations.sessions.session_open import fire_session_opened, record_key_session_opened
+from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim, serving_session
+from tai42_skeleton.operations.sessions.session_open import (
+    fire_session_opened,
+    opened_template,
+    record_key_session_opened,
+)
+from tai42_skeleton.operations.sessions.session_views import caller
+from tai42_skeleton.sessions.input_admission import refuse_empty_input
 from tai42_skeleton.sessions.input_binding import InputBinding
+from tai42_skeleton.sessions.input_media import refuse_unread_attachments
 from tai42_skeleton.sessions.input_shaping import ShapedInput
-from tai42_skeleton.sessions.inputs import find_input
+from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, find_input
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,9 +69,33 @@ class SessionHandOver:
     reply_to: dict[str, Any] | None = None
 
 
-async def _session_of(target: SessionTarget | AgentTarget) -> str:
+async def _refuse_undeliverable(target: AgentTarget, request: SessionHandOver) -> None:
+    """Refuse the input a session opened now for ``target`` would refuse, as its door does.
+
+    Each attachment is claimed for the input as the door claims it and the claim dropped: the door's own write
+    claims it again. The attachments of an input a serving session takes are its door's alone to check.
+    """
+    refuse_empty_input(request.body)
+    attachments = request.body.attachments
+    if not attachments:
+        return
+    principal = caller()
+    if (
+        target.claim is not None
+        and await serving_session(target.claim, owner=principal, agent=target.agent) is not None
+    ):
+        return
+    template = await opened_template(target.agent, None)
+    await refuse_unread_attachments(template.kind, attachments)
+    claims = await claim_record_media(INPUT_MEDIA_KIND, request.input_id, attachments, principal=principal)
+    await drop_record_claims(INPUT_MEDIA_KIND, request.input_id, claims)
+
+
+async def _session_of(request: SessionHandOver) -> str:
+    target = request.target
     if isinstance(target, SessionTarget):
         return target.session_id
+    await _refuse_undeliverable(target, request)
     if target.claim is None:
         return await fire_session_opened(target.agent)
     return await record_key_session_opened(target.agent, target.claim)
@@ -85,13 +117,13 @@ async def _handed_to_session(request: SessionHandOver) -> HandedInput:
     held = await find_input(request.input_id)
     if held is not None:
         return HandedInput(session_id=held.session_id, input_id=held.input_id, turn=held.turn)
-    session_id = await _session_of(request.target)
+    session_id = await _session_of(request)
     try:
         return await _delivered_to(session_id, request)
     except ConflictError:
         if not isinstance(request.target, AgentTarget):
             raise
-    return await _delivered_to(await _session_of(request.target), request)
+    return await _delivered_to(await _session_of(request), request)
 
 
 @overload

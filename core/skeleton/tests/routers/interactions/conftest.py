@@ -9,7 +9,6 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media as served_media_module
@@ -63,14 +62,3 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     # A delivered question's end settles its channel; every channel name resolves to a neutral settling one.
     settles = record_settles(monkeypatch)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis, monkeypatch=monkeypatch, settles=settles)
-
-
-@pytest.fixture
-def verifier_registry(process_app_bound: TaiMCP):
-    """The process app's verifier registry with ``tai42_app`` bound to it; the
-    callback route resolves verifiers from here. Cleared after the test."""
-    reg = process_app_bound._webhook_verifier_registry
-    try:
-        yield reg
-    finally:
-        reg.reset()

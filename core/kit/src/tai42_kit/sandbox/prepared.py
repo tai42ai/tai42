@@ -3,8 +3,8 @@
 Their rows and the claim on a key are :mod:`~tai42_kit.sandbox.environment_ledger`'s. A prepare of a
 ``ready`` key returns its name without work and moves its last use; one that meets a live claim waits
 and reads again; a key read with no row, or whose claim lapsed, is prepared, unless its definition fetches
-packages while an entry of the reach in force's allow-list did not build: that is refused before any
-write. A prepare that fails removes its row and raises.
+packages under an allow-list the provider cannot enforce, or one of whose entries did not build: that is
+refused before any write. A prepare that fails, or whose take loses its answer, removes its row and raises.
 
 Every provider names a key's object from the key alone, so only the holder of the key's claim
 removes it: the retention, of an environment past it that no session row names, and the recovery, of
@@ -16,18 +16,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxIsolation
+from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    ProviderCapabilities,
+    SandboxIsolation,
+)
 
+from tai42_kit.sandbox.claim_take import take_or_give_back
 from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
-from tai42_kit.sandbox.create_checks import check_prepare_reach
+from tai42_kit.sandbox.create_checks import check_prepare_offered, check_prepare_reach
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentRow, EnvironmentUseOutcome
 from tai42_kit.sandbox.interval_acts import act_on_each
 from tai42_kit.sandbox.ledger import SessionLedger
 from tai42_kit.sandbox.reach_in_force import reach_in_force
+from tai42_kit.utils.uncancellable_wait import finish_after_failure, finish_through_cancellation
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
@@ -47,11 +54,16 @@ class PreparedEnvironments:
         self._now = now
 
     async def prepare(
-        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, *, isolation: SandboxIsolation
+        self,
+        sandbox: ManagedSandbox,
+        environment: PreparedEnvironment,
+        *,
+        capabilities: ProviderCapabilities,
+        isolation: SandboxIsolation,
     ) -> PreparedEnvironmentRef:
         """Return the name of ``environment``, prepared once under its ``preparing`` claim.
 
-        ``isolation`` is the level the provider's prepare is handed.
+        ``capabilities`` are ``sandbox``'s; ``isolation`` is the level its prepare is handed.
         """
         cache_key = environment.cache_key
         settings = sandbox.sandbox_settings()
@@ -60,12 +72,35 @@ class PreparedEnvironments:
             if used.environment is not None:
                 return PreparedEnvironmentRef(cache_key=cache_key)
             if used.outcome is EnvironmentUseOutcome.FREE:
-                check_prepare_reach(environment, reach_in_force())
+                reach = reach_in_force()
+                check_prepare_offered(environment, capabilities, egress_allow_list=reach.public_reach.is_list)
+                check_prepare_reach(environment, reach)
                 claim = Claim.new(settings.prepare_timeout_seconds)
-                if await self._ledger.take_free(cache_key, claim):
+                if await self._take_free(cache_key, claim):
                     await self._build(sandbox, environment, claim, isolation=isolation)
                     return PreparedEnvironmentRef(cache_key=cache_key)
             await asyncio.sleep(settings.prepare_poll_seconds)
+
+    async def _take_free(self, cache_key: str, claim: Claim) -> bool:
+        """Take the key for a prepare; its row is removed where the take's answer is lost or a cancellation met it.
+
+        The ledger's client sends a take whose answer it lost again: the second finds the first's row and takes
+        nothing, so a take that took nothing removes a row of its own claim.
+        """
+        what = f"the take of the prepared environment {cache_key}"
+        bound = claim.timeout_seconds
+
+        def give_back() -> Awaitable[bool]:
+            return self._ledger.remove_claimed(cache_key, claim)
+
+        taken, cancelled = await take_or_give_back(
+            self._ledger.take_free(cache_key, claim), give_back=give_back, timeout_seconds=bound, what=what
+        )
+        if cancelled is not None:
+            await finish_after_failure(give_back(), cancelled, timeout_seconds=bound, what=f"the end of {what}")
+        if not taken:
+            await finish_through_cancellation(give_back(), what=f"the end of {what}")
+        return taken
 
     async def _build(
         self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim, *, isolation: SandboxIsolation

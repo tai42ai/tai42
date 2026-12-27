@@ -13,16 +13,15 @@ from typing import Any
 
 import pytest
 from tai42_contract.states.models import CompletedOrigin, StateSubject
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.states.db import states_entry
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.migrations import RecordMigration
 from tai42_skeleton.states.store.writes import ProjectedWrite
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from .._refused_text import each_refused_text
 from .._written_order import DOCUMENT, FORM, written
 from .guarded_writes import guarded, redeclare
@@ -48,7 +47,7 @@ async def declared() -> AsyncIterator[tuple[PostgresStatesStore, str]]:
     """The store and an open state declared in it."""
     require_real_pg("a json column's member order")
     reset_all_settings()
-    await apply_migrations([states_entry()])
+    await apply_platform_chains()
     store, state = PostgresStatesStore(), f"st_{uuid.uuid4().hex[:12]}"
     await store.upsert_declaration(state, "", _OPEN, ["thread"], "thread", None)
     yield store, state
@@ -262,7 +261,7 @@ _Write = Callable[[PostgresStatesStore, str, dict[str, Any]], Awaitable[None]]
 async def test_a_record_reads_back_as_written(declared: tuple[PostgresStatesStore, str], write: _Write) -> None:
     store, state = declared
     await write(store, state, DOCUMENT)
-    data, _seq = await store.read_record(state, _SUBJECT)
+    data = (await store.read_record_view(state, _SUBJECT))["data"]
     assert written(data) == written(DOCUMENT)
 
 

@@ -18,7 +18,7 @@ interpreter stack are caught. A flat ``tai-plugin.yml`` needs none of those
 constructs, so rejecting them costs nothing.
 
 Failure surface: content- and file-level problems (over-size input, missing
-file, non-UTF-8 bytes, unparseable YAML, anchors/aliases, duplicate keys,
+file, non-UTF-8 bytes, unparseable YAML, a value YAML cannot build, anchors/aliases, duplicate keys,
 excessive nesting, a non-mapping document, a wheel with zero or several spec
 files, an unreadable archive) raise :class:`PluginSpecLoadError`; schema
 violations inside a well-formed document propagate pydantic's
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import zipfile
 import zlib
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -85,10 +86,24 @@ class _StrictSpecLoader(yaml.SafeLoader):
         # node's pair count means at least one key was duplicated. Reconstruct
         # keys only on that error path to name the offender.
         if len(mapping) != len(node.value):
-            keys = [self.construct_object(key_node, deep=deep) for key_node, _ in node.value]
-            duplicates = sorted({repr(key) for key in keys if keys.count(key) > 1})
+            keys = Counter(self.construct_object(key_node, deep=deep) for key_node, _ in node.value)
+            duplicates = sorted(repr(key) for key, count in keys.items() if count > 1)
             raise _SpecRejection(f"duplicate mapping key(s) not permitted in tai-plugin.yml: {', '.join(duplicates)}")
         return mapping
+
+
+def load_strict_yaml(text: str) -> Any:
+    """Build the one YAML document ``text`` holds under :class:`_StrictSpecLoader`.
+
+    Whatever the document does wrong raises a ``yaml.YAMLError``, a value no Python value can be
+    built from (an impossible date) included; a document nested past the interpreter's stack
+    raises ``RecursionError``.
+    """
+    try:
+        return yaml.load(text, Loader=_StrictSpecLoader)  # noqa: S506 loader subclasses yaml.SafeLoader; no arbitrary object construction
+    except (ValueError, LookupError, ArithmeticError, AttributeError) as exc:
+        # What PyYAML's constructors and escape reader let through from the conversions they call.
+        raise yaml.YAMLError(f"a value cannot be read: {exc}") from exc
 
 
 def parse_plugin_spec(data: bytes | str, *, source: str = PLUGIN_SPEC_FILENAME) -> PluginSpec:
@@ -119,7 +134,7 @@ def parse_plugin_spec(data: bytes | str, *, source: str = PLUGIN_SPEC_FILENAME) 
                 f"{source} is {encoded_size} bytes, exceeding the {MAX_PLUGIN_SPEC_BYTES}-byte limit"
             )
     try:
-        raw = yaml.load(text, Loader=_StrictSpecLoader)  # noqa: S506 loader subclasses yaml.SafeLoader; no arbitrary object construction
+        raw = load_strict_yaml(text)
     except _SpecRejection as exc:
         raise PluginSpecLoadError(f"{source}: {exc}") from exc
     except yaml.YAMLError as exc:

@@ -12,6 +12,7 @@ through the process monitoring registry (``register_monitoring`` /
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
@@ -28,8 +29,9 @@ from tai42_contract.monitoring import (
 )
 
 from tai42_skeleton.routers import observability as router
+from tai42_skeleton.routers.observability_views import map_trace
 
-from .._http_responses import response_data, response_error, response_json
+from .._http_responses import response_data, response_error, response_json, sent_body
 from ._observability_reader import (
     FakeMonitoringReader,
     install_monitoring_reader,
@@ -187,6 +189,14 @@ async def test_metrics_core_measure_not_served_400():
 async def test_metrics_bad_token_400():
     install_monitoring_reader(FakeMonitoringReader())
     resp = await router.get_metrics(observability_request("from=nonsense"))
+    assert resp.status_code == 400
+    assert "Invalid from" in response_error(resp)
+
+
+@pytest.mark.parametrize("token", ["999999d", "99999999999999h", "9" * 5000 + "w"], ids=["days", "hours", "weeks"])
+async def test_metrics_window_too_large_to_compute_400(token):
+    install_monitoring_reader(FakeMonitoringReader())
+    resp = await router.get_metrics(observability_request(f"from={token}"))
     assert resp.status_code == 400
     assert "Invalid from" in response_error(resp)
 
@@ -352,14 +362,34 @@ async def test_swapping_reader_changes_response():
 
 async def test_export_trace_json_download():
     reader = install_monitoring_reader(FakeMonitoringReader())
-    reader.traces_by_id["t1"] = _trace(id="t1", timestamp=_T0, total_cost=0.1, observations=[])
+    value = {"b": [1, 2.5, 1e-7, None, True], "a": {"text": "é😀\u2028", "empty": [{}, []]}}
+    trace = _trace(
+        id="t1",
+        timestamp=_T0,
+        total_cost=0.1,
+        input=value,
+        observations=[_obs(id="s1", trace_id="t1", start=_T0, end=_T1, input=value, output="é", metadata={"k": "v"})],
+    )
+    reader.traces_by_id["t1"] = trace
 
     resp = await router.export_run_trace(observability_request("", trace_id="t1"))
     assert resp.status_code == 200
-    assert resp.media_type == "application/json"
-    assert resp.headers["Content-Disposition"] == 'attachment; filename="trace-t1.json"'
-    body = response_json(resp)
-    assert body["traceId"] == "t1"
+    body = await sent_body(resp)
+    assert body == json.dumps(map_trace(trace), default=str).encode()
+    assert json.loads(body)["spans"][0]["input"] == value
+    assert dict(resp.headers) == {
+        "content-disposition": 'attachment; filename="trace-t1.json"',
+        "content-type": "application/json",
+    }
+    assert reader.trace_reads == [True]
+
+
+async def test_the_trace_door_reads_the_payloads():
+    reader = install_monitoring_reader(FakeMonitoringReader())
+    reader.traces_by_id["t1"] = _trace(id="t1", timestamp=_T0, observations=[_obs(id="s1", input="in")])
+    data = response_data(await router.get_run_trace(observability_request("", trace_id="t1")))
+    assert data["spans"][0]["input"] == "in"
+    assert reader.trace_reads == [True]
 
 
 async def test_export_trace_unknown_404():

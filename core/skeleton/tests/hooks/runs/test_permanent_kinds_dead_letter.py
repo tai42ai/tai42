@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from tai42_contract.errors import ERROR_KIND_ATTR, ErrorKind
+from tai42_contract.errors import ERROR_KIND_ATTR, CompletionOwedError, ErrorKind
 
 from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError, PermissionDeniedError
@@ -26,6 +26,7 @@ def _cancelled() -> Exception:
         (lambda: NotFoundError("no such entry"), "not_found"),
         (lambda: ConflictError("already resolved"), "conflict"),
         (_cancelled, "cancelled"),
+        (lambda: CompletionOwedError("landed", "owed", ValueError("x")), "completion_owed"),
     ],
 )
 async def test_a_terminal_kind_fails_at_once(make, kind, backend, world, hook_runs, clock, monkeypatch) -> None:

@@ -9,7 +9,6 @@ from collections.abc import Iterator
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.authentication import AuthenticationError
 from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
@@ -28,6 +27,7 @@ from tai42_skeleton.access_control.adapter import AuthAdapter, handle_auth_error
 from tai42_skeleton.access_control.backend import (
     AccessControlAuthBackend,
     AuthorizationError,
+    CredentialCheckUnavailableError,
     IdentityProviderUnavailableError,
 )
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
@@ -45,6 +45,7 @@ from tai42_skeleton.access_control.user import (
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 
+from .._audit_lines import AUDIT_REJECT_LINE, only_audit_line
 from .._identity_provider import install_sole_identity_provider
 from .._process_app import record_active_auth_provider
 
@@ -152,7 +153,7 @@ async def test_unknown_provider_denies_via_backend_fail_closed():
     adapter = AuthAdapter(settings)
     backend = AccessControlAuthBackend(adapter._internal_verifier, settings)
     conn = HTTPConnection({"type": "http", "headers": [(b"x-api-key", b"some-key")]})
-    with pytest.raises(AuthenticationError):
+    with pytest.raises(CredentialCheckUnavailableError):
         await backend._get_access_token(conn)
 
 
@@ -203,10 +204,33 @@ def test_handle_auth_error_returns_generic_401_and_hides_detail(caplog):
 
 
 def test_handle_auth_error_renders_authorization_error_as_generic_403():
-    response = handle_auth_error(_conn(), AuthorizationError("Access Denied"))
+    response = handle_auth_error(_conn(), AuthorizationError("Access Denied", principal="alice"))
     assert isinstance(response, JSONResponse)
     assert response.status_code == 403
     assert response.body == b'{"error":"Forbidden"}'
+
+
+def test_a_refused_signed_in_caller_is_named_on_the_audit_line(caplog):
+    with caplog.at_level("INFO"):
+        handle_auth_error(_conn(), AuthorizationError("Access Denied", principal="alice"))
+    assert only_audit_line(caplog, AUDIT_REJECT_LINE).group("principal") == "alice"
+
+
+def test_a_refused_target_with_a_dot_segment_is_audited_as_no_route(caplog):
+    # The folded form names a route the request was never sent to.
+    conn = HTTPConnection({"type": "http", "method": "GET", "path": "/api/tools/../login/methods", "headers": []})
+    with caplog.at_level("INFO"):
+        handle_auth_error(conn, AuthorizationError("Access Denied", principal="alice"))
+    assert only_audit_line(caplog, AUDIT_REJECT_LINE).group("route") == "<unmatched>"
+
+
+def test_a_credential_check_a_provider_failed_is_answered_503_and_hides_detail(caplog):
+    with caplog.at_level("INFO"):
+        response = handle_auth_error(_conn(), CredentialCheckUnavailableError("redis://secret-host:6379 down"))
+    assert response.status_code == 503
+    assert response.body == b'{"error":"Service Unavailable"}'
+    line = only_audit_line(caplog, AUDIT_REJECT_LINE)
+    assert (line.group("principal"), line.group("status")) == ("unauthenticated", "503")
 
 
 # -- settings ----------------------------------------------------------------
@@ -300,6 +324,20 @@ def test_reserved_and_always_public_prefixes_must_be_disjoint():
             reserved_public_pin_prefixes=("/api/auth",),
             always_public_path_prefixes=("/api/auth/login",),
         )
+
+
+@pytest.mark.parametrize(
+    ("prefix", "refusal"),
+    [
+        ("/api/auth/", r"reserved_public_pin_prefixes entry '/api/auth/' is not canonical"),
+        ("/api//auth", r"reserved_public_pin_prefixes entry '/api//auth' is not canonical"),
+        ("api/auth", r"reserved_public_pin_prefixes entry 'api/auth' must be an absolute path"),
+        ("/api/a%2Fb", r"reserved_public_pin_prefixes entry '/api/a%2Fb' carries a percent-encoded byte"),
+    ],
+)
+def test_a_reserved_prefix_no_request_could_match_is_refused(prefix: str, refusal: str):
+    with pytest.raises(ValueError, match=refusal):
+        AccessControlSettings(reserved_public_pin_prefixes=(prefix,))
 
 
 def test_disjoint_prefixes_are_accepted():

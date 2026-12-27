@@ -14,13 +14,16 @@ import logging
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelNotification
-from tai42_contract.conversations import InboundRejectionReason
+from tai42_contract.conversations import ConversationRoute, InboundRejectionReason
+from tai42_contract.locale import normalize_optional_locale
 
 from tai42_skeleton.channels.participant_notice import send_participant_notice
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.address import canonical_address
+from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.turn import ConversationRouteResolutionError, _resolve_channel_route
 from tai42_skeleton.conversations.turn.outcome import REJECTION_NOTICES, reply_text
+from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 
 logger = logging.getLogger(__name__)
@@ -44,6 +47,7 @@ async def notify_inbound_rejected(
     sender_identity: str,
     kind: str,
     reason: InboundRejectionReason,
+    locale: str | None = None,
 ) -> None:
     """Reply once and record a platform event when a recognised inbound content cannot become a turn.
 
@@ -51,9 +55,10 @@ async def notify_inbound_rejected(
     cannot bridge — an unmappable media kind, a file over the platform cap, a byte source it could not fetch, an
     unsupported content type, a body it could not read, or a tap on a choice it can no longer read. The notice
     goes to ``recipient`` over ``channel_id`` from ``sender_identity``, the receiving identity that keys the
-    channel route. ``reason`` selects the route's ``reply_texts.rejected_<reason>`` member when the route sets
-    it, else the built-in :data:`~tai42_skeleton.conversations.turn.outcome.REJECTION_NOTICES` copy; ``kind`` is
-    a generic, domain-neutral content label that rides the operator event, never the participant reply.
+    channel route. ``reason`` selects the route's ``reply_texts.rejected_<reason>`` member in the
+    conversation's language, ``locale`` the inbound's hint of it, else the built-in
+    :data:`~tai42_skeleton.conversations.turn.outcome.REJECTION_NOTICES` copy; ``kind`` is a generic, domain-neutral
+    content label that rides the operator event, never the participant reply.
 
     An unknown ``channel_id`` raises :class:`KeyError` from the registry, like a missing
     route on the accept path. A deployment with no durable routing store, or an identity no
@@ -68,6 +73,7 @@ async def notify_inbound_rejected(
     """
     channel = tai42_app.channels.get(channel_id)
     default_notice = REJECTION_NOTICES[reason]
+    inbound_locale = normalize_optional_locale(locale)
     if not conversations_cache.get_conversations_manager().durable:
         logger.warning(
             "inbound: no conversation routing store is configured; sending the built-in %r rejection notice "
@@ -90,7 +96,8 @@ async def notify_inbound_rejected(
             )
             notice = default_notice
         else:
-            notice = reply_text(route, f"rejected_{reason.value}", default_notice)
+            locales = await _rejected_inbound_locales(route, canonical_address(recipient), inbound_locale)
+            notice = reply_text(route, f"rejected_{reason.value}", default_notice, locales)
     try:
         await send_participant_notice(
             channel,
@@ -106,6 +113,17 @@ async def notify_inbound_rejected(
             exc_info=True,
         )
     await _emit_inbound_rejected(channel_id=channel_id, recipient=recipient, kind=kind, reason=reason)
+
+
+async def _rejected_inbound_locales(
+    route: ConversationRoute, address: str, inbound_locale: str | None
+) -> tuple[str, ...]:
+    """The languages of ``address``'s conversation on ``route``, whose refused inbound left no record."""
+    multichannel = await _multichannel_context(route, address=address, accountable=address)
+    thread = await _resolve_thread(route, multichannel, address)
+    return await conversation_locales(
+        route, thread_id=thread.thread_id, person=thread.person, inbound_locale=inbound_locale
+    )
 
 
 async def _emit_inbound_rejected(*, channel_id: str, recipient: str, kind: str, reason: InboundRejectionReason) -> None:

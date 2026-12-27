@@ -331,7 +331,7 @@ class JqParser:
         return self.parse_postfix()
 
     def parse_postfix(self) -> SyntaxNode:
-        """A term with its path steps and ``?``."""
+        """A term with its path steps; ``E?`` is ``try E``, as jq defines it."""
         node = self._parse_term()
         while True:
             tok = self._peek()
@@ -348,6 +348,7 @@ class JqParser:
                 node = self._parse_bracket(node)
             elif tok.kind == "op" and tok.text == "?":
                 self._next()
+                node = SyntaxNode("try", (node,))
             else:
                 return node
 

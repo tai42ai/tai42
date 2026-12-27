@@ -56,12 +56,16 @@ class CheckpointRegistry(ResourceRegistry):
 
 
 def configured_store(provider: str | None, conn_string: str | None) -> tuple[str, str | None]:
-    """The provider and connection string of the store a caller names, each ``None`` the deployment's configured one."""
+    """The provider and connection string of the store a caller names; ``provider`` ``None`` is the deployment's own.
+
+    The deployment's configured connection string is its own store's alone: another store named without a
+    ``conn_string`` is opened with its own default connection (``None``).
+    """
     settings = llm_provider_settings()
-    return (
-        settings.checkpoint if provider is None else provider,
-        settings.checkpoint_conn_string if conn_string is None else conn_string,
-    )
+    named = settings.checkpoint if provider is None else provider
+    if conn_string is None and named == settings.checkpoint:
+        conn_string = settings.checkpoint_conn_string
+    return named, conn_string
 
 
 _registries: LoopRegistryMap[CheckpointRegistry] = LoopRegistryMap(CheckpointRegistry)

@@ -138,6 +138,14 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "Mint a single-use pair code for a channel conversation.",
     },
     {
+        "name": "state_conversation_language",
+        "kind": "tool",
+        "package": "tai42-skeleton",
+        "source": "builtin",
+        "module": "tai42_skeleton.tools.builtin.conversation_language",
+        "description": "State the language a conversation is held in.",
+    },
+    {
         "name": "send_conversation_message",
         "kind": "tool",
         "package": "tai42-skeleton",

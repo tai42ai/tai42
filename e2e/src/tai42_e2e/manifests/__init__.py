@@ -205,7 +205,7 @@ from tai42_e2e.manifests.sandbox import (
     build_sandbox_local_stack,
     build_sandbox_stack,
 )
-from tai42_e2e.manifests.scheduling import build_schedule_stack
+from tai42_e2e.manifests.scheduling import build_schedule_recycle_stack, build_schedule_stack
 from tai42_e2e.manifests.seams import build_seams_seed_off_stack, build_seams_seed_stack, build_seams_stack
 from tai42_e2e.manifests.sessions import (
     SESSIONS_NETWORK_CEILING,
@@ -406,6 +406,7 @@ __all__ = [
     "build_sandbox_local_claude_stack",
     "build_sandbox_local_stack",
     "build_sandbox_stack",
+    "build_schedule_recycle_stack",
     "build_schedule_stack",
     "build_seams_seed_off_stack",
     "build_seams_seed_stack",

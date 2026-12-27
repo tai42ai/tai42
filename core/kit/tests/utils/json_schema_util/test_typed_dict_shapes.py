@@ -92,7 +92,7 @@ def test_refs_resolve_once_and_refuse_unresolved_or_recursive() -> None:
         "$defs": {"Leaf": {"type": "integer"}},
     }
     assert _adapter(schema).validate_python({"a": 1, "b": 2}) == {"a": 1, "b": 2}
-    with pytest.raises(ValueError, match="no matching \\$defs entry"):
+    with pytest.raises(ValueError, match="no matching place in the schema"):
         json_schema_to_typed_dict({"$ref": "#/$defs/Missing"})
     recursive = {"$ref": "#/$defs/Node", "$defs": {"Node": {"anyOf": [{"$ref": "#/$defs/Node"}]}}}
     with pytest.raises(ValueError, match="is recursive"):
@@ -103,3 +103,30 @@ def test_nesting_past_max_depth_is_refused() -> None:
     schema = {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}
     with pytest.raises(ValueError, match="exceeds max_depth=1"):
         json_schema_to_typed_dict(schema, max_depth=1)
+
+
+def test_an_element_may_be_of_the_type_of_any_place_or_of_the_items() -> None:
+    adapter = _adapter(
+        {
+            "type": "array",
+            "prefixItems": [{"type": "string", "maxLength": 1}],
+            "items": {"type": "integer", "maximum": 9},
+        }
+    )
+    assert adapter.validate_python(["a", 1]) == ["a", 1]
+    for value in (["a", 1.5], ["ab"], ["a", 10]):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(value)
+
+
+@pytest.mark.parametrize("anything", [True, {}], ids=["true", "empty-schema"])
+def test_a_place_or_item_that_says_nothing_is_any_value(anything: Any) -> None:
+    place = _adapter({"type": "array", "prefixItems": [anything], "items": {"type": "integer"}})
+    assert place.validate_python([None, 1]) == [None, 1]
+    items = _adapter({"type": "array", "prefixItems": [{"type": "integer"}], "items": anything})
+    assert items.validate_python([1, None]) == [1, None]
+
+
+def test_a_property_given_as_false_is_refused_by_name() -> None:
+    with pytest.raises(ValueError, match="Answer_v"):
+        json_schema_to_typed_dict({"type": "object", "properties": {"v": False}}, name="Answer")

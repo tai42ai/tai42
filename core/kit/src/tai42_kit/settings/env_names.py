@@ -29,9 +29,19 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from pydantic_settings import BaseSettings, EnvSettingsSource
+from pydantic_settings.sources.utils import parse_env_vars
+
 from tai42_kit.settings.base import fold_env_name, present_env_value
 from tai42_kit.settings.reader_descriptions import EnvReader
-from tai42_kit.settings.registry import SettingsClassInfo, SettingsFieldInfo, _registered_infos, _registered_readers
+from tai42_kit.settings.registry import (
+    _REGISTRY,
+    SettingsClassInfo,
+    SettingsFieldInfo,
+    _registered_infos,
+    _registered_readers,
+    _settings_class_of,
+)
 
 # The JSON-schema types whose values pydantic-settings reads as complex (decoded from JSON,
 # and filled from delimited names below the field).
@@ -75,8 +85,6 @@ class _Delimited:
     prefix: str
     delimiter: str
     maxsplit: int
-    # Whether the reader reads env names case-sensitively: its delimited names' path keys keep their case.
-    case_sensitive: bool
     group: str
     field: str
     # The group a nested-group reference holds; ``None`` for a complex scalar field.
@@ -139,7 +147,6 @@ def _delimited_rules(readers: list[EnvReader], groups: Mapping[str, Mapping[str,
                     prefix=fold_env_name(name + reader.nested_delimiter),
                     delimiter=reader.nested_delimiter,
                     maxsplit=(reader.nested_max_split or 0) - 1,
-                    case_sensitive=reader.case_sensitive,
                     group=reader.qualname,
                     field=field.name,
                     child=child,
@@ -258,13 +265,6 @@ def settings_fields_set_by(name: str) -> frozenset[SettingsFieldRef]:
 _MISSING = object()
 
 
-def _decoded(name: str, raw: str) -> Any:
-    try:
-        return json.loads(raw)
-    except ValueError as exc:
-        raise ValueError(f"env var {name} is not valid JSON for the settings field it sets") from exc
-
-
 def _merged(low: Any, high: Any) -> Any:
     """``high`` over ``low`` as the settings layer combines its sources: objects merge key by key, deeply."""
     if isinstance(low, dict) and isinstance(high, dict):
@@ -275,123 +275,75 @@ def _merged(low: Any, high: Any) -> Any:
     return high
 
 
-def _nest(keys: list[str], value: Any) -> Any:
-    for key in reversed(keys):
-        value = {key: value}
-    return value
+def _reader_class(group: str) -> type[BaseSettings]:
+    """The class of a registered settings group."""
+    return _settings_class_of(_REGISTRY[group])
 
 
-def _names_path(index: EnvNameIndex, segments: list[str], path: list[SettingsFieldRef]) -> bool:
-    """Whether the first ``len(path)`` folded segments name the fields of ``path``, one group at a time."""
-    if len(segments) < len(path):
-        return False
-    for segment, ref in zip(segments, path, strict=False):
-        field = index._sub_field(ref.group, segment)
-        if field is None or field.name != ref.field:
-            return False
-    return True
+def _read(env: Mapping[str, str], group: str, field: str) -> Any:
+    """What ``env`` gives the field ``field`` of ``group`` through its own names, decoded, or ``_MISSING``.
 
-
-def _delimited_value(
-    index: EnvNameIndex, env: Mapping[str, str], rule: _Delimited, path: list[SettingsFieldRef], complex_leaf: bool
-) -> Any:
-    """What the delimited names below ``rule`` give the field at the end of ``path``, or ``_MISSING``.
-
-    ``path`` runs from the group ``rule`` holds down to the field; it is empty when ``rule`` is
-    the field's own. A name that ends at the field gives its value; a name below a complex field
-    gives a member of it; a later spelling of one name wins.
+    The settings layer's own env source reads it: the value of the first name set, with the
+    delimited names below it merged over an object or over no value.
     """
-    found: Any = _MISSING
-    for key, value in env.items():
-        folded = fold_env_name(key)
-        if value == "" or not folded.startswith(rule.prefix) or len(folded) == len(rule.prefix):
-            continue
-        rest = key[len(rule.prefix) :]
-        if not rule.case_sensitive:
-            rest = rest.lower()
-        segments = rest.split(rule.delimiter if rule.case_sensitive else rule.delimiter.lower(), rule.maxsplit)
-        if not _names_path(index, [fold_env_name(segment) for segment in segments], path):
-            continue
-        below = segments[len(path) :]
-        if not below:
-            found = value
-        elif complex_leaf:
-            found = _merged({} if found is _MISSING or not isinstance(found, dict) else found, _nest(below, value))
-    return found
+    cls = _reader_class(group)
+    info = cls.model_fields[field]
+    source = EnvSettingsSource(cls)
+    source.env_vars = parse_env_vars(env, source.case_sensitive, source.env_ignore_empty, source.env_parse_none_str)
+    raw, _key, is_complex = source.get_field_value(info, field)
+    try:
+        value = source.prepare_field_value(field, info, raw, is_complex)
+    except ValueError as exc:
+        raise ValueError(
+            f"one of the env vars {', '.join(env)} is not valid JSON for the settings field it sets"
+        ) from exc
+    return _MISSING if value is None else value
 
 
 def _parent_layers(
-    index: EnvNameIndex, env: Mapping[str, str], path: list[SettingsFieldRef], complex_leaf: bool, seen: frozenset[str]
+    index: EnvNameIndex, env: Mapping[str, str], path: list[SettingsFieldRef], seen: frozenset[str]
 ) -> list[Any]:
     """The values the groups that nest ``path[0].group`` give the field ``path`` ends at, lowest precedence first.
 
-    A parent passes the nested group its JSON name's value with its delimited names merged over
-    it, and that beats the nested group's own env names; the parent's own parents beat it in
-    turn. When the group is nested by more than one group, the first one that gives a value
-    is read.
+    ``env`` holds the names that set the field. A parent passes the nested group its JSON name's
+    value with its delimited names merged over it, and that beats the nested group's own env
+    names; the parent's own parents beat it in turn. When the group is nested by more than one
+    group, the first one that gives a value is read.
     """
     group = path[0].group
     if group in seen:
         return []
     for link in index._links.get(group, ()):
-        holder = index._groups[link.parent][link.field]
-        layer: Any = _MISSING
-        for name in holder.env_names:
-            raw = present_env_value(env, name)
-            if raw is not None:
-                layer = _json_member(index, _decoded(name, raw), path)
-                break
-        for rule in index._delimited:
-            if rule.group == link.parent and rule.field == link.field:
-                given = _delimited_value(index, env, rule, path, complex_leaf)
-                if given is not _MISSING:
-                    layer = given if layer is _MISSING else _merged(layer, given)
-        outer = _parent_layers(
-            index, env, [SettingsFieldRef(link.parent, link.field), *path], complex_leaf, seen | {group}
-        )
+        given = _read(env, link.parent, link.field)
+        layer = _MISSING if given is _MISSING else _json_member(index, given, link.parent, path)
+        outer = _parent_layers(index, env, [SettingsFieldRef(link.parent, link.field), *path], seen | {group})
         layers = ([] if layer is _MISSING else [layer]) + outer
         if layers:
             return layers
     return []
 
 
-def _json_member(index: EnvNameIndex, value: Any, path: list[SettingsFieldRef]) -> Any:
-    """The member of a decoded JSON value ``path`` names, or ``_MISSING``: each step by field name or alias."""
+def _json_member(index: EnvNameIndex, value: Any, holder: str, path: list[SettingsFieldRef]) -> Any:
+    """The member of a decoded JSON value of a field of ``holder`` ``path`` names, or ``_MISSING``.
+
+    Each step goes by an alias, in the order declared, or by the field's name. A key is matched
+    without case unless both the group that holds the value and the group it is given to read
+    names case-sensitively; of two keys that differ only by case the last is read.
+    """
     for ref in path:
         if not isinstance(value, dict):
             return _MISSING
-        for key in (ref.field, *index._groups[ref.group][ref.field].aliases):
-            if key in value:
-                value = value[key]
+        exact = all(_reader_class(group).model_config.get("case_sensitive") for group in (holder, ref.group))
+        members = value if exact else {fold_env_name(key): member for key, member in value.items()}
+        for name in (*index._groups[ref.group][ref.field].aliases, ref.field):
+            key = name if exact else fold_env_name(name)
+            if key in members:
+                value = members[key]
                 break
         else:
             return _MISSING
+        holder = ref.group
     return value
-
-
-def _own_layers(
-    index: EnvNameIndex, env: Mapping[str, str], own: SettingsFieldInfo, ref: SettingsFieldRef
-) -> list[Any]:
-    """The values the field's own names give it, lowest precedence first.
-
-    The first accepted name ``env`` sets, as its env string; for an object or array field in a
-    group with a nested delimiter, its delimited names merged over it, as the settings layer
-    merges them only over an object or over no value.
-    """
-    layers: list[Any] = []
-    for name in own.accepted_env_vars:
-        raw = present_env_value(env, name)
-        if raw is not None:
-            layers.append(raw)
-            break
-    rules = [rule for rule in index._delimited if rule.group == ref.group and rule.field == ref.field]
-    if not rules or (layers and not isinstance(_decoded(own.accepted_env_vars[0], layers[0]), dict)):
-        return layers
-    for rule in rules:
-        given = _delimited_value(index, env, rule, [], complex_leaf=True)
-        if given is not _MISSING:
-            layers.append(given)
-    return layers
 
 
 def settings_field_env_value(env: Mapping[str, str], group: str, field: SettingsFieldInfo) -> str | None:
@@ -399,25 +351,28 @@ def settings_field_env_value(env: Mapping[str, str], group: str, field: Settings
 
     ``group`` is the group's qualified name. Read as the settings layer reads it. In precedence
     order, highest first: the registered groups that nest ``group`` (outermost first), each
-    through its JSON name with its delimited names merged over it; then the field's own names
-    (:func:`_own_layers`). Objects from several of these merge key by key, as the settings layer
-    combines them. Empty values are absent. The value is in env form: a string read from one
-    name as it is, anything else JSON-encoded. A name whose value must be JSON and is not raises,
-    and so does a nested-group reference, which holds no value of its own.
+    through its JSON name with its delimited names merged over it; then the field's own names, an
+    object or array field's delimited names merged over them. Objects from several of these merge
+    key by key, as the settings layer combines them. Empty values are absent. The value is in env
+    form: a string read from one name as it is, anything else JSON-encoded. A name whose value
+    must be JSON to be merged or to hold the field, and is not, raises, and so does a nested-group
+    reference, which holds no value of its own.
     """
     if field.nested_group is not None:
         raise ValueError(f"settings field {group}.{field.name} references a nested group; it holds no value of its own")
+    own = next((raw for name in field.accepted_env_vars if (raw := present_env_value(env, name)) is not None), None)
     index = _index()
     ref = SettingsFieldRef(group, field.name)
-    complex_leaf = field.type in _COMPLEX_TYPES
-    layers = _own_layers(index, env, field, ref) + _parent_layers(index, env, [ref], complex_leaf, frozenset())
+    accepted = {fold_env_name(name) for name in field.accepted_env_vars}
+    setting = {name: value for name, value in env.items() if value != "" and ref in index.fields_set_by(name)}
+    if all(fold_env_name(name) in accepted for name in setting):
+        return own
+    value: Any = _read(setting, group, field.name) if field.type in _COMPLEX_TYPES else own
+    layers = [] if value is None or value is _MISSING else [value]
+    layers += _parent_layers(index, setting, [ref], frozenset())
     if not layers:
         return None
     value = layers[0]
     for layer in layers[1:]:
-        if complex_leaf:
-            low = _decoded(field.name, value) if isinstance(value, str) else value
-            value = _merged(low, _decoded(field.name, layer) if isinstance(layer, str) else layer)
-        else:
-            value = layer
+        value = _merged(value, layer)
     return value if isinstance(value, str) else json.dumps(value)

@@ -13,11 +13,14 @@ of its own:
   :data:`TRANSPORT_LOGGERS`, which render outbound request URLs. A logger filter
   runs in ``Logger.handle`` before any handler, own or propagated.
 
-Both apply the same rules to a record: when a redactor's marker occurs in the raw
-``msg`` or ``str(args)``, the record is rendered once (``getMessage``), passed
-through every matching redactor, and its ``args`` cleared so no formatter
-re-interpolates the source; ``exc_text`` and ``stack_info`` are redacted when a
-marker occurs in them. A marker-free record pays only the substring scan. A
+Both apply the same rules to a record: it is rendered once (``getMessage``), and when a
+redactor's marker occurs in that text or in ``str(args)``, the text is passed through
+every matching redactor and the ``args`` cleared so no formatter re-interpolates the
+source. A record of the access logger keeps its ``args``, each text one redacted by
+itself: its formatter builds the line from them. ``stack_info`` is redacted when a marker
+occurs in it, and an exception whose text holds one is replaced by a
+:class:`RedactedError` that carries the redacted text, so a handler that formats the
+exception itself prints that. A marker-free record keeps its fields as they are. A
 redaction that raises fails the record closed: its renderable fields are replaced
 by :data:`REDACTOR_FAILED`, because a hook exception would otherwise propagate into
 the caller's ``log`` call and an unmasked secret must never pass.
@@ -32,11 +35,27 @@ from typing import Final, Literal, NamedTuple
 
 URL_REDACTION: Final = "***"
 REDACTOR_FAILED: Final = "[log redactor error: record suppressed]"
-TRANSPORT_LOGGERS: Final = ("httpx", "httpcore")
+#: The access logger; its formatter rebuilds the request line from the record's ``args``.
+ACCESS_LOGGER_NAME: Final = "uvicorn.access"
+#: Every logger httpx, httpx2 and the connection libraries under them log on. A parent logger's
+#: filter is never asked about a child's record, so each child is named.
+TRANSPORT_LOGGERS: Final = (
+    "httpx",
+    "httpx2",
+    *(
+        f"{library}{child}"
+        for library in ("httpcore", "httpcore2")
+        for child in ("", ".connection", ".http11", ".http2", ".proxy", ".socks")
+    ),
+)
 
 RecordScope = Literal["tai", "process"]
 
 _VALID_SCOPES: Final = ("tai", "process")
+
+
+class RedactedError(Exception):
+    """Stands on a log record for an exception whose text held a secret; its own text is that one, redacted."""
 
 
 class _Redactor(NamedTuple):
@@ -102,20 +121,24 @@ def _apply(redactors: list[_Redactor], text: str) -> str:
 
 def _redact_record(record: logging.LogRecord, redactors: tuple[_Redactor, ...]) -> None:
     """Scrub ``record`` in place with every redactor whose marker it carries."""
-    raw_msg = record.msg if isinstance(record.msg, str) else str(record.msg)
+    printed = record.getMessage()
+    # A sink may print an argument the text leaves out; the repr alone would not do, since it escapes quotes.
     args_text = str(record.args) if record.args else ""
-    hits = _matching(redactors, raw_msg, args_text)
-    if hits:
-        record.msg = _apply(hits, record.getMessage())
+    hits = _matching(redactors, printed, args_text)
+    if hits and record.name == ACCESS_LOGGER_NAME and isinstance(record.args, tuple):
+        record.args = tuple(_apply(hits, arg) if isinstance(arg, str) else arg for arg in record.args)
+    elif hits:
+        record.msg = _apply(hits, printed)
         record.args = None
 
-    # ``Formatter.format`` reuses a non-empty ``exc_text`` verbatim, so the redacted
-    # render replaces the raw traceback; an exception is rendered only when attached.
+    # ``Formatter.format`` reuses a non-empty ``exc_text`` verbatim, so an exception is
+    # rendered here only to be scanned, and kept rendered only when it is redacted.
     if record.exc_info or record.exc_text:
         exc_text = record.exc_text or _EXC_FORMATTER.formatException(record.exc_info)  # type: ignore[arg-type]
         hits = _matching(redactors, exc_text)
         if hits:
             record.exc_text = _apply(hits, exc_text)
+            record.exc_info = (RedactedError, RedactedError(record.exc_text), None)
 
     if record.stack_info:
         hits = _matching(redactors, record.stack_info)
@@ -210,44 +233,47 @@ def register_transport_redaction(name: str, *, markers: tuple[str, ...], redact:
             target.addFilter(_TransportRedactionFilter())
 
 
-# A URL in free text. The scheme quantifier is bounded so a long run of scheme-valid
-# characters not followed by ``://`` scans linearly instead of backtracking quadratically.
-_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]{0,62}://[^\s\"'<>]+")
+# A URL in free text, or several joined by a separator. An apostrophe belongs to it, since a
+# password may hold one, except at its end, where it closes a quoted URL. The scheme quantifier
+# is bounded so a long run of scheme-valid characters not followed by ``://`` scans linearly
+# instead of backtracking quadratically.
+_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]{0,62}://[^\s\"<>]*[^\s\"<>']")
+
+# The userinfo of an address: from its ``//``, or from the start of one written without a
+# scheme, to the last ``@`` before the first ``/``, ``?`` or ``#``.
+_USERINFO_RE = re.compile(r"(\A(?://)?|://)[^/?#]*@")
+
+# A query, up to the fragment that ends it.
+_QUERY_RE = re.compile(r"\?[^#]*")
 
 
 def redact_url_userinfo(url: str) -> str:
     """``scheme://user:pass@host/…`` -> ``scheme://***@host/…``.
 
     The authority ends at the first ``/``, ``?`` or ``#``; the userinfo runs to its
-    last ``@``, so an ``@`` inside a password cannot leak. A string with no ``://``
-    or no ``@`` in its authority is returned unchanged.
+    last ``@``, so an ``@`` inside a password cannot leak. An address without a scheme
+    (``user:pass@host:port``) and every further address inside this one are masked the
+    same way. A string with no ``@`` in an authority is returned unchanged.
     """
-    scheme, sep, rest = url.partition("://")
-    if not sep:
-        return url
-    end = next((i for i, ch in enumerate(rest) if ch in "/?#"), len(rest))
-    _userinfo, at, hostport = rest[:end].rpartition("@")
-    if not at:
-        return url
-    return f"{scheme}://{URL_REDACTION}@{hostport}{rest[end:]}"
+    return _USERINFO_RE.sub(rf"\1{URL_REDACTION}@", url)
+
+
+def _redact_query_match(match: re.Match[str]) -> str:
+    pairs = []
+    for pair in match.group(0).split("&"):
+        key, eq, _value = pair.partition("=")
+        pairs.append(f"{key}{eq}{URL_REDACTION}" if eq else pair)
+    return "&".join(pairs)
 
 
 def _redact_url_match(match: re.Match[str]) -> str:
-    url = redact_url_userinfo(match.group(0))
-    base, sep, tail = url.partition("?")
-    if not sep:
-        return url
-    query, hsep, fragment = tail.partition("#")
-    pairs = []
-    for pair in query.split("&"):
-        key, eq, _value = pair.partition("=")
-        pairs.append(f"{key}{eq}{URL_REDACTION}" if eq else pair)
-    return f"{base}{sep}{'&'.join(pairs)}{hsep}{fragment}"
+    return _QUERY_RE.sub(_redact_query_match, redact_url_userinfo(match.group(0)))
 
 
 def redact_urls_in_text(text: str) -> str:
     """Mask every URL in free text: its userinfo and every query-string value become ``***``.
 
+    URLs joined by a separator other than a space are masked one by one.
     Non-URL text is left untouched.
     """
     return _URL_RE.sub(_redact_url_match, text)

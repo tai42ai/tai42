@@ -1,8 +1,9 @@
 """Request execution for the ``request`` tool, backed by tai42-kit's pooled curl client.
 
-Serializes a curl response to a plain dict, decodes bodies against the declared charset,
-and — when the SSRF guard is on — pins curl to the validated address and streams the body
-under the size cap. Needs the ``http`` extra; missing it raises a loud install hint at import.
+Reaches http and https addresses only, serializes a curl response to a plain dict, decodes
+bodies against the declared charset, and — when the SSRF guard is on — holds curl to the
+validated address and streams the body under the size cap. Needs the ``http`` extra;
+missing it raises a loud install hint at import.
 """
 
 from __future__ import annotations
@@ -11,12 +12,14 @@ import asyncio
 import time
 import weakref
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from email.message import Message
+from email.utils import collapse_rfc2231_value
 from typing import Any, cast
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 try:
-    from curl_cffi import CurlOpt
+    from curl_cffi import CurlHttpVersion, CurlOpt, ffi, lib
     from tai42_kit.clients.impl.curl import CurlClient
 except ImportError as exc:
     raise ImportError(
@@ -25,6 +28,7 @@ except ImportError as exc:
         "Install it with: pip install 'tai42-toolbox[http]'"
     ) from exc
 
+from pydantic import AnyHttpUrl, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_kit.logging import redact_url_userinfo
 from tai42_kit.net import url_guard
@@ -44,7 +48,6 @@ _RESPONSE_FIELDS = (
     "local_port",
     "redirect_count",
     "redirect_url",
-    "http_version",
     "download_size",
     "upload_size",
     "header_size",
@@ -53,18 +56,34 @@ _RESPONSE_FIELDS = (
 )
 
 
+_HTTP_VERSION_NAMES: dict[int, str] = {
+    CurlHttpVersion.V1_0: "HTTP/1.0",
+    CurlHttpVersion.V1_1: "HTTP/1.1",
+    CurlHttpVersion.V2_0: "HTTP/2",
+    CurlHttpVersion.V3: "HTTP/3",
+}
+
+
+def _declared_charset(resp: Any) -> str | None:
+    """The ``charset`` parameter of the response's ``Content-Type``, or ``None`` when it names none."""
+    header = Message()
+    header["Content-Type"] = resp.headers.get("Content-Type") or ""
+    charset = header.get_param("charset")
+    return collapse_rfc2231_value(charset) if charset else None
+
+
 def _decode_body(body: bytes, resp: Any) -> str:
     """Decode ``body`` to text using the response's declared charset.
 
-    Falls back through the default encoding to UTF-8, always replacing undecodable bytes. An
-    unknown codec name is caught so a bad ``Content-Type`` degrades to a safe decode, never raises.
+    Falls back through the default encoding to UTF-8, always replacing undecodable bytes. A codec
+    that is unknown or cannot decode is passed over, so a bad ``Content-Type`` never raises.
     """
-    for label in (resp.charset, resp.encoding, getattr(resp, "default_encoding", None), "utf-8"):
+    for label in (_declared_charset(resp), resp.encoding):
         if not label:
             continue
         try:
             return body.decode(label, errors="replace")
-        except LookupError:
+        except (LookupError, UnicodeError):
             continue
     return body.decode("utf-8", errors="replace")
 
@@ -83,12 +102,13 @@ def _serialize_response(
     only time-to-first-byte). Otherwise body and metrics are read from the response directly.
     """
     data = {field: value for field in _RESPONSE_FIELDS if (value := getattr(resp, field, None)) is not None}
-    if body is None:
-        data["content"] = resp.content
-        data["text"] = resp.text
-    else:
-        data["content"] = body
-        data["text"] = _decode_body(body, resp)
+    if (http_version := _HTTP_VERSION_NAMES.get(getattr(resp, "http_version", 0))) is not None:
+        data["http_version"] = http_version
+    if (declared := _declared_charset(resp)) is not None:
+        data.update(encoding=declared, charset=declared, charset_encoding=declared)
+    content = resp.content if body is None else body
+    data["content"] = content
+    data["text"] = _decode_body(content, resp)
     if download_size is not None:
         data["download_size"] = download_size
     if response_size is not None:
@@ -104,8 +124,19 @@ def _serialize_response(
     return data
 
 
-async def _validate_proxies(session_params: dict[str, Any]) -> list[str]:
-    """Resolve and validate every proxy host in ``session_params``, returning the curl ``--resolve`` pins.
+def _lookup_name(host: str) -> str:
+    """The name looked up for ``host``: one with non-ASCII letters in its encoded (``xn--``) form."""
+    if host.isascii():
+        return host
+    try:
+        encoded = AnyHttpUrl(f"http://{host}/").host
+    except ValidationError as exc:
+        raise url_guard.UrlGuardError(f"SSRF guard: not a host name: {host!r}") from exc
+    return cast("str", encoded)
+
+
+async def _validate_proxies(params: dict[str, Any]) -> list[str]:
+    """Resolve and validate every proxy host in ``params``, returning the curl ``--resolve`` pins.
 
     The pins hold each proxy to its validated address.
     A proxy carried as ``proxy`` (URL) or ``proxies`` (scheme-to-URL map) is caller-supplied,
@@ -115,10 +146,10 @@ async def _validate_proxies(session_params: dict[str, Any]) -> list[str]:
     (https 443, socks 1080, else 80).
     """
     proxy_urls: list[str] = []
-    proxies = session_params.get("proxies")
+    proxies = params.get("proxies")
     if isinstance(proxies, dict):
         proxy_urls.extend(value for value in proxies.values() if value)
-    proxy = session_params.get("proxy")
+    proxy = params.get("proxy")
     if proxy:
         proxy_urls.append(proxy)
     pins: list[str] = []
@@ -144,8 +175,9 @@ async def _validate_proxies(session_params: dict[str, Any]) -> list[str]:
                 f"SSRF guard: proxy URL has an out-of-range port: {redact_url_userinfo(proxy_url)!r}"
             ) from exc
         proxy_port = explicit_port or default_port
-        validated_ip = await url_guard.resolve_and_validate(proxy_host)
-        pins.append(_resolve_pin_entry(proxy_host, proxy_port, validated_ip))
+        proxy_name = _lookup_name(proxy_host)
+        validated_ip = await url_guard.resolve_and_validate(proxy_name)
+        pins.append(_resolve_pin_entry(proxy_name, proxy_port, validated_ip))
     return pins
 
 
@@ -159,10 +191,26 @@ def _resolve_pin_entry(host: str, port: int, validated_ip: str) -> str:
     return f"{pinned_host}:{port}:{pinned_ip}"
 
 
-# A pooled ``CurlClient`` shares one ``AsyncSession`` across same-``session_key`` callers, and
-# curl reads the RESOLVE pin only after an await inside ``request``; concurrent same-key requests
-# would race on the shared pin, unpinning a host and reopening DNS-rebinding. A per-``session_key``
-# lock held across [set RESOLVE + request + read body] serializes them so each keeps its own pin.
+# libcurl reads a connect-to list for as long as a transfer runs. A cancelled call can leave its
+# transfer running, but no transfer outlives its session, so each session keeps the lists it used,
+# one per address.
+_connect_to_lists: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
+
+
+def _connect_to(session: Any, validated_ip: str) -> Any:
+    """Curl's connect-to list that sends every connection of a transfer to ``validated_ip``, at the URL's port."""
+    lists = _connect_to_lists.setdefault(session, {})
+    if validated_ip not in lists:
+        address = f"[{validated_ip}]" if ":" in validated_ip else validated_ip
+        lists[validated_ip] = ffi.gc(lib.curl_slist_append(ffi.NULL, f"::{address}:".encode()), lib.curl_slist_free_all)
+    return lists[validated_ip]
+
+
+# A pooled ``CurlClient`` shares one ``AsyncSession``, its cookies and its curl options across
+# same-``session_key`` callers, and curl reads them only after an await inside ``request``;
+# concurrent same-key requests would race on the shared options, unpinning a host and reopening
+# DNS-rebinding, and one's answer would set cookies another had cleared. A per-``session_key``
+# lock held across [clear cookies + set options + request + read body] serializes them.
 # The registry is keyed by running loop (an ``asyncio.Lock`` binds to its first loop). Each entry
 # is a mutable ``[lock, refcount]`` evicted the moment the refcount hits zero, so the map shrinks
 # to empty when idle.
@@ -196,27 +244,44 @@ async def _session_guard(session_key: str) -> AsyncIterator[None]:
             locks.pop(session_key, None)
 
 
-async def _perform_pinned(
-    session: Any, url: str, method: str, pin_entries: list[str], request_params: dict[str, Any]
-) -> dict[str, Any]:
-    """Pin curl to the validated addresses, then stream the size-capped body.
+async def _send(
+    session: Any, url: str, method: str, curl_options: dict[CurlOpt, Any], request_params: dict[str, Any]
+) -> Any:
+    """Send one request with ``curl_options`` over the session's own, which are back when it returns."""
+    session_options = session.curl_options
+    # A redirect is followed inside curl, so its scheme is held to http and https there.
+    session.curl_options = {**session_options, CurlOpt.REDIR_PROTOCOLS_STR: "http,https", **curl_options}
+    try:
+        return await session.request(url=url, method=cast("Any", method.upper()), **request_params)
+    finally:
+        session.curl_options = session_options
 
-    Curl's ``--resolve`` mapping makes it connect to the validated address instead of re-resolving,
-    closing DNS-rebinding; ``pin_entries`` holds the destination pin plus one per caller-supplied
-    proxy, so every hop connects to the validated address. The body is size-capped chunk by chunk,
-    refused the moment it crosses the limit. Full-body ``elapsed``/``download_size``/``response_size``
-    are measured here and override curl's time-to-first-byte metrics.
+
+async def _perform_pinned(
+    session: Any, url: str, method: str, validated_ip: str, proxy_pins: list[str], request_params: dict[str, Any]
+) -> dict[str, Any]:
+    """Hold curl to the validated addresses, then stream the size-capped body.
+
+    Every connection to the destination goes to ``validated_ip``, whatever the host's name resolves
+    to by then: curl connects to it, and a proxy is asked for a tunnel to it, while TLS and the
+    ``Host`` header keep the name. ``proxy_pins`` hold each caller-supplied proxy to its own
+    validated address. The body is size-capped chunk by chunk, and crossing the limit ends the
+    transfer. Full-body ``elapsed``/``download_size``/``response_size`` are measured here and
+    override curl's time-to-first-byte metrics.
     """
-    session.curl_options = {**session.curl_options, CurlOpt.RESOLVE: pin_entries}
+    curl_options = {CurlOpt.CONNECT_TO: _connect_to(session, validated_ip), CurlOpt.RESOLVE: proxy_pins}
     start = time.perf_counter()
-    resp = await session.request(url=url, method=cast("Any", method.upper()), stream=True, **request_params)
+    resp = await _send(session, url, method, curl_options, {**request_params, "stream": True})
     try:
         buffer = bytearray()
         async for chunk in resp.aiter_content():
             buffer.extend(chunk)
             url_guard.enforce_size(len(buffer))
     finally:
-        await resp.aclose()
+        # The response's own close waits for the whole body; a transfer that has ended takes no cancel.
+        transfer = cast("asyncio.Task[None]", resp.astream_task)
+        transfer.cancel()
+        await asyncio.wait([transfer])
     elapsed = time.perf_counter() - start
     download_size = len(buffer)
     response_size = (getattr(resp, "header_size", None) or 0) + download_size
@@ -239,43 +304,38 @@ async def perform_request(
 ) -> dict[str, Any]:
     """Execute an HTTP request through a curl-backed session and return the response data.
 
-    Includes status, body, headers, cookies, timing, and transfer metrics.
+    Includes status, body, headers, cookies, timing, and transfer metrics. An address that is not
+    http or https raises ``ValueError``.
     """
     session_params = dict(session_params or {})
     request_params = dict(request_params or {})
 
+    url = urljoin(session_params.get("base_url") or "", url)
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"only http and https addresses can be requested; got scheme {parsed.scheme!r}")
+
     guard_on = url_guard.guard_enabled()
     if guard_on:
-        parsed = urlparse(url)
         host = parsed.hostname
         if not host:
             raise url_guard.UrlGuardError(f"SSRF guard: URL has no host to check: {url!r}")
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        # Resolve and validate once, then pin curl to this exact address below.
-        validated_ip = await url_guard.resolve_and_validate(host)
+        # Resolve and validate once; every connection below goes to this exact address.
+        validated_ip = await url_guard.resolve_and_validate(_lookup_name(host))
         request_params["allow_redirects"] = False
-        # Validate every proxy host and capture its pin so the proxy hop is validated too.
-        proxy_pins = await _validate_proxies(session_params)
+        proxy_pins = [*await _validate_proxies(session_params), *await _validate_proxies(request_params)]
 
     if session_key is not None:
         session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params=session_params, share_key=session_key)
+        session_turn = _session_guard(session_key)
     else:
         session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params=session_params, fresh=True)
+        session_turn = nullcontext()
 
-    async with session_ctx as session:
+    async with session_ctx as session, session_turn:
         if clear_session_cookies:
             session.cookies.clear()
-        if not guard_on:
-            resp = await session.request(url=url, method=cast("Any", method.upper()), **request_params)
-            return _serialize_response(resp)
-
-        # Set the pin per request (a pooled session reused across hosts pins each to its own
-        # validated address): the destination pin plus one per caller-supplied proxy.
-        pin_entries = [_resolve_pin_entry(host, port, validated_ip), *proxy_pins]
-
-        # A pooled (keyed) session is shared, so the pins and the request-plus-body-read run under
-        # the per-key lock (see ``_session_guard``). A fresh (keyless) session is never shared.
-        if session_key is not None:
-            async with _session_guard(session_key):
-                return await _perform_pinned(session, url, method, pin_entries, request_params)
-        return await _perform_pinned(session, url, method, pin_entries, request_params)
+            session.cookies.update(session_params.get("cookies"))
+        if guard_on:
+            return await _perform_pinned(session, url, method, validated_ip, proxy_pins, request_params)
+        return _serialize_response(await _send(session, url, method, {}, request_params))

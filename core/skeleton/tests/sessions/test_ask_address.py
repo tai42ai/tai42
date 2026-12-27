@@ -5,6 +5,7 @@ identity there."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,6 +13,7 @@ from typing import Any, cast
 import pytest
 from tai42_contract.sessions import SessionOrigin, SessionOriginRecord
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.interactions.session_ask import AnsweredAddress
 from tai42_skeleton.sessions.actor import asks as asks_module
 from tai42_skeleton.sessions.actor.held import HeldSession
@@ -44,22 +46,30 @@ def _input(reply_to: dict[str, Any] | None) -> InputRecord:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """The turn's input (``None``: no input started it), the routes by name, each a door, and each thread's newest
-    participant address by route and thread."""
-    state = SimpleNamespace(input=None, routes={}, read_turns=[], newest={})
+    """The turn's input (``None``: no input started it), the routes by name, each a door, the addresses each person
+    holds, all on ``opener``, and each thread's writers by route and thread, newest first."""
+    state = SimpleNamespace(input=None, routes={}, read_turns=[], people={"p-1": ["+15550177"]}, writers={})
 
     async def input_of_turn(session_id: str, turn: int) -> InputRecord | None:
         state.read_turns.append((session_id, turn))
         return state.input
 
     class Records:
-        async def latest_thread_record(self, route_name: str, thread_id: str, *, skip_sends: bool) -> Any:
-            assert skip_sends
-            address = state.newest.get((route_name, thread_id))
-            return None if address is None else SimpleNamespace(client_address=address)
+        async def iter_thread_records(self, route_names: list[str], thread_id: str) -> AsyncIterator[Any]:
+            for route_name in route_names:
+                for address in state.writers.get((route_name, thread_id), []):
+                    yield SimpleNamespace(origin="inbound", route_name=route_name, client_address=address)
+
+    class Persons:
+        async def get_by_id_or_survivor(self, person_id: str) -> Any:
+            held = state.people.get(person_id)
+            if held is None:
+                return None
+            return SimpleNamespace(addresses=[SimpleNamespace(routes=["opener"], address=address) for address in held])
 
     class Routes:
         records = Records()
+        persons = Persons()
 
         async def get_route(self, name: str) -> Any:
             door = state.routes.get(name)
@@ -69,6 +79,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(asks_module, "input_of_turn", input_of_turn)
     monkeypatch.setattr(asks_module, "get_conversations_manager", Routes)
+    monkeypatch.setattr(cache_module, "get_conversations_manager", Routes)
     return state
 
 
@@ -104,7 +115,18 @@ async def test_an_engine_originated_turn_of_a_linked_person_s_session_is_address
     world: SimpleNamespace,
 ) -> None:
     world.routes = {"opener": "channel:stub"}
-    world.newest = {("opener", "bridge:@person:p-1"): "+15550177"}
+    world.writers = {("opener", "bridge:@person:p-1"): ["+15550177"]}
+
+    address = await asks_module._answered_address(_held(_origin("@person:p-1")), 2)
+
+    assert address == AnsweredAddress("stub", "+15550177", "opener-identity")
+
+
+async def test_an_engine_originated_turn_is_not_addressed_to_an_address_the_person_unlinked(
+    world: SimpleNamespace,
+) -> None:
+    world.routes = {"opener": "channel:stub"}
+    world.writers = {("opener", "bridge:@person:p-1"): ["+15550199", "+15550177"]}
 
     address = await asks_module._answered_address(_held(_origin("@person:p-1")), 2)
 
@@ -134,6 +156,47 @@ async def test_a_route_whose_door_carries_no_channel_addresses_nothing(world: Si
     world.routes = {"api": "api:conversations-messages"}
 
     assert await asks_module._answered_address(_held(None), 1) is None
+
+
+async def test_a_route_whose_door_carries_no_channel_names_its_conversation(world: SimpleNamespace) -> None:
+    world.input = _input({"route": "api", "address": "thread-1", "message_id": "m-2", "inbound_kind": "message"})
+    world.routes = {"api": "api:conversations-messages"}
+
+    conversation = await asks_module._answered_conversation(_held(None), 1)
+
+    assert conversation is not None
+    assert (conversation.route.route_name, conversation.address) == ("api", "thread-1")
+
+
+async def test_a_linked_person_s_conversation_is_named_where_they_last_wrote_from(world: SimpleNamespace) -> None:
+    world.routes = {"opener": "channel:stub"}
+    world.writers = {("opener", "bridge:@person:p-1"): ["+15550177"]}
+
+    conversation = await asks_module._answered_conversation(_held(_origin("@person:p-1")), 2)
+
+    assert conversation is not None
+    assert (conversation.route.route_name, conversation.address) == ("opener", "+15550177")
+
+
+async def test_a_linked_person_with_no_address_on_a_route_of_no_channel_is_addressed_nowhere(
+    world: SimpleNamespace,
+) -> None:
+    world.routes = {"opener": "api:conversations-messages"}
+
+    assert await asks_module._answered_address(_held(_origin("@person:p-1")), 2) is None
+
+
+async def test_a_turn_no_route_opened_names_no_conversation(world: SimpleNamespace) -> None:
+    assert (
+        await asks_module._answered_conversation(_held(_origin("nightly", kind="schedule", name="digest")), 2) is None
+    )
+
+
+async def test_the_conversation_of_a_route_gone_since_the_turn_raises(world: SimpleNamespace) -> None:
+    world.input = _input({"route": "api", "address": "thread-1", "message_id": "m-2", "inbound_kind": "message"})
+
+    with pytest.raises(LookupError, match="the route api its turn 1 came through is gone"):
+        await asks_module._answered_conversation(_held(None), 1)
 
 
 async def test_a_route_gone_since_the_turn_raises(world: SimpleNamespace) -> None:

@@ -258,24 +258,24 @@ return ARGV[1]
 # for a route that no longer routes; the record's ``route_missing`` field is then set, so
 # the operator read carries the honest marker and not only a log line.
 #
-# The same step optionally claims the inbound pair, refreshes the thread's mode override, checks a
-# person thread's person and writes the inbound's message ref. Three OPTIONAL key groups follow the
-# routing row, in this order and each only when its ARGV flag is set: the dedupe key (ARGV[12] = its
-# TTL seconds, '' for no claim), then the thread's mode key (ARGV[13] = the retention TTL seconds,
-# '' for no refresh), then, for a person thread (ARGV[14] = '1'), that person's row key, erase-mark
-# key and recorded-routes key. Last come the inbound's message ref key and its conversation's
+# The same step optionally claims the inbound pair, refreshes the thread's mode override and its
+# stated language, checks a person thread's person and writes the inbound's message ref. Three
+# OPTIONAL key groups follow the routing row, in this order and each only when its ARGV flag is
+# set: the dedupe key (ARGV[12] = its TTL seconds, '' for no claim), then the thread's mode key
+# and its stated-language key (ARGV[13] = the retention TTL seconds, '' for no refresh of either),
+# then, for a person thread (ARGV[14] = '1'), that person's row key, erase-mark key and
+# recorded-routes key. Last come the inbound's message ref key and its conversation's
 # newest-inbound key (ARGV[16] = the retention TTL in milliseconds, '' for neither; ARGV[19] = the
 # inbound's medium id, which the newest-inbound key is set to). The claim is the get-or-set of
 # ``_CLAIM_INBOUND_LUA``, decided FIRST: a pair another message owns writes nothing and answers
-# ``{-1, owner}``. A person thread whose person row is gone or carries the erase mark writes nothing
-# either and answers ``{-2, ''}``.
-# Otherwise the record is written, the pair claimed, the mode refreshed (``EXPIRE`` never resurrects
-# an absent override), the ref appended once per record and named on the row, the newest inbound set
-# with a fresh retention TTL (it is no record's own, so it lives by that TTL), and the script answers
-# ``{indexed, message_id}`` — indexed 1 when the thread indexes were written (and, for a person
-# thread, the route recorded among its routes), 0 when the route was gone. For a route-keyed thread
-# (ARGV[17], the record's door, set) the record stamps its writer on the thread in either case
-# (``_WRITER_LIB``).
+# ``{-1, owner}``. A person thread whose person row is gone or carries the erase mark writes
+# nothing either and answers ``{-2, ''}``. Otherwise the record is written, the pair claimed, the
+# mode and the language refreshed (``EXPIRE`` never resurrects an absent one), the ref appended
+# once per record and named on the row, the newest inbound set with a fresh retention TTL (it is
+# no record's own, so it lives by that TTL), and the script answers ``{indexed, message_id}`` —
+# indexed 1 when the thread indexes were written (and, for a person thread, the route recorded
+# among its routes), 0 when the route was gone. For a route-keyed thread (ARGV[17], the record's
+# door, set) the record stamps its writer on the thread in either case (``_WRITER_LIB``).
 # ARGV = content_json, delivery_status, sends_json, attempts, updated_at, ttl_ms ('' for a record
 # that must not expire yet), intake_claim ('' off the intake path), message_id, index_score,
 # thread_id, created_at, claim_ttl, mode_ttl, person_flag, route_name, ref_ttl_ms, door,
@@ -286,9 +286,12 @@ _CREATE_LUA = f"""
 {_WRITER_LIB}
 {_LANDING_LIB}
 local optional = {6 + len(_INDEXED_STATUSES)}
-local claim_key, mode_key, person_row, person_mark, person_routes, ref_key, newest_key
+local claim_key, mode_key, locale_key, person_row, person_mark, person_routes, ref_key, newest_key
 if ARGV[12] ~= '' then claim_key = KEYS[optional]; optional = optional + 1 end
-if ARGV[13] ~= '' then mode_key = KEYS[optional]; optional = optional + 1 end
+if ARGV[13] ~= '' then
+  mode_key = KEYS[optional]; locale_key = KEYS[optional + 1]
+  optional = optional + 2
+end
 if ARGV[14] ~= '' then
   person_row = KEYS[optional]; person_mark = KEYS[optional + 1]; person_routes = KEYS[optional + 2]
   optional = optional + 3
@@ -320,7 +323,10 @@ if ref_key then
   redis.call('SET', newest_key, ARGV[19], 'PX', ARGV[16])
 end
 if claim_key and not owner then redis.call('SET', claim_key, ARGV[8], 'EX', ARGV[12]) end
-if mode_key then redis.call('EXPIRE', mode_key, ARGV[13]) end
+if mode_key then
+  redis.call('EXPIRE', mode_key, ARGV[13])
+  redis.call('EXPIRE', locale_key, ARGV[13])
+end
 if ARGV[17] ~= '' then
   W = cjson.decode(ARGV[18])
   w_stamp(ARGV[10], ARGV[17], KEYS[1])

@@ -6,13 +6,17 @@
 
 from __future__ import annotations
 
+import re
 from typing import ClassVar
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 from tai42_monitoring_langfuse.project import LangfuseProject
+
+# Langfuse stores any other name in another form, which no read by the name typed finds.
+_ENVIRONMENT_NAME = re.compile(r"(?!langfuse)[a-z0-9_-]{1,40}")
 
 
 class LangfuseSettings(TaiBaseSettings):
@@ -49,9 +53,20 @@ class LangfuseSettings(TaiBaseSettings):
         default="tai",
         description=(
             "Name every trace this deployment writes is stamped with; reads see only traces with this name, so "
-            "deployments sharing one project stay apart."
+            "deployments sharing one project stay apart. 1 to 40 characters of a-z, 0-9, - and _, not beginning "
+            "with langfuse."
         ),
     )
+
+    @field_validator("tracing_environment")
+    @classmethod
+    def _environment_langfuse_stores_as_it_is(cls, name: str) -> str:
+        if _ENVIRONMENT_NAME.fullmatch(name) is None:
+            raise ValueError(
+                f"LANGFUSE_TRACING_ENVIRONMENT {name!r} must be 1 to 40 characters of a-z, 0-9, - and _, not "
+                "beginning with langfuse"
+            )
+        return name
 
     def to_project_config(self) -> LangfuseProject:
         """The env group as the plugin's ``LangfuseProject``; raises if incomplete."""

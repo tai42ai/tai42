@@ -160,12 +160,17 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
         # WATCH the reverse lookup, refuse if the user already has a record, then
         # commit the identity hash and reverse lookup in one MULTI — the atomic
         # per-user duplicate guard. Two concurrent provisions cannot both write: the
-        # loser's EXEC aborts (``WatchError``) and re-reads to find the record present.
+        # loser's EXEC aborts (``WatchError``) and re-reads to find the record present. A
+        # connection lost during the EXEC is a ``WatchError`` too, whether the write landed or
+        # not: the re-read finds this call's own hash where it did.
         async with client_ctx(RedisClient, self._redis_settings()) as r, r.pipeline() as pipe:
             while True:
                 try:
                     await pipe.watch(reverse_key)
-                    if await pipe.get(reverse_key):
+                    stored = await pipe.get(reverse_key)
+                    if stored == hashed:
+                        break
+                    if stored:
                         await pipe.unwatch()
                         raise DuplicateIdentityError(
                             f"user id {user_id!r} already has an identity record; revoke it "
@@ -183,14 +188,32 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
         return raw_key
 
     async def revoke(self, user_id: str) -> bool:
-        """Delete ``user_id``'s identity record and reverse lookup; return whether one existed."""
+        """Delete ``user_id``'s identity record and reverse lookup; return whether one existed.
+
+        The key is the one stored at the first read: a key minted for ``user_id`` meanwhile stays whole.
+        """
         reverse_key = self.settings.lookup_key(user_id)
-        async with client_ctx(RedisClient, self._redis_settings()) as r:
-            # The reverse lookup holds the plain hash string (pin the loose read to str).
-            hashed = cast("str | None", await r.get(reverse_key))
-            if not hashed:
-                return False
-            await r.delete(self.settings.record_key(hashed), reverse_key)
+        revoked: str | None = None
+        # WATCH the reverse lookup through the delete: one that changed in between aborts the
+        # EXEC and is read again, and no longer names the key where another call (or this one's
+        # own delete, its reply lost) revoked it.
+        async with client_ctx(RedisClient, self._redis_settings()) as r, r.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(reverse_key)
+                    hashed = cast("str | None", await pipe.get(reverse_key))
+                    if revoked is None:
+                        if not hashed:
+                            return False
+                        revoked = hashed
+                    elif hashed != revoked:
+                        break
+                    pipe.multi()
+                    pipe.delete(self.settings.record_key(revoked), reverse_key)
+                    await pipe.execute()
+                    break
+                except WatchError:
+                    continue
         return True
 
     async def update_description(self, user_id: str, description: str) -> bool:

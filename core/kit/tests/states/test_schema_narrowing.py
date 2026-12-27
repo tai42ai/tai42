@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 from typing import Any
 
@@ -11,6 +12,8 @@ from tai42_contract.states.errors import SchemaValidationError
 
 from tai42_kit.states.schema_narrowing import narrowing_reasons
 from tai42_kit.states.schema_rules import validate_schema
+from tai42_kit.states.templates import StateTemplate, compose_effective_schema, validate_template
+from tai42_kit.states.templates.trace import inject_trace
 
 
 def _state(properties: dict[str, Any], **root: Any) -> dict[str, Any]:
@@ -526,3 +529,299 @@ def test_every_reason_of_a_change_is_named() -> None:
         "$.b: type(s) ['string'] no longer accepted",
         "$.c: the field is now required",
     ]
+
+
+def _contact(*, note: bool = False) -> dict[str, Any]:
+    """A union of two models nothing tells apart."""
+    added = {"note": {"type": "string"}} if note else {}
+    fields = {"email": {"type": "string"}, "phone": {"type": "string"}, **added}
+    return {"oneOf": [{"type": "object", "properties": fields, "required": [name]} for name in ("email", "phone")]}
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+def test_an_unchanged_union_of_look_alike_models_leaves_an_added_field_compatible(keyword: str) -> None:
+    contact = {keyword: [{"type": "null"}, _contact()]}
+    old = _state({"contact": contact})
+    assert _reasons(old, _state({"contact": copy.deepcopy(contact), "note": {"type": "string"}})) == []
+
+
+def test_a_union_of_look_alike_models_made_nullable_or_opened_is_compatible() -> None:
+    old = _state({"contact": _contact()})
+    assert _reasons(old, _state({"contact": {"anyOf": [_contact(), {"type": "null"}]}})) == []
+    assert _reasons(old, _state({"contact": {"anyOf": _contact()["oneOf"]}})) == []
+
+
+def test_a_changed_union_of_look_alike_models_is_told_as_one_change() -> None:
+    old = _state({"contact": {"anyOf": [{"type": "null"}, _contact()]}})
+    new = _state({"contact": {"anyOf": [{"type": "null"}, _contact(note=True)]}})
+    assert _reasons(old, new) == ["$.contact: oneOf is changed"]
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_two_variants_with_no_value_in_common_are_told_apart_in_either_order(swapped: bool) -> None:
+    def union(**added: Any) -> dict[str, Any]:
+        variants = [
+            {"type": "object", "properties": {"v": {"type": "integer"}, **added}},
+            {"type": "object", "properties": {"v": {"const": "x"}}},
+        ]
+        return _state({"f": {"oneOf": variants[::-1] if swapped else variants}})
+
+    assert _reasons(union(), union(n={"type": "string"})) == []
+
+
+def test_a_dependent_schema_is_compared_by_what_it_asks() -> None:
+    def field(least: int) -> dict[str, Any]:
+        return _state({"f": {"type": "object", "dependentSchemas": {"a": {"minProperties": least}}}})
+
+    assert _reasons(field(3), field(2)) == []
+    assert _reasons(field(2), field(3)) == ["$.f: minProperties is tightened from 2 to 3"]
+    assert _reasons(_state({"f": {"type": "object"}}), field(2)) == ["$.f: minProperties is tightened from 0 to 2"]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"minProperties": 1},
+        {"maxProperties": 3},
+        {"patternProperties": {"^[a-z_]+$": {"type": "integer"}}},
+        {"propertyNames": {"pattern": "^[a-z]+$"}},
+        {"additionalProperties": False, "properties": {"a": {"type": "string"}}},
+    ],
+)
+def test_a_schema_that_starts_to_admit_the_write_stamp_is_compatible(rule: dict[str, Any]) -> None:
+    schema = _state({"f": {"type": ["object", "null"], **rule}})
+    assert _reasons(schema, inject_trace(schema)) == []
+
+
+def _traced(name: str, schema: dict[str, Any], *, on: bool = True, **more: Any) -> StateTemplate:
+    return validate_template(
+        {"kind": "state-template", "name": name, "schema": schema, "trace": {"enabled": on}, **more}
+    )
+
+
+_HELD = {"type": "object", "properties": {"q": {"type": "integer"}}, "maxProperties": 2}
+_HOLDING_AN_OBJECT = {
+    "a key pattern": {"type": "object", "patternProperties": {"^k": _HELD, "^[a-z_]+$": _HELD}},
+    "not": {"not": {"type": "object", "required": ["b"]}},
+    "if and then": {"if": {"type": "object", "required": ["b"]}, "then": {"type": "object", "required": ["c"]}},
+    "a list's first items": {"type": "array", "prefixItems": [_HELD]},
+    "a list's asked-for item": {"type": "array", "contains": _HELD},
+    "variants not told apart": {
+        "oneOf": [{"type": "object", "required": ["a"]}, {"type": "object", "required": ["b"]}],
+    },
+    "variants beside their type": {"type": "object", "anyOf": [{"required": ["a"]}, {"minProperties": 2}]},
+}
+
+
+@pytest.mark.parametrize("held", _HOLDING_AN_OBJECT.values(), ids=_HOLDING_AN_OBJECT.keys())
+@pytest.mark.parametrize("path", [[], ["box"]], ids=["the whole state", "one attachment"])
+def test_room_for_the_write_stamp_in_an_object_under_any_keyword_is_compatible(
+    held: dict[str, Any], path: list[str]
+) -> None:
+    held = copy.deepcopy(held)
+    if not path:
+        old = _state({"f": held})
+        new = inject_trace(old)
+    else:
+        base = _state({"own": _HELD})
+        old, new = (
+            compose_effective_schema(base, [(_traced("notes", _state({"f": held}), on=on), path, {})])
+            for on in (False, True)
+        )
+        assert new["properties"]["own"] == _HELD
+    assert new != old
+    assert _reasons(old, new) == []
+
+
+def test_a_reference_into_a_key_pattern_the_stamp_renames_is_compatible() -> None:
+    entry = {"type": "object", "not": {"$ref": "#/properties/f/patternProperties/%5E%5Ba-z_%5D+$/properties/q"}}
+    old = _state(
+        {"f": {"type": "object", "patternProperties": {"^[a-z_]+$": _HELD}}, "g": {"not": entry}},
+    )
+    assert _reasons(old, inject_trace(old)) == []
+
+
+_TITLED = {"type": "object", "properties": {"title": {"type": "string"}}}
+_TO_THE_TITLED = {"$ref": "#/properties/y"}
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [
+        {"type": "array", "items": _TO_THE_TITLED},
+        _TO_THE_TITLED,
+        {"anyOf": [_TO_THE_TITLED, {"type": "null"}]},
+        {"type": "object", "additionalProperties": _TO_THE_TITLED},
+        {"type": "object", "properties": {"k": _TO_THE_TITLED}},
+    ],
+    ids=["a list", "a lone reference", "a nullable reference", "an object's other keys", "an object's field"],
+)
+def test_room_for_the_write_stamp_inside_an_object_another_field_refers_to_is_compatible(
+    holder: dict[str, Any],
+) -> None:
+    base = copy.deepcopy(_state({"y": _TITLED, "history": holder}))
+    text = {"type": "object", "properties": {"text": {"type": "string"}}}
+    off = compose_effective_schema(base, [(_traced("notes", text, on=False), ["y", "notes"], {})])
+    on = compose_effective_schema(base, [(_traced("notes", text), ["y", "notes"], {})])
+    assert _reasons(base, on) == []
+    assert _reasons(off, on) == []
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        {"contains": _HELD},
+        {"contains": {"$ref": "#/$defs/held"}, "$defs": {"held": _HELD}},
+        {"contains": {"$ref": "#/shared/held"}, "shared": {"held": _HELD}, "default": [{"properties": "none"}]},
+    ],
+    ids=["its asked-for item", "a definition that item refers to", "a schema under a key of its own"],
+)
+def test_room_for_the_write_stamp_in_an_attachment_a_parameter_makes_a_list_is_compatible(
+    fragment: dict[str, Any],
+) -> None:
+    fragment = {"type": {"$parameter": "kind"}, **fragment}
+    parameters = {"kind": {"schema": {"type": "string"}, "default": "object"}}
+    base = _state({"y": _TITLED})
+    off, on = (
+        compose_effective_schema(
+            base, [(_traced("notes", fragment, on=on, parameters=parameters), ["y", "notes"], {"kind": "array"})]
+        )
+        for on in (False, True)
+    )
+    assert off != on
+    assert _reasons(off, on) == []
+
+
+def test_the_room_for_the_write_stamp_is_no_part_of_the_declared_schema_in_either_direction() -> None:
+    def state(most: int) -> dict[str, Any]:
+        return _state({"f": {"type": "object", "patternProperties": {"^k": {**_HELD, "maxProperties": most}}}})
+
+    assert _reasons(state(3), inject_trace(state(2))) == ["$.f: patternProperties is changed"]
+    assert _reasons(inject_trace(state(2)), state(2)) == []
+
+
+_AN_OBJECT = {"type": "object"}
+_LOOSENED = {
+    "an object made anything": (_AN_OBJECT, {}),
+    "an object made true": (_AN_OBJECT, True),
+    "a list's items dropped": ({"type": "array", "items": _AN_OBJECT}, {"type": "array"}),
+    "a map made a map of anything": ({"type": "object", "additionalProperties": _AN_OBJECT}, _AN_OBJECT),
+    "a type dropped beside a required field": ({"type": "object", "required": ["k"]}, {"required": ["k"]}),
+}
+
+
+@pytest.mark.parametrize(("held", "looser"), _LOOSENED.values(), ids=_LOOSENED.keys())
+@pytest.mark.parametrize(
+    ("path", "was_traced"),
+    [([], True), (["box"], True), (["box"], False)],
+    ids=["traced at the root", "traced at a path", "tracing turned on at the path"],
+)
+def test_a_loosened_object_is_compatible_under_tracing(
+    held: Any, looser: Any, path: list[str], was_traced: bool
+) -> None:
+    def composed(field: Any, on: bool) -> dict[str, Any]:
+        base, fragment = (_state({}), _state({"f": field})) if path else (_state({"f": field}), _TITLED)
+        return compose_effective_schema(base, [(_traced("notes", fragment, on=on), path, {})])
+
+    assert _reasons(composed(held, was_traced), composed(looser, True)) == []
+
+
+def test_two_spellings_of_one_reference_are_compared_as_one() -> None:
+    def state(ref: str) -> dict[str, Any]:
+        return _state({"f": {"not": {"$ref": ref}}}, **{"$defs": {"a b": {"type": "string"}}})
+
+    assert _reasons(state("#/$defs/a%20b"), state("#/$defs/a b")) == []
+
+
+# Each keyword the stamp's room touches, in the forms a person may declare it: left out, empty, and holding
+# something; the empty form of one that takes a value is left out.
+_ROOM_KEYWORDS: dict[str, list[dict[str, Any]]] = {
+    "properties": [{}, {"properties": {}}, {"properties": {"a": {"type": "string"}}}],
+    "dependentSchemas": [{}, {"dependentSchemas": {}}, {"dependentSchemas": {"a": {"required": ["b"]}}}],
+    "minProperties": [{}, {"minProperties": 0}, {"minProperties": 1}, {"minProperties": 1, "dependentSchemas": {}}],
+    "maxProperties": [{}, {"maxProperties": 2}, {"maxProperties": 2, "allOf": [{"required": ["a"]}]}],
+    "patternProperties": [
+        {},
+        {"patternProperties": {"^[a-z_]+$": {"type": "integer"}}},
+        {"patternProperties": {"(?i)^[A-Z_]+$": {"type": "integer"}}},
+    ],
+    "propertyNames": [{}, {"propertyNames": {"pattern": "^[a-z]+$"}}],
+}
+
+# Where the comparison reads a node's keywords: as an object, beside a lone reference, beside a union, inside not.
+_HOLDERS: dict[str, Any] = {
+    "an object": lambda node: {"type": "object", **node},
+    "beside a lone reference": lambda node: {"$ref": "#/$defs/P", **node},
+    "beside a union": lambda node: {"type": "object", "anyOf": [{"required": ["a"]}, {"required": ["b"]}], **node},
+    "inside not": lambda node: {"not": {"type": "object", **node}},
+}
+_DEFS = {"$defs": {"P": {"type": "object", "properties": {"a": {"type": "string"}}}}}
+
+
+@pytest.mark.parametrize("holder", _HOLDERS.values(), ids=_HOLDERS.keys())
+@pytest.mark.parametrize("evaluated", [False, True], ids=["", "beside unevaluatedProperties"])
+@pytest.mark.parametrize("forms", _ROOM_KEYWORDS.values(), ids=_ROOM_KEYWORDS.keys())
+def test_traced_and_untraced_schemas_are_compared_alike(
+    forms: list[dict[str, Any]], evaluated: bool, holder: Any
+) -> None:
+    def state(form: dict[str, Any]) -> dict[str, Any]:
+        node = {**form, "unevaluatedProperties": False} if evaluated else form
+        return _state({"f": holder(node)}, **_DEFS)
+
+    declared = [state(form) for form in forms]
+    for schema in declared:
+        validate_schema(schema)
+    traced = [inject_trace(schema) for schema in declared]
+    for old, new in itertools.product(range(len(forms)), repeat=2):
+        untraced = narrowing_reasons(declared[old], declared[new])
+        assert narrowing_reasons(traced[old], traced[new]) == untraced, (forms[old], forms[new], "both traced")
+        assert narrowing_reasons(declared[old], traced[new]) == untraced, (forms[old], forms[new], "turned on")
+        assert narrowing_reasons(traced[old], declared[new]) == untraced, (forms[old], forms[new], "turned off")
+
+
+_AT_DEFAULT = {
+    "properties {}": ({"type": "object"}, {"properties": {}}),
+    "dependentSchemas {}": ({"type": "object"}, {"dependentSchemas": {}}),
+    "required []": ({"type": "object"}, {"required": []}),
+    "required [] beside a reference": ({"$ref": "#/$defs/P"}, {"required": []}),
+    "required [] beside a union": ({"anyOf": [{"type": "string"}, {"type": "object"}]}, {"required": []}),
+    "minProperties 0": ({"type": "object"}, {"minProperties": 0}),
+    "minLength 0": ({"type": "string"}, {"minLength": 0}),
+    "minItems 0": ({"type": "array"}, {"minItems": 0}),
+    "uniqueItems false": ({"type": "array"}, {"uniqueItems": False}),
+    "minContains 1": ({"type": "array", "contains": {"type": "string"}}, {"minContains": 1}),
+}
+
+
+@pytest.mark.parametrize(("base", "default"), _AT_DEFAULT.values(), ids=_AT_DEFAULT.keys())
+@pytest.mark.parametrize(
+    "holder",
+    [lambda s: s, lambda s: {"not": s}, lambda s: {"anyOf": [s, {"type": "null"}]}],
+    ids=["as the field", "inside not", "as a branch"],
+)
+def test_a_keyword_at_what_leaving_it_out_means_is_compared_as_left_out(
+    base: dict[str, Any], default: dict[str, Any], holder: Any
+) -> None:
+    without = _state({"f": holder(base)}, **_DEFS)
+    with_default = _state({"f": holder({**base, **default})}, **_DEFS)
+    assert _reasons(without, with_default) == []
+    assert _reasons(with_default, without) == []
+
+
+def test_a_dependent_schema_taken_out_beside_unevaluated_properties_is_told_by_what_it_evaluated() -> None:
+    def field(**dependent: Any) -> dict[str, Any]:
+        node = {"type": "object", "properties": {"a": {}, "b": {}}, "unevaluatedProperties": False}
+        return _state({"f": {**node, "dependentSchemas": {"a": dependent}} if dependent else node})
+
+    assert _reasons(field(required=["b"]), field()) == []
+    assert _reasons(field(properties={"c": {}}), field()) == ["$.f.c: the field is removed"]
+
+
+def test_the_most_properties_of_an_object_with_room_for_the_stamp_are_compared_as_declared() -> None:
+    def state(**most: int) -> dict[str, Any]:
+        return inject_trace(_state({"f": {"type": "object", **most}}))
+
+    assert _reasons(state(maxProperties=2), state(maxProperties=3)) == []
+    assert _reasons(state(maxProperties=2), state()) == []
+    assert _reasons(state(maxProperties=3), state(maxProperties=2)) == ["$.f: maxProperties is tightened from 3 to 2"]
+    assert _reasons(state(), state(maxProperties=2)) == ["$.f: maxProperties 2 is added"]

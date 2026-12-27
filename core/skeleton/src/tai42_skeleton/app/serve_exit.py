@@ -12,7 +12,8 @@ admitted in this process have ended, and then sets ``AppStatus.should_exit``, th
 flag that ends the long-lived streams. The drain is one of the server's tasks, the ones
 uvicorn's stop waits for before the lifespan shutdown, so that shutdown — which cancels every
 tool run still in flight — runs after it, a run answered with ``202`` and no open connection
-included. A connection accepted between the signal and that tick is
+included. A server that stops with no signal, at its request limit, begins the same leaving and
+drain when it shuts down. A connection accepted between the signal and that tick is
 served like any other: its reply is written before the streams end. A call counts as
 answered once its reply is written: a streamable-HTTP call once its ``POST`` response is
 sent, an SSE call once its session stream has written the reply. uvicorn's
@@ -30,6 +31,7 @@ import contextvars
 import functools
 import logging
 import signal
+import socket
 from collections.abc import Callable
 from types import FrameType, MethodType
 from typing import Any
@@ -102,11 +104,12 @@ def _start_drain(server: uvicorn.Server) -> None:
 
 
 def arm_serve_exit(exit_drain: ExitDrain, stop_began: Callable[[str], object]) -> None:
-    """Chain the serve exit behind uvicorn's handler for every signal uvicorn captures.
+    """Chain the serve exit behind uvicorn's handler for every signal it captures, and into its own shutdown.
 
     Called on the serving loop while uvicorn's signal capture is installed. Switches the
-    response library's automatic drain off and, on the first captured signal, calls
-    ``stop_began`` with the signal's name — the worker's observation of the stop's start
+    response library's automatic drain off and, once, on the first captured signal or when the
+    server shuts down with none (its request limit), calls ``stop_began`` with the signal's name
+    or ``"server stop"`` — the worker's observation of the stop's start
     (:meth:`~tai42_skeleton.app.lifecycle.bus_subscription.BusSubscriptionMixin.stop_began`) —
     and starts :func:`end_streams_after_in_flight_replies`, both on the serving loop. Declares
     the server's graceful-shutdown cap, read at call time, as the runtime phase of this
@@ -121,6 +124,15 @@ def arm_serve_exit(exit_drain: ExitDrain, stop_began: Callable[[str], object]) -
     exit_drain.declare(lambda: server.config.timeout_graceful_shutdown)
     loop = asyncio.get_running_loop()
     started = False
+    shut_down = server.shutdown
+
+    async def shutdown(sockets: list[socket.socket] | None = None) -> None:
+        nonlocal started
+        if not started:
+            started = True
+            stop_began("server stop")
+            _start_drain(server)
+        await shut_down(sockets=sockets)
 
     def handle(signum: int, frame: FrameType | None) -> None:
         nonlocal started
@@ -132,6 +144,7 @@ def arm_serve_exit(exit_drain: ExitDrain, stop_began: Callable[[str], object]) -
             loop.call_soon_threadsafe(_start_drain, handler.__self__)
 
     AppStatus.disable_automatic_graceful_drain()
+    server.shutdown = shutdown
     for sig in previous:
         signal.signal(sig, handle)
 

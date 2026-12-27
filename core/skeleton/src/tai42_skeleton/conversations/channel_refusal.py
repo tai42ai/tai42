@@ -41,9 +41,9 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     message of the reply failed by receipt, which ends the record ``failed`` by the receipt door or by
     the settle of its send; the participant is then sent
     the SAME uniform client-safe text a failed turn the participant sent is answered with, through the
-    same channel, resolved via the route's ``reply_texts.error`` when it carries one (a route-lookup
-    fault falls back to the built-in text). A transport end of a reply whose counted message the channel
-    already reported failed sends it too, once, from the write that ends the record.
+    same channel, resolved via the route's ``reply_texts.error`` in the conversation's language when it
+    holds one (a fault reading either falls back to the built-in text). A transport end of a reply whose counted
+    message the channel already reported failed sends it too, once, from the write that ends the record.
 
     The notice is a ``notice`` send record of its own, bounded by ``delivery_send_timeout_seconds``
     and never retried; it never changes the state of the failed reply's record. The send is
@@ -59,25 +59,12 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     if not answers_participant_turn(record):
         return
 
-    from tai42_skeleton.conversations import cache
     from tai42_skeleton.conversations.turn.outcome import _error_answer_text
+    from tai42_skeleton.conversations.turn.standing_locales import line_wording
 
-    try:
-        route = await cache.get_conversations_manager().get_route(record.route_name)
-    except Exception:
-        # The route only enriches the notice text (its ``reply_texts.error``); a manager/store
-        # fault on this lookup falls back to the built-in uniform text — logged loudly, never
-        # silent. A store fault on the notice's own record write below stops the notice.
-        logger.error(
-            "conversations: could not resolve route %r to enrich the could-not-deliver notice for record %s; "
-            "falling back to the built-in uniform text",
-            record.route_name,
-            record.message_id,
-            exc_info=True,
-        )
-        route = None
+    route, locales = await line_wording(record)
     notification = ChannelNotification(
-        message=_error_answer_text(route),
+        message=_error_answer_text(route, locales),
         recipient=record.client_address,
         sender_identity=record.our_identity,
     )

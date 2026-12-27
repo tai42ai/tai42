@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
+from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.sessions.ask_end_events import ASK_END_EVENTS
@@ -77,8 +78,11 @@ _OPEN_TURN_SQL: Final = (
     "AND ended.seq > started.seq)"
 )
 
+_KIND_EVENTS: Final = "(" + ", ".join(f"'{name}'" for name in sorted(KIND_EVENT_NAMES)) + ")"
+
 _NEWEST_FRAME_SQL: Final = (
-    "SELECT frame_id FROM session_events WHERE session_id = %s AND frame_id IS NOT NULL ORDER BY seq DESC LIMIT 1"
+    "SELECT frame_id FROM session_events WHERE session_id = %s AND frame_id IS NOT NULL "  # noqa: S608 -- constant fragment
+    f"AND event IN {_KIND_EVENTS} ORDER BY seq DESC LIMIT 1"
 )
 
 _BRIDGE_RESULT_SQL: Final = (
@@ -244,7 +248,11 @@ async def open_turn_started(session_id: str) -> LoggedEvent | None:
 
 
 async def newest_frame_id(session_id: str) -> str | None:
-    """The newest ``frame_id`` the session's log holds, whichever event carries it."""
+    """The newest ``frame_id`` among the kind's events, which the kind writes in its frames' order.
+
+    The platform's rows that carry a frame, an ``ask`` and an engine turn's ``turn.started``, are written beside
+    them, in no order with them.
+    """
     row = await _first(_NEWEST_FRAME_SQL, (session_id,))
     return None if row is None else str(row[0])
 

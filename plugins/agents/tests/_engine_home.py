@@ -2,7 +2,7 @@
 
 The home holds the engine's code as the session does, ``engine/``, beside ``engine_probe``: an entry whose
 daemon is a small engine, told what to do by the ``options`` of its ``start`` frame. A home runs that entry,
-or the engine's own.
+or the engine's own, through ``engine_noted``.
 """
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from __future__ import annotations
 import fcntl
 import os
 import signal
-import socket
-import struct
 import subprocess
 import sys
 from dataclasses import replace
@@ -28,6 +26,27 @@ from ._waits import DEADLINE_SECONDS, wait_until
 ENGINE_ID = "life-1"
 SDK_VERSION = "0.2.187"
 OUTPUT_BYTES = 786432
+
+# Runs the entry its first argument names, each daemon it starts noted before the daemon does anything.
+_NOTED = """
+import os, runpy, sys
+from engine import life
+
+start = life.start
+
+
+def start_noted(engine_home, stdin, daemon):
+    def noted(frame, listening):
+        with open("pids", "a") as pids:
+            pids.write(f"{os.getpid()}\\n")
+        daemon(frame, listening)
+
+    return start(engine_home, stdin, noted)
+
+
+life.start = start_noted
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)
+"""
 
 _ENTRY = '''
 import asyncio, os, subprocess, sys, time
@@ -75,8 +94,6 @@ class Engine:
 
 
 def daemon(frame, listening):
-    with open("pids", "a") as pids:
-        pids.write(f"{os.getpid()}\\n")
     options = frame.options
     if "child" in options:
         child = subprocess.Popen([sys.executable, "-c", CHILD, options["child"]], stdout=subprocess.PIPE)
@@ -151,11 +168,12 @@ class EngineHome:
             if module.name.endswith(".py"):
                 (code / module.name).symlink_to(str(module))
         (path / "engine_probe.py").write_text(_ENTRY)
+        (path / "engine_noted.py").write_text(_NOTED)
 
     def run(self, *command: str, output_bytes: int | str = OUTPUT_BYTES) -> subprocess.Popen[bytes]:
         """Run the entry as the holder does, from the home, its stdio on pipes."""
         process = subprocess.Popen(
-            [sys.executable, "-m", self._entry, *command],
+            [sys.executable, "-m", "engine_noted", self._entry, *command],
             cwd=self.path,
             env={**os.environ, "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": str(output_bytes)},
             stdin=subprocess.PIPE,
@@ -216,11 +234,6 @@ class EngineHome:
 def start_daemon(home: EngineHome, stdin: bytes | None = None) -> None:
     """Start the engine's own daemon on ``home``, the working directory."""
     assert home.start(stdin) == (0, "")
-    # The socket's peer is the process that listens: the daemon, which the home ends with the test.
-    with socket.socket(socket.AF_UNIX) as peer:
-        peer.connect("engine.sock")
-        pid, _, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-    (home.path / "pids").write_text(f"{pid}\n")
 
 
 def ended(process: subprocess.Popen[bytes]) -> tuple[int, str]:

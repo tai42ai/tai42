@@ -25,6 +25,8 @@ _logger: Final = logging.getLogger(__name__)
 WORK_FINISHED: Final = "background.finished"
 
 _COMPLETED: Final = "completed"
+# The type of a command's task: its output file is the command's output, an agent's is the agent's transcript.
+_COMMAND: Final = "local_bash"
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -54,6 +56,7 @@ class Task:
     caller_run_id: str | None
     backgrounded: bool
     awaited: bool
+    is_command: bool
     turn: int
     finished: bool = False
 
@@ -165,6 +168,7 @@ class EngineTasks:
             caller_run_id=caller_run_id,
             backgrounded=_is_backgrounded(message),
             awaited=data.get("awaited") is True,
+            is_command=message.task_type == _COMMAND,
             turn=turn,
         )
         await self._record(task)
@@ -193,7 +197,13 @@ class EngineTasks:
             await self._record(replace(task, finished=True))
             return []
         result, result_path = await asyncio.to_thread(
-            finished_result, message.data, self._event_result_max_bytes, self._outbox_dir, task.turn, task.work_id
+            finished_result,
+            message.data,
+            self._event_result_max_bytes,
+            self._outbox_dir,
+            task.turn,
+            task.work_id,
+            is_command=task.is_command,
         )
         data: dict[str, Any] = {"work_id": task.work_id, "ok": message.status == _COMPLETED, "result": result}
         if result_path is not None:
@@ -237,13 +247,18 @@ def _is_backgrounded(message: TaskStartedMessage | TaskUpdatedMessage) -> bool:
 
 
 def finished_result(
-    notification_data: Mapping[str, Any], event_result_max_bytes: int, outbox_dir: Path, turn: int, work_id: str
+    notification_data: Mapping[str, Any],
+    event_result_max_bytes: int,
+    outbox_dir: Path,
+    turn: int,
+    work_id: str,
+    *,
+    is_command: bool,
 ) -> tuple[str, str | None]:
     """A finished work's output, and the workspace-relative path that holds it whole where it passes the bound."""
     summary: str = notification_data["summary"]
     output_file: str = notification_data["output_file"]
-    # Where the summary is an agent's report, the output file is the agent's transcript.
-    if notification_data.get("summary_is_report") is True or output_file == "":
+    if not is_command or output_file == "":
         return _text_result(summary, event_result_max_bytes, outbox_dir, turn, work_id)
     with Path(output_file).open("rb") as output:
         content = output.read(event_result_max_bytes + 1)

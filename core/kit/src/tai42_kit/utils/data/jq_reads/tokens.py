@@ -145,8 +145,10 @@ def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], in
         if kind == "blank":
             continue
         if kind == "comment":
-            comment = m.group()
-            if comment.endswith("\\") or "\r" in comment:
+            # jq ends a comment at the line feed, and joins the next line where a backslash that no other one escapes
+            # stands before the line feed or before its carriage return.
+            line = m.group().removesuffix("\r")
+            if (len(line) - len(line.rstrip("\\"))) % 2:
                 raise UnboundedProgramError("a comment continued onto the next line")
             if in_interpolation:
                 raise UnboundedProgramError("a comment inside a string interpolation")

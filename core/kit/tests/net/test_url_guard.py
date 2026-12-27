@@ -16,7 +16,7 @@ import pytest
 
 from tai42_kit.net import url_guard
 from tai42_kit.net.name_lookup_testing import lookup_answering
-from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
+from tai42_kit.net.url_guard import HostLookupError, UrlGuardError, UrlGuardSettings
 from tai42_kit.time_testing import park_until_blocking, poll_until
 
 from .conftest import enable_url_guard
@@ -56,19 +56,21 @@ async def test_resolve_and_validate_rejects_any_blocked_address_in_a_multi_addre
 
 
 async def test_resolve_and_validate_raises_when_resolution_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A DNS failure surfaces as a loud guard error, never a silent pass."""
+    """A failed lookup is its own loud error, not a refusal of the guard."""
     enable_url_guard(monkeypatch)
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({}))
-    with pytest.raises(UrlGuardError, match="cannot resolve host"):
+    with pytest.raises(HostLookupError, match=r"cannot resolve host 'nope\.invalid'") as failed:
         await url_guard.resolve_and_validate("nope.invalid")
+    assert not isinstance(failed.value, UrlGuardError)
+    assert isinstance(failed.value.__cause__, socket.gaierror)
 
 
 async def test_resolve_and_validate_raises_when_no_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_url_guard(monkeypatch)
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"empty.test": []}))
-    with pytest.raises(UrlGuardError, match="resolved to no addresses"):
+    with pytest.raises(HostLookupError, match="resolved to no addresses"):
         await url_guard.resolve_and_validate("empty.test")
 
 
@@ -97,7 +99,7 @@ async def test_a_name_that_cannot_be_encoded_is_a_failed_lookup(monkeypatch: pyt
     with pytest.raises(socket.gaierror) as failed:
         await url_guard.resolve_addresses(host)
     assert isinstance(failed.value.__cause__, UnicodeError)
-    with pytest.raises(UrlGuardError, match="cannot resolve host"):
+    with pytest.raises(HostLookupError, match="cannot resolve host"):
         await url_guard.resolve_and_validate(host)
 
 

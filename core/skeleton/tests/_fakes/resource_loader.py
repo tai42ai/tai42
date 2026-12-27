@@ -29,6 +29,6 @@ class ScriptedResourceLoader:
             raise self._raise
         return self._loaded
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         self.render_calls.append((text.content, text.kwargs))
         return self._rendered

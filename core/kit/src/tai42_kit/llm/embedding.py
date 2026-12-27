@@ -10,12 +10,19 @@ refused naming both.
 """
 
 import asyncio
-from functools import lru_cache
 from typing import Any
 
 from langchain_core.embeddings import Embeddings
 
-from tai42_kit.llm._carry import carried, parameters, refuse_twice, set_client_option
+from tai42_kit.llm._carry import (
+    carried,
+    field_names,
+    fields_lifted,
+    parameters,
+    refuse_twice,
+    set_client_option,
+)
+from tai42_kit.llm._model_cache import ModelCache
 from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.models import (
@@ -34,16 +41,19 @@ _MISTRAL_NAMES = {"base_url": "endpoint"}
 
 
 async def get_embedding_async(provider: str, **kwargs) -> Embeddings:
-    """Build (or return the cached) ``Embeddings`` client for ``provider``, off the event loop."""
-    return await asyncio.to_thread(get_embedding, provider=provider, **kwargs)
+    """Build (or return the running loop's cached) ``Embeddings`` client for ``provider``, off the event loop."""
+    return await asyncio.to_thread(_cached_embedding.here(), provider, KwargsCacheKey(kwargs))
 
 
 def get_embedding(provider: str, **kwargs) -> Embeddings:
-    """Build (or return the cached) ``Embeddings`` client for ``provider`` with the given kwargs."""
-    return _cached_embedding(provider, KwargsCacheKey(kwargs))
+    """Build (or return the cached) ``Embeddings`` client for ``provider`` with the given kwargs.
+
+    A client is kept for the event loop it was asked for on.
+    """
+    return _cached_embedding.here()(provider, KwargsCacheKey(kwargs))
 
 
-@lru_cache(maxsize=64)
+@ModelCache
 def _cached_embedding(provider: str, kwargs_key: KwargsCacheKey) -> Embeddings:
     # The caller's original kwargs flow to the constructor untouched (no JSON
     # round trip); secrets are unwrapped only at this seam.
@@ -141,6 +151,19 @@ _OPENAI_SHAPE = (
 )
 
 
+# The settings that choose how the class turns a text into tokens.
+_OPENAI_TOKEN_CHOICES = frozenset(
+    {
+        "check_embedding_ctx_length",
+        "embedding_ctx_length",
+        "tiktoken_enabled",
+        "tiktoken_model_name",
+        "allowed_special",
+        "disallowed_special",
+    }
+)
+
+
 def _build_openai_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
     """An ``OpenAIEmbeddings`` built from flat settings.
 
@@ -149,10 +172,14 @@ def _build_openai_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embedding
     one agent line; a caller's per-call ``extra_headers`` agent (flat or in ``model_kwargs``) would set
     it a second time and is refused. ``openai_api_version`` (alias ``api_version``), ``headers``,
     ``retry_min_seconds`` and ``retry_max_seconds`` are declared but never read by the class; it fills
-    ``input`` and ``model`` in each call itself.
+    ``input`` and ``model`` in each call itself. The class sends a text as token numbers, which a server
+    at an address of the caller's may not take, so there the text itself is sent unless a token setting is given.
     """
     from openai.resources import Embeddings as EmbeddingsCall
 
+    kwargs = fields_lifted("openai", kwargs, cls)
+    if field_names(cls, "base_url") & kwargs.keys() and _OPENAI_TOKEN_CHOICES.isdisjoint(kwargs):
+        kwargs["check_embedding_ctx_length"] = False
     if "user_agent" in kwargs:
         _refuse_extra_headers_agent(kwargs)
     _user_agent_header("openai", kwargs, ("default_headers", "User-Agent"))

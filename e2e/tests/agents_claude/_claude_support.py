@@ -20,6 +20,7 @@ from typing import Any, Final
 
 import pytest
 from tai42_contract.agent_kinds import KIND_EVENT_NAMES
+from tai42_kit.process_stat import process_stat_fields
 
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import bridge_names, protocol
@@ -459,12 +460,14 @@ def engine_daemon(stack: TaiStack, session_id: str) -> int | None:
     for pid, arguments in session_processes(stack, session_id):
         if arguments[1:3] != ["-m", "engine.tai_engine"]:
             continue
+        fields = process_stat_fields(pid)
         # A process that ended since the listing leads nothing.
-        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-            # The fields after the command's closing parenthesis: state, parent, group, session.
-            _, _, group, session = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[:4]
-            if int(group) == pid != int(session):
-                return pid
+        if not fields:
+            continue
+        # The first fields: state, parent, group, session.
+        _, _, group, session = fields[:4]
+        if int(group) == pid != int(session):
+            return pid
     return None
 
 

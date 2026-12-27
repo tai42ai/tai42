@@ -31,7 +31,7 @@ from tai42_e2e_fixtures.media_results import (
     STRUCTURED,
 )
 
-from ._model_call_support import called, last_tool_message, refused, registered_preset, text_input, tool_blocks
+from ._model_call_support import called, refused, registered_preset, text_input, tool_result_blocks
 
 pytestmark = pytest.mark.needs("helper:llm", "setting:checkpoint:redis")
 
@@ -75,9 +75,9 @@ async def _tool_name(stack: TaiStack, uniq: Callable[[str], str], form: str, thr
     return _TOOL, {"form": form}
 
 
-async def _tool_message_of(
+async def _result_of(
     stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
-) -> dict[str, Any]:
+) -> list[Any]:
     name, arguments = await _tool_name(stack, uniq, form, through_preset)
     llm_stub.reset()
     llm_stub.script([{"tool_call": {"name": name, "arguments": arguments}}, {"content": "read it"}])
@@ -85,7 +85,7 @@ async def _tool_message_of(
     body = await called(stack.api(), {"input": text_input(uniq("read the server's answer")), "tools": [name]})
 
     assert body["answer"] == "read it"
-    return last_tool_message(llm_stub)
+    return tool_result_blocks(llm_stub)
 
 
 @pytest.mark.parametrize("through_preset", [False, True], ids=["tool", "preset"])
@@ -93,9 +93,9 @@ async def _tool_message_of(
 async def test_a_mounted_tool_s_media_reaches_the_model_in_the_server_s_order(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
+    blocks = await _result_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    assert tool_blocks(message) == _BLOCKS[form]
+    assert blocks == _BLOCKS[form]
 
 
 @pytest.mark.parametrize("through_preset", [False, True], ids=["tool", "preset"])
@@ -123,9 +123,9 @@ async def test_a_mounted_tool_s_error_answer_reaches_the_model_as_its_whole_json
     kind: str,
     through_preset: bool,
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
+    blocks = await _result_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    (whole,) = tool_blocks(message)
+    (whole,) = blocks
     assert whole["isError"] is True, whole
     assert [block["type"] for block in whole["content"]] == [kind]
 

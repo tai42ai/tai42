@@ -21,6 +21,7 @@ from tai42_kit.states.templates import (
     validate_template_document,
     validate_template_fragment,
 )
+from tai42_kit.states.templates.parameters import iter_marker_names
 
 from ._schema_refusals import APPLICATOR, M20, meta_schema_id_taken, not_an_index
 from ._template_documents import program_template_doc, template_doc
@@ -497,3 +498,109 @@ def test_the_program_bodies_are_listed_with_their_sites_in_document_order() -> N
         ("reconcile.close", TemplatedText(content="[]")),
         ("reconcile.input.check", TemplatedText(id="stored-input")),
     ]
+
+
+# --------------------------------------------------------------------------- #
+# paths through references and combinators                                     #
+# --------------------------------------------------------------------------- #
+
+_ITEM = {"type": "object", "properties": {"done": {"type": "boolean"}}}
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        pytest.param({"$ref": "#/$defs/I"}, id="pointer"),
+        pytest.param({"$ref": "#item"}, id="anchor"),
+        pytest.param({"anyOf": [{"type": "null"}, {"$ref": "#/$defs/I"}]}, id="any-of"),
+        pytest.param({"allOf": [{"properties": {"n": {}}}, {"oneOf": [{"$ref": "#/$defs/I"}]}]}, id="nested"),
+    ],
+)
+async def test_a_path_is_followed_through_references_and_combinators(items: dict[str, Any]) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": items}},
+        "$defs": {"I": {"$anchor": "item", **_ITEM}},
+    }
+    writes = {"tick": {"purpose": "update", "writes": [["items", "*", "done"]], "jq": {"content": "[]"}}}
+    validate_template(
+        template_doc(schema=schema, regimes=[{"path": ["items", "*", "done"], "regime": "single"}], template_jq=writes)
+    )
+    for path in (["items", "*", "late"], ["items", "*", "done", "x"]):
+        with pytest.raises(TemplateValidationError, match="is not a property of the fragment"):
+            validate_template(template_doc(schema=schema, regimes=[{"path": path, "regime": "single"}]))
+
+
+async def test_a_path_through_a_shape_that_refers_to_itself_ends() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"tree": {"$ref": "#/$defs/N"}},
+        "$defs": {
+            "N": {"type": "object", "properties": {"next": {"anyOf": [{"$ref": "#/$defs/N"}, {"type": "null"}]}}}
+        },
+    }
+    validate_template(
+        template_doc(schema=schema, regimes=[{"path": ["tree", "next", "next", "next"], "regime": "single"}])
+    )
+    with pytest.raises(TemplateValidationError, match="'other' in"):
+        validate_template(
+            template_doc(schema=schema, regimes=[{"path": ["tree", "next", "other"], "regime": "single"}])
+        )
+
+
+# --------------------------------------------------------------------------- #
+# keywords left to a required parameter                                       #
+# --------------------------------------------------------------------------- #
+
+
+def _open(schema: dict[str, Any], **over: Any) -> dict[str, Any]:
+    """A template whose fragment is ``schema``, with every marker's parameter required and of any type."""
+    return template_doc(schema=schema, parameters={name: {"schema": {}} for name in iter_marker_names(schema)}, **over)
+
+
+def _marker(name: str = "p") -> dict[str, str]:
+    return {"$parameter": name}
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        pytest.param({"type": "string", "maxLength": _marker()}, id="limit"),
+        pytest.param({"enum": _marker()}, id="choices"),
+        pytest.param({"type": _marker()}, id="type"),
+        pytest.param({"type": ["null", _marker()]}, id="one-type"),
+        pytest.param({"type": "object", "required": ["a", _marker()]}, id="one-required-field"),
+        pytest.param({"pattern": _marker(), "description": _marker("q")}, id="pattern"),
+        pytest.param({"$ref": _marker()}, id="reference"),
+        pytest.param({"$ref": "#/$defs/late/properties/x"}, id="reference-into-a-parameter"),
+        pytest.param({"$ref": "#/x-lib/R"}, id="reference-target-under-an-unknown-keyword"),
+        pytest.param({"anyOf": _marker()}, id="branches"),
+        pytest.param({"properties": _marker()}, id="fields"),
+        pytest.param({"allOf": [{"minimum": _marker()}]}, id="nested"),
+    ],
+)
+async def test_any_keywords_value_may_be_left_to_a_required_parameter(keywords: dict[str, Any]) -> None:
+    validate_template(
+        _open(
+            {
+                "type": "object",
+                "properties": {"a": keywords},
+                "$defs": {"late": _marker("late")},
+                "x-lib": {"R": {"maxLength": _marker("most")}},
+            }
+        )
+    )
+
+
+async def test_a_fault_beside_an_open_keyword_is_still_refused() -> None:
+    for keywords in ({"maxLength": _marker(), "minLength": -1}, {"maxLength": _marker(), "$ref": "#/$defs/none"}):
+        with pytest.raises(TemplateValidationError, match="is not a valid object schema"):
+            validate_template(_open({"type": "object", "properties": {"a": keywords}}))
+
+
+@pytest.mark.parametrize("keyword", ["properties", "$ref", "anyOf"])
+async def test_a_path_into_a_shape_left_to_a_parameter_is_accepted(keyword: str) -> None:
+    schema = {"type": "object", "properties": {"a": {keyword: _marker()}, "b": {"maxLength": _marker("n")}}}
+    validate_template(_open(schema, regimes=[{"path": ["a", "k"], "regime": "single"}]))
+    with pytest.raises(TemplateValidationError, match="'k' in"):
+        validate_template(_open(schema, regimes=[{"path": ["b", "k"], "regime": "single"}]))

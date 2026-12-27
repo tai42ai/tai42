@@ -74,6 +74,7 @@ def turn_payload(
     record: ConversationRecord,
     batch: Batch,
     person: Person | None,
+    locales: tuple[str, ...],
     params: dict[str, str] | None,
     form: dict[str, Any] | None,
     form_tag: str | None,
@@ -102,7 +103,13 @@ def turn_payload(
         "route": route.route_name,
         "thread_id": thread_id,
         "turn": _turn_block(
-            record, route, person=person, thread_id=thread_id, reply_window=reply_window, unseen=unseen
+            record,
+            route,
+            person=person,
+            locales=locales,
+            thread_id=thread_id,
+            reply_window=reply_window,
+            unseen=unseen,
         ),
     }
     if record.inbound_kind == "event":

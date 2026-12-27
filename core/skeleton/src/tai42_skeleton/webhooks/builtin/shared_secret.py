@@ -7,8 +7,8 @@ delivery method — it is NOT ``post_only``.
 
 Config: ``{"header": <header name>, "secret_env": <env var name>, "id_header":
 <header name>}``. The secret value is NEVER stored in the config — only the NAME
-of the env var holding it, resolved at verify time. A missing env var raises
-loudly (fails CLOSED).
+of the env var holding it, resolved at verify time. A missing or empty env var
+raises loudly (fails CLOSED).
 
 The secret is a static bearer token, so it carries no freshness of its own; the
 scheme therefore REQUIRES ``id_header`` naming a header the sender fills with a
@@ -70,10 +70,12 @@ class SharedSecretVerifier:
         if not isinstance(secret_env, str) or not secret_env:
             raise ValueError("shared_secret verifier config requires a non-empty 'secret_env'")
 
-        # A missing env var is an operator misconfiguration, not a request-level
-        # failure: raise loudly (KeyError -> HTTP 500) so the door fails CLOSED
+        # A missing or empty env var is an operator misconfiguration, not a request-level
+        # failure: raise loudly (KeyError / ValueError -> HTTP 500) so the door fails CLOSED
         # rather than silently treating an unresolved secret as a match/mismatch.
         secret = os.environ[secret_env]
+        if not secret:
+            raise ValueError(f"webhook secret environment variable {secret_env!r} is set but empty")
 
         provided = _lookup(headers, header_name)
         if provided is None:

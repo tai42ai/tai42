@@ -35,9 +35,6 @@ class _FakeModel:
     def __init__(self, reply: str) -> None:
         self.reply = reply
 
-    def bind(self, **kwargs):
-        return self
-
     async def ainvoke(self, messages, config=None):
         from langchain_core.messages import AIMessage
 
@@ -45,7 +42,10 @@ class _FakeModel:
 
 
 def test_client_tool_strips_injected_ctx_and_runs_via_bridge(monkeypatch, caplog):
-    monkeypatch.setattr(sampling_bridge, "platform_llm", lambda: _FakeModel("42 apples"))
+    async def platform_llm(**_settings):
+        return _FakeModel("42 apples")
+
+    monkeypatch.setattr(sampling_bridge, "platform_llm", platform_llm)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):

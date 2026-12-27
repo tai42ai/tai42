@@ -10,6 +10,7 @@ import pytest
 from pydantic import BaseModel
 
 from tai42_contract.agent_kinds import (
+    Acknowledged,
     AgentKind,
     ConnectionEntries,
     ConnectionsSetting,
@@ -94,6 +95,7 @@ def test_the_unbound_runtime_offers_open_turn_fail_and_engine_gone_and_no_emit()
         "open_turn",
         "fail",
         "engine_gone",
+        "acknowledged",
         "hold_ended",
         "wait_hold_end",
     }
@@ -105,6 +107,12 @@ def test_the_unbound_runtime_reads_its_hold_s_end_and_waits_for_it() -> None:
     assert isinstance(inspect.getattr_static(SessionRuntime, "hold_ended"), property)
     assert inspect.iscoroutinefunction(SessionRuntime.wait_hold_end)
     assert list(inspect.signature(SessionRuntime.wait_hold_end).parameters) == ["self"]
+
+
+def test_the_unbound_runtime_reads_what_the_log_holds_of_the_engine_s_frames() -> None:
+    assert inspect.iscoroutinefunction(SessionRuntime.acknowledged)
+    assert list(inspect.signature(SessionRuntime.acknowledged).parameters) == ["self"]
+    assert get_type_hints(SessionRuntime.acknowledged)["return"] is Acknowledged
 
 
 def test_a_runtime_s_refusals_are_two_types_a_kind_tells_apart_by_type_alone() -> None:

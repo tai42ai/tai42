@@ -81,9 +81,9 @@ class ConversationMessage(BaseModel):
     locale: str | None = Field(
         default=None,
         description=(
-            "The end user's BCP 47 language tag (e.g. ``he-IL``). Captured onto the turn's "
-            "subject so the platform's rendering layer resolves every template and list format "
-            "against it — the caller states the language, the run never selects one. ``null`` "
+            "The end user's BCP 47 language tag (e.g. ``he-IL``): this message's hint of the "
+            "conversation's language. The language the conversation's run last stated and the "
+            "person's stored one are tried before it, the route's ``locale`` after it. ``null`` "
             "means none supplied (no silent default)."
         ),
     )

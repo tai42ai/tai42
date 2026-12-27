@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from tai42_contract.conversations import BlankInboundTextError, ConversationRoute, ReplyTo
+from tai42_contract.conversations import BlankInboundTextError, ConversationRoute, Person, ReplyTo
 from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_contract.locale import normalize_optional_locale
 
@@ -15,6 +15,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.caps import AddressAdmission, get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
+from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.reply_to import resolve_reply_to
@@ -34,7 +35,7 @@ from tai42_skeleton.conversations.turn.routing import (
     _Multichannel,
     _multichannel_context,
     _resolve_channel_route,
-    _resolve_thread_id,
+    _resolve_thread,
 )
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn, _spawn_intake_resolution
 
@@ -130,7 +131,8 @@ async def accept(
         address=address,
         accountable=cap_bucket,
     )
-    thread_id = await _resolve_thread_id(route, multichannel, address)
+    thread = await _resolve_thread(route, multichannel, address)
+    thread_id = thread.thread_id
     store = cache.get_conversations_manager().records
 
     owner = await store.get_inbound_owner(channel, provider_message_id)
@@ -161,6 +163,7 @@ async def accept(
             channel=channel,
             message_id=message_id,
             thread_id=thread_id,
+            person=thread.person,
             client_address=address,
             text=text,
             provider_message_id=provider_message_id,
@@ -169,6 +172,7 @@ async def accept(
             form_tag=checked_form_tag,
             attachments=checked_attachments,
             location=checked_location,
+            locale=checked_locale,
             inbound_reply_to=inbound_reply_to,
         )
     if admission is AddressAdmission.SHED_SILENT:
@@ -186,6 +190,7 @@ async def accept(
             form_tag=checked_form_tag,
             attachments=checked_attachments,
             location=checked_location,
+            locale=checked_locale,
             inbound_reply_to=inbound_reply_to,
         )
 
@@ -307,6 +312,7 @@ async def _shed_with_reply(
     channel: str,
     message_id: str,
     thread_id: str,
+    person: Person | None,
     client_address: str,
     text: str,
     provider_message_id: str,
@@ -315,6 +321,7 @@ async def _shed_with_reply(
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
+    locale: str | None = None,
     inbound_reply_to: ReplyTo | None = None,
 ) -> str:
     """Answer an over-limit address with its one paid slow-down reply, in the turn path's order.
@@ -339,6 +346,7 @@ async def _shed_with_reply(
         inbound_attachments=attachments,
         inbound_location=location,
         inbound_reply_to=inbound_reply_to,
+        inbound_locale=locale,
         delivery_status=DeliveryStatus.ACCEPTED,
     )
     try:
@@ -358,10 +366,12 @@ async def _shed_with_reply(
         raise
     if owner != message_id:
         return owner
+    locales = await conversation_locales(route, thread_id=thread_id, person=person, inbound_locale=locale)
     completed = _outcome_record(
         intake,
-        _ResolvedOutcome(parts=[_text_part(reply_text(route, "slow_down", _SLOW_DOWN_TEXT))]),
+        _ResolvedOutcome(parts=[_text_part(reply_text(route, "slow_down", _SLOW_DOWN_TEXT, locales))]),
         route,
+        locales=locales,
         target_action="none",
         target=(route.target_kind, route.target_name),
         unseen_pending=None,
@@ -391,6 +401,7 @@ async def _shed_silently(
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
+    locale: str | None = None,
     inbound_reply_to: ReplyTo | None = None,
 ) -> str:
     """Drop a message from an address already given its slow-down reply this window.
@@ -412,6 +423,7 @@ async def _shed_silently(
         inbound_attachments=attachments,
         inbound_location=location,
         inbound_reply_to=inbound_reply_to,
+        inbound_locale=locale,
         delivery_status=DeliveryStatus.SHED,
         error=f"address {client_address!r} was over its rate cap after a prior slow-down reply",
     )

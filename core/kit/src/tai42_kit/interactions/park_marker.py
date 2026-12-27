@@ -41,7 +41,8 @@ def _marker_payload(content: Any, key: str) -> dict[str, Any] | None:
     if isinstance(value, str):
         try:
             value = json.loads(value)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
+            # No marker nests deep enough to exhaust the parser's recursion.
             return None
     if not (isinstance(value, dict) and key in value):
         return None
@@ -70,9 +71,9 @@ def suspended_interaction_marker(
     rather than silently claimed.
 
     ``interaction_ids`` are every ask this park represents and ``caller_interaction_ids`` the
-    subset addressed to the caller (``to="caller"``); both ride the wire so a driver reading
-    the marker off a serialized tool result can MERGE them when it surfaces a whole step
-    at one tool face.
+    asks addressed to the caller (``to="caller"``), a nested run's among them, which
+    ``interaction_ids`` may not name; both ride the wire so a driver reading the marker off a
+    serialized tool result can MERGE them when it surfaces a whole step at one tool face.
 
     Disclosure: the ``resume_owner`` field rides the MCP wire wherever a park sentinel is
     serialized, so it exposes an internal resume-tool NAME to the caller. That caller already
@@ -102,7 +103,8 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
 
     The payload is UNTRUSTED (tool-result content a model can also author), so it is
     SHAPE-CHECKED: one that is not a dict or carries no string ``interaction_id`` names nothing to
-    resume and yields ``None``; one whose id lists are missing or not lists of strings raises
+    resume and yields ``None``; one whose id lists are missing or not lists of strings, whose
+    ``resume_owner`` is not a string or whose ``expiry_at`` is not an ISO-8601 time with its zone raises
     :class:`~tai42_contract.interactions.MalformedParkMarkerError`. A claimer passes ``resume_owner``
     to :func:`~tai42_kit.interactions.park_adoption.assert_park_adoptable`, which refuses a marker
     naming no owner.
@@ -119,7 +121,27 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
             raise MalformedParkMarkerError(
                 f"park marker for interaction {interaction_id!r} lacks a valid {field!r} list"
             )
+    owner = payload.get("resume_owner")
+    if owner is not None and not isinstance(owner, str):
+        raise MalformedParkMarkerError(
+            f"park marker for interaction {interaction_id!r} names a 'resume_owner' that is not a string"
+        )
+    expiry_at = payload.get("expiry_at")
+    if expiry_at is not None and not _is_zoned_time(expiry_at):
+        raise MalformedParkMarkerError(
+            f"park marker for interaction {interaction_id!r} carries an 'expiry_at' that is not an ISO-8601 time "
+            f"with its zone"
+        )
     return payload
+
+
+def _is_zoned_time(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
 
 
 def resume_buffered_marker(remaining_ids: list[str]) -> dict[str, Any]:
@@ -161,7 +183,7 @@ def carries_park_marker(content: Any) -> bool:
     """Whether a tool result is one of the reserved park markers.
 
     Raises:
-        MalformedParkMarkerError: It is one whose id lists are not valid.
+        MalformedParkMarkerError: It is one with a field that is not valid.
     """
     return (
         read_suspended_interaction_marker(content) is not None

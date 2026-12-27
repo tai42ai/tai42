@@ -402,3 +402,45 @@ async def test_a_composed_schema_a_validator_cannot_use_is_refused() -> None:
 def test_a_base_schema_whose_root_id_names_a_meta_schema_is_refused_at_compose() -> None:
     with pytest.raises(SchemaValidationError, match="names a JSON Schema meta-schema"):
         compose_effective_schema({"$id": _APPLICATOR, "type": "object", "properties": {"m": {"$ref": _M20}}}, [])
+
+
+async def test_compose_a_tracing_root_attach_admits_the_stamp_in_the_states_own_objects() -> None:
+    base = {
+        "type": "object",
+        "properties": {
+            "profile": {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": False}
+        },
+        "additionalProperties": False,
+    }
+    template = validate_template(
+        _doc(name="m", schema={"type": "object", "properties": {"y": {"maxProperties": 1}}}, trace={"enabled": True})
+    )
+    effective = compose_effective_schema(base, [(template, [], {})])
+    stamp = {"at": "2026-01-01T00:00:00Z"}
+    assert _paths(effective, {"_trace": stamp, "profile": {"n": 1, "_trace": stamp}, "y": {"a": 1}}) == []
+    assert _paths(effective, {"profile": {"m": 1}}) == ["$.profile"]
+    assert _paths(effective, {"y": {"a": 1, "_trace": stamp}}) == []
+    assert _paths(effective, {"y": {"a": 1, "b": 2}}) == ["$.y"]
+
+
+async def test_compose_a_tracing_root_attach_counts_the_keys_of_an_unstamped_object_as_the_state_does() -> None:
+    base = {"type": "object", "properties": {"picks": {"type": "object", "maxProperties": 2}}}
+    template = validate_template(_doc(name="m", trace={"enabled": True}))
+    effective = compose_effective_schema(base, [(template, [], {})])
+    assert _paths(effective, {"picks": {"a": 1, "b": 2}}) == []
+    assert _paths(effective, {"picks": {"a": 1, "b": 2, "c": 3}}) == ["$.picks"]
+
+
+async def test_compose_a_tracing_root_attach_refuses_a_state_that_declares_the_stamps_name() -> None:
+    template = validate_template(_doc(name="m", trace={"enabled": True}))
+    base = {"type": "object", "properties": {"_trace": {"type": "string"}}}
+    with pytest.raises(AttachConflictError, match="collides with existing property '_trace'"):
+        compose_effective_schema(base, [(template, [], {})])
+
+
+async def test_compose_root_attach_refuses_an_identifier_and_says_to_remove_it() -> None:
+    template = validate_template(_doc(name="m", schema={"$id": "https://a.example/s", "type": "object"}))
+    with pytest.raises(AttachConflictError, match=re.escape("carries '$id' at its root")) as refused:
+        compose_effective_schema(_BASE, [(template, [], {})])
+    assert "remove it" in str(refused.value)
+    assert "attach it at a path" not in str(refused.value)

@@ -21,6 +21,8 @@ from typing import Any, Self
 
 import orjson
 import pytest
+from fastmcp.tools.base import ToolResult
+from mcp.types import ImageContent, TextContent
 from pydantic import BaseModel
 from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
@@ -50,6 +52,19 @@ class _SurrogateKeyModel(BaseModel):
     """A model whose ``data`` field is a dict keyed by a surrogate — un-encodable, not deep-walked."""
 
     data: dict
+
+
+class _KeyedModel(BaseModel):
+    """A leaf whose mapping takes any hashable key."""
+
+    data: dict[Any, str]
+
+
+@dataclass
+class _KeyedDataclass:
+    """A leaf whose mapping takes any hashable key."""
+
+    data: dict[Any, str]
 
 
 class _Coordinate(bytes, Enum):
@@ -487,6 +502,52 @@ def test_seam_flags_an_unencodable_model_leaf_with_the_field_path() -> None:
     assert excinfo.value.json_path == "$.payload"
     body = {"error": str(excinfo.value), "tool": excinfo.value.tool_name, "path": excinfo.value.json_path}
     json.dumps(body).encode("utf-8")
+
+
+def _image(extra: object) -> ImageContent:
+    return ImageContent(type="image", data="aGk=", mimeType="image/png", _meta={"extra": extra})
+
+
+async def emit_image_with_unwritable_extra() -> ToolResult:
+    """A tool whose one image block carries extra data JSON has no form for."""
+    return ToolResult(content=[_image(object())])
+
+
+async def emit_second_image_with_unwritable_extra() -> ToolResult:
+    """A tool whose second block carries extra data JSON has no form for."""
+    return ToolResult(content=[TextContent(type="text", text="before"), _image({frozenset({1}): 1})])
+
+
+async def emit_model_with_unwritable_key() -> dict:
+    """A tool whose result field is a model holding a mapping under a key no JSON object has."""
+    return {"payload": _KeyedModel(data={frozenset({1}): "v"})}
+
+
+async def emit_dataclass_with_unwritable_key() -> _KeyedDataclass:
+    """A tool whose result is a dataclass holding a mapping under a key no JSON object has."""
+    return _KeyedDataclass(data={frozenset({1}): "v"})
+
+
+@pytest.mark.parametrize(
+    ("tool_fn", "path"),
+    [
+        (emit_image_with_unwritable_extra, "$"),
+        (emit_second_image_with_unwritable_extra, "$[1]"),
+        (emit_model_with_unwritable_key, "$.payload"),
+        (emit_dataclass_with_unwritable_key, "$"),
+    ],
+)
+def test_seam_names_the_tool_and_the_place_of_what_no_encoder_writes(tool_fn: Callable[[], object], path: str) -> None:
+    with pytest.raises(ToolResultEncodingError) as refused:
+        _dispatch(tool_fn)
+    assert (refused.value.tool_name, refused.value.json_path) == (tool_fn.__name__, path)
+
+
+def test_a_block_below_a_run_end_is_refused_at_its_place_in_the_whole_return() -> None:
+    result = ToolResult(content=[TextContent(type="text", text="before"), _image(object())])
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result(RunEnd(run_delivery_id="rd-1", result=result))
+    assert refused.value.path == "$.result[1]"
 
 
 def test_seam_passes_an_encodable_emoji_unchanged() -> None:

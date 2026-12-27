@@ -3,7 +3,7 @@
 A life begins with the claim (``{kind}-{n}``, won by ``SET NX`` and a fresh generation) the
 subscription makes on its first connect, and ends with :meth:`WorkerBusLifeMixin.leave_census`,
 which the process's stop runs once its shutdown handlers are over and before its resources are
-torn down: the heartbeat is joined, the claim released and the row deleted. Between the two the
+torn down: the heartbeat is joined, then the claim and the row are deleted in one step. Between the two the
 heartbeat renews the claim and rewrites the row — on a thread of its own, or, in a process run under a
 process prelude, as a task of the subscription's loop (:class:`_Heartbeat`) — while the subscription is
 connected and through the whole stop. While the subscription runs it supervises the heartbeat: one
@@ -68,12 +68,14 @@ end
 return 0
 """
 
-# Compare-token release: delete the claim key only while this process still holds
-# the token, so a slot already retaken by a new holder is never released out from
-# under it.
+# Compare-token end of a life: delete the claim, the presence row and its index member in
+# one atomic step, only while this process still holds the token. A new holder can take the
+# slot as soon as the claim is gone, so nothing of the slot is deleted after that.
 _RELEASE_LUA = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
-    return redis.call('DEL', KEYS[1])
+    redis.call('DEL', KEYS[1], KEYS[2])
+    redis.call('SREM', KEYS[3], ARGV[2])
+    return 1
 end
 return 0
 """
@@ -290,12 +292,21 @@ class WorkerBusLifeMixin:
         return bool(result)
 
     async def _release_claim(self, r: Any, name: str) -> bool:
-        """Delete the claim key iff this process still holds the token (one atomic compare-token Lua step).
+        """Delete the claim, its presence row and the index member iff this process still holds the token.
 
-        Returns False on a miss — the slot already belongs to a new holder, so nothing was
-        released.
+        One atomic compare-token Lua step. Returns False on a miss — the slot already belongs to a
+        new holder, so nothing was deleted.
         """
-        result = await eval_script(r, _RELEASE_LUA, 1, self._settings.slot_key(name), self._claim_token)
+        result = await eval_script(
+            r,
+            _RELEASE_LUA,
+            3,
+            self._settings.slot_key(name),
+            self._settings.presence_key(name),
+            self._settings.presence_index,
+            self._claim_token,
+            name,
+        )
         return bool(result)
 
     def _start_heartbeat(self, name: str, presence_key: str) -> _Heartbeat:
@@ -477,17 +488,16 @@ class WorkerBusLifeMixin:
     async def leave_census(self) -> None:
         """End this process life's census record, once the stop's shutdown handlers are over.
 
-        Stops and joins the heartbeat, releases the claim (compare-token), and when the release
-        succeeded deletes the presence row and its index member in one transaction. A claim another
-        life already holds leaves that life's row untouched (logged at WARNING); a transport error
-        on the release or the delete leaves the keys to their TTL (logged at WARNING); any other
-        error raises. A no-op for a bus with no member identity (busless, pre-claim, a fork child).
+        Stops and joins the heartbeat, then releases the claim (compare-token) and deletes the
+        presence row and its index member with it, in one step. A claim another life already holds
+        leaves that life's row untouched (logged at WARNING); a transport error leaves the keys to
+        their TTL (logged at WARNING); any other error raises. A no-op for a bus with no member
+        identity (busless, pre-claim, a fork child).
         """
         identity = self._identity
         if self._local or identity is None or not identity.member:
             return
         await self._stop_heartbeat()
-        presence_key = self._settings.presence_key(identity.name)
         # ``fresh=True``: the stop runs outside any epoch lease, on the same dedicated kind of
         # connection the subscription and the heartbeat use. Transport-guarded: a blip is logged
         # and the keys left to their TTL, as a transport exit leaves them; any other error
@@ -499,19 +509,7 @@ class WorkerBusLifeMixin:
                 if not released:
                     logger.warning(
                         "worker bus: claim for %s was already reclaimed on stop — leaving its presence row untouched",
-                        presence_key,
-                    )
-                    return
-                try:
-                    # Delete the presence key and drop its index member in one transaction,
-                    # mirroring the atomic write: neither is left for the census to self-heal.
-                    pipe = r.pipeline(transaction=True)
-                    pipe.delete(presence_key)
-                    pipe.srem(self._settings.presence_index, identity.name)
-                    await pipe.execute()
-                except TRANSPORT_ERRORS:
-                    logger.warning(
-                        "worker bus: presence delete for %s failed (TTL will expire it)", presence_key, exc_info=True
+                        self._settings.presence_key(identity.name),
                     )
         except TRANSPORT_ERRORS:
             logger.warning(

@@ -24,10 +24,26 @@ def _claiming(ids: set[str], calls: list[tuple[str, str | None, list[str]]] | No
     return _filter
 
 
-def test_a_second_registration_under_one_owner_is_refused():
-    register_live_thread_filter("probe", _claiming(set()))
+async def _claims_all(provider: str, conn_string: str | None, thread_ids: Sequence[str]) -> Collection[str]:
+    return list(thread_ids)
+
+
+async def _claims_none(provider: str, conn_string: str | None, thread_ids: Sequence[str]) -> Collection[str]:
+    return []
+
+
+def test_another_function_under_one_owner_is_refused():
+    register_live_thread_filter("probe", _claims_all)
     with pytest.raises(ValueError, match="live-thread filter 'probe' is already registered"):
-        register_live_thread_filter("probe", _claiming(set()))
+        register_live_thread_filter("probe", _claims_none)
+    assert dict(live_thread_filters()) == {"probe": _claims_all}
+
+
+def test_the_same_function_registered_again_replaces_the_one_held():
+    held, imported_again = _claiming(set()), _claiming({"t1"})
+    register_live_thread_filter("probe", held)
+    register_live_thread_filter("probe", imported_again)
+    assert live_thread_filters()["probe"] is imported_again
 
 
 @pytest.mark.parametrize("owner", ["", "Probe", "1probe", "pro be", "probe!"])

@@ -147,8 +147,8 @@ def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
         assert params.get("session") == "s1"
         assert params.get("interaction") == "i1"
         assert params.get("outcome") == "aborted"
-        assert params.get("from") == "2026-01-01T00:00:00"
-        assert params.get("to") == "2026-02-01T00:00:00"
+        assert params.get("from") == "2026-01-01T00:00:00Z"
+        assert params.get("to") == "2026-02-01T00:00:00Z"
         assert params.get("cursor") == "Y3Vyc29y"
         assert params.get("page_size") == "25"
         return data_response({"items": [{"runId": "run_9", "outcome": "aborted"}], "next_cursor": None})
@@ -172,9 +172,9 @@ def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
             "--outcome",
             "aborted",
             "--from",
-            "2026-01-01T00:00:00",
+            "2026-01-01T00:00:00Z",
             "--to",
-            "2026-02-01T00:00:00",
+            "2026-02-01T00:00:00Z",
             "--cursor",
             "Y3Vyc29y",
             "--page-size",

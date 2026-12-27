@@ -44,9 +44,10 @@ class RunRow:
     dispatched (``None`` on a turn row). ``preset_name``/``preset_version`` are set for a dispatch
     of a registered preset. ``session_id`` and ``turn`` name a turn row's session and turn.
     ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort.
-    ``interaction_id`` is the lifecycle-correlation key: a row parked on a ``SuspendedInteraction``
-    carries the interaction id it parked on, and every later resume dispatch's row carries the SAME
-    id, so one equality query joins a logical run's parked and resume rows. ``error`` is the
+    ``interaction_id`` is the first question the row carries, kept from then on: the interaction id a
+    dispatch parked on, or the one a resume dispatch answers. A run resumed from one question and
+    stopped on another stays under the first, so the second question's id finds only the rows of its
+    own answer. ``error`` is the
     failure's text on a run whose ``outcome`` is ``error`` (``None`` on every other), each character
     the row cannot hold replaced by U+FFFD. ``ended_at`` is ``None`` while the run is still ``running``.
     ``cost_usd``, ``input_tokens`` and ``output_tokens`` are the figures the run reported (``None``:
@@ -104,8 +105,9 @@ class RunIndexFilter:
     """The read filter the list door passes the store — every field optional.
 
     An unset field is not filtered on. ``preset`` / ``version`` / ``principal`` / ``session`` /
-    ``interaction`` are equality matches (``interaction`` selects every row of one park's
-    lifecycle); ``outcome`` is one of :data:`RunOutcome`, ``running`` selecting the in-flight and
+    ``interaction`` are equality matches (``interaction`` selects the rows whose first question it
+    is: a run resumed from one question and stopped on another is found under the first alone);
+    ``outcome`` is one of :data:`RunOutcome`, ``running`` selecting the in-flight and
     crash-interrupted runs; ``t0`` / ``t1`` are an inclusive ``started_at`` range. ``principal``,
     ``session`` and ``interaction`` match only the rows whose ``principal`` the reader is: a row read
     as its facts only shows none of them.

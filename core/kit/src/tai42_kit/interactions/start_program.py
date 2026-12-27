@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.interactions.door_contract import DoorContractError
-from tai42_contract.template import TemplateRenderError
-
-from tai42_kit.interactions.door_contract import evaluate_door_contract
-from tai42_kit.utils.data import JqProgramError
+from tai42_kit.interactions.door_contract import DOOR_EXPRESSION_FAILURES, evaluate_door_contract
 
 if TYPE_CHECKING:
     from tai42_contract.interactions.door_contract import ParkableDoorMixin
@@ -25,12 +21,12 @@ async def evaluate_start_program(
 ) -> DoorContractOutcome:
     """``contract``'s programs evaluated over ``document`` with ``parked`` bound (:func:`evaluate_door_contract`).
 
-    A failure of a program itself (a text that cannot be rendered as authored, a jq that fails, a result of another
-    shape) raises :class:`StartProgramError`; every other failure (the store, the network) propagates as itself.
+    A failure of a program itself (:data:`DOOR_EXPRESSION_FAILURES`) raises :class:`StartProgramError`; every other
+    failure (the store, the network) propagates as itself.
     """
     try:
         return await evaluate_door_contract(contract, document, parked)
-    except (TemplateRenderError, JqProgramError, DoorContractError) as exc:
+    except DOOR_EXPRESSION_FAILURES as exc:
         raise StartProgramError(f"start_expr error: {exc}") from exc
 
 

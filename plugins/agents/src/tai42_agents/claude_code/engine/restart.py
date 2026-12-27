@@ -81,6 +81,8 @@ class ClaudeCodeSubprocess:
         self._ending: asyncio.Future[None] | None = None
         # What the last subprocess was lost by, until another is connected.
         self._lost_by: Exception | None = None
+        # Whether the last subprocess started has reached its cost limit.
+        self._cost_limit_reached = False
         self._one_at_a_time = asyncio.Lock()
 
     @property
@@ -96,6 +98,10 @@ class ClaudeCodeSubprocess:
     def place(self, placement: Placement) -> None:
         """Take what the next start runs on; a subprocess that runs on other values is due a restart."""
         self._placement = placement
+
+    def note_cost_limit(self) -> None:
+        """Have the subprocess due a restart: past its cost limit it answers nothing, and a new one counts from zero."""
+        self._cost_limit_reached = True
 
     async def restart_between_turns(self) -> None:
         """Restart the subprocess where it is due and the moment is quiet, with no turn held, on the reach it has.
@@ -175,7 +181,11 @@ class ClaudeCodeSubprocess:
             raise self._lost_by
 
     def _is_outdated(self, started: SubprocessStart) -> bool:
-        return started.placement != self._placement or (started.placement.runs_on_login and self._login_failed())
+        return (
+            started.placement != self._placement
+            or self._cost_limit_reached
+            or (started.placement.runs_on_login and self._login_failed())
+        )
 
     def _is_quiet(self) -> bool:
         activity = self._read_activity()
@@ -198,6 +208,7 @@ class ClaudeCodeSubprocess:
         if is_connected:
             self._started = start
             self._lost_by = None
+            self._cost_limit_reached = False
         return is_connected
 
     async def _end_stopped(self, connecting: asyncio.Future[bool]) -> None:

@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from collections.abc import Iterator
+from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,9 +29,12 @@ import pytest
 from starlette.requests import Request
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
+from tai42_contract.backup import BackupSectionReport
 from tai42_contract.hooks import HookParams
 from tai42_contract.storage import StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_kit.backup.import_mode import current_import_mode
+from tai42_kit.backup.report import section_report
 
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.backup.registry import BackupRegistry, _empty_report, defer_to_import_end
@@ -75,6 +80,7 @@ def _report(*, created: int = 0, updated: int = 0, skipped: int = 0, skipped_exi
         "updated": updated,
         "skipped": skipped,
         "errors": [],
+        "notes": [],
         "details": {"skipped_existing": skipped_existing},
         "fanout": None,
         "recycle": None,
@@ -157,7 +163,7 @@ class _FakeResourceManager:
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         await self.provider.upload_bytes(path, data, content_type)
 
-    async def render_templated_text(self, text, locale=None) -> str:
+    async def render_templated_text(self, text, locales=()) -> str:
         """The condition render, resolving a stored ``id`` against the SAME store
         the restore writes into — so a condition template that has not been
         restored yet raises exactly as the real manager does."""
@@ -895,6 +901,31 @@ async def test_export_absent_subsystem_records_section_error_not_500(monkeypatch
     assert "backing subsystem is not installed" in doc["errors"]["absent"]
 
 
+@pytest.mark.parametrize(
+    ("value", "refusal"),
+    [
+        (date(2024, 1, 2), "date is not JSON serializable"),
+        (math.nan, "not JSON compliant"),
+        ("\ud800", "surrogates not allowed"),
+    ],
+    ids=["a date", "nan", "a lone surrogate"],
+)
+async def test_an_exported_section_with_no_json_is_named_and_the_others_are_exported(monkeypatch, value, refusal):
+    manifest = {"mcp": [], "note": value}
+    cm = _FakeConfigManager(env={"KEY": "ü"}, manifest=manifest)
+    _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
+
+    resp = await export_backup(backup_post({"sections": ["manifest", "env"]}))
+
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"] == "application/json"
+    document = response_json(resp)
+    assert list(document) == ["version", "created_at", "sections", "errors"]
+    assert document["sections"] == {"env": {"KEY": "ü"}}
+    assert list(document["errors"]) == ["manifest"]
+    assert refusal in document["errors"]["manifest"]
+
+
 def _no_provider_storage() -> _StorageFacet:
     """The storage facet with a REAL resource manager and no storage provider registered (dead by default)."""
     from tai42_skeleton.template import ResourceManager
@@ -1204,6 +1235,7 @@ async def test_plugin_section_round_trips_through_both_doors(monkeypatch):
         "updated": 1,
         "skipped": 0,
         "errors": [],
+        "notes": [],
         "details": {},
         "fanout": None,
         "recycle": None,
@@ -1213,6 +1245,41 @@ async def test_plugin_section_round_trips_through_both_doors(monkeypatch):
         "span_release_error": None,
     }
     assert store == {"value": "seeded"}
+
+
+@pytest.mark.parametrize(
+    ("body", "stored", "report"),
+    [
+        ({}, "live", {"created": 1, "skipped_existing": 1}),
+        ({"mode": "skip"}, "live", {"created": 1, "skipped_existing": 1}),
+        ({"mode": "overwrite"}, "archived", {"created": 1, "updated": 1}),
+    ],
+    ids=["no mode", "skip", "overwrite"],
+)
+async def test_a_plugin_section_that_reads_the_import_mode_follows_it(monkeypatch, body, stored, report):
+    records = {"alpha": "live"}
+
+    async def _importer(payload: dict[str, str]) -> BackupSectionReport:
+        result = section_report(BackupSectionReport(details={"skipped_existing": 0}))
+        for key, value in payload.items():
+            if key not in records:
+                result.created += 1
+            elif current_import_mode() == "skip":
+                result.details["skipped_existing"] += 1
+                continue
+            else:
+                result.updated += 1
+            records[key] = value
+        return result
+
+    _install(monkeypatch)
+    tai42_app.backup.register_section("demo_plugin", lambda: dict(records), _importer)
+
+    document = {"version": 1, "sections": {"demo_plugin": {"alpha": "archived", "beta": "archived"}}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["demo_plugin"], **body})))
+
+    assert data == {"ok": True, "sections": {"demo_plugin": _report(**report)}}
+    assert records == {"alpha": stored, "beta": "archived"}
 
 
 # -- env absent, existing-row updates, per-token failure ---------------------

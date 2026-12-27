@@ -16,6 +16,7 @@ from tai42_contract.interactions.models import (
     CountdownWording,
     FieldWording,
     FormData,
+    FormOption,
     FormPageWording,
     FormWording,
     LineWording,
@@ -400,6 +401,25 @@ def test_field_wording_invalid_round_trips_alone_and_refuses_blank():
 )
 def test_form_wording_fields_admits_invalid_on_a_field_with_a_shape(prop: dict[str, Any]):
     check_form_wording_fields(_schema({"field": prop}), None, {"field": FieldWording(invalid="Not right")})
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"type": "number"},
+        {"type": "integer"},
+        {"type": "boolean"},
+        {"type": "string", "enum": ["a", "b"]},
+        {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+    ],
+)
+def test_form_wording_fields_admits_invalid_on_a_field_its_type_or_choices_bound(prop: dict[str, Any]):
+    check_form_wording_fields(_schema({"field": prop}), None, {"field": FieldWording(invalid="Not right")})
+
+
+def test_form_wording_fields_admits_invalid_on_a_text_given_choices_for_this_send():
+    data = FormData(options={"field": [FormOption(value="a")]})
+    check_form_wording_fields(_schema({"field": {"type": "string"}}), data, {"field": FieldWording(invalid="Pick one")})
 
 
 def test_form_wording_fields_refuses_invalid_on_a_field_with_no_shape():

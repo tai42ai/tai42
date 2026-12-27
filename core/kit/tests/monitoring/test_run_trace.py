@@ -33,6 +33,8 @@ from tai42_kit.monitoring import (
 )
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
+from tai42_kit.time_testing import wait_reached
+from tai42_kit.utils.run_bound import bounded_run
 
 from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 from .conftest import attrs, decoded, finished
@@ -349,6 +351,39 @@ async def test_open_run_trace_records_no_level_for_a_cancellation(
         await task
     (span,) = finished(bound, exporter)
     assert attr.LEVEL not in attrs(span)
+
+
+async def test_open_run_trace_records_the_cut_of_the_runs_time_budget_as_its_error(
+    bound: OtelWriter, exporter: InMemorySpanExporter
+) -> None:
+    async def run() -> None:
+        async with bounded_run(0.02):
+            with open_run_trace(input_={"q": 1}):
+                await asyncio.Event().wait()
+
+    with pytest.raises(TimeoutError):
+        await run()
+    a = attrs(_by_name(bound, exporter)["run"])
+    assert a[attr.LEVEL] == "ERROR"
+    assert a[attr.STATUS_MESSAGE] == "the run exceeded its 0.02s time budget"
+
+
+async def test_open_run_trace_records_no_level_for_a_stop_inside_a_time_budget(
+    bound: OtelWriter, exporter: InMemorySpanExporter
+) -> None:
+    async def run() -> None:
+        async with bounded_run(60):
+            with open_run_trace():
+                started.set()
+                await asyncio.Event().wait()
+
+    started = asyncio.Event()
+    task = asyncio.create_task(run())
+    await wait_reached(started, "the run's trace")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert attr.LEVEL not in attrs(_by_name(bound, exporter)["run"])
 
 
 def test_open_run_trace_with_a_writer_that_records_nothing(silent: _SilentWriter) -> None:

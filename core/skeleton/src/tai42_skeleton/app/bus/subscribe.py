@@ -73,6 +73,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
         _backoff_initial: float
         _backoff_max: float
         _backoff_factor: float
+        _last_op: LastOp | None
 
     async def subscribe(
         self,
@@ -261,7 +262,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
             state=WorkerState.resyncing,
             deployment_keys=published_deployment_keys(),
             env_readers=published_env_readers().digest,
-            last_op=None,
+            last_op=self._last_op,
         )
         if self._exit_latch.departing is not None:
             self._carry_leaving(presence)
@@ -400,6 +401,12 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
                 if stated is not None:
                     terminal["payload"] = stated
 
+            op_name = op_payload.get("op")
+            if isinstance(op_name, str):
+                # Recorded before the reply: a transport drop there ends this connection, and the
+                # reconnect's row starts from this record.
+                self._last_op = LastOp(op=op_name, outcome=outcome_value, at=_utcnow_iso())
+
             try:
                 if reply_to:
                     await self._reply(r, reply_to, terminal)
@@ -407,9 +414,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
                 # Stamp the applied op into presence AFTER the terminal reply ships. This is
                 # a renew-gated presence write like any other: skipped on a renew miss, so an
                 # ex-owner in the loss-lag never regresses the census under its stale name.
-                op_name = op_payload.get("op")
-                if isinstance(op_name, str):
-                    await self._stamp_last_op(r, op_name, outcome_value)
+                await self._stamp_last_op(r)
             except Exception:
                 # A reply or stamp that failed still ends the op: the armed action (a departure
                 # the handler decided) runs before the error propagates.
@@ -432,8 +437,8 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
         if action is not None:
             action()
 
-    async def _stamp_last_op(self, r: Any, op_name: str, outcome: str) -> None:
-        """Re-write presence with the last applied op (name + outcome + timestamp).
+    async def _stamp_last_op(self, r: Any) -> None:
+        """Re-write presence with the last op this process applied (name + outcome + timestamp).
 
         A no-op when this bus holds no presence (not subscribed under a claimed slot).
         Renew-gated: the compare-token renew runs FIRST and the write is skipped on a
@@ -446,7 +451,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
         name = self.identity.name
         if not await self._renew_claim(r, name):
             return
-        presence.last_op = LastOp(op=op_name, outcome=outcome, at=_utcnow_iso())
+        presence.last_op = self._last_op
         presence.beat_at = _utcnow_iso()
         await self._set_presence(r, self._settings.presence_key(name), presence)
 

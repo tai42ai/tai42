@@ -126,7 +126,7 @@ class _FakeResourceManager:
     def __init__(self, by_id: dict[str, str] | None = None) -> None:
         self._by_id = by_id or {}
 
-    async def render_templated_text(self, text: Any, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: Any, locales: tuple[str, ...] = ()) -> str:
         if text.id is not None:
             if text.id not in self._by_id:
                 raise TemplateNotFoundError(f"references stored id {text.id!r}, which could not be fetched: not stored")

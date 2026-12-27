@@ -10,15 +10,14 @@ from dataclasses import dataclass, field
 from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg, require_real_redis
+from .._platform_chains import apply_platform_chains
 
 
 @dataclass
@@ -56,7 +55,7 @@ async def real_token_store_run(token_prefix: str, *, needs: str) -> AsyncIterato
     require_real_pg(needs)
     require_real_redis(needs, env="CONNECTOR_STORE_REDIS_URL")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     run = TokenStoreRun(store=RedisPgConnectorTokenStore(), token=f"{token_prefix}-{uuid.uuid4().hex[:12]}")
     try:
         yield run

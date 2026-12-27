@@ -10,6 +10,7 @@ each error's location and type and never shows the value.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from numbers import Number
 from typing import Annotated, Any, LiteralString, cast, get_origin
@@ -29,12 +30,13 @@ def validate_revealed[T](validate: Callable[[Any], T], value: Any) -> T:
     """``validate`` applied to ``value`` with its secrets revealed.
 
     A ``ValidationError`` is raised again with each error's type and location depth, no input, and
-    every secret text in ``value`` masked out of its message and its location; nothing is chained.
+    every secret text in ``value`` masked out of its message, however the message quotes it, and out
+    of its location; nothing is chained.
     """
     try:
         return validate(unwrap_secrets(value))
     except ValidationError as exc:
-        refusal = _masked_refusal(exc, sorted(set(_secret_texts(value)), key=len, reverse=True))
+        refusal = _masked_refusal(exc, sorted(_quoted_forms(_secret_texts(value)), key=len, reverse=True))
     raise refusal
 
 
@@ -49,6 +51,24 @@ def _masked_refusal(exc: ValidationError, secret_texts: list[str]) -> Validation
         loc = tuple(SECRET_PLACEHOLDER if part in secret_texts else part for part in error["loc"])
         line_errors.append({"type": refused, "loc": loc, "input": SECRET_PLACEHOLDER})
     return ValidationError.from_exception_data(exc.title, line_errors, hide_input=True)
+
+
+def _quoted_forms(texts: Iterator[str]) -> set[str]:
+    """``texts`` as a message may spell them: as they are, escaped as a Python or JSON literal, and escaped so twice."""
+    once = {form for text in texts for form in (text, *_escaped(text))}
+    return {form for text in once for form in (text, *_escaped(text))}
+
+
+def _escaped(text: str) -> Iterator[str]:
+    """``text`` inside the quotes of each literal that spells it: ``str``, ``ascii``, ``bytes`` and JSON."""
+    yield json.dumps(text)[1:-1]
+    yield json.dumps(text, ensure_ascii=False)[1:-1]
+    # Beside a double quote a single one is escaped; without one it stands as it is.
+    both = "'\""
+    for literal in (repr(text + both), ascii(text + both), repr((text + both).encode("utf-8", "surrogatepass"))[1:]):
+        escaped = literal[1:-1].removesuffix("\\'\"")
+        yield escaped
+        yield escaped.replace("\\'", "'")
 
 
 def _secret_texts(value: Any, *, revealed: bool = False) -> Iterator[str]:

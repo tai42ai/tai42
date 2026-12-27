@@ -13,6 +13,7 @@ from tai42_contract.sessions import MediaRef
 from tai42_kit.interactions.start_program import StartProgramError
 
 from tai42_skeleton.interactions.served_reference import deployment_media_id
+from tai42_skeleton.runs.recorded_values import row_value
 
 
 class ShapedLine(BaseModel):
@@ -54,7 +55,10 @@ def _with_media_ids(member: object) -> object:
 
 
 def program_built_input(built: object) -> ShapedInput:
-    """The input a start program ``built``; another shape raises :class:`StartProgramError`."""
+    """The input a start program ``built``.
+
+    One of another shape, or one the store refuses, raises :class:`StartProgramError`.
+    """
     if isinstance(built, dict):
         lines = cast("dict[str, object]", built).get("unseen")
         if isinstance(lines, list):
@@ -62,9 +66,14 @@ def program_built_input(built: object) -> ShapedInput:
                 "unseen": [_with_media_ids(line) for line in cast("list[object]", lines)]
             }
     try:
-        return ShapedInput.model_validate(_with_media_ids(built))
+        shaped = ShapedInput.model_validate(_with_media_ids(built))
     except ValidationError as exc:
         raise StartProgramError(f"start_expr built an input of another shape: {exc}") from exc
+    try:
+        row_value(shaped.model_dump(mode="json"))
+    except ValueError as exc:
+        raise StartProgramError(f"start_expr built an input the store refuses: {exc}") from exc
+    return shaped
 
 
 __all__ = ["ShapedInput", "ShapedLine", "program_built_input"]

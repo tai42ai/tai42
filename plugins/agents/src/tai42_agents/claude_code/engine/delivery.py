@@ -14,6 +14,7 @@ import stat
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import UnionType
 from typing import Final, Literal, NoReturn, overload
 
 from .codec import SPILL_FRAMES, SPILL_ROOT, ProtocolFault, spill_path, split_frame_id, write_down_frame, write_up_frame
@@ -338,8 +339,11 @@ class Delivery:
 
     def drop_engine_turn(self) -> None:
         """Keep the unanswered ``engine_turn``, where there is one, no more: its turn is never opened by that frame."""
-        for frame in [kept for kept in self._kept.values() if isinstance(kept, EngineTurnFrame)]:
-            self._drop(frame)
+        self._drop_every(EngineTurnFrame)
+
+    def drop_requests(self) -> None:
+        """Keep no unanswered request of Claude Code's: it has ended, and nothing waits for an answer."""
+        self._drop_every(EngineTurnFrame | CallFrame | DescribeFrame | AskFrame)
 
     async def wait_until_acknowledged(self) -> None:
         """Return once no up frame is kept."""
@@ -399,6 +403,10 @@ class Delivery:
             fault = f"{answer.type} does not answer frame {answer.seq}, which is {frame.type}"
             raise ProtocolFault(fault, write_down_frame(read))
         return frame
+
+    def _drop_every(self, kind: type | UnionType) -> None:
+        for frame in [kept for kept in self._kept.values() if isinstance(kept, kind)]:
+            self._drop(frame)
 
     def _drop(self, frame: NumberedFrame) -> None:
         del self._kept[frame.seq]

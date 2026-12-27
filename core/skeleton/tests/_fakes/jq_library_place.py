@@ -80,10 +80,15 @@ class LibraryPlace:
 
 
 @contextmanager
-def install_library_place(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]) -> Iterator[LibraryPlace]:
-    """Install a place holding ``items`` on the app, with the states service and its referee registered."""
+def install_library_place(
+    monkeypatch: pytest.MonkeyPatch, items: dict[str, str], *, bus: FakeBus | None = None
+) -> Iterator[LibraryPlace]:
+    """Install a place holding ``items`` on the app, with the states service and its referee registered.
+
+    ``bus`` is the app's bus, a serving member's when not given.
+    """
     store = ShapedStorage(dict(items))
-    place = LibraryPlace(store, FakeBus(remotes=["serve-w1"]), FakeStatesStore())
+    place = LibraryPlace(store, bus or FakeBus(remotes=["serve-w1"]), FakeStatesStore())
     manager = ResourceManager(
         store,
         on_evicted=instance.app._fire_template_evicted,

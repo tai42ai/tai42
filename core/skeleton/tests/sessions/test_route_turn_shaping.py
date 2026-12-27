@@ -3,7 +3,8 @@
 A media the route's turn built into the input that the written input did not carry is admitted where the platform
 holds it, and claimed by nothing; the pending upload of the principal the turn acts as — its identity's, else the
 session's owner — is refused as a pending upload no record holds, and any other id as the input act refuses it. A
-start program that builds no input marks the shaping so, and the input is dropped with no turn.
+start program that builds no input marks the shaping so, and the input is dropped with no turn. One that builds an input
+the store refuses fails the shaping as the start program's.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import MediaKind
+from tai42_kit.interactions.start_program import StartProgramError
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
@@ -24,7 +26,7 @@ from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions import input_media, route_turn
 from tai42_skeleton.sessions.actor.route_turns import shape_turn_input
-from tai42_skeleton.sessions.input_shaping import ShapedInput
+from tai42_skeleton.sessions.input_shaping import ShapedInput, program_built_input
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 
@@ -205,3 +207,31 @@ async def test_a_cancel_during_the_shaping_changes_no_media_and_the_next_executi
     shaping = await shape_turn_input(_held(), _row(), _ALICE)
 
     assert (shaping.failure, shaping.input.attachments) == (None, ["held-1"])
+
+
+class _BuildingRoute:
+    """The route's side of the turn, its start program having built ``built``."""
+
+    def __init__(self, built: object) -> None:
+        self.built = built
+
+    async def open(self, opening: RouteTurnOpening) -> object | None:
+        return SimpleNamespace(input=program_built_input(self.built), binding=None)
+
+
+@pytest.mark.parametrize(
+    "built",
+    [{"text": "a\x00b"}, {"text": "hi", "unseen": [{"role": "user", "content": "a\x00b"}]}],
+    ids=["its text", "a line"],
+)
+async def test_an_input_built_with_a_character_the_store_refuses_fails_the_shaping_and_the_next_input_is_shaped(
+    monkeypatch: pytest.MonkeyPatch, media: _Media, built: object
+) -> None:
+    monkeypatch.setattr(route_turn, "_hooks", _BuildingRoute(built))
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
+    assert isinstance(shaping.failure, StartProgramError)
+    assert str(shaping.failure) == "start_expr built an input the store refuses: a NUL character is not stored"
+
+    monkeypatch.setattr(route_turn, "_hooks", _BuildingRoute({"text": "ab"}))
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
+    assert (shaping.failure, shaping.input.text) == (None, "ab")

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 try:
-    from tai42_kit.llm.embedding import get_embedding_async
+    from tai42_kit.llm.call_model import embedding_model_for_call
 except ImportError as exc:
     raise ImportError(
         "tai42-toolbox 'embeddings' tools require the 'embeddings' optional "
@@ -17,8 +17,6 @@ except ImportError as exc:
     ) from exc
 
 from tai42_contract.app import tai42_app
-from tai42_kit.llm.call_settings import settings_for_call
-from tai42_kit.llm.settings import embedding_settings, llm_provider_settings
 
 
 @tai42_app.tools.tool(tags={"embeddings"})
@@ -49,9 +47,5 @@ async def generate_embeddings(
     if isinstance(texts, str):
         texts = [texts]
 
-    embedding_provider = embedding_provider or llm_provider_settings().embedding
-    model = await get_embedding_async(
-        provider=embedding_provider,
-        **settings_for_call(embedding_provider, embedding_settings(), embedding_kwargs or {}),
-    )
+    _, model = await embedding_model_for_call(embedding_provider, embedding_kwargs or {})
     return await model.aembed_documents(texts)

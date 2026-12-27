@@ -1,8 +1,10 @@
 """Resolve a spec's declared route mounts, gate them, and build the preview response body.
 
 The gate is applied BEFORE any state change: an unknown-item / bad-base override is
-a 400, a resolved PUBLIC route under a reserved prefix or a collision against the
-live registry is refused, and unaccepted public rows are refused. The live registry
+a 400, a resolved PUBLIC route under a reserved prefix or a route that collides with
+the live registry or with another route of the plugin is refused, and unaccepted
+public rows are refused. The preview names the routes that cannot mount in place of
+refusing them. The live registry
 and the reserved-prefix set are reached through injected callables so a test drives
 the gate deterministically.
 """
@@ -61,9 +63,9 @@ def route_preflight(
     Applies ``route_mounts`` overrides over ``prior`` stored bases and the
     declared defaults (:func:`~tai42_skeleton.marketplace.routes.resolve_mounts`,
     an unknown-item / bad-base override → 400), rejects a resolved PUBLIC route
-    under a reserved prefix, collision-checks every resolved route against the live
-    registry EXCLUDING ``exclude_ref``'s own routes (a clash → 409 ``ROUTE_COLLISION``
-    naming the remap remedy), and refuses unaccepted public routes: an install
+    under a reserved prefix, collision-checks every resolved route against the plugin's
+    others and the live registry EXCLUDING ``exclude_ref``'s own routes (a clash → 409
+    ``ROUTE_COLLISION`` naming the remap remedy), and refuses unaccepted public routes: an install
     (``approved_public`` is ``None``) requires acceptance of EVERY public row, an
     update only of rows not already approved. Returns the resolved
     ``{item_name: base}`` and the resolved routes for the receipt.
@@ -76,7 +78,7 @@ def route_preflight(
         raise ReservedRoutePrefixError([route.full_path for route in offenders], reserved)
     found = routes_mod.find_collisions(resolved, owned_routes(), exclude_ref=exclude_ref)
     if found:
-        raise RouteCollisionError(found)
+        raise RouteCollisionError(list(found.values()))
     public = routes_mod.public_rows(resolved)
     if approved_public is None:
         need_acceptance = public
@@ -111,8 +113,9 @@ def build_route_preview(
 ) -> dict[str, Any]:
     """The preview response body.
 
-    The resolved routes per item, collisions against the live registry (excluding
-    the plugin's OWN routes on an update preview), the public rows, the ``new``
+    The resolved routes per item, the collisions with the live registry (excluding
+    the plugin's OWN installed routes on an update preview), with another route of the
+    plugin or, for a public route, with a reserved prefix, the public rows, the ``new``
     public rows not already approved, and the env picture (``required_env`` /
     ``missing_env`` computed against the resolved ``effective_env`` the caller
     supplies) plus ``delivery``.
@@ -120,12 +123,12 @@ def build_route_preview(
     prior = existing.route_mounts if existing is not None else None
     mounts = routes_mod.resolve_mounts(spec, route_mounts, prior=prior)
     resolved = routes_mod.resolved_routes(spec, mounts)
-    reserved = list(reserved_prefixes())
-    offenders = routes_mod.reserved_public_offenders(resolved, reserved)
-    if offenders:
-        raise ReservedRoutePrefixError([route.full_path for route in offenders], reserved)
     exclude_ref = spec.ref if existing is not None else None
-    found = routes_mod.find_collisions(resolved, owned_routes(), exclude_ref=exclude_ref)
+    # One row per route: a reserved prefix is named in place of the collision it hides.
+    unmountable = {
+        **routes_mod.find_collisions(resolved, owned_routes(), exclude_ref=exclude_ref),
+        **routes_mod.reserved_prefix_rows(resolved, reserved_prefixes()),
+    }
     public = routes_mod.public_rows(resolved)
     if existing is not None:
         approved = approved_public_of(existing)
@@ -142,7 +145,7 @@ def build_route_preview(
         "ref": spec.ref,
         "version": pinned_version,
         "items": routes_mod.preview_items(resolved),
-        "collisions": found,
+        "collisions": list(unmountable.values()),
         "public_routes": public,
         "new_public_routes": new_public,
         "requires_public_acceptance": bool(new_public),

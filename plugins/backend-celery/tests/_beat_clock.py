@@ -33,7 +33,8 @@ TO_THE_HOUR = 2400.0
 class Beat:
     """The beat's scheduler on a clock of its own, and every job sent, by it or by the store.
 
-    ``sent`` holds each job's ``n`` argument and the seconds since the start it was sent at.
+    ``sent`` holds each job's ``n`` argument and the seconds since the start it was sent at, and
+    ``queues`` the queue each was sent to.
     ``clock_step`` is what each reading of the clock takes.
     """
 
@@ -41,6 +42,7 @@ class Beat:
         self.now = START
         self.sent: list[tuple[str, float]] = []
         self.jobs: list[tuple[list[Any], dict[str, Any]]] = []
+        self.queues: list[str | None] = []
         self.clock_step = timedelta(0)
         self._on_load: dict[str, tuple[int, Callable[[], Awaitable[Any]]]] = {}
         self._on_send: dict[str, Callable[[], Awaitable[Any]]] = {}
@@ -62,8 +64,9 @@ class Beat:
         """The POSIX timestamp ``seconds`` after the start."""
         return START.timestamp() + seconds
 
-    def record(self, args: list[Any], kwargs: dict[str, Any], **_: Any) -> None:
+    def record(self, args: list[Any], kwargs: dict[str, Any], queue: str | None = None, **_: Any) -> None:
         self.jobs.append((list(args), dict(kwargs)))
+        self.queues.append(queue)
         self.sent.append((kwargs["n"], round(self.elapsed, 2)))
         self._land(self._on_send.pop(kwargs["n"], None))
 

@@ -57,9 +57,8 @@ class TestParseAndValidateUvicornArgs:
         assert out["port"] == -1
 
     def test_negative_float_treated_as_value(self):
-        # A negative float after an unknown key is JSON-parsed as its value.
-        out = parse_and_validate_uvicorn_args(("--custom-scale", "-5.5"))
-        assert out["custom_scale"] == -5.5
+        out = parse_and_validate_uvicorn_args(("--ws-ping-interval", "-5.5"))
+        assert out["ws_ping_interval"] == -5.5
 
     def test_single_dash_flag_not_consumed_as_value(self):
         # "-q" is a flag, not a value: the preceding flag stays bare-true and
@@ -68,22 +67,68 @@ class TestParseAndValidateUvicornArgs:
         assert out["reload"] is True
         assert out["port"] == 8000
 
-    def test_unknown_key_json_parsed(self):
-        out = parse_and_validate_uvicorn_args(("--custom-extra", '{"k": 1}'))
-        assert out["custom_extra"] == {"k": 1}
-
-    def test_unknown_key_non_json_kept_as_string(self):
-        out = parse_and_validate_uvicorn_args(("--custom-extra", "plain"))
-        assert out["custom_extra"] == "plain"
+    @pytest.mark.parametrize(
+        "option", ["--log-levle", "--timeout-notify", "--callback-notify", "--app", "--factory", "--return"]
+    )
+    @pytest.mark.parametrize("rest", [(), ("info",)])
+    def test_an_option_the_server_does_not_take_is_refused_by_name(self, option, rest):
+        with pytest.raises(ValueError, match=f"^{option} is not an option of the server$"):
+            parse_and_validate_uvicorn_args((option, *rest))
 
     def test_non_flag_tokens_ignored(self):
         out = parse_and_validate_uvicorn_args(("garbage", "--port", "8000"))
         assert out == {"port": 8000}
 
-    def test_uncastable_int_falls_back_to_string(self):
-        # "abc" cannot become int, so the original string is preserved.
-        out = parse_and_validate_uvicorn_args(("--port", "abc"))
-        assert out["port"] == "abc"
+    @pytest.mark.parametrize(
+        ("option", "value"),
+        [
+            ("--port", "abc"),
+            ("--port", "80.5"),
+            ("--port", ""),
+            ("--limit-concurrency", "ten"),
+            ("--limit-concurrency", "true"),
+            ("--ws-ping-interval", "true"),
+            ("--timeout-keep-alive", "null"),
+            ("--headers", "x"),
+            ("--lifespan", "sometimes"),
+        ],
+    )
+    def test_a_value_not_of_its_options_type_is_refused_by_name(self, option, value):
+        with pytest.raises(ValueError, match=f"^{option}: {value!r} is not "):
+            parse_and_validate_uvicorn_args((option, value))
+        with pytest.raises(ValueError, match=f"^{option}: "):
+            parse_and_validate_uvicorn_args((f"{option}={value}",))
+
+    @pytest.mark.parametrize("option", ["--limit-concurrency", "--port", "--host", "--headers", "--log-level"])
+    @pytest.mark.parametrize("rest", [(), ("--reload",), ("-q",)])
+    def test_an_option_that_needs_a_value_and_is_given_none_is_refused_by_name(self, option, rest):
+        with pytest.raises(ValueError, match=f"^{option} needs a value$"):
+            parse_and_validate_uvicorn_args((option, *rest))
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            (("--limit-concurrency", "10"), {"limit_concurrency": 10}),
+            (("--ws-ping-interval", "5"), {"ws_ping_interval": 5.0}),
+            (("--ws-ping-interval", "0.5"), {"ws_ping_interval": 0.5}),
+            (("--lifespan", "off"), {"lifespan": "off"}),
+            (("--loop", "uvloop"), {"loop": "uvloop"}),
+            (("--loop", "module:factory"), {"loop": "module:factory"}),
+            (("--http", "h11"), {"http": "h11"}),
+            (("--log-level", "debug"), {"log_level": "debug"}),
+            (("--env-file", ".env"), {"env_file": ".env"}),
+            (("--headers", '[["x-a", "1"]]'), {"headers": [["x-a", "1"]]}),
+            (("--log-config", '{"version": 1}'), {"log_config": {"version": 1}}),
+            (("--log-config", "log.yaml"), {"log_config": "log.yaml"}),
+            (("--root-path", ""), {"root_path": ""}),
+            (("--use-colors",), {"use_colors": True}),
+            (("--app-dir", "src"), {"app_dir": "src"}),
+        ],
+    )
+    def test_a_value_is_read_as_its_options_type(self, args, expected):
+        out = parse_and_validate_uvicorn_args(args)
+        assert out == expected
+        assert [type(value) for value in out.values()] == [type(value) for value in expected.values()]
 
     def test_flag_followed_by_another_flag_is_true(self):
         # A known flag whose next token is itself a flag takes no value -> "true".
@@ -100,7 +145,7 @@ class TestParseAndValidateUvicornArgs:
     def test_bool_unknown_token_raises(self):
         # A bool target with a token in neither true/false set must fail loudly
         # rather than silently casting every non-empty string to True.
-        with pytest.raises(ValueError, match="not a recognized boolean token"):
+        with pytest.raises(ValueError, match=r"^--reload: 'maybe' is not a boolean"):
             parse_and_validate_uvicorn_args(("--reload", "maybe"))
 
     def test_list_typed_arg_json_value_parsed(self):

@@ -33,9 +33,11 @@ from tai42_kit.utils.data.string_util import makefun_func_name, snake_to_pascal,
 from tai42_kit.utils.data.url_util import build_url
 from tai42_kit.utils.data.yaml_util import (
     ManifestParseCache,
+    ManifestTagError,
     dump_manifest,
     load_manifest,
     merge_and_dump_manifest,
+    parse_manifest_expanded,
 )
 
 __all__ = [
@@ -50,6 +52,7 @@ __all__ = [
     "JqNoOutputError",
     "JqProgramError",
     "ManifestParseCache",
+    "ManifestTagError",
     "SecretArgument",
     "accepts_secrets",
     "build_url",
@@ -64,6 +67,7 @@ __all__ = [
     "makefun_func_name",
     "merge_and_dump_manifest",
     "parse_env_marker",
+    "parse_manifest_expanded",
     "render_form_text",
     "run_jq_bounded",
     "run_jq_first",

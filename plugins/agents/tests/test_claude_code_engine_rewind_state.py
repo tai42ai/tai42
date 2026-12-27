@@ -42,6 +42,16 @@ def test_a_rewind_is_pending_until_the_conversation_is_cut(tmp_path: Path, files
     assert rewind_state(tmp_path, 2) is RewindState.PENDING
 
 
+@pytest.mark.parametrize("is_done", [False, True])
+def test_the_state_is_none_where_a_turn_followed_the_rewind(tmp_path: Path, turns: TurnsLedger, is_done: bool) -> None:
+    record = RewindRecord(tmp_path)
+    record.end_files(record.begin(2, files_restored=True))
+    if is_done:
+        turns.cut_before(2)
+    turns.record_sent_turn(3, "third")
+    assert rewind_state(tmp_path, 2) is RewindState.NONE
+
+
 @pytest.mark.parametrize(
     ("files_restored", "state"), [(True, RewindState.DONE_WITH_FILES), (False, RewindState.DONE_WITHOUT_FILES)]
 )

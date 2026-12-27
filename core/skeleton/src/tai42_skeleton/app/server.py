@@ -653,6 +653,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         sender_identity: str,
         kind: str,
         reason: "InboundRejectionReason",
+        locale: str | None = None,
     ) -> None:
         from tai42_skeleton.channels.inbound_rejection import notify_inbound_rejected
 
@@ -662,6 +663,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
             sender_identity=sender_identity,
             kind=kind,
             reason=reason,
+            locale=locale,
         )
 
     # -- Media (AppMedia facet body) ------------------------------------------

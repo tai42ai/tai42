@@ -164,6 +164,9 @@ dev = [
     # The LangGraph sqlite checkpoint saver, for the checkpoint sweep and retention tests that
     # run on a durable store in the unit pass.
     "tai42-kit[langgraph-checkpoint-sqlite]",
+    # The chat-model providers the model-call and sampling tests name: a call's settings are
+    # read from its provider's own chat class.
+    "tai42-kit[anthropic,google,ollama,xai]>=37.2,<38",
     "pytest>=8",
     "pytest-timeout>=2.3",
     "pytest-asyncio>=1.3",

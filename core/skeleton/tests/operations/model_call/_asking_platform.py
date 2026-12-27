@@ -161,10 +161,14 @@ class AskingPlatform:
         return sorted(key for key, members in indexes.items() if interaction_id in members)
 
     async def waiting_outcomes(self) -> list[tuple[str, Any]]:
-        """The ends that wait on the person's subject, each as its status and its result."""
+        """The ends that wait on the person's subject, each as its status and its result, a failed one's error."""
         with subject_context():
             entries = await parked_runs.list_parked()
-        return [(entry.status, entry.result) for entry in entries if entry.status in ("finished", "failed")]
+        return [
+            (entry.status, entry.error if entry.status == "failed" else entry.result)
+            for entry in entries
+            if entry.status in ("finished", "failed")
+        ]
 
     async def live_steps(self, thread: str) -> list[str]:
         """The paused steps the pause index holds of ``alice``'s thread ``thread``."""

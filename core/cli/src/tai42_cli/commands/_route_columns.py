@@ -797,8 +797,8 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("POST", "/api/mcp-status/{title}/reload"): RouteShape(
         items_key="results", columns=("name", "outcome", "payload", "error", "detail")
     ),
-    ("POST", "/api/presets/{name}/versions"): RouteShape(
-        items_key=None, columns=("version", "body", "tags", "created_at", "is_current", "fanout")
+    ("POST", "/api/presets/{name}/rollback"): RouteShape(
+        items_key=None, columns=("name", "active_version", "fanout", "notes")
     ),
     ("POST", "/api/sessions"): RouteShape(
         items_key=None,

@@ -27,6 +27,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.registry import import_mode, restoring
 from tai42_skeleton.states import backup as backup_mod
+from tai42_skeleton.states import configuration_restore
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.backup import import_states, restored_templates
 from tai42_skeleton.states.service import StatesService
@@ -507,8 +508,6 @@ async def test_a_state_held_by_a_failed_save_is_refused_naming_the_save(
 ) -> None:
     from tai42_contract.states.errors import StatePendingSaveFailedError
 
-    from tai42_skeleton.states import configuration_restore
-
     payload = await _source(gated)
 
     async def _held(*_args: Any, **_kwargs: Any) -> None:
@@ -632,6 +631,25 @@ async def test_a_skip_restore_refuses_an_attachment_a_held_state_does_not_hold(g
     assert dict(_rows(gated).declarations) == held
 
 
+async def test_a_skip_restore_leaves_a_held_attachment_its_template_s_newer_rules_would_refuse(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    newer = {
+        **payload["templates"][0],
+        "parameters": {"limit": {"schema": {"type": "integer"}}},
+    }
+    await _rows(gated).upsert_template("frag-by-id", newer, None)
+    held = dict(_rows(gated).attachments)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload, mode="skip")
+
+    assert report.errors == []
+    assert report.details["attachments"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert dict(_rows(gated).attachments) == held
+
+
 async def test_a_skip_restore_lands_a_new_state_on_a_kept_template(gated: StatesService) -> None:
     payload = await _source(gated)
     fresh = _fresh()
@@ -700,6 +718,25 @@ async def test_the_restored_templates_are_the_documents_the_import_in_progress_w
     assert set(overwritten) == {"frag-by-id", "added"}
     assert set(skipped) == {"added"}
     assert set(_rows(gated).templates) == {"frag-by-id"}
+
+
+async def test_a_stored_file_the_same_import_writes_counts_as_recorded_for_every_row_naming_it(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    payload["declarations"][0] = {**payload["declarations"][0], "schema": {"id": "new/schema"}}
+    payload["templates"][0] = {
+        **payload["templates"][0],
+        "declarations": {**payload["templates"][0]["declarations"], "check": {"id": "new/check"}},
+    }
+
+    async def _written(*files: str) -> set[str]:
+        return set(await configuration_restore.restored_templates(gated, payload, overwrite=True, stored_with_it=files))
+
+    with bound_caller_identity("root", is_admin=True):
+        assert await _written("new/schema", "new/check") == {"frag-by-id"}
+        assert await _written("new/check") == set()
+        assert await _written("new/schema") == set()
 
 
 @pytest.mark.parametrize(

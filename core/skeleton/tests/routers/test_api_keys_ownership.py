@@ -172,6 +172,33 @@ async def test_non_admin_revoke_own_key(wired):
     assert resp.status_code == 200
 
 
+@pytest.mark.parametrize("step", ["counters", "identity", "row"])
+async def test_an_owner_repeats_a_revoke_that_was_left_half_finished(wired, monkeypatch, step):
+    pg, spy = wired
+    _seed_caller(pg, "alice", scopes=["read"])
+    await api_key_lifecycle.add_user_api_key("k1", "d", ["*"], owner_user_id="alice")
+
+    async def _down(*_args, **_kwargs):
+        raise RuntimeError("store down")
+
+    def _revoke():
+        return _call(router.revoke_api_key, "alice", _req(path_params={"user_id": "k1"}, method="DELETE"))
+
+    with monkeypatch.context() as fault:
+        if step == "counters":
+            fault.setattr(FakeRedis, "delete", _down)
+        elif step == "identity":
+            fault.setattr(spy, "revoke", _down)
+        else:
+            fault.setattr(pg, "fault", ("DELETE FROM access_control_policies", RuntimeError("store down")))
+        with pytest.raises(RuntimeError, match="store down"):
+            await _revoke()
+    resp = await _revoke()
+    assert resp.status_code == 200
+    assert pg.policy("k1") is None
+    assert spy.identities == {}
+
+
 async def test_non_admin_revoke_others_key_forbidden(wired):
     pg, _spy = wired
     _seed_caller(pg, "alice", scopes=["read"])

@@ -1,6 +1,6 @@
 """Registration side-effects: the ``"whatsapp"`` channel and its routes.
 
-Loaded when the manifest's ``channel_modules`` lists ``tai42_channel_whatsapp``.
+Loaded when the manifest's ``channel_modules`` lists ``tai42_channel_whatsapp.register``.
 Importing THIS module registers the channel on ``tai42_app.channels``, (via the
 ``inbound`` import) the unauthenticated webhook and Flow data routes, and (via the
 ``provisioning_route`` import) the admin-only door that registers the Flow encryption

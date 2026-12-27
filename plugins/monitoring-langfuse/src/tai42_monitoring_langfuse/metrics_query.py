@@ -36,6 +36,8 @@ _MEASURE_TO_LANGFUSE: dict[Measure, tuple[str, str]] = {
 _RUN_MEASURES = frozenset({Measure.COUNT, Measure.LATENCY})
 _DIMENSION_TO_LANGFUSE: dict[Dimension, str] = {Dimension.MODEL: "providedModelName"}
 _BUCKET_COLUMN = "time_dimension"
+# The most rows Langfuse gives for one metrics query; it cuts the answer to 100 where the query asks for no number.
+_ROW_LIMIT = 1000
 
 
 def _column(measure: Measure) -> str:
@@ -85,10 +87,17 @@ class MetricsQueryRunner(ObservationQuery):
             "filters": clauses,
             "fromTimestamp": query.from_timestamp.isoformat(),
             "toTimestamp": query.to_timestamp.isoformat(),
+            "config": {"row_limit": _ROW_LIMIT},
         }
         if query.granularity:
             langfuse_query["timeDimension"] = {"granularity": query.granularity}
-        return await self._metrics(client, langfuse_query)
+        rows = await self._metrics(client, langfuse_query)
+        if len(rows) >= _ROW_LIMIT:
+            raise MonitoringError(
+                f"Langfuse metrics answered {len(rows)} rows, the most one query gives, so some may be missing: "
+                "ask for a shorter time range or a coarser granularity"
+            )
+        return rows
 
     @staticmethod
     def _check_served(query: MetricsQuery) -> None:

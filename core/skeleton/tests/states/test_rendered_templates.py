@@ -32,6 +32,8 @@ from tai42_contract.states.rendered import (
     RenderedTemplateJq,
 )
 from tai42_contract.template import TemplatedText
+from tai42_kit.compute import compute_pool
+from tai42_kit.states.template_jq import input_order
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -219,8 +221,14 @@ async def test_the_input_order_is_computed_once_per_version(
     from tai42_skeleton.states.service import templates as templates_mod
 
     calls: list[int] = []
-    real = templates_mod.input_order
-    monkeypatch.setattr(templates_mod, "input_order", lambda inputs: calls.append(1) or real(inputs))
+
+    class _CountingPool:
+        async def run(self, fn: Any, /, *args: Any, timeout: float | None = None) -> Any:
+            if fn is input_order:
+                calls.append(1)
+            return await compute_pool().run(fn, *args, timeout=timeout)
+
+    monkeypatch.setattr(templates_mod, "compute_pool", _CountingPool)
     await _setup(svc)
     await _evaluate(svc, 3)
     await svc.rendered_attachments("alerts")
@@ -370,9 +378,9 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
     renders: list[str] = []
     real_render = ResourceManager.render_templated_text
 
-    async def counting(self: ResourceManager, text: TemplatedText, locale: str | None = None) -> str:
+    async def counting(self: ResourceManager, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         renders.append(text.content or "")
-        return await real_render(self, text, locale)
+        return await real_render(self, text, locales)
 
     monkeypatch.setattr(ResourceManager, "render_templated_text", counting)
     inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}}}
@@ -397,9 +405,9 @@ def test_a_reload_rerenders_through_the_rebuilt_manager(
     renders: list[int] = []
     real_render = ResourceManager.render_templated_text
 
-    async def counting(self: ResourceManager, text: TemplatedText, locale: str | None = None) -> str:
+    async def counting(self: ResourceManager, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         renders.append(self.epoch)
-        return await real_render(self, text, locale)
+        return await real_render(self, text, locales)
 
     monkeypatch.setattr(ResourceManager, "render_templated_text", counting)
     inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}}}

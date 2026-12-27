@@ -25,6 +25,7 @@ from tai42_contract.states.models import (
     TemplateJqResult,
     WriteOrigin,
 )
+from tai42_kit.states.apply import validate_ops
 from tai42_kit.states.template_jq import (
     BoundProgram,
     RecordData,
@@ -36,6 +37,7 @@ from tai42_kit.states.template_jq import (
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.unit import current_state_unit
+from tai42_skeleton.states.store.writes import DeclarationMovedError, DerivedOps
 
 # ``(template document, template_version, stored body, path, parameters, declarations, program_name)``
 # of a resolved program: selected over the stored documents, which needs no render.
@@ -230,27 +232,23 @@ class _TemplateJqMixin(_StatesServiceBase):
         subject: StateSubject,
         name: str,
         input_: Any,
-        *,
-        conn: AsyncConnection[Any] | None = None,
-        admit_erasing: bool = False,
     ) -> list[dict[str, Any]]:
-        """Resolve an ``update``-purpose ``template_jq`` program ``name`` to the op batch it authors for ``subject``.
+        """The op batch an ``update``-purpose ``template_jq`` program ``name`` authors for ``subject`` in a unit.
 
-        Runs the program's jq over the record's attached subtree (its ``.``) — served from a bound
-        unit's projection when one is bound, else the committed store — with ``$input`` and the
+        Runs the program's jq over the record's attached subtree (its ``.``) — served from the bound
+        unit's projection, else the committed store — with ``$input`` and the
         attachment's ``$parameters``/``$declarations`` bound and the sibling ``tjq_<name>``
         input-program prelude, and returns the template-relative op batch rebased under the
-        attachment path. The apply-vs-stage caller applies or projects those ops. When the program
+        attachment path, which the unit projects. When the program
         DECLARES ``params`` they are the contract for its ``.input`` object: ``input`` must be an
         object carrying exactly those keys (a value may be null) — a missing or undeclared key is a
         loud :class:`ValueValidationError`; a program that declares none accepts any ``input``. An
         ``input``-purpose name, or a jq that does not return an op batch, is a
-        :class:`ValueValidationError`. ``admit_erasing`` is the outbox replay's: a person under its
-        erase mark is admitted.
+        :class:`ValueValidationError`.
         """
-        version, _kinds, _default = await self._admit_subject(state, subject, admit_erasing=admit_erasing)
+        version, _kinds, _default = await self._admit_subject(state, subject)
         program = await self._bound_program(await self._resolve_template_jq(state, version, name, purpose="update"))
-        return await derive_update_ops(program, input_, lambda: self._record_data(state, subject, conn))
+        return await derive_update_ops(program, input_, lambda: self._record_data(state, subject, None))
 
     async def apply_template_jq(
         self,
@@ -270,7 +268,8 @@ class _TemplateJqMixin(_StatesServiceBase):
         sibling ``tjq_<name>`` input-program prelude, returning a template-relative op batch
         rebased under the attachment path and applied through the SAME ``apply`` chokepoint as
         a delta — so regimes, the composing-shape guard, retention, trace stamping and
-        ``op_id`` idempotency all hold identically. When the program DECLARES ``params`` they
+        ``op_id`` idempotency all hold identically. The jq reads the record under the lock its ops are
+        written under, and does not run for a repeated ``op_id``. When the program DECLARES ``params`` they
         are the contract for its ``.input`` object: ``input`` must be an object carrying
         exactly those keys (a value may be null) — a missing or undeclared key is a loud
         :class:`ValueValidationError`; a program that declares none accepts any ``input``. An
@@ -313,18 +312,51 @@ class _TemplateJqMixin(_StatesServiceBase):
         validate: bool = True,
         admit_erasing: bool = False,
     ) -> TemplateJqApplyResult:
-        """The program's ops applied under an already-completed origin.
+        """The program run over the record its write holds locked, and its ops applied, under a completed origin.
+
+        The program is resolved and bound before the write's transaction; where the declaration moved
+        since, it is resolved again at the new version.
 
         ``validate=False`` leaves the whole-document check to the caller; ``admit_erasing`` (the outbox
         replay's) admits a person under its erase mark at both of the write's admissions.
         """
-        ops = await self._resolve_template_jq_ops(state, subject, name, input_, conn=conn, admit_erasing=admit_erasing)
-        applied = await self._apply_completed(
-            state, subject, ops, op_id=op_id, origin=origin, conn=conn, validate=validate, admit_erasing=admit_erasing
-        )
-        return TemplateJqApplyResult(
-            name=name, applied=applied.applied, data=applied.data, seq=applied.seq, skipped=applied.skipped
-        )
+        while True:
+            scalars = await self._store.declaration_scalars(state, conn=conn)
+            if scalars is None:
+                raise StateNotFoundError(f"no state declared as {state!r}")
+            version, subject_kinds, _default = scalars
+            await self._validate_subject_admitted(subject_kinds, state, subject, admit_erasing=admit_erasing)
+            program = await self._bound_program(await self._resolve_template_jq(state, version, name, purpose="update"))
+            try:
+                applied = await self._apply_completed(
+                    state,
+                    subject,
+                    _derived_ops(program, version, input_),
+                    op_id=op_id,
+                    origin=origin,
+                    conn=conn,
+                    validate=validate,
+                    admit_erasing=admit_erasing,
+                )
+            except DeclarationMovedError:
+                continue
+            return TemplateJqApplyResult(
+                name=name, applied=applied.applied, data=applied.data, seq=applied.seq, skipped=applied.skipped
+            )
+
+
+def _derived_ops(program: BoundProgram, version: int, input_: Any) -> DerivedOps:
+    """The ops ``program``, resolved at declaration ``version``, authors for ``input_`` over the locked document."""
+
+    async def derive(document: dict[str, Any] | None) -> list[dict[str, Any]]:
+        async def record() -> dict[str, Any] | None:
+            return document
+
+        ops = await derive_update_ops(program, input_, record)
+        validate_ops(ops)
+        return ops
+
+    return DerivedOps(version=version, derive=derive)
 
 
 class _SharedRecordRead:

@@ -121,7 +121,7 @@ def test_backup_import_posts_document(monkeypatch: pytest.MonkeyPatch, tmp_path)
         assert request.method == "POST"
         assert request.url.path == "/api/backup/import"
         assert json.loads(request.content) == {"document": document, "sections": ["access_control"]}
-        return data_response({"imported": ["access_control"]})
+        return data_response({"ok": True, "sections": {"access_control": {"updated": 1, "notes": []}}})
 
     result = run_cli(monkeypatch, handler, ["backup", "import", str(backup_file), "--section", "access_control"])
     assert result.exit_code == 0, result.output
@@ -139,3 +139,33 @@ def test_backup_import_rejects_malformed_json_file(monkeypatch: pytest.MonkeyPat
     output = visible(result.output)
     assert "FILE" in output
     assert "must be valid JSON: Expecting property name enclosed in double quotes" in output
+
+
+_IMPORTED = {
+    "ok": True,
+    "sections": {
+        "manifest": {"updated": 1, "notes": []},
+        "versioned_documents": {"updated": 2, "notes": ["preset 'a' (version 3): first line", "second line"]},
+    },
+}
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_backup_import_prints_each_section_s_notes_after_the_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, json_output: bool
+) -> None:
+    backup_file = tmp_path / "backup.json"
+    backup_file.write_text("{}", encoding="utf-8")
+    argv = ["backup", "import", str(backup_file), "--section", "manifest", "--section", "versioned_documents"]
+
+    result = run_cli(monkeypatch, lambda _request: data_response(_IMPORTED), argv, json_output=json_output)
+
+    assert result.exit_code == 0, result.output
+    if json_output:
+        assert json.loads(result.output) == _IMPORTED
+    else:
+        assert result.output.splitlines()[-3].startswith("sections")
+        assert result.output.splitlines()[-2:] == [
+            "versioned_documents: preset 'a' (version 3): first line",
+            "versioned_documents: second line",
+        ]

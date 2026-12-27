@@ -101,9 +101,8 @@ def _scan_parks(messages: Sequence[BaseMessage]) -> tuple[list[dict[str, Any]], 
                 # A marker naming no owner (content a model shaped) yields ``None``, which the
                 # claim check refuses as a nested/foreign park.
                 "resume_owner": marker.get("resume_owner"),
-                # The caller subset the ask's marker carries (``[id]`` for a ``to="caller"`` ask,
-                # empty for a user ask) — surfaced so the super-step's park receipt partitions
-                # caller from user asks for the platform's ``visit`` normalisation.
+                # The questions to the caller the marker carries: ``[id]`` for a ``to="caller"`` ask, those
+                # of the nested run for its pause, none for a user ask.
                 "caller_interaction_ids": marker["caller_interaction_ids"],
             }
         )
@@ -264,10 +263,9 @@ def _park_or_resume(messages: list[AnyMessage]) -> dict[str, Any] | None:
         # refusals and let the loop run on — never interrupt on another run's park.
         return {"messages": refusals}
 
-    # The caller subset of the claimable super-step: an ask whose own id is in its marker's
-    # caller subset is a ``to="caller"`` ask. Carried on the interrupt payload so the pause's
-    # sentinel can tell the caller's questions from a person's.
-    caller_ids = [p["interaction_id"] for p in claimable if p["interaction_id"] in p["caller_interaction_ids"]]
+    # The step's questions to the caller, a nested run's handed on among them, so the pause's sentinel can tell
+    # them from a person's.
+    caller_ids = [question for park in claimable for question in park["caller_interaction_ids"]]
     payload = {
         PAUSE_PAYLOAD_KEY: {
             "interactions": {p["interaction_id"]: p["expiry_at"] for p in claimable},

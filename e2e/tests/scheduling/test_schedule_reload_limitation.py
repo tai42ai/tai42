@@ -1,7 +1,7 @@
 """PINNED KNOWN LIMITATION — a celery prefork worker can stop dispatching under a
 ``schedule_task``-branched tool that also rides heavy reload churn.
 
-A live config reload restarts a prefork worker's pool (soft ``pool_restart``) so its
+A live config reload restarts a prefork worker's pool so its
 children re-inherit the updated tool registry. Under the accumulated restarts of the
 ``reload_config`` + preset ``reload_tool`` churn this spec drives, WITH a
 ``schedule_task`` branch on the shared worker, celery's prefork pool can re-fork

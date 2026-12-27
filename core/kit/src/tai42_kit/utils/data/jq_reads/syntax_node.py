@@ -6,7 +6,7 @@ from typing import Final
 
 from tai42_kit.utils.data.jq_reads.tokens import Token
 
-__all__ = ["BINDING_STAGES", "SyntaxNode", "walk"]
+__all__ = ["BINDING_STAGES", "SyntaxNode", "path_ends", "walk"]
 
 BINDING_STAGES: Final = frozenset({"as", "defs"})
 """The pipe stages that bind for the stages after them and pass their input on: ``E as $x`` and a run of defs."""
@@ -26,6 +26,27 @@ class SyntaxNode:
     # operands of an arithmetic chain
     toks: tuple[Token, ...] = ()
     extra: tuple[tuple["SyntaxNode", ...], ...] = field(default=())
+
+
+def path_ends(node: SyntaxNode) -> Iterator[SyntaxNode]:
+    """The key steps that end the paths of the path expression ``node``.
+
+    A path ends at the last stage of a pipe, at each operand of a comma, at each branch of an ``if``, at the body of a
+    ``try`` and at the last operand of ``//`` (the operands before it are tested); one that ends inside any other
+    expression (a call, an element step, a dynamic index, ``..``) is not followed.
+    """
+    if node.kind == "key":
+        yield node
+    elif node.kind in ("pipe", "alt"):
+        yield from path_ends(node.children[-1])
+    elif node.kind == "comma":
+        for operand in node.children:
+            yield from path_ends(operand)
+    elif node.kind == "if":
+        for branch in (*node.children[1::2], *(group[0] for group in node.extra)):
+            yield from path_ends(branch)
+    elif node.kind == "try":
+        yield from path_ends(node.children[0])
 
 
 def walk(node: SyntaxNode) -> Iterator[SyntaxNode]:

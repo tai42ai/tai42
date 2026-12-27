@@ -12,7 +12,7 @@ from tai42_contract.interactions import AskAnswer
 
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import AnsweredAddress, session_asker
+from tai42_skeleton.interactions.session_ask import session_asker
 from tai42_skeleton.tools.builtin.connections import NO_SESSION_REFUSAL, connection_request
 
 from ..._deployment_settings import set_public_base_url
@@ -36,7 +36,7 @@ class _Asker:
     def __init__(self) -> None:
         self.asked: list[dict[str, Any]] = []
 
-    async def answered_address(self) -> AnsweredAddress | None:
+    async def answered_conversation(self) -> None:
         return None
 
     async def ask(

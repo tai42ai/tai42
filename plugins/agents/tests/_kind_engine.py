@@ -18,8 +18,10 @@ from tai42_contract.agent_kinds import (
 
 from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.codec import write_up_frame
+from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import (
     CLAUDE_AGENT_SDK_VERSION,
+    AttachFrame,
     EngineEvent,
     EventFrame,
     FailFrame,
@@ -33,6 +35,8 @@ from ._session_runtime_fake import ENGINE_HOME, FakeExecHandle, FakeSessionRunti
 from ._waits import DEADLINE_SECONDS
 
 HELLO = HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="idle", unanswered=[])
+#: The ``attach`` to an engine the log holds nothing of.
+NOTHING_LOGGED = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 #: The exec that looks for an engine's socket before the first relay to it.
 LOOK = ["sh", "-c", f"test -S {ENGINE_HOME}/engine.sock"]
 #: The exit of a relay whose join no engine accepts.
@@ -59,7 +63,7 @@ class Hold:
                 act=self._act,
                 fail=self._fail,
                 engine_gone=self._report("engine_gone"),
-                protocol_fault=self._report("protocol_fault"),
+                relays_failed=self._relays_failed,
                 relay_killed=self._relay_killed,
                 act_failed=self._report("act_failed"),
             ),
@@ -83,6 +87,10 @@ class Hold:
             self.reports.append((name, str(cause)))
 
         return report
+
+    async def _relays_failed(self, runtime: SessionRuntime, code: ErrorCode, message: str) -> None:
+        assert runtime is self.runtime
+        self.reports.append((code, message))
 
     async def _relay_killed(self, runtime: SessionRuntime, message: str) -> bool:
         self.reports.append(("relay_killed", message))

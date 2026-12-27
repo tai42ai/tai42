@@ -552,3 +552,35 @@ def test_messages_round_trip_through_the_message_shape():
         {"type": "image", "url": "u"},
         {"type": "text", "content": "s"},
     ]
+
+
+class _Progress(BaseModel):
+    kept: str
+    nested: dict[str, str]
+    step: int = 0
+
+
+class _ProgressState(TypedDict):
+    value: _Progress
+
+
+async def test_a_member_left_alone_over_many_steps_resolves_in_full(writer: OtelWriter, exporter: InMemorySpanExporter):
+    steps = 40
+    held = _Progress(kept="k" * 300, nested={"deep": "d" * 300})
+
+    def advance(state: _ProgressState) -> dict[str, Any]:
+        held.step += 1
+        return {"value": held}
+
+    graph = StateGraph(_ProgressState)
+    names = [f"s{n}" for n in range(steps)]
+    for name in names:
+        graph.add_node(name, advance)
+    for before, after in zip([START, *names], [*names, END], strict=True):
+        graph.add_edge(before, after)
+    config, capture = _bound_config(writer)
+
+    await graph.compile().ainvoke({"value": held}, {**config, "recursion_limit": steps + 1})
+
+    chains = await _assert_resolved_equals_real(finished_observations(writer, exporter), capture, exporter)
+    assert len(chains) > steps

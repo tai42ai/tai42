@@ -8,7 +8,7 @@ when the root is open.
 
 from __future__ import annotations
 
-from inspect import Parameter
+from inspect import Parameter, get_annotations
 from typing import Any, NamedTuple, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ from pydantic.fields import FieldInfo
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
 _EXTRA = "extra"
+_EXTRA_VALUES = "__pydantic_extra__"
 
 
 class InputRoot(NamedTuple):
@@ -38,7 +39,20 @@ def input_root(root: Any, tool_name: str) -> InputRoot:
 
 
 def _model_extra_type(model: type[BaseModel]) -> Any:
-    extra = get_type_hints(model).get("__pydantic_extra__")
+    """The type ``model`` declares for its undeclared values.
+
+    Read alone: a field may name a type only pydantic's own namespace resolves.
+    """
+    owner = next(base for base in model.__mro__ if _EXTRA_VALUES in get_annotations(base) or base is BaseModel)
+    if owner is BaseModel:
+        return Any
+    # A class, so that its hints are read as ``owner``'s: a generated model names a module nobody imports.
+    declared = type(
+        owner.__name__,
+        (),
+        {"__module__": owner.__module__, "__annotations__": {_EXTRA_VALUES: get_annotations(owner)[_EXTRA_VALUES]}},
+    )
+    extra = get_type_hints(declared, localns=dict(vars(owner)), include_extras=True)[_EXTRA_VALUES]
     if get_origin(extra) is dict:
         return get_args(extra)[1]
     return Any

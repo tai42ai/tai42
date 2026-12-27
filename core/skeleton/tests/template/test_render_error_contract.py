@@ -81,15 +81,15 @@ async def test_a_missing_stored_id_is_not_found_naming_the_id() -> None:
 
 async def test_an_exhausted_locale_chain_is_not_found() -> None:
     manager, _ = _manager()
-    with pytest.raises(TemplateNotFoundError, match="has no variant for locale 'he-IL'"):
-        await manager.render_templated_text(TemplatedText(id="absent.j2"), "he-IL")
+    with pytest.raises(TemplateNotFoundError, match=r"has no variant for any of the languages \['he-IL', 'he'\]"):
+        await manager.render_templated_text(TemplatedText(id="absent.j2"), ("he-IL", "he"))
 
 
-@pytest.mark.parametrize("locale", [None, "he-IL"])
-async def test_an_id_the_path_guard_refuses_is_not_found_with_the_guards_reason(locale: str | None) -> None:
+@pytest.mark.parametrize("locales", [(), ("he-IL", "he")])
+async def test_an_id_the_path_guard_refuses_is_not_found_with_the_guards_reason(locales: tuple[str, ...]) -> None:
     manager, _ = _manager()
     with pytest.raises(TemplateNotFoundError, match=re.escape("non-canonical store key '../x'")):
-        await manager.render_templated_text(TemplatedText(id="../x"), locale)
+        await manager.render_templated_text(TemplatedText(id="../x"), locales)
 
 
 async def test_an_include_naming_no_stored_template_is_not_found_and_the_fetched_id_could_not_be_rendered() -> None:

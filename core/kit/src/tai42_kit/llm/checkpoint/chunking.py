@@ -136,7 +136,7 @@ def _marker_payload(
     if isinstance(value, Interrupt):
         return value.value, lambda payload: dataclasses.replace(value, value=payload)
     if isinstance(value, Send):
-        return value.arg, lambda payload: Send(value.node, payload)
+        return value.arg, lambda payload: Send(value.node, payload, timeout=value.timeout)
     if isinstance(value, _DeltaSnapshot):
         return value.value, snapshot
     if isinstance(value, RedisSnapshot):

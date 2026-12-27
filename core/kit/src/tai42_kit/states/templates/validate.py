@@ -26,8 +26,9 @@ from tai42_contract.states.models import (
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.states.schema_rules import check_document_rules, validate_schema
+from tai42_kit.states.schema_walk import pointer_places
 from tai42_kit.states.templates.model import TEMPLATE_KIND, StateTemplate
-from tai42_kit.states.templates.parameters import iter_marker_names, substitute_parameters
+from tai42_kit.states.templates.parameters import is_marker, iter_marker_names, substitute_parameters
 from tai42_kit.states.templates.regimes import validate_regime_path
 from tai42_kit.utils.data.jq_worker import is_empty_expression
 
@@ -118,12 +119,48 @@ def _check_reconcile(reconcile: StateTemplateReconcile) -> None:
 def _validate_fragment_schema(name: str, fragment: dict[str, Any]) -> None:
     """The fragment, with defaults substituted, must pass the shared object-schema validator.
 
-    Object-rooted, a valid draft 2020-12 schema.
+    Object-rooted, a valid draft 2020-12 schema. What a parameter without a default is to supply
+    is left out of it; the attach, which holds the value, checks the whole.
     """
     try:
-        validate_schema(fragment)
+        validate_schema(_settled(fragment, fragment))
     except SchemaValidationError as exc:
         raise TemplateValidationError(f"template {name!r} schema fragment is not a valid object schema: {exc}") from exc
+
+
+_LEFT_OUT: Any = object()
+# The keywords holding a list of schemas, whose places a pointer may count.
+_SCHEMA_LISTS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+
+
+def _settled(node: Any, fragment: dict[str, Any], keyword: str = "") -> Any:
+    """A copy of ``node``, the value of ``keyword`` in ``fragment``, without what a standing marker is to supply.
+
+    A keyword, key or list entry that is a marker is left out, with a list this leaves empty and a
+    ``$ref`` that leads into a marker; a marker in a list of schemas is a schema that asks nothing.
+    """
+    if is_marker(node):
+        return _LEFT_OUT
+    if isinstance(node, dict):
+        settled = {key: _settled(value, fragment, key) for key, value in node.items()}
+        if isinstance(node.get("$ref"), str) and _leads_into_marker(fragment, node["$ref"]):
+            del settled["$ref"]
+        return {key: value for key, value in settled.items() if value is not _LEFT_OUT}
+    if isinstance(node, list):
+        if keyword in _SCHEMA_LISTS:
+            return [{} if is_marker(value) else _settled(value, fragment) for value in node]
+        kept = [item for value in node if (item := _settled(value, fragment)) is not _LEFT_OUT]
+        return kept if kept or not node else _LEFT_OUT
+    return node
+
+
+def _leads_into_marker(fragment: dict[str, Any], reference: str) -> bool:
+    if not reference.startswith("#/"):
+        return False
+    try:
+        return is_marker(pointer_places(fragment, reference, ends_at=is_marker)[-1])
+    except SchemaValidationError:
+        return False
 
 
 def _defaults_fragment(
@@ -132,7 +169,7 @@ def _defaults_fragment(
     """The fragment with parameter defaults substituted, after the marker/parameter cross-check.
 
     Every marker names a declared parameter, a no-default parameter appears as a marker, and the
-    substituted fragment is a valid object schema.
+    substituted fragment is a valid object schema. A marker without a default stands in the answer.
     """
     marker_names = set(iter_marker_names(schema))
     unknown = sorted(marker_names - set(parameters))

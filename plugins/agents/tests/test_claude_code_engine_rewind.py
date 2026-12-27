@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 import pytest
 from claude_agent_sdk import ClaudeSDKClient, ProcessError
 
+from tai42_agents.claude_code.engine.control_request import RequestUnansweredError
 from tai42_agents.claude_code.engine.conversation import ConnectPoint
 from tai42_agents.claude_code.engine.rewind import Rewinder, RewindRefused
 from tai42_agents.claude_code.engine.rewind_state import rewind_state
@@ -96,14 +97,14 @@ def test_a_rewind_restores_the_files_and_cuts_the_conversation(home: RewindHome)
     assert home.rewind(2) is True
 
     # The record stands before anything moves.
-    assert [files["last-rewind"] for files in home.disconnects] == [["2 true"]]
+    assert [files["last-rewind"] for files in home.disconnects] == [["2 true 3"]]
     assert home.claude.requests == [{"subtype": "rewind_files", "user_message_id": second}]
     assert [type(act) for act in home.claude.acts] == [Connected, Requested, Disconnected]
     assert home.connects() == [home.script.conversation_id]
     assert home.records() == [home.cut_record(point, second)]
     assert home.files() == {
         "sdk-session-id": [home.script.conversation_id],
-        "last-rewind": ["2 true", "files"],
+        "last-rewind": ["2 true 3", "files"],
         "turns": [f"1 {first}"],
     }
 
@@ -116,7 +117,7 @@ def test_a_rewind_without_checkpoints_cuts_the_conversation_alone(home: RewindHo
 
     assert len(home.disconnects) == 1
     assert home.claude.acts == []
-    assert home.files()["last-rewind"] == ["2 false", "files"]
+    assert home.files()["last-rewind"] == ["2 false 2", "files"]
     assert home.records() == [home.cut_record(point, second)]
     assert home.files()["turns"] == [f"1 {first}"]
 
@@ -164,7 +165,7 @@ def test_a_second_rewind_restores_on_a_plain_resume_and_appends_its_own_record(h
     assert home.connects() == [stored, stored]
     assert home.records() == [home.cut_record(second_end, third), home.cut_record(first_end, second)]
     assert home.files()["turns"] == [f"1 {first}"]
-    assert home.files()["last-rewind"] == ["2 true", "files"]
+    assert home.files()["last-rewind"] == ["2 true 2", "files"]
 
     home.connect()
     assert home.connects()[-1] == stored
@@ -305,7 +306,7 @@ def test_a_resume_claude_code_refuses_refuses_the_rewind(home: RewindHome) -> No
 
 def assert_pending_then_done(home: RewindHome) -> None:
     """The act stands begun, its files not over, and the same rewind on a next engine ends it."""
-    assert home.files()["last-rewind"] == ["2 true"]
+    assert home.files()["last-rewind"] == ["2 true 2"]
     assert rewind_state(home.engine_home, 2) == "pending"
 
     home.next_life()
@@ -319,10 +320,9 @@ def test_a_restore_the_sdk_gave_up_on_raises_and_leaves_the_act_begun(home: Rewi
     home.run_turn(2)
     home.claude.never_answer("rewind_files")
 
-    with pytest.raises(Exception, match=r"^Control request timeout: rewind_files$") as raised:
+    with pytest.raises(RequestUnansweredError, match=r"^Control request timeout: rewind_files$"):
         home.rewind(2)
 
-    assert type(raised.value) is Exception
     assert isinstance(home.claude.acts[-1], Disconnected)
     assert_pending_then_done(home)
 
@@ -398,7 +398,7 @@ def test_an_append_that_fails_raises_and_leaves_the_act_begun(home: RewindHome) 
     with pytest.raises(PermissionError):
         home.rewind(2)
 
-    assert home.files()["last-rewind"] == ["2 true", "files"]
+    assert home.files()["last-rewind"] == ["2 true 2", "files"]
     assert home.files()["turns"] == [f"1 {first}", f"2 {second}"]
     assert home.records() == []
     assert rewind_state(home.engine_home, 2) == "pending"
@@ -461,6 +461,35 @@ def test_a_rewind_whose_files_were_over_goes_on_to_the_cut(home: RewindHome) -> 
     assert len(home.files()["turns"]) == 1
 
 
+def test_the_files_are_restored_again_where_a_turn_followed_an_unfinished_rewind(home: RewindHome) -> None:
+    first, point = home.run_turn(1)
+    second, _ = home.run_turn(2)
+    home.record.end_files(home.record.begin(2, files_restored=True))
+    home.run_turn(3)
+
+    assert home.rewind(2) is True
+
+    assert home.claude.requests == [{"subtype": "rewind_files", "user_message_id": second}]
+    assert home.records() == [home.cut_record(point, second)]
+    assert home.files()["turns"] == [f"1 {first}"]
+    assert home.files()["last-rewind"] == ["2 true 3", "files"]
+
+
+def test_a_finished_rewind_a_turn_followed_is_no_result_of_the_same_one_asked_again(home: RewindHome) -> None:
+    _, point = home.run_turn(1)
+    home.run_turn(2)
+    home.rewind(2)
+    home.script.last = point
+    home.run_turn(3)
+    before, acts = home.files(), len(home.claude.acts)
+
+    with pytest.raises(RewindRefused) as refused:
+        home.rewind(2)
+
+    assert refused.value.error.message == NO_POINT
+    assert (home.files(), len(home.claude.acts)) == (before, acts)
+
+
 def test_a_rewind_to_another_turn_after_a_finished_one_is_an_act_of_its_own(home: RewindHome) -> None:
     home.run_turn(1)
     home.run_turn(2)
@@ -511,4 +540,4 @@ def test_a_rewind_cancelled_as_its_claude_code_ends_waits_for_that_end(
             await rewinding
 
     asyncio.run(run())
-    assert home.files()["last-rewind"] == ["2 true"]
+    assert home.files()["last-rewind"] == ["2 true 2"]

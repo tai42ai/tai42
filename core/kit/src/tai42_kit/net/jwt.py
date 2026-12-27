@@ -14,28 +14,35 @@ The fetches are instead hardened explicitly — connect/read timeouts, a streame
 response size cap, redirects disabled (a redirecting endpoint is a loud typed
 error), and ``https`` required except for loopback hosts (dev/e2e issuers).
 
-Every failure path raises a typed error; nothing returns a ``None`` that hides a
-reason, and verification fails closed.
+A failure is sorted by the place it happens. A step whose only input is the token
+(the header peek, the library's decode, the claims check) turns any exception into
+:class:`JwtVerifyError`: the token was judged and refused. Only a fetch of the
+discovery document or the key set raises :class:`JwksFetchError`: the token was not
+judged, whatever failed in the fetch. Verification fails closed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import json
+import logging
+import math
 import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 from joserfc import jwt as _jwt
-from joserfc.errors import JoseError
-from joserfc.jwk import Key, KeySet, KeySetSerialization
+from joserfc.jwk import JWKRegistry, Key, KeySet
 from tai42_contract.urls import is_loopback_host
+
+from tai42_kit.net.response_body import ACCEPT_ENCODING, iter_response_body
+
+logger = logging.getLogger(__name__)
 
 
 class JwtError(Exception):
@@ -43,7 +50,7 @@ class JwtError(Exception):
 
 
 class JwksFetchError(JwtError):
-    """A discovery or JWKS fetch failed.
+    """A discovery or JWKS fetch failed, so a token could not be judged.
 
     Causes: transport error, non-200 status, a redirect, the size cap, an
     ``https`` violation, a malformed document, or an issuer that does not match
@@ -52,12 +59,9 @@ class JwksFetchError(JwtError):
 
 
 class JwtVerifyError(JwtError):
-    """A token failed verification.
+    """A token was judged and refused: anything that fails while reading its own header, signature or claims.
 
-    Causes: bad structure, an algorithm outside the allowlist, an unknown
-    ``kid`` after a refetch, a bad signature, or an
-    ``iss``/``aud``/``exp``/``nbf``/``nonce`` claim failure. The message names
-    which check refused the token.
+    The message names which check refused it.
     """
 
 
@@ -101,32 +105,41 @@ def _require_fetchable_scheme(url: str) -> None:
 async def _fetch_json(url: str, *, timeout: float, max_bytes: int) -> dict[str, Any]:
     """GET ``url`` and return its parsed JSON object under the module's hardening.
 
+    Whatever fails, from the address to the parsed document, is a :class:`JwksFetchError`.
+    """
+    try:
+        return await _request_json(url, timeout=timeout, max_bytes=max_bytes)
+    except JwksFetchError:
+        raise
+    except Exception as exc:
+        raise JwksFetchError(f"Fetching {url!r} failed: {type(exc).__name__}: {exc}") from exc
+
+
+async def _request_json(url: str, *, timeout: float, max_bytes: int) -> dict[str, Any]:
+    """The steps of a fetch: the address check, the request and the reading of the JSON.
+
     Applies ``https`` (or loopback ``http``), no redirects, a streamed size cap,
-    and a connect/read timeout. Every failure mode is a :class:`JwksFetchError`.
+    and a connect/read timeout.
     """
     _require_fetchable_scheme(url)
-    try:
-        async with (
-            httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(timeout)) as client,
-            client.stream("GET", url) as response,
-        ):
-            if response.is_redirect:
-                location = response.headers.get("Location")
-                raise JwksFetchError(f"Refusing redirect from {url!r} to {location!r}: redirects are not followed.")
-            if response.status_code != 200:
-                raise JwksFetchError(f"Fetching {url!r} returned status {response.status_code}.")
-            buffer = bytearray()
-            async for chunk in response.aiter_bytes():
-                buffer.extend(chunk)
-                if len(buffer) > max_bytes:
-                    raise JwksFetchError(f"Response from {url!r} exceeded the {max_bytes}-byte size cap.")
-    except httpx.HTTPError as exc:
-        raise JwksFetchError(f"Transport error fetching {url!r}: {exc}") from exc
+    async with (
+        httpx.AsyncClient(
+            headers={"Accept-Encoding": ACCEPT_ENCODING}, follow_redirects=False, timeout=httpx.Timeout(timeout)
+        ) as client,
+        client.stream("GET", url) as response,
+    ):
+        if response.is_redirect:
+            location = response.headers.get("Location")
+            raise JwksFetchError(f"Refusing redirect from {url!r} to {location!r}: redirects are not followed.")
+        if response.status_code != 200:
+            raise JwksFetchError(f"Fetching {url!r} returned status {response.status_code}.")
+        buffer = bytearray()
+        async for chunk in iter_response_body(response):
+            buffer.extend(chunk)
+            if len(buffer) > max_bytes:
+                raise JwksFetchError(f"Response from {url!r} exceeded the {max_bytes}-byte size cap.")
 
-    try:
-        document = json.loads(bytes(buffer))
-    except json.JSONDecodeError as exc:
-        raise JwksFetchError(f"Response from {url!r} is not valid JSON: {exc}") from exc
+    document = json.loads(bytes(buffer))
     if not isinstance(document, dict):
         raise JwksFetchError(f"Response from {url!r} is not a JSON object.")
     return document
@@ -205,19 +218,21 @@ class JwksCache:
         self._lock = asyncio.Lock()
         self._keys: dict[str, Key] = {}
         # ``monotonic`` clocks drive TTL and cooldown so they are immune to
-        # wall-clock adjustments. ``None`` means "no fetch has succeeded yet".
-        self._fetched_at: float | None = None
+        # wall-clock adjustments. ``-inf`` means "no fetch has succeeded yet".
+        self._fetched_at = -math.inf
         self._last_forced_refetch: float | None = None
 
     async def get_key(self, kid: str, alg: str) -> Key:
         """Return the key for ``kid``, refreshing or refetching as the caching policy allows.
 
-        Raises :class:`JwtVerifyError` when the ``kid`` is unknown after the
-        allowed refetch (or when a refetch is barred by the cooldown).
+        Raises :class:`JwtVerifyError` when the ``kid`` is not in the key set a
+        forced refetch brought, now or within the cooldown. When that refetch
+        failed, the ``kid`` cannot be judged: :class:`JwksFetchError`, until the
+        cooldown ends or the TTL refresh succeeds.
         """
         async with self._lock:
             now = time.monotonic()
-            if self._fetched_at is None or (now - self._fetched_at) >= self._ttl_seconds:
+            if (now - self._fetched_at) >= self._ttl_seconds:
                 await self._refresh()
 
             key = self._keys.get(kid)
@@ -229,6 +244,11 @@ class JwksCache:
                 self._last_forced_refetch is not None
                 and (now - self._last_forced_refetch) < self._refetch_cooldown_seconds
             ):
+                if self._fetched_at < self._last_forced_refetch:
+                    raise JwksFetchError(
+                        f"Unknown kid {kid!r}: the last JWKS refetch failed and the next is within its "
+                        f"{self._refetch_cooldown_seconds}s cooldown."
+                    )
                 raise JwtVerifyError(
                     f"Unknown kid {kid!r} and a JWKS refetch is within its {self._refetch_cooldown_seconds}s cooldown."
                 )
@@ -243,12 +263,31 @@ class JwksCache:
     async def _refresh(self) -> None:
         """Fetch the JWKS document and rebuild the key map. Callers hold the lock."""
         document = await _fetch_json(self._jwks_uri, timeout=self._timeout, max_bytes=self._max_bytes)
-        try:
-            key_set = KeySet.import_key_set(cast(KeySetSerialization, document))
-        except (JoseError, ValueError, KeyError, TypeError) as exc:
-            raise JwksFetchError(f"JWKS at {self._jwks_uri!r} is not a valid key set: {exc}") from exc
+        key_set = KeySet(self._usable_keys(document))
         self._keys = {key.kid: key for key in key_set.keys if key.kid}
         self._fetched_at = time.monotonic()
+
+    def _usable_keys(self, document: dict[str, Any]) -> list[Key]:
+        """Every key of the document this module can use; any other is logged and passed over (RFC 7517 § 5)."""
+        entries = document.get("keys")
+        if not isinstance(entries, list):
+            raise JwksFetchError(f"JWKS at {self._jwks_uri!r} is not a valid key set: it holds no list of keys")
+        usable: list[Key] = []
+        for entry in entries:
+            try:
+                usable.append(JWKRegistry.import_key(entry))
+            except Exception as exc:
+                kid = entry.get("kid") if isinstance(entry, dict) else None
+                logger.warning(
+                    "JWKS at %r: key %r cannot be used and is passed over: %s: %s",
+                    self._jwks_uri,
+                    kid,
+                    type(exc).__name__,
+                    exc,
+                )
+        if not usable:
+            raise JwksFetchError(f"JWKS at {self._jwks_uri!r} is not a valid key set: none of its keys can be used")
+        return usable
 
 
 def _decode_header(token: str) -> dict[str, Any]:
@@ -258,7 +297,7 @@ def _decode_header(token: str) -> dict[str, Any]:
     try:
         raw = base64.urlsafe_b64decode(segment + padding)
         header = json.loads(raw)
-    except (binascii.Error, ValueError) as exc:
+    except Exception as exc:
         raise JwtVerifyError(f"Token header is not valid base64url JSON: {exc}") from exc
     if not isinstance(header, dict):
         raise JwtVerifyError("Token header is not a JSON object.")
@@ -308,7 +347,7 @@ async def verify_jwt(
 
     try:
         decoded = _jwt.decode(token, key, algorithms=list(allowed_algs))
-    except JoseError as exc:
+    except Exception as exc:
         raise JwtVerifyError(f"Token signature verification failed: {exc}") from exc
 
     registry = _jwt.JWTClaimsRegistry(
@@ -319,7 +358,7 @@ async def verify_jwt(
     )
     try:
         registry.validate(decoded.claims)
-    except JoseError as exc:
+    except Exception as exc:
         raise JwtVerifyError(f"Token claims verification failed: {exc}") from exc
 
     if expected_nonce is not None and decoded.claims.get("nonce") != expected_nonce:

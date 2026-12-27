@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.presets import (
         CarryForward,
+        PresetActivationCascade,
         PresetBody,
         PresetInputSchemaSupport,
         PresetSeed,
@@ -155,7 +156,7 @@ class PresetsFacet(_Facet):
         """
         from tai42_skeleton.operations.presets import _save_version_core, _save_version_response
 
-        row, report = await _save_version_core(
+        row, report, notes = await _save_version_core(
             name,
             fixed_kwargs=fixed_kwargs,
             extensions=extensions,
@@ -169,11 +170,15 @@ class PresetsFacet(_Facet):
             tags=tags,
             enforce_tier=False,
         )
-        return _save_version_response(row, report)
+        return _save_version_response(row, report, notes)
 
     def register_write_validator(self, base_tool: str, validator: PresetWriteValidator) -> None:
         """Register ``validator`` as the preset write validator for ``base_tool``."""
         return self._app._write_validator_registry.register(base_tool, validator)
+
+    def register_activation_cascade(self, base_tool: str, cascade: PresetActivationCascade) -> None:
+        """Register ``cascade`` as an activation cascade of the presets over ``base_tool``."""
+        return self._app._activation_cascade_registry.register(base_tool, cascade)
 
     def register_input_schema_support(self, base_tool: str, support: PresetInputSchemaSupport) -> None:
         """Register ``support`` as the input-schema support for ``base_tool``."""
@@ -214,6 +219,14 @@ class PresetsFacet(_Facet):
         (the precedent :meth:`list_active_bodies` sets).
         """
         return self._app._write_validator_registry.get(base_tool)
+
+    def activation_cascades(self, base_tool: str) -> list[PresetActivationCascade]:
+        """The activation cascades registered for ``base_tool``, in registration order.
+
+        Skeleton-only — the doors that change an active version consult it, so it is not on the
+        ``AppPresets`` protocol (the precedent :meth:`write_validator` sets).
+        """
+        return self._app._activation_cascade_registry.for_base_tool(base_tool)
 
     @property
     def store(self) -> PresetStore:

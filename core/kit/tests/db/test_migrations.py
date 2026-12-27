@@ -11,15 +11,18 @@ is the e2e harness's job.
 
 import asyncio
 import hashlib
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import psycopg
 import pytest
-from psycopg.errors import UndefinedTable
+from psycopg.errors import InsufficientPrivilege, QueryCanceled, UndefinedTable
+from psycopg_pool import PoolTimeout
 from pydantic import SecretStr
 
 from tai42_kit.clients.settings import PostgresConnectionSettings
-from tai42_kit.db import migrations
+from tai42_kit.db import database_settings, migrations
 from tai42_kit.db.migrations import (
     ChecksumMismatchError,
     MigrationDiscoveryError,
@@ -35,6 +38,14 @@ from tai42_kit.db.migrations import (
 # A migration file whose DDL the fake connection raises on — lets a test drive a
 # mid-file failure and assert the per-file transaction rolled the history row back.
 _BOOM = "-- BOOM"
+
+# A migration file the fake database refuses with an error of its own.
+_DENIED = "-- DENIED"
+
+# A migration file that runs longer than :data:`_SHORT_TIMEOUT` on the fake connection.
+_SLOW = "-- SLOW"
+_SHORT_TIMEOUT = 0.05
+_SLOW_SECONDS = 0.2
 
 
 # --------------------------------------------------------------------------- #
@@ -77,9 +88,17 @@ class _FakeTransaction:
 
 
 class _FakeConnection:
-    def __init__(self, db: _FakeDb) -> None:
+    def __init__(self, db: _FakeDb, statement_timeout: float = 60) -> None:
         self._db = db
         self.autocommit = False
+        # Seconds, as the DSN sets it for the session; 0 lifts it.
+        self._statement_timeout = statement_timeout
+
+    async def _within_statement_timeout(self, statement: Awaitable[object]) -> None:
+        try:
+            await asyncio.wait_for(statement, self._statement_timeout or None)
+        except TimeoutError:
+            raise QueryCanceled("canceling statement due to statement timeout") from None
 
     async def set_autocommit(self, value: bool) -> None:
         self.autocommit = value
@@ -90,8 +109,11 @@ class _FakeConnection:
     async def execute(self, sql: str, params: tuple | None = None) -> _FakeCursor:
         text = " ".join(sql.split())
         upper = text.upper()
+        if upper == "SET STATEMENT_TIMEOUT = 0":
+            self._statement_timeout = 0
+            return _FakeCursor([])
         if "PG_ADVISORY_LOCK" in upper:
-            await self._db.lock.acquire()
+            await self._within_statement_timeout(self._db.lock.acquire())
             return _FakeCursor([(True,)])
         if "PG_ADVISORY_UNLOCK" in upper:
             if self._db.fail_unlock:
@@ -117,6 +139,10 @@ class _FakeConnection:
         # A migration file's own DDL.
         if text.strip() == _BOOM:
             raise RuntimeError("migration DDL failed")
+        if text.strip() == _DENIED:
+            raise InsufficientPrivilege("permission denied for schema public")
+        if text.strip() == _SLOW:
+            await self._within_statement_timeout(asyncio.sleep(_SLOW_SECONDS))
         self._db.applied_ddl.append(text)
         return _FakeCursor([])
 
@@ -124,6 +150,9 @@ class _FakeConnection:
 class _FakeCluster:
     def __init__(self) -> None:
         self.dbs: dict[str, _FakeDb] = {}
+        # The database whose connect raises ``refusal``, when one is set.
+        self.refused_db: str | None = None
+        self.refusal: psycopg.OperationalError | None = None
 
     def db_for(self, settings: PostgresConnectionSettings) -> _FakeDb:
         return self.dbs.setdefault(settings.pg_dsn, _FakeDb())
@@ -133,7 +162,9 @@ class _FakeCluster:
 
         @asynccontextmanager
         async def fake_pinned(settings: PostgresConnectionSettings):
-            yield _FakeConnection(cluster.db_for(settings))
+            if cluster.refusal is not None and settings.pg_db == cluster.refused_db:
+                raise cluster.refusal
+            yield _FakeConnection(cluster.db_for(settings), settings.pg_statement_timeout_seconds)
 
         monkeypatch.setattr(migrations, "pinned_connection", fake_pinned)
 
@@ -141,8 +172,10 @@ class _FakeCluster:
 # --------------------------------------------------------------------------- #
 # Helpers                                                                      #
 # --------------------------------------------------------------------------- #
-def _settings(db: str = "db1", host: str = "h1") -> PostgresConnectionSettings:
-    return PostgresConnectionSettings(pg_host=host, pg_db=db, pg_password=SecretStr("pw"))
+def _settings(db: str = "db1", host: str = "h1", statement_timeout: float = 60) -> PostgresConnectionSettings:
+    return PostgresConnectionSettings(
+        pg_host=host, pg_db=db, pg_password=SecretStr("pw"), pg_statement_timeout_seconds=statement_timeout
+    )
 
 
 def _write_chain(root: Path, files: dict[str, str]) -> Path:
@@ -268,8 +301,12 @@ async def test_apply_recorded_version_missing_from_files_is_hard_error(
     root = _write_chain(tmp_path / "m", {"0001_first.sql": "CREATE TABLE a();"})
     _seed(cluster.db_for(settings), "skeleton", 5, "gone", "abc123")
 
-    with pytest.raises(ChecksumMismatchError, match="no longer present"):
+    with pytest.raises(ChecksumMismatchError) as refused:
         await apply_migrations([MigrationEntry("skeleton", root, settings)])
+    assert str(refused.value) == (
+        "component 'skeleton' version 5 ('gone') is applied but absent from this version; "
+        "the database is ahead of the code"
+    )
 
 
 async def test_apply_out_of_order_pending_below_max_is_hard_error(
@@ -313,6 +350,103 @@ async def test_apply_per_file_transaction_rolls_back_on_failure(
     # 0001 committed; 0002's file failed so its history row rolled back with it.
     assert [row[1] for row in db.history] == [1]
     assert db.lock.locked() is False
+
+
+async def test_apply_names_the_component_and_the_file_a_database_error_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    root = _write_chain(tmp_path / "m", {"0001_ok.sql": "CREATE TABLE a();", "0002_denied.sql": _DENIED})
+
+    with pytest.raises(MigrationError) as refused:
+        await apply_migrations([MigrationEntry("acme-notes", root, settings)])
+
+    assert str(refused.value) == (
+        "component 'acme-notes' migration 0002_denied.sql failed: permission denied for schema public"
+    )
+    assert isinstance(refused.value.__cause__, InsufficientPrivilege)
+    db = cluster.db_for(settings)
+    assert [row[1] for row in db.history] == [1]
+    assert db.lock.locked() is False
+
+
+async def test_a_second_runner_waits_for_the_lock_past_the_statement_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings(statement_timeout=_SHORT_TIMEOUT)
+    root = _write_chain(tmp_path / "m", {"0001_first.sql": "CREATE TABLE a();"})
+    lock = cluster.db_for(settings).lock
+    await lock.acquire()
+
+    waiting = asyncio.create_task(apply_migrations([MigrationEntry("skeleton", root, settings)]))
+    await asyncio.sleep(_SLOW_SECONDS)
+    lock.release()
+
+    assert [applied.version for applied in await waiting] == [1]
+
+
+async def test_a_migration_file_runs_past_the_statement_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    root = _write_chain(tmp_path / "m", {"0001_slow.sql": _SLOW})
+
+    applied = await apply_migrations([MigrationEntry("skeleton", root, _settings(statement_timeout=_SHORT_TIMEOUT))])
+
+    assert [item.version for item in applied] == [1]
+
+
+# --------------------------------------------------------------------------- #
+# A failed connect                                                             #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("run", [apply_migrations, migration_status])
+@pytest.mark.parametrize("error_type", [psycopg.OperationalError, PoolTimeout])
+async def test_a_failed_connect_keeps_its_class_and_names_its_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run, error_type: type[psycopg.OperationalError]
+) -> None:
+    for name, db in (("DEFAULT", "main"), ("NOTESDB", "notes")):
+        monkeypatch.setenv(f"TAI_DATABASE_{name}_PG_HOST", f"{db}-host")
+        monkeypatch.setenv(f"TAI_DATABASE_{name}_PG_DB", db)
+        monkeypatch.setenv(f"TAI_DATABASE_{name}_PG_PASSWORD", "s3cr3t")
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    cluster.refused_db, cluster.refusal = "notes", error_type("connection refused")
+    root = _write_chain(tmp_path / "m", {"0001_first.sql": "CREATE TABLE a();"})
+
+    with pytest.raises(psycopg.OperationalError) as refused:
+        await run(
+            [
+                MigrationEntry("skeleton", root, database_settings("default")),
+                MigrationEntry("acme-notes", root, database_settings("notesdb")),
+            ]
+        )
+
+    assert type(refused.value) is error_type
+    assert str(refused.value) == (
+        "could not connect to Postgres database 'notesdb' at notes-host:5432/notes: connection refused"
+    )
+
+
+async def test_an_error_on_an_open_connection_is_not_told_as_a_failed_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    root = _write_chain(tmp_path / "m", {"0001_first.sql": "CREATE TABLE a();"})
+
+    async def lost(conn: object, component: str) -> dict:
+        raise psycopg.OperationalError("the connection is closed")
+
+    monkeypatch.setattr(migrations, "_read_history", lost)
+
+    with pytest.raises(psycopg.OperationalError) as raised:
+        await migration_status([MigrationEntry("skeleton", root, _settings())])
+    assert str(raised.value) == "the connection is closed"
 
 
 # --------------------------------------------------------------------------- #
@@ -560,5 +694,28 @@ async def test_assert_chain_applied_mismatch_raises(tmp_path: Path, monkeypatch:
     root = _write_chain(tmp_path / "m", {"0001_first.sql": "CREATE TABLE a();"})
     _seed(cluster.db_for(settings), "skeleton", 1, "first", "deadbeef")
 
-    with pytest.raises(SchemaOutOfDateError, match="checksum mismatch on version"):
+    with pytest.raises(SchemaOutOfDateError) as refused:
         await assert_chain_applied([MigrationEntry("skeleton", root, settings)], remediation="fix it")
+    assert str(refused.value) == (
+        "database schema is out of date — refusing to start: skeleton: checksum mismatch on version(s) 1. fix it"
+    )
+
+
+async def test_assert_chain_applied_tells_a_database_ahead_of_the_code_from_a_changed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    body = "CREATE TABLE a();"
+    root = _write_chain(tmp_path / "m", {"0001_first.sql": body})
+    db = cluster.db_for(settings)
+    _seed(db, "skeleton", 1, "first", _checksum(body))
+    _seed(db, "skeleton", 2, "later", "abc123")
+
+    with pytest.raises(SchemaOutOfDateError) as refused:
+        await assert_chain_applied([MigrationEntry("skeleton", root, settings)], remediation="fix it")
+    assert str(refused.value) == (
+        "database schema is out of date — refusing to start: skeleton: version(s) 2 applied but absent from this "
+        "version, so the database is ahead of the code. fix it"
+    )
