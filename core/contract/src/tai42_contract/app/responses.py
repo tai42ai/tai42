@@ -95,7 +95,10 @@ class RecycleStop(BaseModel):
 
 
 class FreshLife(BaseModel):
-    """One newly-ready worker life observed since the pre-apply snapshot."""
+    """One newly-ready worker life observed since the change began.
+
+    One of a worker not known as the change began is observed since its kind's roll began.
+    """
 
     name: str
     kind: str
@@ -117,7 +120,8 @@ class RecycleRoll(BaseModel):
     ``recycle`` the worker lines of the roll
     (the writer's own ``self-deferred`` line when its post-response self-exit is armed); ``skipped``
     the workers whose reload confirmed no such key, at the reload or when asked once ready, left
-    running; ``fresh`` the new ready lives seen since the change began; ``recycle_stopped`` is
+    running; ``fresh`` the new ready lives seen since the change began (since its kind's
+    roll began, for a worker not known as the change began); ``recycle_stopped`` is
     ``null`` when the roll ran to its end, otherwise where it stopped and why. Names only — never
     env values.
     """
@@ -177,11 +181,11 @@ class ProfileApplyResponse(BaseModel):
     key moved off its bound value, or the only ones naming one were refused at their epoch build or are
     the writer whose own restart cannot follow as its exit);
     ``skipped`` the workers so confirmed, left running; ``fresh`` the new ready lives seen since
-    the pre-apply snapshot; ``refused`` is empty on success
-    (any refusal aborts the pipeline before a response is built); ``recycle_stopped`` is ``null``
-    when the roll ran to its end, otherwise where it stopped and why; ``awaiting_respawn`` the
-    workers still awaiting a respawn after the apply (name + keys; when the roll converged, only
-    the workers whose reload was refused at their epoch build: the stored config did not build on them
+    the change began (since its kind's roll began, for a worker not known as the change began);
+    ``refused`` is empty on success (any refusal aborts the pipeline before a response is built);
+    ``recycle_stopped`` is ``null`` when the roll ran to its end, otherwise where it stopped and why;
+    ``awaiting_respawn`` the workers still awaiting a respawn after the apply (name + keys; when the roll
+    converged, only the workers whose reload was refused at their epoch build: the stored config did not build on them
     and a restart may fail the same way, so the roll leaves them running and lists them);
     ``fanout`` the reload broadcast's fleet summary. Names only — never env values.
     ``roll_deferred`` is ``true`` when the roll is not judged in this reply: ``roll_deferred_to``

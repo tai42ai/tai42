@@ -32,7 +32,8 @@ class KindLives:
     """The lives of one kind as its roll knows them, and what the roll did to each.
 
     The known lives start as the pinned ones of the kind with the roll's first census over them
-    (``name -> generation``), so a worker away at the start is known when it comes back.
+    (``name -> generation``), so a worker away at the start is known when it comes back. A new life
+    is told from the pinned one of its name, or from the census's for a name not pinned.
     """
 
     def __init__(self, kind: WorkerKind, ttl: float, pinned: Mapping[str, int], census: Mapping[str, int]) -> None:
@@ -40,7 +41,7 @@ class KindLives:
         self._kind = kind
         self._ttl = ttl
         self._known = {**pinned, **census}
-        self._began = dict(self._known)
+        self._began = {**census, **pinned}
         self._seen = set(census)
         self._restarted: set[str] = set()
 
@@ -64,9 +65,10 @@ class KindLives:
         return self._ready_since(rows, self._known)
 
     def new_since_start(self, rows: Sequence[WorkerRow]) -> list[WorkerRow]:
-        """The ready+fresh rows of the kind whose life is NEW vs the ones the roll started from.
+        """The ready+fresh rows of the kind whose life is NEW vs the pinned ones.
 
-        A worker the roll found already restarted and left running is among them.
+        A name not pinned is judged against the first census. A worker the roll found
+        already restarted and left running is among them.
         """
         return self._ready_since(rows, self._began)
 

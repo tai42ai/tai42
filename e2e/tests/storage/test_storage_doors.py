@@ -271,10 +271,11 @@ async def test_a_non_canonical_key_is_refused_on_the_http_and_mcp_doors(core_sta
     assert result.is_error
     assert "".join(getattr(block, "text", "") for block in result.content) == _non_canonical("./x")
 
-    # A percent-encoded ``..`` survives client-side URL normalisation; it is refused either by
-    # the key guard or by a path-normalising gateway in front of the app, so no file is addressed.
+    # A percent-encoded ``..`` survives client-side URL normalisation; it is refused by access
+    # control (403), by the key guard (400) or by a path-normalising gateway in front of the app
+    # (404), so no file is addressed.
     read = await api.request_raw("GET", "/api/storage/resources/%2e%2e/secret/stat")
-    assert read.status_code in (400, 404), read.text
+    assert read.status_code in (400, 403, 404), read.text
     if read.status_code == 400:
         assert read.json() == {"error": _non_canonical("../secret")}
 

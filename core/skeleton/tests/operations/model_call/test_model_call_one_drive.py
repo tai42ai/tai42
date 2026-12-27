@@ -50,17 +50,27 @@ def _running(rig: Rig, text: str, *steps: Any) -> tuple[ScriptedChatModel, async
     return model, asyncio.create_task(rig.call(input={"text": text}, **arguments))
 
 
-async def _settled() -> None:
-    """Let every task that can go on now do so."""
-    for _ in range(200):
-        await asyncio.sleep(0)
+@pytest.fixture
+def waits_for_thread(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Set once a call, its model taken, stands waiting for the release of the thread another call holds."""
+    reached = asyncio.Event()
+    wait_for_release = redis_lease._wait_for_release
+
+    async def _reached(woken: asyncio.Event, seconds: float) -> None:
+        reached.set()
+        await wait_for_release(woken, seconds)
+
+    monkeypatch.setattr(redis_lease, "_wait_for_release", _reached)
+    return reached
 
 
-async def test_a_call_waits_for_the_drive_running_on_its_thread_and_follows_it(rig: Rig, held: HeldTool) -> None:
+async def test_a_call_waits_for_the_drive_running_on_its_thread_and_follows_it(
+    rig: Rig, held: HeldTool, waits_for_thread: asyncio.Event
+) -> None:
     _, first = _running(rig, "first", call("slow"), answer("first answer"))
     await wait_reached(held.running, "the first call's tool")
     model, second = _running(rig, "second", answer("second answer"))
-    await _settled()
+    await wait_reached(waits_for_thread, "the second call's wait for the thread")
     assert model.sent == []
     held.released.set()
 
@@ -77,12 +87,12 @@ async def test_a_call_waits_for_the_drive_running_on_its_thread_and_follows_it(r
 
 
 async def test_a_call_that_pauses_after_the_drive_before_it_resumes_with_its_own_answer(
-    rig: Rig, held: HeldTool
+    rig: Rig, held: HeldTool, waits_for_thread: asyncio.Event
 ) -> None:
     _, first = _running(rig, "first", call("slow"), answer("first answer"))
     await wait_reached(held.running, "the first call's tool")
     _, second = _running(rig, "second", call("ask", "c2"))
-    await _settled()
+    await wait_reached(waits_for_thread, "the second call's wait for the thread")
     held.released.set()
     assert await first == "first answer"
     assert isinstance(await second, SuspendedInteraction)
@@ -124,14 +134,14 @@ async def test_past_the_horizon_a_call_waiting_on_a_running_drive_is_refused_and
 
 
 async def test_a_cancelled_waiting_call_takes_nothing_and_a_cancelled_drive_releases_the_thread(
-    rig: Rig, held: HeldTool
+    rig: Rig, held: HeldTool, waits_for_thread: asyncio.Event
 ) -> None:
     _, first = _running(rig, "first", call("slow"), answer("first answer"))
     await wait_reached(held.running, "the first call's tool")
     holder = await rig.redis.get(drive_key("t"))
     assert holder is not None
     _, second = _running(rig, "second")
-    await _settled()
+    await wait_reached(waits_for_thread, "the second call's wait for the thread")
     second.cancel()
     with pytest.raises(asyncio.CancelledError):
         await second

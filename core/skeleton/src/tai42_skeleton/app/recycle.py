@@ -44,7 +44,8 @@ as a NEW life, not the same worker. A pinned worker absent
 at roll time (its slot lost and re-minting) is waited to ready and recycled at the
 generation it returns with. The report names each target with its
 ``generation_before``, its status and a ``detail`` for a target that did not
-converge, and a per-kind ``fresh`` list of the new lives observed since the roll began —
+converge, and a per-kind ``fresh`` list of the new lives observed since the change began
+(since its kind's roll began, for a worker not pinned) —
 informational, never claimed as any target's successor and never carrying a
 post-recycle generation.
 
@@ -151,9 +152,10 @@ class RecycleRow(BaseModel):
 
 
 class FreshLife(BaseModel):
-    """A NEW READY life of a kind observed on the census since the pre-apply snapshot.
+    """A NEW READY life of a kind observed on the census since the change began.
 
-    A name absent from the snapshot, or a higher generation on a snapshot name.
+    A higher generation than the one pinned for the name as the change began; a name not pinned is
+    judged against the census its kind's roll started from.
     Surfaced as evidence of fresh capacity, never claimed as any target's
     successor.
     """
@@ -194,7 +196,8 @@ class RecycleReport(BaseModel):
     keys, terminal status and detail), ending at the first one that did not converge;
     ``confirmed_clean`` names the targets that, asked once ready, confirmed no recycle-class key off
     its bound value and were left running; ``fresh`` is the new READY lives observed since the
-    pre-apply snapshot, per kind — evidence of capacity, never a claimed successor; ``applier``
+    change began (since its kind's roll began, for a worker not pinned), per kind —
+    evidence of capacity, never a claimed successor; ``applier``
     (when set) is the applier's deferred self-exit, present only on a converged roll.
     """
 
@@ -355,7 +358,7 @@ async def orchestrate_recycle(
                 poll_interval,
                 report,
             )
-        # The new ready+fresh lives of this kind since the snapshot — informational capacity.
+        # The new ready+fresh lives of this kind — informational capacity.
         census = await _census(
             bus, report, kind=kind, target=None, phase=f"reading the fresh capacity of the {kind.value} roll"
         )

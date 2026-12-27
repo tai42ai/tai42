@@ -144,14 +144,16 @@ export function toSdkFieldWording(fields: Readonly<Record<string, FieldWording>>
 }
 
 /** Just the errors whose field is one of `fields` — the per-page slice used to
- * gate a Next without blocking on a later page's field. */
+ * gate a Next without blocking on a later page's field. `formFields` are the names of
+ * the whole form's fields, which an error path is matched to. */
 export function errorsForFields(
   errors: SchemaFormErrors,
   fields: readonly string[],
+  formFields: readonly string[],
 ): SchemaFormErrors {
-  const set = new Set(fields);
+  const set = new Set<string | undefined>(fields);
   return Object.fromEntries(
-    Object.entries(errors).filter(([path]) => set.has(errorPathField(path))),
+    Object.entries(errors).filter(([path]) => set.has(errorPathField(path, formFields))),
   );
 }
 

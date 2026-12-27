@@ -101,8 +101,6 @@ def presets(monkeypatch: pytest.MonkeyPatch) -> dict[str, PresetBody]:
         return rows
 
     monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: True)
-    # Patched on the facet's class: undoing a patch on the shared facet instance would leave the
-    # bound method in its ``__dict__``, shadowing every later test's class-level patch.
     monkeypatch.setattr(type(instance.app._presets_facet), "list_active_bodies", _bodies)
     return rows
 

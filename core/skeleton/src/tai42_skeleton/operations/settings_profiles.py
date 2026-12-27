@@ -397,7 +397,8 @@ async def apply_profile(name: str) -> Any:
     ``null`` name when no target was in hand). Later siblings and the applier's own recycle are
     then not attempted, and the call still answers with the report: the env is persisted, and
     ``fanout`` says what the reload broadcast reached. ``fresh`` is the per-kind new ready lives
-    observed since the pre-apply snapshot, capacity evidence never claimed as any target's
+    observed since the change began (since its kind's roll began, for a worker not known as the
+    change began), capacity evidence never claimed as any target's
     successor. ``refused`` is ``[]``:
     a refusal (X-band key, a key the deployment sets, a value its settings group refuses, dangling
     ``!ENV``, a bus-reaching key no recycle can carry) aborts upfront with a loud 400 naming the key, or

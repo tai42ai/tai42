@@ -89,6 +89,16 @@ test.describe('', { tag: declared }, () => {
     return (await response.json()) as T;
   }
 
+  /** Reload the page and return the body of the advisories reply that reload asked for. */
+  async function reloadForAdvisories(page: Page): Promise<string> {
+    const [reply] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === '/api/marketplace/advisories', { timeout: 10_000 }),
+      page.reload(),
+    ]);
+    expect(reply.ok(), await reply.text()).toBeTruthy();
+    return reply.text();
+  }
+
   /** A receipt's `reload` must be the converged fan-out over the stack's fleet (two serve
    *  workers and the backend worker): every member applied, no recycle roll, no worker
    *  awaiting a respawn — the input the result card renders as a clean receipt with no
@@ -216,7 +226,7 @@ test.describe('', { tag: declared }, () => {
     const advisoryId = ((await created.json()) as { data: { id: number } }).data.id;
 
     await expect(async () => {
-      await page.reload();
+      await reloadForAdvisories(page);
       await expect(page.getByText(summary)).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 45_000 });
 
@@ -226,7 +236,8 @@ test.describe('', { tag: declared }, () => {
     );
     expect(withdrawn.ok(), await withdrawn.text()).toBeTruthy();
     await expect(async () => {
-      await page.reload();
+      // The page draws a reply a moment after it arrives, so the reply itself is read first.
+      expect(await reloadForAdvisories(page)).not.toContain(summary);
       await expect(page.getByText(summary)).toBeHidden({ timeout: 2_000 });
     }).toPass({ timeout: 45_000 });
 

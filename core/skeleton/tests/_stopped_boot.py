@@ -27,8 +27,6 @@ async def boot_stopped_at(monkeypatch: pytest.MonkeyPatch, step: str, manifest: 
     def _stopped(*_args: object) -> NoReturn:
         raise BootStoppedError
 
-    # Patched on the class: an instance patch's undo leaves the bound method on the instance,
-    # shadowing every later patch of the class's method.
     monkeypatch.setattr(type(instance.app), step, _stopped)
     held = instance.app._bus
     instance.app._bus = None
