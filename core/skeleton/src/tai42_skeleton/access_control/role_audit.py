@@ -17,7 +17,11 @@ from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_contract.versioning.models import DocumentVersion
 
+from tai42_skeleton.versioning.restore_checks import register_history_only
+
 _KIND = "role_audit"
+
+register_history_only(_KIND)
 
 
 class RoleAuditView:

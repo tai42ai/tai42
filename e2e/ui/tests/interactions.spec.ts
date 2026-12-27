@@ -220,8 +220,8 @@ test.describe('', { tag: needs('kind:interactions', 'setting:tool:ask') }, () =>
     // The one place the whole ecosystem pins the DEPLOYED header: the served SPA
     // document must carry `img-src 'self' data: https:` so the inbox may render
     // remote https images and inline data: images (and only those), and
-    // `media-src 'self'` so its audio/video players load the same-origin
-    // served-media route (and nothing else).
+    // `media-src 'self' data:` so its audio/video players load the same-origin
+    // served-media route and inline data: sound (and nothing else).
     const res = await request.get('/');
     expect(res.status(), await res.text()).toBe(200);
     const csp = res.headers()['content-security-policy'];
@@ -231,7 +231,7 @@ test.describe('', { tag: needs('kind:interactions', 'setting:tool:ask') }, () =>
     // different token and fails, proving these origins are admitted AND ONLY these.
     const directives = csp.split(';').map((directive) => directive.trim());
     expect(directives).toContain("img-src 'self' data: https:");
-    expect(directives).toContain("media-src 'self'");
+    expect(directives).toContain("media-src 'self' data:");
   });
 
   test('answering a nonexistent interaction is a loud 404', async ({ request }) => {

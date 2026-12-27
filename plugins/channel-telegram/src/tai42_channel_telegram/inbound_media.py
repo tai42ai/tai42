@@ -29,6 +29,7 @@ from tai42_channel_telegram.correlation import claim_delivery, settle_delivery
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
     _ignored,
+    _inbound_locale,
     _message_medium_id,
     _no_message_id,
     _our_identity,
@@ -268,6 +269,7 @@ async def _reject_media(
                 sender_identity=our_identity,
                 kind=member.kind.value,
                 reason=reason,
+                locale=_inbound_locale(update),
             )
     if media.caption is not None:
         # A rejected media that was a reply to a pending ask never resolves it (the media does not

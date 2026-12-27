@@ -110,7 +110,7 @@ def test_a_fork_of_no_conversation_prints_nothing(engine: EngineHome) -> None:
     assert printed(engine, "fork", "all") == (0, "", "")
 
 
-def test_a_fork_before_a_turn_with_no_message_says_so_alone(engine: EngineHome) -> None:
+def test_a_fork_before_a_turn_with_no_message_says_so_alone(engine: EngineHome, session: Session) -> None:
     write("turns", "1 a-message")
     assert printed(engine, "fork", "1") == (1, "", "the transcript holds no message of turn 1\n")
 
@@ -144,9 +144,9 @@ def test_a_piece_and_the_state_of_a_rewind_are_printed_without_loading_the_sdk(e
     ("record", "turns", "state"),
     [
         ([], ["2 a-message"], "none"),
-        (["2 true"], ["2 a-message"], "pending"),
-        (["2 true", "files"], ["1 another-message"], "done true"),
-        (["2 false", "files"], [], "done false"),
+        (["2 true 2"], ["2 a-message"], "pending"),
+        (["2 true 2", "files"], ["1 another-message"], "done true"),
+        (["2 false 2", "files"], [], "done false"),
     ],
 )
 def test_the_state_of_a_rewind_is_printed(engine: EngineHome, record: list[str], turns: list[str], state: str) -> None:

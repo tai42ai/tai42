@@ -41,13 +41,14 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
-from typing import cast
 
 import httpx
 
 from tai42_kit.net import url_guard
+from tai42_kit.net.address import usable_address
 from tai42_kit.net.fetch_url import guarded_fetch_client, unwrap_guard_error
 from tai42_kit.net.request_body import RequestBodyTooLargeError
+from tai42_kit.net.response_body import iter_response_body
 from tai42_kit.net.transient_http import is_transient_status
 from tai42_kit.net.url_guard import UrlGuardError
 
@@ -124,13 +125,11 @@ def _host(url: httpx.URL) -> str:
 
 
 def _parse_url(url: str) -> httpx.URL:
-    """Return ``url`` parsed; a URL httpx cannot parse is a permanent fault naming no host."""
-    try:
-        return httpx.URL(url)
-    except httpx.InvalidURL:
-        pass
-    # Raised OUTSIDE the ``except`` so httpx's text, which may quote part of the URL, is not
-    # chained onto the URL-free fault. A redelivery would carry the same URL, so it is permanent.
+    """Return ``url`` parsed; one that is no usable address is a permanent fault naming no host."""
+    parsed = usable_address(url)
+    if parsed is not None:
+        return parsed
+    # A redelivery would carry the same URL, so it is permanent.
     raise MediaFetchError(host=_UNKNOWN_HOST, cause_class="InvalidURL", transient=False)
 
 
@@ -155,12 +154,16 @@ def _redirect_target(response: httpx.Response, current_url: httpx.URL, *, follow
     """Return the next hop's absolute URL, raising when a redirect must not be followed.
 
     An unfollowed redirect (``follow_redirects`` off) or a redirect with no ``Location``
-    is a permanent fault carrying the status only — never the URL.
+    is a permanent fault carrying the status only — never the URL. So is a ``Location`` that is
+    no usable address, naming the host that sent it.
     """
     location = response.headers.get("Location")
     if not follow_redirects or location is None:
         raise MediaFetchError(host=_host(current_url), status_code=response.status_code)
-    return current_url.join(location)
+    target = usable_address(current_url.join(location))
+    if target is None:
+        raise MediaFetchError(host=_host(current_url), cause_class="InvalidURL", transient=False)
+    return target
 
 
 def _media_type(response: httpx.Response) -> str | None:
@@ -207,8 +210,7 @@ async def _iter_body(response: httpx.Response, host: str) -> AsyncGenerator[byte
     """Yield the response body chunks, re-wrapping a mid-body fault as a URL-free transient error."""
     fault_class: str | None = None
     try:
-        # httpx builds ``aiter_bytes`` as an async generator, typed as a plain iterator.
-        async with aclosing(cast("AsyncGenerator[bytes]", response.aiter_bytes())) as body:
+        async with aclosing(iter_response_body(response)) as body:
             async for chunk in body:
                 yield chunk
     except (MediaFetchError, UrlGuardError):

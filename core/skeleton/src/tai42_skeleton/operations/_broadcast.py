@@ -38,7 +38,7 @@ from tai42_contract.app.responses import AwaitingWorker
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, UnknownFleetTargetsError
-from tai42_skeleton.app.bus.ops import FleetOp
+from tai42_skeleton.app.bus.ops import FleetOp, ListFailedMcps
 from tai42_skeleton.app.recycle import RECYCLED, SELF_DEFERRED
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.runs.recorded_values import error_text, named_error_text
@@ -642,9 +642,21 @@ async def publish_applied(
 
     An unconfirmed worker is logged loudly (:func:`log_non_convergence`). With a
     ``local_failure`` the op raises :class:`FleetBroadcastError` with the report attached once
-    published.
+    published. A publish that raises comes after this worker's change, so it raises
+    :class:`FleetBroadcastError` too, with the bus-unreachable report (no worker list, only the
+    error) and a ``local_failure`` named beside it; a query changed nothing, so its own error
+    propagates.
     """
-    report = await bus.publish(op, targets, local, expected_at_start=expected_at_start)
+    try:
+        report = await bus.publish(op, targets, local, expected_at_start=expected_at_start)
+    except Exception as exc:
+        if isinstance(op, ListFailedMcps):
+            raise
+        error = named_error_text(exc)
+        if local_failure is not None:
+            error = f"{error} (local apply also failed: {named_error_text(local_failure)})"
+        report = FleetResult(op=op.op, reachable=False, error=error)
+        raise FleetBroadcastError(op.op, report, exc, local=local) from exc
     # The report is embedded in the response, but an unconfirmed worker is also a
     # loud, visible failure — never a silently stale sibling.
     log_non_convergence(report)

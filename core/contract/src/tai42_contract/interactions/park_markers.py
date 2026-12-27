@@ -57,12 +57,13 @@ SUSPENDED_INTERACTION_MARKER_SCHEMA: Final[dict[str, Any]] = {
 
 
 class MalformedParkMarkerError(ValueError):
-    """A park marker carries its reserved key but lacks a valid id list.
+    """A park marker carries its reserved key but a wrong value in a field its reader relies on.
 
     A suspended-interaction marker that names an interaction without valid ``interaction_ids`` /
-    ``caller_interaction_ids`` lists cannot say which of its asks address the caller; a
-    resume-buffered marker without a valid ``remaining_ids`` list cannot say which asks are still
-    open. Neither is ever read as a park.
+    ``caller_interaction_ids`` lists cannot say which of its asks address the caller; one whose
+    ``resume_owner`` is no string, or whose ``expiry_at`` is no ISO-8601 time with its zone, cannot
+    say who resumes it or when it ends; a resume-buffered marker without a valid ``remaining_ids``
+    list cannot say which asks are still open. None is ever read as a park.
     """
 
 

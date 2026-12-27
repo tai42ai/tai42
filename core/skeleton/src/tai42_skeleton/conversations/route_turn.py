@@ -23,6 +23,7 @@ from tai42_kit.interactions.door_contract import parked_entries_for_jq
 from tai42_kit.interactions.start_program import evaluate_start_program
 
 from tai42_skeleton.conversations import cache
+from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.outcome_settle import settle_replied_turn_writes
 from tai42_skeleton.conversations.turn import accessors
@@ -31,8 +32,7 @@ from tai42_skeleton.conversations.turn.hand_over import hand_turn, take_back_tur
 from tai42_skeleton.conversations.turn.overlap import Batch, delivered_batch, turn_attachments
 from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
-from tai42_skeleton.conversations.turn.routing import _multichannel_context
-from tai42_skeleton.conversations.turn.target import _resolve_existing_person
+from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_existing_person
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_session_unseen
 from tai42_skeleton.interactions.parked_runs import list_parked_for
 from tai42_skeleton.sessions.input_binding import InputBinding, bind_input
@@ -96,18 +96,26 @@ async def _route_and_record(
 
 @dataclass(frozen=True, slots=True)
 class _TurnScope:
-    """The person of the turn on a record's message and the route's conversation state context, as a tool's turn."""
+    """The scope of the turn on a record's message, as a tool's turn has it.
+
+    Its person, the conversation's languages and the route's conversation state context.
+    """
 
     person: Person | None
+    locales: tuple[str, ...]
     context: StateContext
 
 
 async def _turn_scope(route: ConversationRoute, record: ConversationRecord) -> _TurnScope:
     """The scope of the turn on ``record``'s message, as its route's turn deposits it."""
     multichannel = await _multichannel_context(route, address=record.client_address, accountable=record.client_address)
-    person = await _resolve_existing_person(route, record, multichannel)
+    person = await _resolve_existing_person(record.thread_id, multichannel)
     attribution = _conversation_attribution(route, record, person)
-    return _TurnScope(person, _conversation_state_context(route, record, person, actor=attribution.user_id))
+    locales = await conversation_locales(
+        route, thread_id=record.thread_id, person=person, inbound_locale=record.inbound_locale
+    )
+    context = _conversation_state_context(route, record, person, locales=locales, actor=attribution.user_id)
+    return _TurnScope(person, locales, context)
 
 
 async def _admit_input(opening: RouteTurnOpening, shaped: ShapedInput, admitted: Sequence[str]) -> None:
@@ -142,6 +150,7 @@ async def _start_program_input(
         record=record,
         batch=batch,
         person=scope.person,
+        locales=scope.locales,
         params=record.inbound_params,
         form=record.inbound_form,
         form_tag=record.inbound_form_tag,

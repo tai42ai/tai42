@@ -83,9 +83,11 @@ raises loudly (fails closed), naming its env var and never the value.
 
 ## Development
 
+From `plugins/tools-twilio` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --extra dev --editable .
+uv sync --locked --extra dev
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 
+import httpx
 import pytest
 from fastmcp.utilities.types import Image
 from tai42_contract.template import ImageReference
@@ -13,6 +14,7 @@ from tai42_contract.template import ImageReference
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
+from tai42_skeleton.template.errors import SourceRefusedError
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -78,8 +80,35 @@ async def test_load_missing_storage_id_raises_filenotfound_not_swallowed() -> No
 @pytest.mark.parametrize("source", ["file:///etc/passwd", "ftp://host/x", "weird/id://escape"])
 async def test_load_rejects_ambiguous_source(source: str) -> None:
     manager = _manager()
-    with pytest.raises(ValueError, match="Cannot resolve source"):
+    with pytest.raises(SourceRefusedError, match="Cannot resolve source"):
         await manager.load(source)
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        ("data:text/plain", "missing ','"),
+        ("data:text/plain;base64,a", "Cannot read the data: address"),
+        ("http://127.0.0.1/x", "Set TAI_URL_GUARD_ALLOW_CIDRS"),
+        ("http://[broken/x", "Invalid IPv6 URL"),
+        ("http://host:port/x", "Invalid port"),
+        ("http://", "missing"),
+    ],
+)
+async def test_load_refuses_an_address_it_reads_nothing_from_with_the_reason(source: str, reason: str) -> None:
+    manager = _manager()
+    for read in (manager.load, manager.load_file):
+        with pytest.raises(SourceRefusedError, match=reason):
+            await read(source)
+
+
+async def test_load_passes_on_the_failure_of_a_server_the_address_reaches(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreachable(url: str) -> tuple[bytes, str | None]:
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(sources_mod, "fetch_url", unreachable)
+    with pytest.raises(httpx.ConnectError):
+        await _manager().load("https://example.com/a.bin")
 
 
 # --- load_file: text vs MediaBlock ------------------------------------------

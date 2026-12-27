@@ -83,7 +83,9 @@ def test_a_template_that_says_nothing():
         ("mcp_servers", {"docs": {"type": "http", "url": "https://mcp.example", "headers": {"X-Team": "acme"}}}),
         ("settings", {"permissions": {"deny": ["WebFetch"]}, "modelOverrides": {}}),
         ("settings", {"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}),
+        ("settings", {"env": {"HTTPS_PROXY": "http://proxy.example:3128"}}),
         ("settings", {"env": {"ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": "us-east-1"}}),
+        ("settings", {"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Team: acme"}}),
         ("slash_commands", {"review": "Review the change.", "a-B_9" + "x" * 59: "Longest name."}),
         ("output_format", {"type": "json_schema", "schema": {"type": "object", "properties": {}}}),
         ("betas", ["context-1m-2025-08-07"]),
@@ -177,11 +179,13 @@ def test_a_value_a_field_refuses(values: dict[str, Any], refusal: str):
         ({"tools": [1]}, "tools.0 should be a valid string"),
         ({"disallowed_tools": "Bash"}, "disallowed_tools should be a valid list"),
         ({"model": 1}, "model should be a valid string"),
+        ({"model": ""}, "model must name a model"),
+        ({"model": " "}, "model must name a model"),
         ({"skills": "review"}, "skills should be a valid list"),
         ({"memory": "team"}, "memory should be 'user', 'project' or 'local'"),
         ({"mcpServers": "docs"}, "mcpServers should be a valid list"),
         ({"mcpServers": ["docs", 1]}, "mcpServers.1 must be a server's name or an object {name: config}"),
-        ({"max_turns": "3"}, "max_turns should be a valid integer"),
+        *(({"max_turns": turns}, "max_turns must be a positive integer") for turns in ("3", 0, -1)),
         ({"background": "yes"}, "background should be a valid boolean"),
         ({"effort": "most"}, "effort must be low, medium, high, xhigh, max or an integer"),
         ({"permission_mode": "bypassPermissions"}, f"permission_mode bypassPermissions {_NO_PERSON}"),
@@ -236,7 +240,8 @@ def test_an_mcp_server_under_the_bridge_servers_name():
         ({"env": []}, ".env: must be an object of variables"),
         (
             {"env": {"ANTHROPIC_API_KEY": "k"}},
-            ".env.ANTHROPIC_API_KEY: a model credential variable; a turn runs under one model credential",
+            ".env.ANTHROPIC_API_KEY: a variable that decides the model credential; "
+            "a turn runs under one model credential",
         ),
         (
             {"env": {"AWS_REGION": "us-east-1"}},
@@ -252,6 +257,14 @@ def test_an_mcp_server_under_the_bridge_servers_name():
             ".env.CLAUDE_CODE_SKIP_VERTEX_AUTH: the provider is the credential's way; connect with one of these ways "
             'instead: "Google Cloud Agent Platform through a gateway"',
         ),
+        (
+            {"env": {"AWS_PROFILE": "work"}},
+            ".env.AWS_PROFILE: a variable that decides the model credential; a turn runs under one model credential",
+        ),
+        (
+            {"env": {"AWS_ENDPOINT_URL": "https://elsewhere.example"}},
+            ".env.AWS_ENDPOINT_URL: a variable of the model's provider; the provider is the credential's way",
+        ),
         *(
             ({name: "x"}, f".{name}: {name} is a second model credential; a turn runs under one")
             for name in ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh")
@@ -264,8 +277,8 @@ def test_a_claude_code_settings_object_refused(settings: Any, refusal: str):
 
 def test_every_refused_entry_of_a_settings_object_is_told():
     assert _refusals({"settings": {"env": {"ANTHROPIC_API_KEY": "k"}, "apiKeyHelper": "x"}}) == [
-        "kind_settings.settings.env.ANTHROPIC_API_KEY: a model credential variable; a turn runs under one model "
-        "credential",
+        "kind_settings.settings.env.ANTHROPIC_API_KEY: a variable that decides the model credential; "
+        "a turn runs under one model credential",
         "kind_settings.settings.apiKeyHelper: apiKeyHelper is a second model credential; a turn runs under one",
     ]
 
@@ -292,6 +305,19 @@ def test_a_slash_command_that_is_no_text():
             {"type": "json_schema", "schema": {"type": "object", "properties": {"note": {}}}},
             "kind_settings.output_format.schema: schema node at $.properties.note has no 'type' and nothing to infer "
             "one from; it is not representable",
+        ),
+        *(
+            (
+                {"type": "json_schema", "schema": schema},
+                "kind_settings.output_format.schema: the root must have type object",
+            )
+            for schema in (
+                {"type": "string"},
+                {"type": "array", "items": {"type": "string"}},
+                {"type": ["object", "null"], "properties": {}},
+                {"anyOf": [{"type": "object", "properties": {}}]},
+                {"$ref": "#/$defs/note", "$defs": {"note": {"type": "object", "properties": {}}}},
+            )
         ),
         ({"type": "json_schema"}, "kind_settings.output_format.schema is required"),
         ({"type": "text", "schema": {"type": "object"}}, "kind_settings.output_format.type should be 'json_schema'"),
@@ -366,8 +392,10 @@ def test_each_fields_label_and_description():
             "bound.",
         ),
         "max_budget_usd": (
-            "Max cost per reply (USD)",
-            "The most one reply may cost; the reply stops at the bound.",
+            "Max cost per run of Claude Code (USD)",
+            "The most one run of Claude Code may spend before it stops. Claude Code counts it itself, over every reply "
+            "that run serves, which are many where the session keeps it running between turns. Past the limit, the "
+            "next reply with no background work open starts a new run and a new count.",
         ),
         "permission_mode": (
             "Permission mode",

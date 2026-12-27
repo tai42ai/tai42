@@ -24,7 +24,9 @@ from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import AnyUrl, BaseModel
+from pydantic.networks import _BaseMultiHostUrl
+from pydantic_core import MultiHostUrl, Url
 from tai42_contract.monitoring import PAYLOAD_REF_KEY, RESERVED_KEY_PREFIX, UNRECORDED_KEY
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 
@@ -52,10 +54,14 @@ _IP_TYPES = (
     ipaddress.IPv4Interface,
     ipaddress.IPv6Interface,
 )
+_ONE_HOST_URL_TYPES = (AnyUrl, Url)
+_MANY_HOST_URL_TYPES = (_BaseMultiHostUrl, MultiHostUrl)
 
 
 def encode_payload(value: Any) -> str:
-    """Encode ``value`` as JSON text, masking every ``SecretValue`` and rendering the kit's markers.
+    """Encode ``value`` as JSON text, masking secrets and rendering the kit's markers.
+
+    A ``SecretValue`` and the password of a pydantic URL value are written as ``SECRET_PLACEHOLDER``.
 
     Raises ``MonitoringEncodeError`` for a value of a type with no monitoring form or that
     cannot be read, an integer outside 64 bits, a lone surrogate, a value nested more than 247
@@ -154,7 +160,8 @@ def _form(obj: Any) -> Any:  # noqa: C901, PLR0912 - one flat type dispatch
     if isinstance(obj, SecretValue):
         return SECRET_PLACEHOLDER
     if isinstance(obj, BaseModel):
-        return obj.model_dump(mode="python")
+        # Each model inside is written by its own class; a field its author covers with a serializer stays covered.
+        return obj.model_dump(mode="python", polymorphic_serialization=True)
     if isinstance(obj, Decimal):
         return str(obj)
     if isinstance(obj, timedelta):
@@ -171,4 +178,19 @@ def _form(obj: Any) -> Any:  # noqa: C901, PLR0912 - one flat type dispatch
         return obj.pattern  # pyright: ignore[reportUnknownMemberType]
     if isinstance(obj, _IP_TYPES):
         return str(obj)
+    if isinstance(obj, _ONE_HOST_URL_TYPES):
+        return _url_text(obj, [obj.password])
+    if isinstance(obj, _MANY_HOST_URL_TYPES):
+        return _url_text(obj, [host["password"] for host in obj.hosts()])
     raise MonitoringEncodeError(f"cannot encode a value of type {type(obj).__qualname__} for monitoring")
+
+
+def _url_text(url: Any, passwords: list[str | None]) -> str:
+    """``url`` as its text, each of its ``passwords``, given in their order, as the placeholder."""
+    text = str(url)
+    for password in passwords:
+        if password:
+            # The text writes a ``:`` and an ``@`` of a user or a password in percent codes, so the first match is the
+            # password's own place.
+            text = text.replace(f":{password}@", f":{SECRET_PLACEHOLDER}@", 1)
+    return text

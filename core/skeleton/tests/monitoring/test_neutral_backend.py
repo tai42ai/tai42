@@ -65,6 +65,7 @@ class _NeutralReader:
     runs: list[_Run] = field(default_factory=list)
     traces: dict[str, MonitoringTrace] = field(default_factory=dict)
     capability: MetricsCapability = _FULL
+    trace_reads: list[bool] = field(default_factory=list)
 
     def metrics_capability(self) -> MetricsCapability:
         return self.capability
@@ -107,11 +108,17 @@ class _NeutralReader:
         dimensions = {Dimension.MODEL: model} if Dimension.MODEL in query.dimensions else {}
         return MetricsRow(dimensions=dimensions, measures=values, bucket=bucket)
 
-    async def get_trace(self, trace_id: str) -> MonitoringTrace:
+    async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
+        self.trace_reads.append(with_payloads)
         trace = self.traces.get(trace_id)
         if trace is None:
             raise TraceNotFoundError(trace_id)
-        return trace
+        if with_payloads:
+            return trace
+        none = {"input": None, "output": None}
+        return trace.model_copy(
+            update={**none, "observations": [o.model_copy(update=none) for o in trace.observations]}
+        )
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
         for observation in (await self.get_trace(trace_id)).observations:
@@ -350,6 +357,7 @@ async def test_trace_outline_serves_every_span_without_its_payloads():
     assert tool["metadata"] == {"tai42.step_role": "sub_step", "nested": {"k": [1]}}
     assert all("input" not in s and "output" not in s for s in spans)
     assert spans[1]["totalTokens"] == 15
+    assert reader.trace_reads == [False]
 
 
 async def test_trace_outline_of_an_absent_trace_is_404():

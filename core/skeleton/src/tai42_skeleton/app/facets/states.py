@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.states.service.pending_saves import RetryOutcome
     from tai42_skeleton.states.service.template_jq import ResolvedProgram
     from tai42_skeleton.states.service.unit import _StateUnit
+    from tai42_skeleton.states.store.restore import RestoreOutcome
 
 
 class StatesFacet(_Facet):
@@ -342,20 +343,20 @@ class StatesFacet(_Facet):
 
     async def restore_aliases(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
-    ) -> int:
+    ) -> RestoreOutcome:
         """The backup section's alias-restore path; off the ``AppStates`` protocol.
 
-        The ``restore_records`` precedent. The number of rows left untouched.
+        The ``restore_records`` precedent. The outcome counts the rows left untouched and names each refused.
         """
         return await self._app._states_service.restore_aliases(state, rows, origin=origin, overwrite=overwrite)
 
     async def restore_records(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
-    ) -> int:
+    ) -> RestoreOutcome:
         """The backup section's record-restore path; off the ``AppStates`` protocol.
 
         A consumer writes records through :meth:`replace` / :meth:`merge` / :meth:`apply` — the
-        ``served_declaration`` precedent. The number of rows left untouched.
+        ``served_declaration`` precedent. The outcome counts the rows left untouched and names each refused.
         """
         return await self._app._states_service.restore_records(state, rows, origin=origin, overwrite=overwrite)
 

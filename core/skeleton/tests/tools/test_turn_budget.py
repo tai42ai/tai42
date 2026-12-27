@@ -6,11 +6,15 @@ import asyncio
 from collections.abc import Callable, Iterator
 
 import pytest
+from tai42_contract.tools import ToolRetryBackoff
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
+from tai42_skeleton.tools.retry import dispatch_with_retry
 from tai42_skeleton.tools.turn_budget import spent_budget_error, turn_budget
+
+from .conftest import retry_policy
 
 
 @pytest.fixture
@@ -96,3 +100,25 @@ async def test_a_turn_inside_a_run_cut_sooner_never_claims_that_cut(turn_timeout
 
     assert raised.value is own
     assert seen == [None]
+
+
+async def test_a_body_whose_turn_is_spent_is_not_run_again(short_turns: None) -> None:
+    runs = 0
+    quick = retry_policy(backoff=ToolRetryBackoff(initial_seconds=0.001))
+
+    async def cut_into_a_retryable_error() -> None:
+        nonlocal runs
+        runs += 1
+        try:
+            await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            raise ConnectionError("the service went away") from None
+
+    async def turn() -> None:
+        async with turn_budget():
+            await dispatch_with_retry("fetch", quick, cut_into_a_retryable_error)
+
+    with pytest.raises(ConnectionError, match="the service went away"):
+        await turn()
+
+    assert runs == 1

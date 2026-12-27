@@ -189,9 +189,11 @@ timestamp and rounded up so an id is never forgotten before that window ends.
 
 ## Development
 
+From `plugins/webhook-verifier-stripe` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

@@ -21,9 +21,9 @@ async def keep_checkpoint_thread(
     """Keep every key ``thread_id`` holds, in every namespace, at least until ``until``.
 
     No life is shortened and no key is created: a thread the store does not hold is left alone.
-    ``until`` must be timezone-aware. ``provider`` and ``conn_string`` resolve independently:
-    ``None`` is the deployment's configured checkpoint provider, respectively its configured connection
-    string. A store error propagates.
+    ``until`` must be timezone-aware. ``provider`` and ``conn_string`` name the store as
+    :func:`~tai42_kit.llm.checkpoint.checkpoint_registry.configured_store` resolves them: ``None`` is the
+    deployment's own store. A store error propagates.
 
     Only a store whose keys expire by themselves (``native_ttl``) has anything to lengthen; on any other
     this does nothing. A swept store's threads leave it only through the checkpoint sweep, which spares a

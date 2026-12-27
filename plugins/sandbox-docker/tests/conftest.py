@@ -738,15 +738,40 @@ class FakeVolume:
 # The resolvers a helper container reads from its own resolver file, by default.
 HELPER_RESOLV_CONF = "nameserver 10.0.2.3\n"
 
+# The listing a helper reads where every tier's jump stands, one IP version's.
+JUMPS_LISTING = (
+    "-N DOCKER-USER\n-A DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE\n-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n"
+    "-A DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
+    "-P INPUT ACCEPT\n-A INPUT -i tai-sbx-none0 -j TAI-SBX-NONE-IN\n-A INPUT -i tai-sbx-int0 -j TAI-SBX-INT-IN\n"
+    "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR-IN\n"
+)
+
 # A helper container's run: its exit code, stdout and stderr.
 type HelperAnswer = tuple[int, str, str]
 
 
 def answer_helper(script: str) -> HelperAnswer:
-    """The engine's answer to a helper script: its resolver file where the script reads it, else a clean exit."""
-    from tai42_sandbox_docker.netfilter import RESOLVERS_SCRIPT  # imported after the stub app binds
+    """The answer to a helper script of an engine whose filter stands: its resolver file, its jumps, or a clean exit."""
+    from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT  # imported after the stub app binds
 
-    return (0, HELPER_RESOLV_CONF, "") if script == RESOLVERS_SCRIPT else (0, "", "")
+    printed = {RESOLVERS_SCRIPT: HELPER_RESOLV_CONF, JUMPS_SCRIPT: f"{JUMPS_LISTING}--\n{JUMPS_LISTING}"}
+    return (0, printed.get(script, ""), "")
+
+
+def answer_helper_of_a_restarted_engine() -> Callable[[str], HelperAnswer]:
+    """The answers of an engine that restarted: no jump stands until an install's script ran."""
+    from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT  # imported after the stub app binds
+
+    installed = False
+
+    def answer(script: str) -> HelperAnswer:
+        nonlocal installed
+        if script == JUMPS_SCRIPT and not installed:
+            return (0, "-N DOCKER-USER\n--\n-N DOCKER-USER\n", "")
+        installed = installed or script not in (JUMPS_SCRIPT, RESOLVERS_SCRIPT)
+        return answer_helper(script)
+
+    return answer
 
 
 class FakeHelperContainer:

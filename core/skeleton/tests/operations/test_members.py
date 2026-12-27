@@ -47,8 +47,16 @@ class _NeutralAccounts(AccountsProvider):
     is agnostic to each accounts implementation.
     """
 
-    def __init__(self, listing: MemberListing, *, list_raises: bool = False, display_name: str = "Alpha") -> None:
+    def __init__(
+        self,
+        listing: MemberListing,
+        *,
+        list_raises: bool = False,
+        display_name: str = "Alpha",
+        invited: list[MemberEntry] | None = None,
+    ) -> None:
         self._listing = listing
+        self._invited = invited or []
         self._list_raises = list_raises
         self._display_name = display_name
 
@@ -64,7 +72,8 @@ class _NeutralAccounts(AccountsProvider):
         return self._listing
 
     async def member_of(self, principal_id: str) -> MemberEntry | None:
-        return next((m for m in self._listing.members if principal_id in m.principal_ids), None)
+        owned = [*self._listing.members, *self._invited]
+        return next((m for m in owned if principal_id in m.principal_ids), None)
 
     def display_name(self) -> str:
         return self._display_name
@@ -360,6 +369,21 @@ async def test_a_human_no_provider_lists_has_its_own_row_after_the_providers_row
     }
     assert members[2].disabled is True
     assert members[2].role is None
+
+
+async def test_an_invited_person_whose_principal_exists_has_the_invite_row_alone(
+    admin_caller: None, principal_store: dict[str, bool]
+) -> None:
+    principal_store.update({"usr-invited": False, "hand": False})
+    record_active_auth_provider(
+        "neutral",
+        _NeutralAccounts(MemberListing(members=[], invites=[_invite("usr-invited")]), invited=[_member("usr-invited")]),
+    )
+
+    directory = await members_ops.list_members()
+
+    assert [row.id for row in directory.invites] == ["usr-invited"]
+    assert [(row.id, row.provider_name) for row in directory.members] == [("hand", None)]
 
 
 async def test_a_service_principal_and_the_deployment_s_own_have_no_row(

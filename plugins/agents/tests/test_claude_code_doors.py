@@ -127,19 +127,29 @@ def test_a_variable_two_connections_name_is_refused():
 
 
 @pytest.mark.parametrize(
-    "name", ["ANTHROPIC_API_KEY", "AWS_REGION", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH"]
+    "name",
+    [
+        "ANTHROPIC_API_KEY",
+        "AWS_PROFILE",
+        "AWS_REGION",
+        "CLAUDE_CODE_SIMPLE",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+        "GOOGLE_CLOUD_PROJECT",
+    ],
 )
-def test_a_connection_under_a_variable_of_a_sign_in_way_is_refused(name: str):
+def test_a_connection_under_a_credential_or_provider_variable_is_refused(name: str):
     assert _connections_refusal(_connections(name)) == (
-        f"TAI_AGENTS_CLAUDE_CONNECTIONS: env {name} is a variable of the engine's sign-in way; "
-        "a turn runs under one way"
+        f"TAI_AGENTS_CLAUDE_CONNECTIONS: env {name} decides the engine's credential or provider; "
+        "a turn takes those from its sign-in alone"
     )
 
 
 def test_every_refused_connection_variable_is_told():
     assert _connections_refusal(_connections("ACME_TOKEN", "AWS_REGION", "ACME_TOKEN")) == (
         "TAI_AGENTS_CLAUDE_CONNECTIONS: env ACME_TOKEN is named twice; "
-        "env AWS_REGION is a variable of the engine's sign-in way; a turn runs under one way"
+        "env AWS_REGION decides the engine's credential or provider; "
+        "a turn takes those from its sign-in alone"
     )
 
 

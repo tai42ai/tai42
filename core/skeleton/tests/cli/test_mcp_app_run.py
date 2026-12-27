@@ -2,22 +2,24 @@
 shutdown.
 
 The launcher wiring runs up to (but not through) the blocking server start —
-``uvicorn.run`` / ``run_workers`` / ``uvicorn.Server.serve`` / ``asyncio.run`` are mocked, and the
+``_run_one_process`` / ``run_workers`` / ``uvicorn.Server.serve`` / ``asyncio.run`` are mocked, and the
 ``app`` / ``Manifest`` seams are replaced with fakes.
 """
 
 from __future__ import annotations
 
 import os
+import socket
+from pathlib import Path
 
 import click
 import pytest
 from starlette.applications import Starlette
 
 import tai42_skeleton.cli.mcp_app as mcp_app
-from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 
 from .conftest import (
+    _defaults,
     _FakeApp,
     _FakeInnerApp,
     _FakeUvicorn,
@@ -27,11 +29,16 @@ from .conftest import (
 _LOGGING_RELOAD_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
+pytestmark = pytest.mark.usefixtures(
+    "log_record_factory_restored", "own_multiproc_dir", "bus_configured", "free_default_port"
+)
 
 
 def _record_asyncio_run(monkeypatch: pytest.MonkeyPatch) -> list:
-    """Stand in for the CLI's ``asyncio.run``: each coroutine handed to it is closed unrun and recorded."""
+    """Stand in for the CLI's ``asyncio.run``: each coroutine handed to it is closed unrun and recorded.
+
+    The start's own bind runs a loop too, so an unbound socket stands in for what it returns.
+    """
     calls: list = []
 
     def fake_asyncio_run(coro):
@@ -40,50 +47,8 @@ def _record_asyncio_run(monkeypatch: pytest.MonkeyPatch) -> list:
         return 0
 
     monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    monkeypatch.setattr(mcp_app, "_bind_in_process", lambda _config: [socket.socket()])
     return calls
-
-
-@pytest.fixture(autouse=True)
-def _own_multiproc_dir(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    """Point the multiproc dir at this test's own tmp dir.
-
-    The serve paths run the launcher's real wipe, which deletes the configured
-    multiproc dir. Aimed at the test process's own dir, it would delete the per-pid
-    files the counters this process already opened keep writing to, so their
-    later increments would reach no file a scrape or the health watch reads.
-    """
-    from tai42_kit.settings import reset_all_settings
-
-    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path / "prometheus"))
-    reset_all_settings()
-    try:
-        yield
-    finally:
-        reset_all_settings()
-
-
-@pytest.fixture(autouse=True)
-def _bus_configured(monkeypatch: pytest.MonkeyPatch):
-    """These serve-path tests exercise multi-worker runs, which the boot rules require
-    the worker bus for. Report it configured so the launch wiring under test runs
-    (nothing here opens a real bus — uvicorn.run and the in-process servers are faked).
-    The worker count a run stamps is restored after each test, so no later test counts
-    this test's workers."""
-    from tai42_kit.settings import reset_all_settings
-
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setenv(SERVE_WORKERS_VAR, "")
-    monkeypatch.delenv(SERVE_WORKERS_VAR)
-    reset_all_settings()
-    try:
-        yield
-    finally:
-        reset_all_settings()
-
-
-def _defaults() -> tuple[str, int]:
-    settings = mcp_app.app_args_settings()
-    return settings.host, settings.port
 
 
 def test_uds_with_stdio_rejected() -> None:
@@ -148,7 +113,7 @@ def test_stateless_http_clears_env_when_off(monkeypatch: pytest.MonkeyPatch) -> 
     """A run WITHOUT --stateless-http clears any stale env flag from a prior run."""
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setenv("TAI_STATELESS_HTTP", "1")
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: None)
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: None)
     host, port = _defaults()
 
     mcp_app.run_mcp_app("m.yaml", "http", host, port, workers=1)
@@ -161,14 +126,14 @@ def test_run_mcp_app_uds_cleans_stale_before_bind(monkeypatch: pytest.MonkeyPatc
     path = str(uds_dir / "run.sock")
     _stale_uds_socket(path)
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("m.yaml", "http", host, port, workers=1, uds=path)
 
     assert rc == 0
     assert recorded[0][1]["uds"] == path
-    assert not os.path.exists(path)  # unlinked before the (faked) bind
+    assert not os.path.exists(path)  # the run's own socket is removed at its end
 
 
 # --- run_mcp_app: launch paths --------------------------------------------
@@ -221,21 +186,18 @@ def test_run_mcp_app_activates_multiproc_env_before_wipe(monkeypatch: pytest.Mon
     assert order == ["activate", ("wipe", settings_dir)]
 
 
-def test_run_mcp_app_single_worker_path_calls_uvicorn_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    # One worker has no supervisor: it is served by ``uvicorn.run`` itself.
+def test_run_mcp_app_single_worker_path_serves_one_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One worker has no supervisor: this process serves it.
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     monkeypatch.setattr(mcp_app, "run_workers", lambda *a, **kw: pytest.fail("run_workers must not be reached"))
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)
 
     assert rc == 0
-    target, kwargs = recorded[0]
-    assert target == "tai42_skeleton.cli.mcp_app:create_app"
-    assert kwargs["factory"] is True
-    assert kwargs["workers"] == 1
+    _, kwargs = recorded[0]
     assert kwargs["host"] == host
     assert kwargs["port"] == port
 
@@ -246,7 +208,7 @@ def test_run_mcp_app_multi_worker_path_calls_run_workers(monkeypatch: pytest.Mon
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app, "run_workers", lambda target, **kw: recorded.append((target, kw)))
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda *a, **kw: pytest.fail("uvicorn.run must not be reached"))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda *a, **kw: pytest.fail("one process must not be served"))
     host, port = _defaults()
 
     # >1 worker on an http transport is only allowed under --stateless-http.
@@ -263,17 +225,18 @@ def test_run_mcp_app_multi_worker_path_calls_run_workers(monkeypatch: pytest.Mon
     assert mcp_app.os.environ["TAI_STATELESS_HTTP"] == "1"
 
 
-def test_run_mcp_app_uds_path_binds_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_mcp_app_uds_path_binds_socket(monkeypatch: pytest.MonkeyPatch, uds_dir: Path) -> None:
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     host, port = _defaults()
 
-    rc = mcp_app.run_mcp_app("manifest.yaml", "sse", host, port, workers=1, uds="/tmp/s.sock")
+    path = str(uds_dir / "s.sock")
+    rc = mcp_app.run_mcp_app("manifest.yaml", "sse", host, port, workers=1, uds=path)
 
     assert rc == 0
     _, kwargs = recorded[0]
-    assert kwargs["uds"] == "/tmp/s.sock"
+    assert kwargs["uds"] == path
     assert "host" not in kwargs
     assert "port" not in kwargs
 
@@ -305,7 +268,7 @@ def test_run_mcp_app_unknown_run_mode_raises(monkeypatch: pytest.MonkeyPatch) ->
     # Any other non-empty value fails loudly rather than silently falling through
     # to the normal multi-worker path.
     monkeypatch.setenv("TAI_RUN_MODE", "production")
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda *a, **kw: pytest.fail("uvicorn.run must not be reached"))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda *a, **kw: pytest.fail("one process must not be served"))
     monkeypatch.setattr(mcp_app.asyncio, "run", lambda *a, **kw: pytest.fail("asyncio.run must not be reached"))
     host, port = _defaults()
 
@@ -355,7 +318,7 @@ def test_run_mcp_app_configures_logging_on_serve_path(monkeypatch: pytest.Monkey
 def test_run_mcp_app_enables_the_fault_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     # The serve master arms the fault handler (all threads, to stderr) before launching.
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: None)
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: None)
     enabled: list = []
     monkeypatch.setattr(mcp_app.faulthandler, "is_enabled", lambda: False)
     monkeypatch.setattr(mcp_app.faulthandler, "enable", lambda **kw: enabled.append(kw))
@@ -387,7 +350,7 @@ def test_enable_fault_handler_without_stderr_leaves_it_off(monkeypatch: pytest.M
 def test_run_mcp_app_merges_uvicorn_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     host, port = _defaults()
 
     mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1, uvicorn_kwargs={"timeout_keep_alive": 5})
@@ -401,14 +364,14 @@ def test_run_mcp_app_merges_uvicorn_kwargs(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_run_mcp_app_sets_graceful_shutdown_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The normal (uvicorn.run) path carries the settings-backed default.
+    # The normal (served) path carries the settings-backed default.
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.delenv("APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN", raising=False)
     reset_all_settings()
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)
@@ -424,7 +387,9 @@ def test_run_mcp_app_debug_path_carries_graceful_shutdown(patch_app_seam, monkey
     patch_app_seam(_FakeApp(_FakeInnerApp()))
     monkeypatch.setenv("TAI_RUN_MODE", "debug")
     fake_uvicorn = _FakeUvicorn()
+    monkeypatch.setattr(mcp_app, "_refuse_unservable_config", lambda *_args, **_kwargs: [socket.socket()])
     monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
+    monkeypatch.setattr(mcp_app, "InProcessServer", fake_uvicorn.Server)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)
@@ -442,7 +407,7 @@ def test_cli_graceful_shutdown_extra_arg_overrides_setting(monkeypatch: pytest.M
     # A shipped ``--timeout-graceful-shutdown`` CLI extra-arg wins over the default.
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     host, port = _defaults()
 
     mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1, uvicorn_kwargs={"timeout_graceful_shutdown": 3})
@@ -457,7 +422,7 @@ def test_run_mcp_app_graceful_shutdown_env_override(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN", "7")
     reset_all_settings()
     recorded: list = []
-    monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
+    monkeypatch.setattr(mcp_app, "_run_one_process", lambda kwargs, bound: recorded.append((bound, kwargs)))
     host, port = _defaults()
 
     try:

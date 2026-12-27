@@ -2,6 +2,7 @@
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages.content import create_image_block
 
 from tai42_kit.llm.replay._errors import ModelReplayKeyError
 from tai42_kit.llm.replay._key import chat_projection, classifier_projection, embedding_projection, key_of
@@ -33,6 +34,19 @@ def test_run_specific_message_fields_do_not_change_the_key():
         usage_metadata={"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
     )
     assert _chat_key(messages=stamped) == _chat_key()
+
+
+def _with_attachment(**block) -> list:
+    image = create_image_block(base64="aW1n", mime_type="image/png")
+    return [HumanMessage([{"type": "text", "text": "what is it?"}, {**image, **block}])]
+
+
+def test_one_image_built_twice_gives_one_key():
+    assert _chat_key(messages=_with_attachment()) == _chat_key(messages=_with_attachment())
+
+
+def test_an_id_a_block_names_its_file_by_is_part_of_the_key():
+    assert _chat_key(messages=_with_attachment(id="file-1")) != _chat_key(messages=_with_attachment(id="file-2"))
 
 
 def test_keyword_order_does_not_change_the_key():

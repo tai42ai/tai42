@@ -19,7 +19,6 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_identity_redis.settings import redis_identity_settings
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 from tests._store_sql import execute_store_sql
@@ -28,9 +27,9 @@ from tai42_skeleton.access_control import backup, management
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from .conftest import FakeRedis, install_access_control_redis
 
 pytestmark = pytest.mark.integration
@@ -110,7 +109,7 @@ async def _wipe(token: str) -> None:
 async def shared(monkeypatch: pytest.MonkeyPatch, bound_app: object) -> AsyncIterator[_SharedPattern]:
     require_real_pg("the row order a real table answers in")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     redis = install_access_control_redis(monkeypatch, FakeRedis())
     token = f"it{uuid.uuid4().hex[:12]}"
     await _wipe(token)

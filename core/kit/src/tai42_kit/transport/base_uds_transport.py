@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Any
@@ -11,9 +11,13 @@ import httpx
 from fastmcp.client.transports import ClientTransport
 from mcp import ClientSession
 
-from tai42_kit.transport.mcp_http import mcp_http_limits
+from tai42_kit.transport.mcp_http import mcp_http_limits, without_read_timeout
 
 logger = logging.getLogger(__name__)
+
+# The origin a request over the socket names. It carries a port, which is no scheme's default: the MCP SDK's own
+# server takes a loopback ``Host`` only with one, and httpx leaves a default port out.
+SOCKET_ORIGIN = "http://127.0.0.1:8000"
 
 
 class SafeAsyncClient(httpx.AsyncClient):
@@ -61,10 +65,18 @@ class BaseUDSTransport(ClientTransport):
         return SafeAsyncClient(
             follow_redirects=True,
             transport=uds_transport,
-            base_url="http://127.0.0.1",
+            base_url=SOCKET_ORIGIN,
             headers=headers,
             auth=auth,
-            timeout=timeout if timeout is not None else httpx.Timeout(60.0),
+            timeout=without_read_timeout(timeout if timeout is not None else httpx.Timeout(60.0)),
+        )
+
+    def _socket_client(self, client: Callable[..., Any], path: str) -> Any:
+        """The context of the MCP SDK's ``client`` at ``path`` of the server behind the socket."""
+        return client(
+            url=f"{SOCKET_ORIGIN}{path}",
+            httpx_client_factory=self._socket_factory,
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         )
 
     @asynccontextmanager

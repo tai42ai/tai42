@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 from celery.result import AsyncResult
 from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
 from tai42_kit.backend import derived_queue
 
+from tai42_backend_celery.core.app import celery_app
+from tai42_backend_celery.core.result_release import released
+from tai42_backend_celery.core.result_waits import wait_off_loop
 from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import callback_task, tool_execution
 
@@ -24,12 +27,26 @@ from tai42_backend_celery.core.tasks import callback_task, tool_execution
 CELERY_TASK_OPTS: Mapping[str, Any] = {
     "priority": int | None,
     "retry": bool | None,
-    "routing_key": str | None,
 }
 
 
+def send_tool_execution(args: tuple[Any, ...], kwargs: dict[str, Any], options: dict[str, Any]) -> str:
+    """Send ``tool_execution`` and return the task's id."""
+    with released(tool_execution.apply_async(args=args, kwargs=kwargs, **options)) as result:
+        return result.id
+
+
+def _await_result(task_id: str, timeout: float) -> Any:
+    """Block on the task's result, read over the calling thread's own connection to the result backend."""
+    with released(AsyncResult(task_id, app=celery_app)) as result:
+        try:
+            return result.get(timeout=timeout)
+        except CeleryTimeoutError as exc:
+            raise TaskWaitTimeoutError(f"task {task_id} still {result.status} after {timeout} seconds") from exc
+
+
 class CeleryTaskDoor:
-    """Queue a dispatched tool on Celery and wait on its ``AsyncResult``."""
+    """Queue a dispatched tool on Celery and wait on its result by its id, the door's handle on it."""
 
     @property
     def task_opts(self) -> Mapping[str, Any]:
@@ -42,26 +59,23 @@ class CeleryTaskDoor:
         kwargs: dict[str, Any],
         options: dict[str, Any],
         callback: CallbackSchema | None,
-    ) -> AsyncResult:
+    ) -> str:
         """Send ``tool_execution`` with the options as ``apply_async`` keywords; chain the callback by ``link``.
 
         The callback is sent to the task's own queue, so the worker serving the task's label runs it.
-        A queue label outside the grammar raises ``ValueError`` before anything is sent.
+        A queue label outside the grammar raises ``ValueError`` before anything is sent. The send
+        blocks on the broker, so it runs off the loop.
         """
         queue = derived_queue(celery_settings().queue_name, options.get("queue"))
         send_options = {**options, "queue": queue}
         if callback is not None:
             send_options["link"] = callback_task.s(callback).set(queue=queue)
-        return tool_execution.apply_async(args=args, kwargs=kwargs, **send_options)
+        return await asyncio.to_thread(send_tool_execution, args, kwargs, send_options)
 
-    def task_id(self, handle: AsyncResult) -> str:
-        """The Celery task id."""
-        # ``AsyncResult`` declares ``id = None`` at class level but refuses a ``None`` id when built.
-        return cast(str, handle.id)
+    def task_id(self, handle: str) -> str:
+        """The Celery task id, which is the handle."""
+        return handle
 
-    async def wait(self, handle: AsyncResult, timeout: float) -> Any:
+    async def wait(self, handle: str, timeout: float) -> Any:
         """Block off the loop on the task's result; the task's own exception propagates unwrapped."""
-        try:
-            return await asyncio.to_thread(handle.get, timeout=timeout)
-        except CeleryTimeoutError as exc:
-            raise TaskWaitTimeoutError(f"task {handle.id} still {handle.status} after {timeout} seconds") from exc
+        return await wait_off_loop(_await_result, handle, timeout)

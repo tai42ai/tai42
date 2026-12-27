@@ -53,6 +53,7 @@ from .conftest import (
     serve_tool,
     standing_person,
 )
+from .pairing_harness import person_store
 from .thread_records import THREAD, THREAD_BASE_EPOCH, client_record, operator_record, seed, send_record
 
 # The target the ``line`` route binds, and another target a route may move to.
@@ -323,6 +324,25 @@ async def test_a_person_thread_reads_every_route_the_person_spans(thread, conver
         _client("r3", THREAD_BASE_EPOCH + 3, thread_id=person_thread, status="silent", target_action="none"),
     )
     assert _ids(await _read(thread_id=person_thread)) == ["r2", "r3"]
+
+
+async def test_an_absorbed_person_s_thread_is_read_across_the_routes_its_survivor_spans(thread, conversations_env):
+    survivor = standing_person("15550002222", "line", "other")
+    conversations_env.seed_person(survivor)
+    conversations_env.seed_person(standing_person("p-absorbed", "line"))
+    absorbed_thread = person_thread_id("p-absorbed")
+    await seed(
+        _client("r1", THREAD_BASE_EPOCH + 1, thread_id=absorbed_thread, status="error"),
+        _client("r2", THREAD_BASE_EPOCH + 2, route_name="other", thread_id=absorbed_thread, status="error"),
+        _client("s1", THREAD_BASE_EPOCH + 3, thread_id=person_thread_id(survivor.person_id), status="error"),
+    )
+    assert (await person_store().merge("p-absorbed", survivor.person_id)).person_id == survivor.person_id
+    assert _ids(await _read(thread_id=absorbed_thread)) == ["r1", "r2"]
+
+
+async def test_a_thread_naming_no_person_fails_the_read(thread):
+    with pytest.raises(RuntimeError, match="names person 'p-nobody', which does not exist"):
+        await _read(thread_id=person_thread_id("p-nobody"))
 
 
 async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatch, caplog):

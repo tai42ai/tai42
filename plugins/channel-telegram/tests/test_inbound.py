@@ -1617,6 +1617,27 @@ async def test_unmappable_content_notifies_rejection_and_makes_no_turn(http_reco
     assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
+@pytest.mark.parametrize(
+    "update",
+    [
+        pytest.param(_media_update(poll={"id": "p1", "question": "which?"}), id="unsupported-content"),
+        pytest.param(_media_update(photo=[{"file_id": "gone", "file_size": 900}]), id="unreceived-media"),
+        pytest.param(_callback_update(), id="unreadable-tap"),
+    ],
+)
+@pytest.mark.parametrize(("sender", "locale"), [({"language_code": "pt-br"}, "pt-BR"), ({}, None)])
+async def test_a_refusal_carries_the_senders_language(
+    http_recorder, fake_redis, conversations, update: dict[str, Any], sender: dict[str, str], locale: str | None
+):
+    http_recorder.responder = _getfile_responder(status=404)
+    (content,) = (key for key in update if key != "update_id")
+    sent = {**update, content: {**update[content], "from": sender}}
+    response = await inbound(make_inbound_request(sent, headers=_VALID_HEADERS))
+    assert response.status_code == 200
+    (rejected,) = conversations.rejected_calls
+    assert rejected["locale"] == locale
+
+
 def test_each_content_member_without_a_reader_emits_a_neutral_kind():
     # The vendor member names are matched only inside the channel; what leaves it as the
     # rejection kind is the channel's own neutral content label.

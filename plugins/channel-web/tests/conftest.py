@@ -404,8 +404,10 @@ class FakeRedis:
             del stream[: len(stream) - maxlen]
         return entry_id
 
-    async def expire(self, key: str, ttl: int) -> bool:
+    async def expire(self, key: str, ttl: int, nx: bool = False) -> bool:
         if key not in self.store and key not in self.streams:
+            return False
+        if nx and key in self.ttls:
             return False
         self.ttls[key] = ttl
         return True

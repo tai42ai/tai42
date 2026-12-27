@@ -10,8 +10,14 @@ import random
 import re
 
 import pytest
+from tai42_contract.states import StateTemplateJq
+from tai42_contract.template import TemplatedText
 
-from tai42_kit.states.template_jq import input_order, sibling_prelude
+from tai42_kit.compute.testing import one_compute_worker
+from tai42_kit.states import template_jq
+from tai42_kit.states.template_jq import compile_template_jq, input_order, sibling_prelude
+from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
+from tai42_kit.utils.data.jq_util import compile_check
 
 
 @pytest.mark.parametrize(
@@ -75,3 +81,43 @@ def test_the_sibling_prelude_follows_the_order() -> None:
     assert sibling_prelude(bodies, input_order(bodies)) == (
         "def tjq_b($params): 1\n\n; def tjq_a($params): tjq_b({})\n\n; "
     )
+
+
+@pytest.mark.parametrize(
+    "mention",
+    [
+        pytest.param("1 # used by tjq_total({})", id="comment"),
+        pytest.param('"tjq_total({})"', id="string"),
+        pytest.param(".tjq_total + {tjq_total: 1}.tjq_total", id="field"),
+        pytest.param("def tjq_total(f): f; tjq_total(1)", id="own-def"),
+    ],
+)
+def test_a_name_that_is_no_call_orders_nothing(mention: str) -> None:
+    assert input_order({"total": "tjq_zbase({})", "zbase": mention}) == ["zbase", "total"]
+
+
+def test_a_call_inside_a_string_interpolation_orders_its_program() -> None:
+    assert input_order({"a": '"n: \\(tjq_b({}))"', "b": "1"}) == ["b", "a"]
+
+
+async def test_a_templates_bodies_are_read_for_their_calls_in_a_compute_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = {"top": "tjq_middle({}) + 7001", "middle": "tjq_base({}) + 7002", "base": "7003"}
+    programs = {name: StateTemplateJq(purpose="input", jq=TemplatedText(content=body)) for name, body in bodies.items()}
+    read_here: list[str] = []
+    compiled: list[str] = []
+
+    def recorded_tokenize(text: str) -> list[Token]:
+        read_here.append(text)
+        return tokenize(text)
+
+    async def recorded_compile(expression: str, *, prelude: str, variables: tuple[str, ...]) -> None:
+        compiled.append(expression)
+        await compile_check(expression, prelude=prelude, variables=variables)
+
+    monkeypatch.setattr(template_jq, "tokenize", recorded_tokenize)
+    monkeypatch.setattr(template_jq, "compile_check", recorded_compile)
+    with one_compute_worker():
+        await compile_template_jq(programs, bodies)
+
+    assert compiled == [bodies["base"], bodies["middle"], bodies["top"]]
+    assert read_here == []

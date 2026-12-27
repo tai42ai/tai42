@@ -18,7 +18,8 @@ from typing import Any, cast
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
 
-from tai42_kit.utils.data.json_schema_util.schema_rules import SCHEMA_REFS, check_schema_rules
+from tai42_kit.utils.data.json_schema_util.instance_validator import schema_validator
+from tai42_kit.utils.data.json_schema_util.schema_rules import check_schema_rules
 
 
 class JsonSchemaError(Exception):
@@ -109,7 +110,7 @@ def _compiled_from_text(schema_text: str) -> Draft202012Validator:
     # so no caller's later change to its dict reaches it. A refused schema raises and is not kept.
     schema = json.loads(schema_text)
     check_json_schema(schema)
-    return Draft202012Validator(schema, registry=SCHEMA_REFS)
+    return schema_validator(schema)
 
 
 def _compiled(schema: dict[str, Any]) -> Draft202012Validator:
@@ -125,7 +126,7 @@ def _compiled(schema: dict[str, Any]) -> Draft202012Validator:
     if text is not None and json.loads(text) == schema:
         return _compiled_from_text(text)
     check_json_schema(schema)
-    return Draft202012Validator(schema, registry=SCHEMA_REFS)
+    return schema_validator(schema)
 
 
 def validate_against_json_schema(instance: Any, schema: dict[str, Any], *, redact_value: bool = False) -> None:

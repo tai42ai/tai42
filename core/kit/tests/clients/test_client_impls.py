@@ -877,11 +877,10 @@ def _pg_pool_timeout_error() -> Exception:
     "make_error",
     [
         _pg_lost_connection_error,
-        _pg_pool_timeout_error,
         lambda: _pg_server_error(b"FATAL"),
         lambda: _pg_server_error(b"PANIC"),
     ],
-    ids=["operational_error", "pool_timeout", "server_fatal", "server_panic"],
+    ids=["operational_error", "server_fatal", "server_panic"],
 )
 async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make_error):
 
@@ -900,12 +899,15 @@ async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make
         await release_loop_bound_resources()
 
 
-async def test_pg_server_error_in_a_lease_goes_through_and_keeps_the_pool(monkeypatch):
+@pytest.mark.parametrize(
+    "make_error", [lambda: _pg_server_error(b"ERROR"), _pg_pool_timeout_error], ids=["server_error", "pool_timeout"]
+)
+async def test_pg_error_that_loses_no_connection_goes_through_and_keeps_the_pool(monkeypatch, make_error):
     from tai42_kit.loop_bound import release_loop_bound_resources
 
     _pg_fake_pool(monkeypatch)
     client = pg_mod.PostgresClient()
-    error = _pg_server_error(b"ERROR")
+    error = make_error()
     try:
         with pytest.raises(type(error)) as raised:
             async with client.current(dsn="postgresql://u@h/db") as pool:

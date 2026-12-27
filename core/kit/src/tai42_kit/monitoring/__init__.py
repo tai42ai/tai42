@@ -19,6 +19,7 @@ from tai42_kit.monitoring.refs import (
     is_payload_ref,
     payload_ref,
     resolve_refs,
+    resolve_trace_refs,
     unrecorded,
 )
 from tai42_kit.monitoring.run_trace import (
@@ -50,6 +51,7 @@ __all__ = [
     "preview",
     "resolve_refs",
     "resolve_trace_context",
+    "resolve_trace_refs",
     "unrecorded",
 ]
 

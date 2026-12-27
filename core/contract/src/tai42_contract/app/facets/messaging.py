@@ -67,8 +67,9 @@ class AppChannels(Protocol):
         The one declaration of a channel's door. :meth:`register` declares it, and every module of
         a channel plugin that registers a route under it calls this at its import, before its first
         registration, so the door exists whichever module a build imports first. ``module`` is the
-        calling module's ``__name__``: the owner is the plugin its mount binding names, else the
-        module's top-level package.
+        calling module's ``__name__`` (:meth:`register` passes the channel class's module): the owner
+        is the plugin whose ``tai-plugin.yml`` is packaged beside ``module``, else the module's
+        top-level package.
         """
         ...
 
@@ -262,11 +263,10 @@ class AppConversations(Protocol):
         the payload unchanged.
 
         ``locale`` is the participant's BCP 47 language tag the channel resolved from its native
-        inbound (a per-message language hint), captured onto the turn's subject so the
-        rendering layer resolves every text template and list format against it — tools and
-        state templates never select a language. It seeds a first-contact person's stored
-        locale and, absent a stored operator override, is the turn's resolved locale;
-        ``None`` means the channel supplied none (no silent default to any language).
+        inbound, a per-message hint of the conversation's language: the language the
+        conversation's run last stated and the person's stored one are tried before it, the
+        route's ``locale`` after it. It seeds a first-contact person's stored locale; ``None``
+        means the channel supplied none (no silent default to any language).
 
         ``form_tag`` is the caller-set opaque per-send correlation the platform handed out with
         the form this submission answers, carried back by the channel and delivered to a tool
@@ -335,6 +335,7 @@ class AppConversations(Protocol):
         sender_identity: str,
         kind: str,
         reason: InboundRejectionReason,
+        locale: str | None = None,
     ) -> None:
         """Reply once and record a platform event when an inbound content cannot become a turn.
 
@@ -345,7 +346,9 @@ class AppConversations(Protocol):
         participant notice back over ``channel_id`` to ``recipient`` from ``sender_identity`` (the
         receiving identity, the conversation route's key), and records a platform event naming the generic ``kind``
         refused and the ``reason``, so the drop is operator-visible. The notice is the route's
-        ``reply_texts`` member for ``reason`` (``rejected_<reason>``), else the built-in notice.
+        ``reply_texts`` member for ``reason`` (``rejected_<reason>``) in the conversation's
+        language, else the built-in notice. ``locale`` is the refused inbound's language hint, as
+        :meth:`accept` takes it.
         ``kind`` is a generic, domain-neutral label (e.g. an
         :class:`~tai42_contract.conversations.InboundMediaKind` value or a channel's neutral
         content word); it names WHAT was refused, never a participant value. ``reason`` selects the

@@ -9,7 +9,7 @@ from httpx import HTTPStatusError
 
 from tai42_storage_github import GithubStorage
 
-from .conftest import make_response
+from .conftest import head_answer, make_response
 
 pytestmark = pytest.mark.usefixtures("client")
 
@@ -47,7 +47,7 @@ async def test_load_non_utf8_object_raises_unicode_decode_error(client):
 
 
 async def test_load_missing_raises_filenotfound(client):
-    client.get.return_value = make_response(status=404)
+    client.get.side_effect = [make_response(status=404), head_answer()]
 
     with pytest.raises(FileNotFoundError):
         await GithubStorage().load("missing.j2")
@@ -155,6 +155,16 @@ async def test_list_of_a_directory_quotes_its_path_into_the_tree(client):
     await GithubStorage().list("my dir/#1")
 
     assert client.get.call_args.args[0] == f"{TREES}/dev:my%20dir/%231"
+
+
+@pytest.mark.parametrize(("directory", "tree"), [(None, ""), ("d", ":d")])
+async def test_list_reads_the_tree_of_the_whole_branch_name(client, settings, directory, tree):
+    settings.branch = "release/1.0#x"
+    client.get.return_value = make_response(status=200, json_body={"truncated": False, "tree": []})
+
+    await GithubStorage().list(directory)
+
+    assert client.get.call_args.args[0] == f"{TREES}/release/1.0%23x{tree}"
 
 
 async def test_list_of_a_missing_directory_confirms_the_branch_and_is_empty(client):
@@ -265,7 +275,7 @@ async def test_delete_resolves_sha_then_deletes(client):
 
 
 async def test_delete_missing_raises_filenotfound(client):
-    client.get.return_value = make_response(status=404)
+    client.get.side_effect = [make_response(status=404), head_answer()]
 
     with pytest.raises(FileNotFoundError):
         await GithubStorage().delete("missing.j2")
@@ -304,7 +314,11 @@ async def test_delete_on_directory_path_raises_filenotfound(client):
 
 
 async def test_delete_of_a_file_gone_before_its_delete_raises_filenotfound(client):
-    client.get.return_value = make_response(status=200, json_body={"sha": "abc"})
+    client.get.side_effect = [
+        make_response(status=200, json_body={"sha": "abc"}),
+        make_response(status=404),
+        head_answer(),
+    ]
     client.request.return_value = make_response(status=404)
 
     with pytest.raises(FileNotFoundError):

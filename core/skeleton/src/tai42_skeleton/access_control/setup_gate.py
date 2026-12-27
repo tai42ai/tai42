@@ -40,6 +40,24 @@ class SetupContendedError(RuntimeError):
     """
 
 
+class SetupTokenAbsentError(RuntimeError):
+    """The gate is active and there is no setup token to compare with; the message says how to give one."""
+
+
+# Counts one wrong token and arms the lock in one step, so attempts arriving together each
+# count and a later count's longer lock is never replaced by an earlier one's.
+# KEYS: the failure counter, the lock. ARGV: the threshold, the cap in seconds.
+_RECORD_FAILURE_LUA = """
+local failures = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+local past = failures - tonumber(ARGV[1])
+if past > 0 then
+  redis.call('SET', KEYS[2], '1', 'EX', math.min(2 ^ (past - 1), tonumber(ARGV[2])))
+end
+return failures
+"""
+
+
 # The setup door's serviceability conditions, one source shared by the door (the 501 it
 # answers) and boot-time token minting (which skips a door that would refuse). Each string
 # is the client-facing 501 message, in one voice: the failing condition, then what the door
@@ -143,8 +161,8 @@ async def resolve_setup_token() -> str:
     """The effective setup token when the gate is active — read, never generated.
 
     An operator-set token is returned directly; otherwise the shared auto-token is read
-    from Redis. Its absence while the gate is active RAISES rather than silently opening
-    the door.
+    from Redis. Its absence while the gate is active raises :class:`SetupTokenAbsentError`
+    rather than silently opening the door.
     """
     setup = setup_settings()
     if setup.token is not None:
@@ -153,10 +171,10 @@ async def resolve_setup_token() -> str:
     async with client_ctx(RedisClient, settings.redis) as r:
         stored = await awaited(r.get(settings.setup_token_key))
     if not stored:
-        raise RuntimeError(
-            "setup token invariant breach: the auto-generated setup token is absent from the "
-            "access-control Redis while the gate is active (Redis may have been flushed, or this "
-            "instance restarted mid-life); restart the deployment to regenerate it"
+        raise SetupTokenAbsentError(
+            "there is no setup token: TAI_SETUP_TOKEN is not set and the access-control Redis holds no generated one "
+            "(it may have been flushed). Set TAI_SETUP_TOKEN and give that value, or restart the deployment, which "
+            "generates a token and logs it"
         )
     # decode_responses yields a str; decode defensively against redis-py's ResponseT.
     return stored.decode() if isinstance(stored, bytes) else stored
@@ -165,12 +183,15 @@ async def resolve_setup_token() -> str:
 async def verify_setup_token(presented: str) -> bool:
     """Whether ``presented`` opens the gate.
 
-    Constant-time compared against the effective token; ``TAI_SETUP_OPEN`` opens the gate for any
-    input (local/dev).
+    Constant-time compared against the effective token, as bytes so that any character compares;
+    ``TAI_SETUP_OPEN`` opens the gate for any input (local/dev).
     """
     if setup_settings().open:
         return True
-    return secrets.compare_digest(presented, await resolve_setup_token())
+    effective = await resolve_setup_token()
+    return secrets.compare_digest(
+        presented.encode("utf-8", "surrogatepass"), effective.encode("utf-8", "surrogatepass")
+    )
 
 
 @asynccontextmanager
@@ -217,19 +238,22 @@ async def record_setup_failure(client_ip: str) -> None:
     """Count one wrong-token attempt from ``client_ip`` and, past the threshold, arm a backoff lock.
 
     The backoff is a capped exponential; the counter carries the cap as its TTL, so an IP that
-    pauses that long decays back to un-escalated.
+    pauses that long decays back to un-escalated. The count and the lock are one atomic step.
     """
     settings = access_control_settings()
-    cap = settings.setup_throttle_cap_seconds
     fail_key = f"{settings.setup_throttle_fail_prefix}{client_ip}"
     lock_key = f"{settings.setup_throttle_lock_prefix}{client_ip}"
     async with client_ctx(RedisClient, settings.redis) as r:
-        current = await awaited(r.get(fail_key))
-        failures = (int(current) if current else 0) + 1
-        await awaited(r.set(fail_key, str(failures), ex=cap))
-        if failures > settings.setup_throttle_threshold:
-            backoff = min(2 ** (failures - settings.setup_throttle_threshold - 1), cap)
-            await awaited(r.set(lock_key, "1", ex=backoff))
+        await awaited(
+            r.eval(
+                _RECORD_FAILURE_LUA,
+                2,
+                fail_key,
+                lock_key,
+                str(settings.setup_throttle_threshold),
+                str(settings.setup_throttle_cap_seconds),
+            )
+        )
 
 
 async def clear_setup_failures(client_ip: str) -> None:

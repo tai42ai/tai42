@@ -7,6 +7,7 @@ import json
 import struct
 import zipfile
 import zlib
+from collections.abc import Mapping, Sequence
 
 SQL = b"SELECT id, name FROM accounts WHERE id = {{ account_id }} ORDER BY name LIMIT 10;\n"
 SQL_LATIN1 = "SELECT id, name FROM accounts WHERE name = 'café' ORDER BY name;\n".encode("latin-1")
@@ -99,14 +100,75 @@ def large_json() -> bytes:
     return json.dumps({f"k{i}": list(range(i % 20)) for i in range(400)}).encode()
 
 
-def large_xlsx() -> bytes:
+def xlsx(sheets: Mapping[str, Sequence[Sequence[object]]]) -> bytes:
+    """A workbook of ``sheets``, each name with its rows of typed cells."""
     from openpyxl import Workbook
 
     workbook = Workbook()
-    sheet = workbook.active
-    assert sheet is not None
-    for row in range(1, 400):
-        sheet.append([f"row {row}", row, row * 1.5, f"value {row * 7}"])
+    workbook.remove(workbook.worksheets[0])
+    for name, rows in sheets.items():
+        sheet = workbook.create_sheet(name)
+        for row in rows:
+            sheet.append(row)
     out = io.BytesIO()
     workbook.save(out)
+    return out.getvalue()
+
+
+def large_xlsx() -> bytes:
+    return xlsx({"Sheet": [[f"row {row}", row, row * 1.5, f"value {row * 7}"] for row in range(1, 400)]})
+
+
+def pptx_with_table_and_nested_group() -> bytes:
+    """A one-slide deck: a text box, a table of two rows, and a group holding a text box and a group of one more."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    box = (Inches(1), Inches(1), Inches(2), Inches(1))
+    deck = Presentation()
+    shapes = deck.slides.add_slide(deck.slide_layouts[6]).shapes
+    shapes.add_textbox(*box).text_frame.text = "Top text"
+    table = shapes.add_table(2, 2, *box).table
+    for row, texts in enumerate((("code", "qty"), ("00123", "4"))):
+        for column, text in enumerate(texts):
+            table.cell(row, column).text = text
+    group = shapes.add_group_shape()
+    group.shapes.add_textbox(*box).text_frame.text = "Grouped text"
+    group.shapes.add_group_shape().shapes.add_textbox(*box).text_frame.text = "Nested text"
+    out = io.BytesIO()
+    deck.save(out)
+    return out.getvalue()
+
+
+def odt_with_headings() -> bytes:
+    """A text document: a heading, a paragraph, a heading, a list of one paragraph."""
+    from odf.opendocument import OpenDocumentText
+    from odf.text import H, List, ListItem, P
+
+    document = OpenDocumentText()
+    item = ListItem()
+    item.addElement(P(text="Second body"))
+    items = List()
+    items.addElement(item)
+    for element in (H(outlinelevel=1, text="First"), P(text="First body"), H(outlinelevel=1, text="Second"), items):
+        document.text.addElement(element)  # pyright: ignore[reportAttributeAccessIssue]
+    out = io.BytesIO()
+    document.write(out)
+    return out.getvalue()
+
+
+def epub(chapter: str) -> bytes:
+    """A book of one chapter whose body is the markup ``chapter``."""
+    from ebooklib import epub as books
+
+    book = books.EpubBook()
+    book.set_identifier("book")
+    book.set_title("Book")
+    page = books.EpubHtml(title="Chapter", file_name="chapter.xhtml")
+    page.content = f"<html><body>{chapter}</body></html>"
+    book.add_item(page)
+    book.add_item(books.EpubNcx())
+    book.spine = [page]
+    out = io.BytesIO()
+    books.write_epub(out, book)
     return out.getvalue()

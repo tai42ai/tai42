@@ -23,6 +23,7 @@ from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, apply_role, ro
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._route_generations import ProbeRoute, record_route
 from .conftest import FakeAccessControlPg
 
 
@@ -610,6 +611,25 @@ def test_grantable_tags_exclude_self_service_and_control_plane_routes() -> None:
     assert reach("/api/auth/api-keys/u/policy/versions", "GET") == "admin_only"
     assert reach("/api/tools", "GET") == "level"
     assert reach("/health", "GET") == "public"
+
+
+@pytest.mark.parametrize(
+    ("path", "reach"),
+    [
+        ("/api/auth", "admin_only"),
+        ("/api/auth/x", "admin_only"),
+        ("/api/auth0/x", "level"),
+        ("/api/authors", "level"),
+    ],
+)
+@pytest.mark.usefixtures("route_registry_restored")
+def test_only_the_control_plane_prefix_is_fenced_not_an_address_that_begins_alike(path: str, reach: str) -> None:
+    from tai42_skeleton.access_control.role_gate import role_reach
+    from tai42_skeleton.app.route_registry import route_registry
+
+    record_route(route_registry, ProbeRoute(path, tags=("probe",)))
+    (meta,) = [meta for meta in route_registry.pending_routes() if meta.path == path and meta.tags == ("probe",)]
+    assert role_reach(meta) == reach
 
 
 async def test_grant_on_a_tag_no_level_opens_is_refused(mem, pg, redis, monkeypatch):

@@ -13,8 +13,10 @@ import asyncio
 import contextvars
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fakeredis import aioredis
@@ -24,9 +26,10 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, RunTer
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext, StateSubject, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.app.facets import MonitoringFacet
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -37,9 +40,12 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+from tai42_skeleton.runs.chokepoint import note_resumed_interaction, record_outermost_run
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
 from .._refused_characters import refused_characters
@@ -863,6 +869,130 @@ async def test_list_view_omits_resumed_interactions(wired):
     )
     entries = await ops.list_tool_runs("alpha")
     assert "resumed_interactions" not in entries[0]
+
+
+class _HeldWriteRedis(FakeRedis):
+    """A fake whose terminal write waits for ``release`` before it lands."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writing = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: object) -> int:
+        self.writing.set()
+        await park_until(self.release)
+        return await super().eval(script, numkeys, *keys_and_args)
+
+
+@pytest.fixture
+def held_write(wired) -> _HeldWriteRedis:
+    """The wired surface over a store whose terminal write is held."""
+    held = _HeldWriteRedis()
+    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(held))
+    return held
+
+
+async def test_a_run_that_finished_as_the_server_stops_keeps_its_result(wired, held_write):
+    tools = wired.install()
+    tools.result = {"ok": True}
+    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    await asyncio.wait_for(held_write.writing.wait(), WAIT_TIMEOUT_S)
+    (supervisor,) = ops._SUPERVISORS
+
+    stopping = asyncio.create_task(ops.drain_supervisors(reason="the server is stopping"))
+    await asyncio.sleep(0)
+    supervisor.cancel("a second stop")
+    await asyncio.sleep(0)
+    held_write.release.set()
+    await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
+
+    assert supervisor.cancelled()
+    view = await ops.get_run(run_id)
+    assert (view["status"], view["result"]) == ("succeeded", {"ok": True})
+
+
+async def test_a_run_stopped_midway_records_why_whatever_cancels_it_again(wired, held_write):
+    tools = wired.install()
+    tools.gate = asyncio.Event()
+    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    await asyncio.sleep(0)
+    (supervisor,) = ops._SUPERVISORS
+
+    stopping = asyncio.create_task(ops.drain_supervisors(reason="the server is stopping"))
+    await asyncio.wait_for(held_write.writing.wait(), WAIT_TIMEOUT_S)
+    supervisor.cancel("a second stop")
+    await asyncio.sleep(0)
+    held_write.release.set()
+    await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
+
+    assert supervisor.cancelled()
+    view = await ops.get_run(run_id)
+    assert (view["status"], view["error"]) == ("failed", "the server is stopping")
+
+
+async def test_a_terminal_write_that_fails_under_a_stop_is_logged(wired, held_write, caplog):
+    wired.install()
+
+    async def _refused(*_: object) -> int:
+        held_write.writing.set()
+        await park_until(held_write.release)
+        raise ConnectionError("the store is gone")
+
+    held_write.eval = _refused
+    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    await asyncio.wait_for(held_write.writing.wait(), WAIT_TIMEOUT_S)
+    stopping = asyncio.create_task(ops.drain_supervisors(reason="the server is stopping"))
+    await asyncio.sleep(0)
+    with caplog.at_level(logging.ERROR):
+        held_write.release.set()
+        await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
+    assert f"tool-run {run_id} (alpha) ended as succeeded but its terminal write failed" in caplog.text
+
+
+async def test_a_run_longer_than_its_records_life_keeps_its_result_and_its_place_in_the_lists(wired):
+    # Real time: the refresher keeps its cadence by ``asyncio.sleep``.
+    settings = ToolRunsSettings(result_ttl_seconds=1, liveness_ttl_seconds=1)
+    fake = FakeRedis(clock=time.monotonic)
+    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
+    wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
+    tools = wired.install()
+    tools.result = {"ok": True}
+    tools.gate = asyncio.Event()
+    with bound_caller_identity("svc-key", owner="alice"):
+        run_id = (await ops.submit_run("alpha", {}))["run_id"]
+        await asyncio.sleep(2.5)
+        assert (await ops.get_run(run_id))["status"] == "running"
+        tools.gate.set()
+        await _drain()
+        view = await ops.get_run(run_id)
+        assert (view["status"], view["result"]) == ("succeeded", {"ok": True})
+        assert [entry["run_id"] for entry in await ops.list_tool_runs("alpha")] == [run_id]
+    assert await fake.zrevrange(wired.store.recent_key("alpha"), 0, -1) == [run_id]
+
+
+async def test_a_runs_status_names_the_question_it_resumed_with_the_runs_list_on(wired):
+    index = install_run_index_store(wired.monkeypatch, RecordingRunIndexStore())
+    tools = wired.install()
+    impl = SimpleNamespace(
+        tools=tools, interactions=_interactions_double(), monitoring=MonitoringFacet(cast(Any, None))
+    )
+    wired.monkeypatch.setattr(tai42_app, "_impl", impl)
+
+    async def _resumes(key, arguments, *, offload_sync=False, extras=None):
+        async with record_outermost_run(
+            kind="tool", door="tool-submit", principal=None, key=None, tool=key, preset=None, arguments=arguments
+        ) as run:
+            note_resumed_interaction("i-1")
+            run.observe("done")
+        return "done"
+
+    tools.run_tool = _resumes
+    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    await _drain()
+
+    assert (await ops.get_run(run_id))["resumed_interactions"] == ["i-1"]
+    assert index.terminals[0]["resumed_interactions"] == ["i-1"]
 
 
 def test_metadata_declares_the_tier1_destructive_submit_and_read_ops():

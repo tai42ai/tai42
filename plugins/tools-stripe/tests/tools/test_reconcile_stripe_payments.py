@@ -77,6 +77,7 @@ def _assert_total(summary: dict[str, Any]) -> None:
         + summary["already_answered"]
         + summary["expired"]
         + summary["rejected"]
+        + summary["withdrawn"]
         + len(summary["failed"])
     )
 
@@ -100,6 +101,7 @@ def test_happy_path_lists_and_answers(stripe_env: Callable[..., None], stub_serv
         "already_answered": 0,
         "expired": 0,
         "rejected": 0,
+        "withdrawn": 0,
         "failed": [],
     }
 
@@ -184,6 +186,39 @@ def test_mixed_outcome_summary(stripe_env: Callable[..., None], stub_server: Any
         "already_answered": 1,
         "expired": 1,
         "rejected": 1,
+        "withdrawn": 0,
+        "failed": [],
+    }
+    _assert_total(summary)
+
+
+@pytest.mark.usefixtures("curl_app")
+def test_a_withdrawn_question_is_counted_and_the_run_succeeds(
+    stripe_env: Callable[..., None], stub_server: Any
+) -> None:
+    stripe_env(
+        secret_key="sk_test_abc",
+        api_base=stub_server.base_url,
+        public_base=stub_server.base_url,
+        bridge_secret="bridge-secret",
+        interval=0,
+    )
+    sessions = [
+        _paid("cs1", _cb(stub_server.base_url, "dup")),
+        _paid("cs2", _cb(stub_server.base_url, "withdrawn")),
+        _paid("cs3", _cb(stub_server.base_url, "fresh")),
+    ]
+    door = _door_by_ticket({"dup": _DUP, "withdrawn": (409, {}, '{"error": "withdrawn"}'), "fresh": _ANSWERED})
+    stub_server.set_responder(_router([_list_page(sessions)], door))
+
+    summary = asyncio.run(reconcile_stripe_payments())
+    assert summary == {
+        "selected": 3,
+        "answered": 1,
+        "already_answered": 1,
+        "expired": 0,
+        "rejected": 0,
+        "withdrawn": 1,
         "failed": [],
     }
     _assert_total(summary)

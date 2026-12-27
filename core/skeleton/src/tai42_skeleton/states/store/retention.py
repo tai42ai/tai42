@@ -17,7 +17,11 @@ from .connection import _pool, _settings
 
 
 class _RetentionStore:
-    """The op-ledger and expired-record pruning."""
+    """The op-ledger and expired-record pruning.
+
+    A window subtracted from now can fall before the earliest timestamp the database holds, so a
+    record's AGE is compared with its window, and the ledger's window reaches back to the epoch at most.
+    """
 
     async def prune_ops(self, retention_days: int) -> int:
         """Delete op-ledger rows older than ``retention_days`` and return how many were removed."""
@@ -27,7 +31,8 @@ class _RetentionStore:
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "DELETE FROM state_applied_ops WHERE applied_at < now() - make_interval(days => %s)",
+                "DELETE FROM state_applied_ops "
+                "WHERE applied_at < now() - least(make_interval(days => %s), now() - to_timestamp(0))",
                 (retention_days,),
             )
             return cur.rowcount
@@ -47,7 +52,7 @@ class _RetentionStore:
             await cur.execute(
                 "DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 constant status predicates, no input
                 "AND COALESCE(d.retention_days, %(default)s) IS NOT NULL "
-                "AND r.updated_at < now() - make_interval(days => COALESCE(d.retention_days, %(default)s)) "
+                "AND now() - r.updated_at > make_interval(days => COALESCE(d.retention_days, %(default)s)) "
                 "AND NOT EXISTS (SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest(record_keys) AS written "
                 f"WHERE {UNAPPLIED} AND written::jsonb = jsonb_build_array("
                 "r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key)) "

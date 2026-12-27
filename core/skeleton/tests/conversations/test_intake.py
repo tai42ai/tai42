@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -294,7 +294,11 @@ async def test_rate_shed_sends_the_route_slow_down_reply_when_set(conversations_
     channel = FakeChannel()
     spanish = "Vas muy rápido. Espera un momento."
     _wire(
-        monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(slow_down=spanish), target_kind="tool")), channel
+        monkeypatch,
+        FakeManager(
+            _channel_route(reply_texts=reply_texts_in("es", slow_down=spanish), locale="es", target_kind="tool")
+        ),
+        channel,
     )
     serve_tool(monkeypatch, agent)
     store = _store()

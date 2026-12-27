@@ -1,7 +1,7 @@
 # Toolbox starter
 
 Batteries-included: this example wires content from the
-[`tai42-toolbox`](../../../tai-toolbox) contrib package — composition **tool
+[`tai42-toolbox`](../../../../plugins/toolbox) contrib package — composition **tool
 extensions** (`batch`, `chain`) and two generic **tools** (`generate_uuid`,
 `current_time_info`) — entirely from the manifest. The skeleton never imports
 tai42-toolbox; the manifest loader pulls it in.
@@ -20,7 +20,7 @@ installed.
 tai42-toolbox rides along on the `toolbox` extra:
 
 ```bash
-pip install tai42-skeleton[toolbox]     # or, from a source checkout: uv sync --extra dev
+pip install tai42-skeleton[toolbox]     # or, from a source checkout: uv sync --extra dev, in core/skeleton
 ```
 
 Toolbox keeps its base install light and gates heavier modules behind their own
@@ -31,7 +31,7 @@ required extra is missing fails **loudly** at import with a
 
 ## Run it
 
-From the repo root:
+From `core/skeleton` in the checkout:
 
 ```bash
 ACCESS_CONTROL_ENABLE=false \
@@ -44,14 +44,14 @@ manifest declares no connectors, so startup completes immediately:
 
 ```
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)
 ```
 
 ## What you get
 
 The two `extensions_modules` register the `batch` and `chain` extensions, and
-the `tools:` entries branch `generate_uuid` into extension variants. The server
-ends up exposing:
+the `tools:` entries branch `generate_uuid` into extension variants. Beside its own
+management operations, which it serves as tools unless the manifest sets
+`api_tools: {enabled: false}`, the server ends up exposing:
 
 - `generate_uuid` — the plain tool.
 - `generate_uuid_batch` — runs many `generate_uuid` calls at once (from `batch`).
@@ -60,8 +60,8 @@ ends up exposing:
 - `current_time_info` — a second plain tool; a `chain` call can name it as its
   `next_tool_name`.
 
-The MCP endpoint is `http://127.0.0.1:8765/mcp`. From a second terminal in the
-repo root:
+The MCP endpoint is `http://127.0.0.1:8765/mcp`. From a second terminal in
+`core/skeleton`:
 
 ```bash
 uv run python - <<'EOF'
@@ -81,10 +81,11 @@ EOF
 Expected output (tool order aside):
 
 ```
-tools: ['current_time_info', 'generate_uuid', 'generate_uuid_batch', 'generate_uuid_chain']
+tools: [..., 'current_time_info', ..., 'generate_uuid', 'generate_uuid_batch', 'generate_uuid_chain', ...]
 generate_uuid -> <a random uuid>
 ```
 
-From here, browse the full toolbox catalog (the `http`, `files`, `proxy`, `vpn`,
-`prometheus` tools and extensions, each behind its own extra) in the tai42-toolbox
-package, and add the modules you want the same way.
+From here, browse the full
+[toolbox catalog](../../../../plugins/toolbox/README.md#catalog) — the `request` tool
+behind the `http` extra, the `prometheus_metrics` extension behind `prometheus`, and
+the rest — and add the modules you want the same way.

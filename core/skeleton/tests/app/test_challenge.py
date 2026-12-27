@@ -15,13 +15,12 @@ from collections.abc import Iterator
 import pytest
 from starlette.testclient import TestClient
 from starlette.types import Message, Scope
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control import adapter as adapter_module
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
 from tai42_skeleton.app.instance import app
 
-from ..access_control.conftest import _FakeApp
+from ..access_control.conftest import fake_app_bound
 from ._door_fixtures import (
     PUBLIC_BASE_URL,
     STATIC_TOKEN,
@@ -49,7 +48,7 @@ def _stack(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     access.pg.add_policy(STATIC_USER, scopes=["*"])
     register_declaring_provider(DeclaringTokenProvider())
     fresh_serving_core(monkeypatch)
-    with tai42_app.bound(_FakeApp()):
+    with fake_app_bound():
         yield
 
 

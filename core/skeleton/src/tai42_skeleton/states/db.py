@@ -19,8 +19,6 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.access_control.identity import ReadinessTarget
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import (
-    MigrationEntry,
-    component_migrator_settings,
     component_store_configured,
     component_store_settings,
 )
@@ -140,24 +138,10 @@ def readiness_targets() -> list[ReadinessTarget]:
     return [ReadinessTarget("states", PostgresClient, component_store_settings(STATES_COMPONENT))]
 
 
-def states_entry() -> MigrationEntry:
-    """The state store's chain as a runner entry against the component's bound MIGRATOR identity.
-
-    The MIGRATOR is the DDL-privileged identity — this is the entry ``tai db migrate`` applies
-    (mirrors ``skeleton_entry``).
-    """
-    return MigrationEntry(
-        component=STATES_COMPONENT,
-        migrations_dir=states_migrations_dir(),
-        settings=component_migrator_settings(STATES_COMPONENT),
-    )
-
-
 __all__ = [
     "STATES_COMPONENT",
     "StatesSettings",
     "readiness_targets",
-    "states_entry",
     "states_migrations_dir",
     "states_settings",
     "states_store_configured",

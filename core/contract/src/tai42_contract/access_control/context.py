@@ -50,7 +50,7 @@ def get_current_user_id() -> str | None:
 def set_request_user_id(user_id: str | None) -> Token[str | None]:
     """Bind ``user_id`` as the current context's caller and return the reset token.
 
-    The host calls this once per request it identifies; pass the returned token to
+    Pass the returned token to
     :func:`reset_request_user_id` to restore the previous value.
     """
     return _current_user_id.set(user_id)

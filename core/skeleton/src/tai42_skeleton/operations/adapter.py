@@ -333,7 +333,7 @@ async def _read_operation_kwargs(
     if request_model is not None and reads_body:
         try:
             body = await request.json()
-        except Exception as exc:
+        except JSON_PARSE_ERRORS as exc:
             raise ParseRefusalError(400, {"error": "malformed request body"}) from exc
         kwargs.update(_validated(request_model, body, "invalid request body"))
     elif request_model is not None:

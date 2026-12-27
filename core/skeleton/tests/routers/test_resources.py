@@ -116,6 +116,21 @@ async def test_an_extractors_failure_is_400_with_its_text_on_both_doors(monkeypa
         assert response_json(resp) == {"error": f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"}
 
 
+@pytest.mark.parametrize(
+    ("address", "reason"),
+    [
+        ("ftp://host/x", "only http(s) URLs, data URIs, and bare storage ids are supported"),
+        ("data:text/plain", "Malformed data URI"),
+        ("http://127.0.0.1/x", "SSRF guard blocked host '127.0.0.1'"),
+    ],
+)
+async def test_an_address_the_loader_refuses_is_400_with_the_reason_on_both_doors(monkeypatch, address, reason):
+    _bind_recording(monkeypatch, {})
+    for resp in await _both_doors(address):
+        assert resp.status_code == 400
+        assert reason in response_error(resp)
+
+
 @pytest.mark.usefixtures("files_extra_missing")
 async def test_without_the_files_extra_both_doors_answer_501(monkeypatch):
     _bind_recording(monkeypatch, {"a.txt": b"hello"})

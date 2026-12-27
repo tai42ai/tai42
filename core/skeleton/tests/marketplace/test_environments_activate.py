@@ -9,6 +9,9 @@ are restored after every case.
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import logging
+import shutil
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -36,6 +39,8 @@ from tai42_skeleton.marketplace.environments.targets import PlacedPin, PluginPin
 from tai42_skeleton.marketplace.errors import PluginsDirError
 
 _MODULE = "tai42_fixture_layered"
+_COMPILED = "tai42_fixture_compiled"
+_SHARED = "tai42_fixture_shared"
 
 
 @pytest.fixture
@@ -47,7 +52,8 @@ def plugins_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(stdio_launch_module, "_LAUNCH", stdio_launch_module._no_exposed_commands)
     yield directory
-    sys.modules.pop(_MODULE, None)
+    for name in [name for name in sys.modules if name.partition(".")[0] in (_MODULE, _COMPILED, _SHARED)]:
+        del sys.modules[name]
 
 
 def _layer_build(plugins_dir: Path, build_id: str, value: int) -> Path:
@@ -121,9 +127,70 @@ def test_dropping_the_layer_modules_leaves_every_other_module(plugins_dir: Path)
     sys.path.append(str(layer_site_dirs(layer_dir(plugins_dir).current)[0]))
     importlib.import_module(_MODULE)
 
-    assert drop_layer_modules(layer_dir(plugins_dir).root) == 1
+    dropped = drop_layer_modules(layer_dir(plugins_dir).root)
+
+    assert (dropped.count, dropped.kept) == (1, {})
     assert _MODULE not in sys.modules
     assert "pytest" in sys.modules
+
+
+def _add_compiled_package(build: Path) -> None:
+    """Lay a package whose ``_speedups`` is a real compiled extension module into ``build``."""
+    spec = importlib.util.find_spec("markupsafe._speedups")
+    assert spec is not None
+    assert spec.origin is not None
+    package = layer_site_dirs(build)[0] / _COMPILED
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    shutil.copy(spec.origin, package / Path(spec.origin).name)
+
+
+def test_a_package_with_a_compiled_module_stays_loaded_whole_and_the_log_names_it(
+    plugins_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A process loads a compiled module once: a second import of it fails or gives a second copy of its types.
+    _add_compiled_package(_layer_build(plugins_dir, "b1", 1))
+    point_current(layer_dir(plugins_dir), "b1")
+    activate_plugins_dir()
+    importlib.import_module(_MODULE)
+    package = importlib.import_module(_COMPILED)
+    speedups = importlib.import_module(f"{_COMPILED}._speedups")
+    _add_compiled_package(_layer_build(plugins_dir, "b2", 2))
+    point_current(layer_dir(plugins_dir), "b2")
+
+    with caplog.at_level(logging.INFO, logger=activate_module.__name__):
+        activate_plugins_dir()
+
+    assert sys.modules.get(_COMPILED) is package
+    assert sys.modules.get(f"{_COMPILED}._speedups") is speedups
+    # A plugin beside it still loads anew.
+    assert importlib.import_module(_MODULE).VALUE == 2
+    assert f"{_COMPILED} (it has compiled modules)" in caplog.text
+
+
+def test_a_package_the_image_also_provides_stays_loaded_whole_and_the_log_names_it(
+    plugins_dir: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    image = tmp_path / "image"
+    (image / _SHARED).mkdir(parents=True)
+    (image / _SHARED / "of_the_image.py").write_text("", encoding="utf-8")
+    sys.path.insert(0, str(image))
+    for build_id, value in (("b1", 1), ("b2", 2)):
+        layer_part = layer_site_dirs(_layer_build(plugins_dir, build_id, value))[0] / _SHARED
+        layer_part.mkdir()
+        (layer_part / "of_a_plugin.py").write_text("", encoding="utf-8")
+    point_current(layer_dir(plugins_dir), "b1")
+    activate_plugins_dir()
+    loaded = {
+        name: importlib.import_module(name) for name in (_SHARED, f"{_SHARED}.of_the_image", f"{_SHARED}.of_a_plugin")
+    }
+    point_current(layer_dir(plugins_dir), "b2")
+
+    with caplog.at_level(logging.INFO, logger=activate_module.__name__):
+        activate_plugins_dir()
+
+    assert {name: sys.modules.get(name) for name in loaded} == loaded
+    assert f"{_SHARED} (the image also provides it)" in caplog.text
 
 
 def test_with_no_layer_build_nothing_is_put_on_sys_path(plugins_dir: Path) -> None:

@@ -23,6 +23,13 @@ plugins a deployment of the manifest loads (:func:`manifest_plugin_specs`) on ea
 identity (:func:`~tai42_kit.db.component_store_settings`); every one of those is installed,
 and migrate resolves those same plugins through the same function, so migrate has applied
 each chain boot verifies.
+
+Which chains a deployment's database setup turns on is one rule here
+(:func:`platform_chains`, :func:`plugin_chain`), read by every door: the platform's own chain, or
+a plugin's under its distribution name, is off while its bound database is not configured; a
+``migrations_component`` chain is off while its binding is undeclared, and refused when the binding
+names a database that is not configured. An off chain is left out and named, never silent. Each door
+hands the rule its own ``store_configured`` beside its ``settings_for``.
 """
 
 from __future__ import annotations
@@ -37,13 +44,15 @@ from dataclasses import dataclass, field
 from importlib.resources.abc import Traversable
 from typing import TYPE_CHECKING
 
-from pydantic import ValidationError
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.db import (
     MigrationDiscoveryError,
     MigrationEntry,
+    component_binding,
     component_binding_declared,
     component_migrator_settings,
+    component_store_configured,
+    database_password_env,
 )
 
 from tai42_skeleton.marketplace.installed_specs import (
@@ -81,15 +90,6 @@ def skeleton_migrations_dir() -> Traversable:
     return root.joinpath(*_SKELETON_MIGRATIONS_SUBPATH)
 
 
-def skeleton_entry() -> MigrationEntry:
-    """The skeleton chain as a runner entry against the skeleton component's bound migrator identity."""
-    return MigrationEntry(
-        component=SKELETON_COMPONENT,
-        migrations_dir=skeleton_migrations_dir(),
-        settings=component_migrator_settings(SKELETON_COMPONENT),
-    )
-
-
 def _normalize_dist(name: str) -> str:
     """PEP 503 normalized distribution name.
 
@@ -100,17 +100,17 @@ def _normalize_dist(name: str) -> str:
 
 @dataclass(frozen=True)
 class SkippedChain:
-    """A declared chain whose ``migrations_component`` override binding is unset: the component is off.
+    """A declared chain whose component is off: a valid state, so every door succeeds while naming it.
 
-    The override names an off-unless-declared component, so an unset binding is a valid,
-    off state rather than a failure: the chain is not applied anywhere (never under the
-    default-database fallback) and every door succeeds while naming it. A DISTINCT surfaced
-    outcome, never the silent ``None`` no-migrations one. ``component`` is the override
-    identity whose ``TAI_DB_BINDING_*`` turns the component on — carried so the visible
-    line names the chain that did not run.
+    ``unconfigured_database`` names the database the component is bound to when that database is
+    not configured. ``None``, the chain is a ``migrations_component`` override whose
+    ``TAI_DB_BINDING_*`` is undeclared: it is not applied anywhere, never under the
+    default-database fallback. A DISTINCT surfaced outcome, never the silent ``None``
+    no-migrations one.
     """
 
     component: str
+    unconfigured_database: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,7 +118,7 @@ class MigrationChainDiscovery:
     """The outcome of resolving migration chains: the entries to run, the skips, and the unlocatable installs.
 
     ``entries`` are the runnable chains; ``skipped`` are the declared chains whose
-    override binding is unset (surfaced, never silently dropped), so a caller can
+    component is off (surfaced, never silently dropped), so a caller can
     both apply what runs and name what did not; ``unlocatable`` are the installed
     distributions whose packages could not be enumerated, named the same way.
     """
@@ -134,6 +134,12 @@ def chain_skip_message(skip: SkippedChain) -> str:
     So an off component is never silent and its store never migrates into the default
     database by fallback.
     """
+    if skip.unconfigured_database is not None:
+        return (
+            f"the {skip.component!r} component is off — its database {skip.unconfigured_database!r} is not configured "
+            f"({database_password_env(skip.unconfigured_database)} is not set), so its migration chain is not applied; "
+            "configure the database to turn the component on and migrate its store to it."
+        )
     return (
         f"the {skip.component!r} component is off — its migrations-component database binding "
         "(TAI_DB_BINDING_*) is not declared, so its migration chain is not applied; declare the "
@@ -150,9 +156,15 @@ def unlocatable_message(item: UnlocatablePackages) -> str:
     )
 
 
-def _log_chain_skip(skip: SkippedChain) -> None:
-    """Log a skipped override chain as a warning, matching the CLI skip line text."""
-    logger.warning("db migrate: %s", chain_skip_message(skip))
+def log_chain_skips(log: logging.Logger, door: str, skipped: Iterable[SkippedChain]) -> None:
+    """Name each skipped chain on ``log`` with the CLI's skip line, after the ``door`` that left it out.
+
+    An undeclared override binding is a warning; a component with no database is information, a
+    deployment that keeps no store being an ordinary one.
+    """
+    for skip in skipped:
+        level = logging.WARNING if skip.unconfigured_database is None else logging.INFO
+        log.log(level, "%s: %s", door, chain_skip_message(skip))
 
 
 def chain_component(spec: PluginSpec) -> str | None:
@@ -170,49 +182,96 @@ def chain_component(spec: PluginSpec) -> str | None:
 
 
 SettingsSelector = Callable[[str], "PostgresConnectionSettings"]
+StoreConfigured = Callable[[str], bool]
+
+
+def _bound_chain(
+    component: str,
+    migrations_dir: Traversable,
+    *,
+    settings_for: SettingsSelector,
+    store_configured: StoreConfigured,
+) -> MigrationEntry | SkippedChain:
+    """The chain of a component that is on whenever the database it is bound to is configured."""
+    if not store_configured(component):
+        return SkippedChain(component, unconfigured_database=component_binding(component))
+    return MigrationEntry(component=component, migrations_dir=migrations_dir, settings=settings_for(component))
+
+
+def platform_chains(*, settings_for: SettingsSelector, store_configured: StoreConfigured) -> MigrationChainDiscovery:
+    """The skeleton-owned chains, in order: the skeleton baseline, then the ``states`` record store."""
+    from tai42_skeleton.states.db import STATES_COMPONENT, states_migrations_dir
+
+    return _collect(
+        _bound_chain(component, migrations_dir, settings_for=settings_for, store_configured=store_configured)
+        for component, migrations_dir in (
+            (SKELETON_COMPONENT, skeleton_migrations_dir()),
+            (STATES_COMPONENT, states_migrations_dir()),
+        )
+    )
+
+
+def plugin_chains(
+    specs: Iterable[LocatedSpec], *, settings_for: SettingsSelector, store_configured: StoreConfigured
+) -> MigrationChainDiscovery:
+    """Each spec's :func:`plugin_chain` outcome, a plugin that declares no chain dropped."""
+    return _collect(
+        plugin_chain(spec, settings_for=settings_for, store_configured=store_configured, package_root=package_root)
+        for spec, package_root in specs
+    )
+
+
+def _collect(outcomes: Iterable[MigrationEntry | SkippedChain | None]) -> MigrationChainDiscovery:
+    """The runnable chains and the off ones of ``outcomes``, each in its order."""
+    discovery = MigrationChainDiscovery(entries=[], skipped=[])
+    for outcome in outcomes:
+        if isinstance(outcome, SkippedChain):
+            discovery.skipped.append(outcome)
+        elif outcome is not None:
+            discovery.entries.append(outcome)
+    return discovery
 
 
 def plugin_chain(
     spec: PluginSpec,
     *,
     settings_for: SettingsSelector,
+    store_configured: StoreConfigured,
     package_root: Traversable,
 ) -> MigrationEntry | SkippedChain | None:
     """Resolve a plugin's declared chain to one of THREE distinct outcomes.
 
-    An entry, a :class:`SkippedChain` (an override whose component binding is unset — surfaced, never a
+    An entry, a :class:`SkippedChain` (the component is off — surfaced, never a
     silent ``None``), or ``None`` when the plugin declares no chain.
     ``migrations_component`` (when set) names the database component the chain
     migrates instead of the distribution; it flows into BOTH the entry's ``component``
     history identity AND its ``settings`` connection — one without the other migrates
     the right identity into the wrong database. An override resolves ONLY while its
     binding is EXPLICITLY declared; unset, the chain is skipped rather than run under
-    the default-database fallback. With no override the component is the distribution
-    name.
+    the default-database fallback, and bound to a database that is not configured it is
+    refused by ``settings_for``, naming the missing setting. With no override the component
+    is the distribution name, and the chain is skipped while its database is not configured.
 
     ``settings_for`` selects the connection identity for the component: the migrator
     identity for ``tai db migrate``, the runtime store identity for the boot gate. The
-    component and directory are the same either way.
+    component and directory are the same either way. ``store_configured`` says whether a
+    component's bound database is configured.
 
     ``package_root`` is the plugin's import-package root, the directory holding its packaged
     spec; the package-relative ``migrations`` path resolves against it. ``tai db migrate``,
     the installer and the boot gate all pass it, so none imports the plugin and all resolve
     the same folder.
     """
-    # Resolved BEFORE the package/directory read so a skipped override chain never needs
-    # the feature package's SQL resolved.
     component = chain_component(spec)
     # ``chain_component`` names a component only when ``migrations`` and ``package`` are set.
     if component is None or spec.migrations is None or spec.package is None:
         return None
-    if spec.migrations_component is not None and component_binding_declared(component) is None:
-        return SkippedChain(component=component)
     migrations_dir = package_root.joinpath(*spec.migrations.split("/"))
-    return MigrationEntry(
-        component=component,
-        migrations_dir=migrations_dir,
-        settings=settings_for(component),
-    )
+    if spec.migrations_component is None:
+        return _bound_chain(component, migrations_dir, settings_for=settings_for, store_configured=store_configured)
+    if component_binding_declared(component) is None:
+        return SkippedChain(component=component)
+    return MigrationEntry(component=component, migrations_dir=migrations_dir, settings=settings_for(component))
 
 
 def _deployment_top_levels(manifest: Manifest) -> list[str]:
@@ -340,28 +399,20 @@ def _persisted_manifest() -> Manifest | None:
     ``read_manifest`` raises :class:`FileNotFoundError` and there is simply no manifest-loaded
     plugin — the only case read as absent. A manifest that exists but is unparseable YAML or a
     document :class:`~tai42_skeleton.manifest.Manifest` rejects is a loud
-    :class:`~tai42_kit.db.MigrationDiscoveryError` naming the manifest, so the CLI maps it to a
-    clean failure; any other fault propagates unwrapped.
+    :class:`~tai42_kit.db.MigrationDiscoveryError` naming the manifest, its refused fields and
+    their rules, never a value an ``!ENV`` marker gave, so the CLI maps it to a clean failure;
+    any other fault propagates unwrapped.
     """
-    import yaml
-
     from tai42_skeleton.config import ConfigManagerFactory
-    from tai42_skeleton.config.file_manager import FileConfigManager
-    from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.manifest.refusals import InvalidManifestError, read_configured_manifest
 
     config_manager = ConfigManagerFactory.create()
-    manifest_path = config_manager.manifest_path if isinstance(config_manager, FileConfigManager) else None
-    target = f"the configured manifest at {manifest_path}" if manifest_path else "the configured manifest"
     try:
-        document = config_manager.read_manifest()
+        return read_configured_manifest(config_manager)
     except FileNotFoundError:
         return None
-    except yaml.YAMLError as exc:
-        raise MigrationDiscoveryError(f"{target} could not be parsed as YAML: {exc}") from exc
-    try:
-        return Manifest.model_validate(document)
-    except ValidationError as exc:
-        raise MigrationDiscoveryError(f"{target} is not a valid manifest: {exc}") from exc
+    except InvalidManifestError as exc:
+        raise MigrationDiscoveryError(str(exc)) from None
 
 
 def _discovered_plugin_specs() -> tuple[list[LocatedSpec], list[UnlocatablePackages]]:
@@ -412,24 +463,11 @@ def _discovered_plugin_specs() -> tuple[list[LocatedSpec], list[UnlocatablePacka
     )
 
 
-def _resolve_chain_discovery(specs: Iterable[LocatedSpec]) -> MigrationChainDiscovery:
-    """Map each spec's :func:`plugin_chain` outcome (migrator identity) to a discovery result.
-
-    A :class:`SkippedChain` (DISTINCT from the ``None`` no-migrations outcome, so a caller reports
-    WHICH declared chain did not run rather than silently dropping it) is logged and collected in
-    ``skipped``; ``None`` is dropped; each :class:`MigrationEntry` is collected in ``entries``.
-    """
-    entries: list[MigrationEntry] = []
-    skipped: list[SkippedChain] = []
-    for spec, package_root in specs:
-        outcome = plugin_chain(spec, settings_for=component_migrator_settings, package_root=package_root)
-        if isinstance(outcome, SkippedChain):
-            _log_chain_skip(outcome)
-            skipped.append(outcome)
-            continue
-        if outcome is not None:
-            entries.append(outcome)
-    return MigrationChainDiscovery(entries=entries, skipped=skipped)
+def _migrator_chains(specs: Iterable[LocatedSpec]) -> MigrationChainDiscovery:
+    """:func:`plugin_chains` on the migrator identity, each off chain logged."""
+    chains = plugin_chains(specs, settings_for=component_migrator_settings, store_configured=component_store_configured)
+    log_chain_skips(logger, "db migrate", chains.skipped)
+    return chains
 
 
 def discover_plugin_chains() -> MigrationChainDiscovery:
@@ -439,19 +477,15 @@ def discover_plugin_chains() -> MigrationChainDiscovery:
     each server package in its own current environment, that packages a ``tai-plugin.yml``
     declaring ``migrations``, whether or not a manifest loads it — the schema follows what is
     installed, so a plugin's tables exist before a manifest change loads it — plus every plugin
-    the persisted manifest loads (:func:`_discovered_plugin_specs`). Empty when the skeleton
-    database is not configured — with no database there is nowhere to migrate. A declared
-    chain whose override binding is unset is carried in ``skipped``, and an installed
+    the persisted manifest loads (:func:`_discovered_plugin_specs`), whether or not the platform's
+    own database is configured. A declared
+    chain whose component is off is carried in ``skipped``, and an installed
     distribution whose packages cannot be enumerated and the manifest does not load in
     ``unlocatable``; neither is silently dropped. Each plugin chain runs under its own
     component's bound migrator identity.
     """
-    from tai42_kit.db import component_store_configured
-
-    if not component_store_configured(SKELETON_COMPONENT):
-        return MigrationChainDiscovery(entries=[], skipped=[])
     specs, unlocatable = _discovered_plugin_specs()
-    resolved = _resolve_chain_discovery(specs)
+    resolved = _migrator_chains(specs)
     return MigrationChainDiscovery(entries=resolved.entries, skipped=resolved.skipped, unlocatable=unlocatable)
 
 
@@ -464,8 +498,8 @@ def installed_plugin_entry(distribution: str) -> MigrationEntry | None:
     (:func:`~tai42_skeleton.marketplace.installed_specs.installed_plugin`) — and
     its packaged spec located and parsed, exactly as
     ``tai db migrate`` finds it, so the folder the installer applies is the folder migrate applies
-    and boot checks. ``None`` when the packaged spec declares no chain, or declares an override
-    whose binding is unset (a skip logged as a visible warning). A distribution whose spec cannot be
+    and boot checks. ``None`` when the packaged spec declares no chain, or declares one whose
+    component is off (a skip logged as a visible line). A distribution whose spec cannot be
     located (:class:`~tai42_skeleton.marketplace.installed_specs.UnlocatedPluginError`) is a loud
     :class:`~tai42_kit.db.MigrationDiscoveryError` naming why.
     """
@@ -474,7 +508,7 @@ def installed_plugin_entry(distribution: str) -> MigrationEntry | None:
             plugin = installed_plugin(distribution)
         except UnlocatedPluginError as exc:
             raise MigrationDiscoveryError(f"{exc}; its migrations cannot be located") from exc
-    entries = _resolve_chain_discovery([(plugin.spec, plugin.root)]).entries
+    entries = _migrator_chains([(plugin.spec, plugin.root)]).entries
     return entries[0] if entries else None
 
 
@@ -486,21 +520,18 @@ def installed_plugin_entries() -> list[MigrationEntry]:
 def discover_all_migration_chains() -> MigrationChainDiscovery:
     """Discovery result for every chain this process is responsible for, each under its bound identity.
 
-    The two skeleton-owned chains (the skeleton baseline and the ``states`` record store) are always
-    present in ``entries`` — neither declares a ``migrations_component`` override, so neither skips —
-    followed by every plugin chain :func:`discover_plugin_chains` finds; ``skipped`` carries every
-    declared plugin chain whose override binding is unset and ``unlocatable`` every installed
-    distribution whose packages cannot be enumerated. The skeleton chains are resolved BEFORE plugin discovery so an
-    unresolvable skeleton migrator identity (an unconfigured or half-set-admin database) raises
-    eagerly, before any installed distribution is read.
+    The two skeleton-owned chains (:func:`platform_chains`), followed by every plugin chain
+    :func:`discover_plugin_chains` finds; ``skipped`` carries every chain whose component is off
+    and ``unlocatable`` every installed distribution whose packages cannot be enumerated. The
+    skeleton chains are resolved BEFORE plugin discovery so an unresolvable skeleton migrator
+    identity (a half-set admin) raises eagerly, before any installed distribution is read.
     """
-    from tai42_skeleton.states.db import states_entry
-
-    skeleton_chains = [skeleton_entry(), states_entry()]
+    platform = platform_chains(settings_for=component_migrator_settings, store_configured=component_store_configured)
+    log_chain_skips(logger, "db migrate", platform.skipped)
     plugin = discover_plugin_chains()
     return MigrationChainDiscovery(
-        entries=[*skeleton_chains, *plugin.entries],
-        skipped=plugin.skipped,
+        entries=[*platform.entries, *plugin.entries],
+        skipped=[*platform.skipped, *plugin.skipped],
         unlocatable=plugin.unlocatable,
     )
 

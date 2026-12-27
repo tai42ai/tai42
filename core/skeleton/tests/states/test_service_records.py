@@ -3,6 +3,10 @@ listing / search / prune reads — driven against the in-memory ``FakeStatesStor
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
 import pytest
 from tai42_contract.states.errors import (
     InvalidPathError,
@@ -11,12 +15,22 @@ from tai42_contract.states.errors import (
     SubjectFoldError,
     ValueValidationError,
 )
-from tai42_contract.states.models import AttachBody, StateBatchWrite, StateDeclaration, WriteOrigin
+from tai42_contract.states.models import (
+    AttachBody,
+    StateBatchWrite,
+    StateContext,
+    StateDeclaration,
+    SubjectCandidates,
+    WriteOrigin,
+)
 from tai42_kit.states.record_validation import RecordValidator
 
 from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service import records as records_mod
 
+from .conftest import FakeStatesPg
 from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc, counted_begins
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -402,3 +416,76 @@ async def test_apply_batch_rolls_the_whole_batch_back_when_an_item_raises(svc: S
     # The first item's write rolled back with the transaction — nothing partial survives.
     assert ("alerts", "agent", "a", "thread", "t1") not in store.records
     assert ("alerts", "agent", "a", "thread", "t2") not in store.records
+
+
+async def test_the_history_names_the_message_a_write_answered(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_STATE)
+    turn = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+        thread="t1",
+        turn_id="turn-1",
+        inbound_id="message-1",
+    )
+    with state_context(turn):
+        await pg_svc.replace("alerts", _subject(), {"n": 1}, origin=_ORIGIN)
+        await pg_svc.merge("alerts", _subject(), {"n": 2}, origin=_ORIGIN)
+        async with pg_svc.open_unit() as unit:
+            await pg_svc.merge("alerts", _subject(), {"n": 3}, origin=_ORIGIN)
+            await unit.commit()
+    await pg_svc.merge("alerts", _subject(), {"n": 4}, origin=_ORIGIN)
+    page = await pg_svc.writes("alerts", _subject(), limit=10, cursor=None)
+    assert [entry.origin.inbound_id for entry in page.items] == [None, "message-1", "message-1", "message-1"]
+
+
+@pytest.mark.parametrize("door", ["replace", "merge"])
+async def test_a_write_answers_its_record_though_it_is_erased_right_after(
+    pg_svc: StatesService, states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    await pg_svc.put_declaration(_STATE)
+    store = pg_svc._store
+    begin = store.begin
+
+    @asynccontextmanager
+    async def _erased_after() -> AsyncIterator[Any]:
+        async with begin() as conn:
+            yield conn
+        states_pg.records.clear()
+
+    def _erasing(write: Any) -> Any:
+        async def _write(*args: Any, **kwargs: Any) -> Any:
+            answer = await write(*args, **kwargs)
+            if kwargs.get("conn") is None:
+                states_pg.records.clear()
+            return answer
+
+        return _write
+
+    monkeypatch.setattr(store, "begin", _erased_after)
+    monkeypatch.setattr(store, "replace", _erasing(store.replace))
+    monkeypatch.setattr(store, "apply_ops", _erasing(store.apply_ops))
+    view = await getattr(pg_svc, door)("alerts", _subject(), {"n": 5}, origin=_ORIGIN)
+    assert view.data == {"n": 5}
+    assert view.seq > 0
+    assert states_pg.records == {}
+
+
+async def test_check_records_takes_the_schema_standing_after_its_wait(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.replace("alerts", _subject(), {"n": 1}, origin=_ORIGIN)
+    drain = records_mod.drain_state
+
+    async def _redeclared_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        held = await drain(*args, **kwargs)
+        monkeypatch.setattr(records_mod, "drain_state", drain)
+        row = svc._store.declarations["alerts"]  # type: ignore[attr-defined]
+        narrowed = {"type": "object", "properties": {"n": {"type": "string"}}}
+        row.update(schema=narrowed, effective_schema=narrowed)
+        svc._store._bump("alerts")  # type: ignore[attr-defined]
+        return held
+
+    monkeypatch.setattr(records_mod, "drain_state", _redeclared_meanwhile)
+    page = await svc.check_records("alerts", kind=None, limit=10, cursor=None)
+    assert [item.subject.key for item in page.items] == ["t1"]

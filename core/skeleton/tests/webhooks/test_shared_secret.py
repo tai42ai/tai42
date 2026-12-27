@@ -45,6 +45,15 @@ async def test_missing_secret_env_raises_not_verification_error(monkeypatch: pyt
         await v.verify(b"", {"X-Webhook-Token": "s3cr3t"}, _CONFIG)
 
 
+@pytest.mark.parametrize("sent", ["", "s3cr3t"])
+async def test_an_empty_secret_is_a_wrong_set_up_whatever_the_request_carries(
+    monkeypatch: pytest.MonkeyPatch, sent: str
+) -> None:
+    monkeypatch.setenv("WH_SECRET", "")
+    with pytest.raises(ValueError, match="'WH_SECRET' is set but empty"):
+        await SharedSecretVerifier().verify(b"", {"X-Webhook-Token": sent}, _CONFIG)
+
+
 @pytest.mark.parametrize("config", [{"secret_env": "WH_SECRET"}, {"header": "X-Token"}, {}])
 async def test_malformed_config_raises(monkeypatch: pytest.MonkeyPatch, config: dict) -> None:
     monkeypatch.setenv("WH_SECRET", "s3cr3t")

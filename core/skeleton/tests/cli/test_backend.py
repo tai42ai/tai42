@@ -38,7 +38,6 @@ import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
-from tai42_skeleton.backend.settings import base_backend_settings
 
 from .conftest import record_handler
 
@@ -307,8 +306,6 @@ async def test_run_backend_beat_reaches_import_registered_backend(monkeypatch: p
     from tai42_skeleton.app import instance
 
     real_app = instance.build_app()
-    # The boot manifest read builds the process's bus on the app; the test's own ends with it.
-    monkeypatch.setattr(real_app, "_bus", None)
     # The launch declares the backend's drain as the process's exit drain; the test's own ends with it.
     monkeypatch.setattr(real_app, "_exit_drain", ExitDrain())
     saved_backend = real_app._backend_holder._backend
@@ -483,7 +480,6 @@ def test_main_restarts_with_the_deployment_env_not_the_env_the_boot_built(monkey
 
     monkeypatch.delenv(backend_runtime.PROCESS_PRELUDE_ENV, raising=False)
     monkeypatch.delenv("STORE_ONLY", raising=False)
-    monkeypatch.setattr(app, "_bus", None)
     monkeypatch.setattr(app.config.config_manager, "read_env", lambda: {"STORE_ONLY": "from-store"})
     monkeypatch.setattr(backend_runtime, "run_backend", booting_then_refused)
     monkeypatch.setattr(backend_runtime, "setup_logging", lambda settings: None)
@@ -759,6 +755,10 @@ class _DrainingWorker(BackendRuntime):
     def request_drain(self) -> None:
         self.stopped.set()
 
+    @property
+    def drain_window(self) -> float:
+        return 600.0
+
 
 class _DrainingBackend(ManagedBackend):
     label = "chain-test"
@@ -766,7 +766,7 @@ class _DrainingBackend(ManagedBackend):
 
     @property
     def dispatch_settings(self) -> BackendDispatchSettings:
-        return base_backend_settings()
+        return BackendDispatchSettings()
 
 
 @pytest.mark.parametrize("sig", STOP_SIGNALS, ids=lambda sig: sig.name)

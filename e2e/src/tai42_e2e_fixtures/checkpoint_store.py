@@ -16,6 +16,7 @@ from tai42_kit.llm.checkpoint import (
     CheckpointProvider,
     CheckpointProviderFacts,
     CheckpointResource,
+    CheckpointValueStore,
     MsgpackValueEncoding,
     register_checkpoint_provider,
 )
@@ -51,6 +52,10 @@ class ProbeCheckpointStore(CheckpointProvider):
 
     def value_encoding(self, saver: BaseCheckpointSaver, compress_threshold: int | None) -> MsgpackValueEncoding:
         return MsgpackValueEncoding(saver.serde, compress_threshold)
+
+    async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
+        await saver.adelete_thread(thread_id)
+        await values.delete_thread(thread_id)
 
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         return resource.handle.generation

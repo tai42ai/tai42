@@ -31,6 +31,7 @@ from tai42_contract.states import StateContext, UnitCommitResult
 from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.llm import call_model
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
@@ -39,7 +40,7 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import NoOpMonitoring
-from tai42_skeleton.operations.model_call import prepare, thread_lease, thread_store
+from tai42_skeleton.operations.model_call import thread_lease, thread_store
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import run_model_call
@@ -160,7 +161,7 @@ class _LeaseRedis:
 
     def __init__(self, redis: Any) -> None:
         self._redis = redis
-        self.eval = redis.eval
+        self.eval, self.get = redis.eval, redis.get
 
     def pubsub(self, *, on_reconnect: Callable[[], None]) -> Any:
         return self._redis.pubsub()
@@ -271,7 +272,7 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     monkeypatch.setattr(thread_store, "keep_checkpoint_thread", _kept)
     monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
     monkeypatch.setattr(thread_store, "durable_checkpoint_providers", lambda: frozenset({DURABLE}))
-    monkeypatch.setattr(prepare, "get_llm_async", _model)
+    monkeypatch.setattr(call_model, "get_llm_async", _model)
     monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
     monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_client))
     monkeypatch.setattr(pause_index_module, "_index", None)

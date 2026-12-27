@@ -31,7 +31,7 @@ Or from source — clone this repo and add it as an editable dependency; the
 git clone https://github.com/tai42ai/tai42   # next to your app checkout
 cd /path/to/your/app
 uv add --editable ../tai42/plugins/toolbox
-uv add --editable "../tai-toolbox[http]"
+uv add --editable "../tai42/plugins/toolbox[http]"
 ```
 
 The base install stays light. Each heavier module is gated behind its own extra;
@@ -43,7 +43,8 @@ a module whose extra is missing fails loudly at import with an
 | `http` | `tai42-kit[curl]` | the `request` tool |
 | `prometheus` | `prometheus-client` | the `prometheus_metrics` tool extension |
 | `chain` | `tai42-kit[jq]` | the `chain` tool extension |
-| `embeddings` | `tai42-kit[llm]` | the `generate_embeddings` and `pad_embeddings` tools |
+| `embeddings` | `tai42-kit[llm]` | the `generate_embeddings` tool |
+| `classifier` | `tai42-kit[typesafe]` | the `classify` tool |
 | `proxy` | `PySocks` | SOCKS routing in the `proxy` tool extension (its HTTP/HTTPS path is stdlib-only) |
 
 ## Catalog
@@ -70,12 +71,16 @@ hint — never a silent skip.
 | Name | Kind | Extra | Description |
 |---|---|---|---|
 | `generate_embeddings` | Tool | `embeddings` | Generates embedding vectors for a string or list of strings via the configured provider. |
-| `pad_embeddings` | Tool | `embeddings` | Pads embedding vectors with zeros up to a fixed width; raises rather than truncating a vector already wider than the target. |
-| `request` | Tool | `http` | Executes an HTTP request through tai42-kit's pooled curl client, with optional keyed session reuse (shared cookies and connections). |
+| `pad_embeddings` | Tool | `—` | Pads embedding vectors with zeros up to a fixed width; raises rather than truncating a vector already wider than the target. |
+| `classify` | Tool | `classifier` | Judges JSON state against typed questions (a yes/no probability, one label of a fixed set, or a score over ordered levels) and returns one typed answer per question. |
+| `request` | Tool | `http` | Executes an HTTP request through tai42-kit's pooled curl client, with optional keyed session reuse: requests with the same `session_key` and equal `session_params` share cookies and connections. |
 | `generate_uuid` | Tool | `—` | Generates a random version-4 UUID. |
 | `current_time_info` | Tool | `—` | Returns the current time as a structured object (UTC, local, and high-precision system timestamps). |
 
 ## Security
+
+**`http` and `https` only (`request` tool).** An address with any other scheme (`file`, `ftp`,
+`wss`, …) is refused, a redirect to one included, whether the guard below is on or off.
 
 **SSRF guard (`request` tool).** The `request` tool fetches a caller-supplied URL
 server-side, so an agent steered by a poisoned page could aim it at internal-only
@@ -97,14 +102,20 @@ it with `TAI_URL_GUARD_`-prefixed settings:
 it at connect time leaves a rebinding window (an attacker answers a public
 address during the check and an internal one at connect). The `request` tool
 closes this by resolving each host once, validating every returned address, and
-pinning curl to that validated address per request via `CURLOPT_RESOLVE`
-(resolve-once, connect-to-validated-IP). TLS is unaffected — SNI and certificate
-validation still use the original hostname. As defense in depth, network egress
+sending every connection of the request to that validated address via
+`CURLOPT_CONNECT_TO` (resolve-once, connect-to-validated-IP). TLS is unaffected —
+SNI and certificate validation still use the original hostname. As defense in depth, network egress
 controls remain worthwhile but are not required to close rebinding here.
+
+The same holds through a proxy, whether the call names it or the deployment's
+environment does: the proxy is asked for a tunnel (`CONNECT`) to the validated
+address, for `http` as for `https`, so it never resolves the hostname itself. An
+HTTP proxy must therefore allow tunnels to the ports requested; the hostname stays
+in TLS and in the `Host` header.
 
 **Response size cap.** The `request` tool streams the response body and enforces
 the size cap chunk by chunk, refusing an over-cap body the moment it crosses the
-limit — never after buffering the whole body.
+limit and ending the transfer there — never after buffering the whole body.
 
 While the guard is on, the `request` tool does not auto-follow redirects (its curl
 transport has no per-hop hook to re-check each redirect target), so a 3xx is
@@ -132,8 +143,8 @@ any non-TLS content — is visible to the caller-chosen proxy; enable it only wh
 caller supplying its own proxy is intended.
 
 **Proxy host SSRF guard (caller-supplied only).** A caller-supplied proxy host (a
-selected URL not in `PROXY_POOL`, and each proxy in the `request` tool's own
-`session_params.proxies`/`proxy`) is run through the SSRF guard when the guard is
+selected URL not in `PROXY_POOL`, and each proxy in `proxies`/`proxy` of the
+`request` tool's own `session_params` and `request_params`) is run through the SSRF guard when the guard is
 on: its host is resolved and validated, and the connection targets the validated
 address rather than re-resolving the hostname, closing DNS-rebinding on the proxy
 hop. For an HTTPS proxy the TLS SNI and certificate verification still use the

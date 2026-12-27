@@ -7,6 +7,7 @@ real virtual environment.
 
 from __future__ import annotations
 
+import importlib.metadata
 import re
 import subprocess
 import sys
@@ -224,6 +225,40 @@ async def test_a_github_pin_installs_its_archive_kept_by_content_hash(
     # Fetched once; the second build installs the archive already kept.
     assert fetches == ["AB" * 32]
     assert [call[-1] for call in pip.calls] == [str(archive), str(archive)]
+
+
+async def test_an_archive_over_a_package_of_the_image_is_refused_before_pip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pip takes an archive over the installed copy of its version, and uninstalls that copy from the image.
+    async def fetch(*args: object) -> Path:
+        raise AssertionError("fetched the archive")
+
+    monkeypatch.setattr(build_module, "fetch_verified_artifact", fetch)
+    version = importlib.metadata.version("tai42-kit")
+    pip = LayingPip()
+
+    with pytest.raises(PluginDependencyConflictError) as caught:
+        await build_layer(
+            tmp_path, [_pin("kit", version, source="github", sha256="ab" * 32)], pip_runner=pip, subject=_SUBJECT
+        )
+
+    assert str(caught.value) == (
+        f"{_SUBJECT}: it would add tai42-kit {version} beside the image's tai42-kit {version}; "
+        f"this image provides tai42-kit {version} and a plugin cannot replace it"
+    )
+    assert pip.calls == []
+    assert build_ids(layer_dir(tmp_path).root) == []
+
+
+async def test_an_index_pin_of_a_package_of_the_image_at_its_version_still_builds(tmp_path: Path) -> None:
+    pip = LayingPip()
+
+    await build_layer(
+        tmp_path, [_pin("kit", importlib.metadata.version("tai42-kit"))], pip_runner=pip, subject=_SUBJECT
+    )
+
+    assert len(pip.calls) == 1
 
 
 async def test_a_github_pin_without_its_recorded_archive_raises(tmp_path: Path) -> None:

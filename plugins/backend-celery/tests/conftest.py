@@ -10,6 +10,7 @@ relevant facets (clients, admin, monitoring, storage) at per-test fakes.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,16 @@ class _StubApp:
         self.storage.resource_manager = StoredTemplates()
         self.monitoring = MagicMock()
         self.config = MagicMock()
+
+
+class ReleaseRecorder:
+    """Stand-in for celery's result backend: records the result objects released on it, and on which thread."""
+
+    def __init__(self) -> None:
+        self.released: list[tuple[str, int]] = []
+
+    def remove_pending_result(self, result: Any) -> None:
+        self.released.append((result.id, threading.get_ident()))
 
 
 class _LoopReleases:

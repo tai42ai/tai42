@@ -10,9 +10,9 @@ document against the effective schema before it lands.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from time import monotonic
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from psycopg import AsyncConnection
 from tai42_contract.states.errors import (
@@ -34,11 +34,10 @@ from tai42_contract.states.models import (
     WriteOrigin,
     WritesPage,
 )
-from tai42_contract.states.ops import validate_op
 from tai42_contract.states.pending import HeldPendingSave, PruneResult, RecordCheckPage
 from tai42_contract.states.validation import RecordCheckItem, RecordValidation
 from tai42_kit.model_refusals import refusals_text
-from tai42_kit.states.apply import guard_skip_rows
+from tai42_kit.states.apply import guard_skip_rows, validate_ops
 from tai42_kit.states.record_validation import document_reasons
 
 from tai42_skeleton.states.db import states_settings
@@ -50,10 +49,16 @@ from tai42_skeleton.states.outbox.drain import (
     drained,
 )
 from tai42_skeleton.states.outbox.keys import record_key
+from tai42_skeleton.states.outbox.models import OutboxPending
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
+from tai42_skeleton.states.store.restore import RestoreOutcome
+from tai42_skeleton.states.store.writes import DerivedOps
+
+if TYPE_CHECKING:
+    from tai42_skeleton.states.service.unit import _StateUnit
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +71,18 @@ FOLD_MODES: tuple[FoldMode, ...] = get_args(FoldMode)
 def _deadline() -> float:
     """The deadline a door's drain runs to: now plus ``STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS``."""
     return monotonic() + states_settings().outbox_drain_timeout_seconds
+
+
+def _record(state: str, subject: StateSubject, view: dict[str, Any]) -> StateRecord:
+    """The record a read ``view`` holds, as ``subject`` addressed it."""
+    return StateRecord(
+        state=state,
+        subject=subject,
+        data=view["data"],
+        seq=view["seq"],
+        canonical_subject=view["canonical_subject"],
+        folded_from=view["folded_from"],
+    )
 
 
 class _RecordMixin(_StatesServiceBase):
@@ -81,16 +98,7 @@ class _RecordMixin(_StatesServiceBase):
         self._ensure_available()
         await self._admit_subject(state, subject)
         view = await self._projected_record_view(state, subject, conn=conn)
-        if view is None:
-            return None
-        return StateRecord(
-            state=state,
-            subject=subject,
-            data=view["data"],
-            seq=view["seq"],
-            canonical_subject=view["canonical_subject"],
-            folded_from=view["folded_from"],
-        )
+        return None if view is None else _record(state, subject, view)
 
     async def replace(
         self,
@@ -117,14 +125,37 @@ class _RecordMixin(_StatesServiceBase):
             unit = current_state_unit()
             if unit is not None:
                 await unit.stage_replace(state, subject, data, origin)
-                view = await self.read(state, subject)
-                if view is None:
-                    raise AssertionError
-                return view
+                return self._staged_record(unit, state, subject)
         completed = self._complete_origin(origin)
         if conn is not None:
             return await self._replace_completed(state, subject, data, origin=completed, conn=conn)
-        return await drained(self, lambda: self._replace_completed(state, subject, data, origin=completed))
+        return await self._written(
+            state,
+            subject,
+            lambda own: self._replace_completed(state, subject, data, origin=completed, conn=own),
+        )
+
+    @staticmethod
+    def _staged_record(unit: _StateUnit, state: str, subject: StateSubject) -> StateRecord:
+        """The record a write just staged in ``unit`` leaves."""
+        view = unit.projected_view(state, subject)
+        if view is None:
+            raise AssertionError("a staged write projects its subject")
+        return _record(state, subject, view)
+
+    async def _written(
+        self, state: str, subject: StateSubject, write: Callable[[AsyncConnection[Any]], Awaitable[StateRecord]]
+    ) -> StateRecord:
+        """The record ``write`` lands and reads back in one transaction, after the subject's pending saves."""
+        keys = [record_key(state, subject)]
+
+        async def in_own_transaction() -> StateRecord:
+            async with self._store.begin() as conn:
+                if await self._store.outbox_check_records(conn, keys):
+                    raise OutboxPending(keys)
+                return await write(conn)
+
+        return await drained(self, in_own_transaction)
 
     async def _replace_completed(
         self,
@@ -133,12 +164,13 @@ class _RecordMixin(_StatesServiceBase):
         data: dict[str, Any],
         *,
         origin: CompletedOrigin,
-        conn: AsyncConnection[Any] | None = None,
+        conn: AsyncConnection[Any],
         validate: bool = True,
         admit_erasing: bool = False,
     ) -> StateRecord:
-        """The store replace under an already-completed origin; ``validate=False`` leaves the check to the caller.
+        """The store replace under an already-completed origin, and the record it leaves, on ``conn``'s transaction.
 
+        ``validate=False`` leaves the document's check to the caller.
         The subject is admitted inside the write transaction from the locked declaration's kinds, so a
         replay after the state was re-declared is refused by the declaration it would land under.
         ``admit_erasing`` is the outbox replay's: a person under its erase mark is admitted.
@@ -159,37 +191,38 @@ class _RecordMixin(_StatesServiceBase):
             validate=validate,
             conn=conn,
         )
-        # The write just landed: read it back as it stands.
-        view = await self._projected_record_view(state, subject, conn=conn, check_outbox=False)
-        if view is None:
-            raise AssertionError
-        return StateRecord(
-            state=state,
-            subject=subject,
-            data=view["data"],
-            seq=view["seq"],
-            canonical_subject=view["canonical_subject"],
-            folded_from=view["folded_from"],
-        )
+        return _record(state, subject, await self._store.read_record_view(state, subject, conn=conn))
 
     async def merge(
         self, state: str, subject: StateSubject, patch: dict[str, Any], *, origin: WriteOrigin
     ) -> StateRecord:
         """Shallow top-level merge ``patch`` into ``subject``'s document and return the new record.
 
-        One ``set`` op per top-level key, applied atomically under the record lock.
+        One ``set`` op per top-level key, applied atomically under the record lock. An empty patch
+        writes nothing and answers the record as it is, an empty one where there is none.
         """
         self._ensure_available()
         if not isinstance(patch, dict):
             raise ValueValidationError("a merge patch must be a JSON object")
         ops = [{"op": "set", "path": [k], "value": v} for k, v in patch.items()]
-        await self.apply(state, subject, ops, op_id=None, origin=origin)
-        view = await self.read(state, subject)
-        if view is None:
-            # An empty patch touched nothing and no record exists — represent the still-empty
-            # document rather than inventing a write.
-            return StateRecord(state=state, subject=subject, data={}, seq=0.0, canonical_subject=subject)
-        return view
+        if not ops:
+            record = await self.read(state, subject)
+            return (
+                StateRecord(state=state, subject=subject, data={}, seq=0.0, canonical_subject=subject)
+                if record is None
+                else record
+            )
+        unit = current_state_unit()
+        if unit is not None:
+            await self.apply(state, subject, ops, op_id=None, origin=origin)
+            return self._staged_record(unit, state, subject)
+        completed = self._complete_origin(origin)
+
+        async def merged(conn: AsyncConnection[Any]) -> StateRecord:
+            await self._apply_completed(state, subject, ops, op_id=None, origin=completed, conn=conn)
+            return _record(state, subject, await self._store.read_record_view(state, subject, conn=conn))
+
+        return await self._written(state, subject, merged)
 
     async def apply(
         self,
@@ -233,7 +266,7 @@ class _RecordMixin(_StatesServiceBase):
         self,
         state: str,
         subject: StateSubject,
-        ops: list[dict[str, Any]],
+        ops: list[dict[str, Any]] | DerivedOps,
         *,
         op_id: str | None,
         origin: CompletedOrigin,
@@ -247,8 +280,8 @@ class _RecordMixin(_StatesServiceBase):
         """
         if not ops:
             return ApplyResult(applied=False, data=None, seq=None, skipped=[])
-        for i, op in enumerate(ops):
-            validate_op(op, where=f"ops[{i}]")
+        if not isinstance(ops, DerivedOps):
+            validate_ops(ops)
 
         async def _validate_subject_in_txn(subject_kinds: list[str], canonical: StateSubject) -> None:
             """Refuse the subject under the declaration lock, from the row read in the write txn."""
@@ -297,11 +330,24 @@ class _RecordMixin(_StatesServiceBase):
         return await self._commit_writes(writes)
 
     async def erase(self, state: str, subject: StateSubject, *, origin: WriteOrigin) -> None:
-        """Erase ``subject``'s record, recording the write."""
+        """Erase ``subject``'s record, recording the write; what the ambient unit staged is saved first."""
         self._ensure_available()
         await self._admit_subject(state, subject)
+        await self._land_staged()
         completed = self._complete_origin(origin)
         await drained(self, lambda: self._store.erase_subject(state, subject, origin=completed))
+
+    async def _land_staged(self) -> None:
+        """Save what the ambient unit has staged and apply it.
+
+        An act that removes or moves a record calls it first: a copy the unit kept would be written
+        back over that act at the unit's commit.
+        """
+        unit = current_state_unit()
+        keys = [] if unit is None else unit.staged_record_keys()
+        if unit is not None and keys:
+            await unit.save_staged()
+            await drain_records(self, keys, _deadline())
 
     async def clear_subject(self, target_kind: str, target_name: str, subject_kind: str, subject_key: str) -> int:
         """Erase a subject's records across EVERY state in one transaction; records erased.
@@ -311,23 +357,29 @@ class _RecordMixin(_StatesServiceBase):
         aliases, each erased state auditing the delete (paths ``[[]]``). Alias-aware and
         idempotent, like :meth:`erase` but spanning every state the subject appears in rather than
         one named state — so the subject is NOT admitted against a single declaration. The
-        provenance chokepoint stamps the door/actor of the erase.
+        provenance chokepoint stamps the door/actor of the erase. What the ambient unit staged is saved
+        first.
         """
         self._ensure_available()
         subject = StateSubject.model_validate(
             {"target_kind": target_kind, "target_name": target_name, "kind": subject_kind, "key": subject_key}
         )
         completed = self._complete_origin(WriteOrigin())
+        await self._land_staged()
         return await drained(self, lambda: self._store.clear_subject(subject, origin=completed))
 
     async def fold(
         self, state: str, subject: StateSubject, into: StateSubject, mode: str, *, origin: WriteOrigin
     ) -> dict[str, Any]:
-        """Fold ``subject`` into ``into`` (``switch`` drops, ``merge`` combines; survivor wins), return the report."""
+        """Fold ``subject`` into ``into`` (``switch`` drops, ``merge`` combines; survivor wins), return the report.
+
+        What the ambient unit staged is saved first.
+        """
         self._ensure_available()
         if mode not in FOLD_MODES:
             raise SubjectFoldError(f"unknown fold mode {mode!r} (supported: merge, switch)")
         completed = self._complete_origin(origin)
+        await self._land_staged()
         # A fold rewrites the subjects' identity: both subjects' pending saves land first, and a
         # held one refuses the fold. The fold re-checks under its declaration lock.
         await drain_records(self, [record_key(state, subject), record_key(state, into)], _deadline())
@@ -441,10 +493,13 @@ class _RecordMixin(_StatesServiceBase):
         """
         self._ensure_available()
         page = _page_limit(limit)
+        if await self._store.declaration_version(state) is None:
+            raise StateNotFoundError(f"no state declared as {state!r}")
+        held = await drain_state(self, state, _deadline(), held="skip", scan="check_records")
+        # The drain may wait long: the schema is the one standing when the page is read.
         entry = await self._catalog.catalog_entry(state)
         if entry is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
-        held = await drain_state(self, state, _deadline(), held="skip", scan="check_records")
         rows = await self._store.list_records(state, kind=kind, limit=page, cursor=cursor)
         items = [
             RecordCheckItem(
@@ -494,6 +549,7 @@ class _RecordMixin(_StatesServiceBase):
                     door=row["door"],
                     actor=row["actor"],
                     turn_id=row["turn_id"],
+                    inbound_id=row["inbound_id"],
                 ),
                 paths=[list(p) for p in (row["paths"] or [])],
             )
@@ -539,12 +595,13 @@ class _RecordMixin(_StatesServiceBase):
 
     async def restore_records(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
-    ) -> int:
+    ) -> RestoreOutcome:
         """Restore record rows for ``state`` under the completed origin, validating each row written against the schema.
 
         The backup section's own record-restore path (off the ``AppStates`` protocol). A record
         already stored is replaced under ``overwrite`` and left untouched, its document not
-        validated, otherwise; returns the number of rows left untouched.
+        validated, otherwise. A row whose subject is merged into another is refused alone and named in
+        the outcome.
 
         EVERY row's subject is validated (declared kind, non-empty key, and — for kind
         ``person`` — a known person of the row's target) through the declaration's admission check
@@ -607,14 +664,15 @@ class _RecordMixin(_StatesServiceBase):
 
     async def restore_aliases(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
-    ) -> int:
-        """Restore subject-alias rows for ``state`` verbatim (identity, not a write).
+    ) -> RestoreOutcome:
+        """Restore the merge links of ``state`` (identity, not a write).
 
-        The backup section's restore path, off the ``AppStates`` protocol. A row whose alias or
-        canonical subject is a person being erased refuses the whole restore with
-        :class:`PersonErasingError`, nothing written; nothing else is checked. An alias already
-        stored is replaced under ``overwrite`` and left untouched otherwise; returns the number of
-        rows left untouched.
+        The backup section's restore path, off the ``AppStates`` protocol. Every link is stored
+        pointing straight at the subject that survives, those already stored included. A link over a
+        subject with a record of its own, or one that would point a subject at itself, is refused alone
+        and named in the outcome. A row whose alias or canonical subject is a person being erased refuses
+        the whole restore with :class:`PersonErasingError`, nothing written. An alias already stored is
+        replaced under ``overwrite`` and skipped otherwise.
         """
         self._ensure_available()
         return await self._store.restore_aliases(

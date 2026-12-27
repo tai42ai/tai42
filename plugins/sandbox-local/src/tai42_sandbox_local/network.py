@@ -146,9 +146,11 @@ def pasta_argv(pasta: str, holder_pid: int) -> list[str]:
 
     By its defaults pasta joins the namespace's loopback and its gateway address to the host's
     loopback, and binds on the host the ports a session listens on; here it does none of these.
+    Started as root it also becomes ``nobody``, who cannot open the namespaces of a root's process.
     """
+    kept_user = ["--runas", f"{os.geteuid()}:{os.getegid()}"] if os.geteuid() == 0 else []
     closed = [word for way in ("--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns") for word in (way, "none")]
-    return [pasta, "--config-net", "--dns-forward", RESOLVER, *closed, "--no-map-gw", str(holder_pid)]
+    return [pasta, *kept_user, "--config-net", "--dns-forward", RESOLVER, *closed, "--no-map-gw", str(holder_pid)]
 
 
 async def attach_pasta(pasta: str, holder_pid: int) -> None:

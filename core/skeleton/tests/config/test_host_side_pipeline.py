@@ -87,7 +87,6 @@ async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_sp
     (tmp_path / "manifest.yml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     manager = _SpanRecordingManager(str(tmp_path))
     monkeypatch.setattr(app, "_config_manager", manager)
-    monkeypatch.setattr(app, "_bus", None)
     await app.lifecycle.read_boot_manifest()
 
     def strip(document: dict[str, Any]) -> None:
@@ -111,7 +110,6 @@ async def test_a_host_side_write_refuses_an_invalid_manifest_with_nothing_persis
     )
     (tmp_path / "manifest.yml").write_text(text)
     monkeypatch.setattr(app, "_config_manager", FileConfigManager(config_dir_path=str(tmp_path)))
-    monkeypatch.setattr(app, "_bus", None)
     await app.lifecycle.read_boot_manifest()
 
     def misspell(document: dict[str, Any]) -> None:

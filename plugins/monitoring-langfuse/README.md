@@ -79,7 +79,7 @@ The reader's settings are the `LANGFUSE_` environment group (see
 | `LANGFUSE_SECRET_KEY` | — | Langfuse project secret key (required) |
 | `LANGFUSE_HOST` | — | Langfuse server URL (required) |
 | `LANGFUSE_TIMEOUT_SECONDS` | `30` | Read request timeout |
-| `LANGFUSE_TRACING_ENVIRONMENT` | `tai` | The `source` marker: stamps every record (`deployment.environment.name`, Langfuse's environment) and scopes every read to it |
+| `LANGFUSE_TRACING_ENVIRONMENT` | `tai` | The `source` marker: stamps every record (`deployment.environment.name`, Langfuse's environment) and scopes every read to it. 1 to 40 characters of `a-z`, `0-9`, `-` and `_`, not beginning with `langfuse`; any other name is refused at startup. |
 
 These five are the only `LANGFUSE_*` names the backend reads, and the `LANGFUSE_`
 prefix is owned: any other `LANGFUSE_*` name (the Langfuse SDK's own
@@ -181,9 +181,11 @@ govern. Two operator responsibilities:
 
 ## Development
 
+From `plugins/monitoring-langfuse` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

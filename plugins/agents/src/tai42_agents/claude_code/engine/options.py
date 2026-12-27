@@ -52,6 +52,13 @@ _FIXED_ENVIRONMENT: Final = {
     "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
 }
 
+# Under either, Claude Code takes no provider, address or credential from the ``env`` of a settings file.
+_PROVIDER_OF_THE_HOST: Final = {"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1"}
+# With the first, it leaves the login it keeps itself unread.
+_CREDENTIAL_OF_THE_HOST: Final = {"CLAUDE_CODE_HOST_AUTH_ENV_VAR": "ANTHROPIC_AUTH_TOKEN"}
+# Over the helper a settings file names, whose key Claude Code would take before the sign-in's.
+_NO_KEY_HELPER: Final = {"apiKeyHelper": ""}
+
 
 def build_options(
     composed: Mapping[str, Any],
@@ -61,6 +68,7 @@ def build_options(
     credentials: Mapping[str, str],
     cli_path: str,
     write_log_line: Callable[[str], None],
+    runs_on_login: bool = False,
     resume: str | None = None,
     platform_servers: Mapping[str, McpServerConfig] | None = None,
     platform_permissions: Mapping[str, bool | list[str]] | None = None,
@@ -76,6 +84,7 @@ def build_options(
         credentials: The credential variables of Claude Code's environment, by name.
         cli_path: The Claude Code binary.
         write_log_line: Takes each line Claude Code writes on its stderr.
+        runs_on_login: Whether the credential is the login Claude Code keeps itself.
         resume: The conversation to go on with; ``None`` starts a new one.
         platform_servers: The platform's own MCP servers, beside the composed ones.
         platform_permissions: What the platform sets in the settings' ``permissions``: a list is added to the
@@ -98,7 +107,14 @@ def build_options(
         "can_use_tool": can_use_tool,
         "cli_path": cli_path,
         "cwd": workspace,
-        "env": {**credentials, "HOME": str(home), **_FIXED_ENVIRONMENT},
+        "env": {
+            # From the settings document alone, Claude Code would leave its provider variables unread.
+            **_variables(settings.get("env", {})),
+            **credentials,
+            "HOME": str(home),
+            **_FIXED_ENVIRONMENT,
+            **(_CREDENTIAL_OF_THE_HOST if runs_on_login else _PROVIDER_OF_THE_HOST),
+        },
         # Claude Code replays each user message it takes in, with what sent it.
         "extra_args": {"replay-user-messages": None},
         "forward_subagent_text": False,
@@ -107,7 +123,7 @@ def build_options(
         "include_partial_messages": True,
         "mcp_servers": {**options.get("mcp_servers", {}), **(platform_servers or {})},
         "resume": resume,
-        "settings": json.dumps(settings) if settings else None,
+        "settings": json.dumps({**settings, **_NO_KEY_HELPER}),
         "stderr": write_log_line,
         "system_prompt": {"type": "preset", "preset": "claude_code", "append": appended_text(workspace, home)},
         "verbatim_prompts": False,
@@ -117,6 +133,11 @@ def build_options(
 
 def _agent_definition(agent: Mapping[str, Any]) -> AgentDefinition:
     return AgentDefinition(**{_AGENT_FIELDS.get(field, field): value for field, value in agent.items()})
+
+
+def _variables(env: Mapping[str, Any]) -> dict[str, str]:
+    """The variables of a settings object as a process has them: a number or a boolean as JSON writes it."""
+    return {name: value if isinstance(value, str) else json.dumps(value) for name, value in env.items()}
 
 
 def _with_permissions(settings: Mapping[str, Any], permissions: Mapping[str, bool | list[str]]) -> Mapping[str, Any]:

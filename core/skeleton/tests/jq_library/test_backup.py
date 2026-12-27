@@ -8,6 +8,7 @@ unit that refuses is reported with nothing of it written. The template documents
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Literal
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -15,8 +16,13 @@ from tai42_kit.backup.payload import BackupPayloadVersionError
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.backup.jq_library_section import export_jq_library, import_jq_library, restored_library
-from tai42_skeleton.backup.registry import import_mode, restoring
+from tai42_skeleton.backup.jq_library_section import (
+    export_jq_library,
+    import_jq_library,
+    register_jq_library_backup_section,
+    restored_library,
+)
+from tai42_skeleton.backup.registry import BackupRegistry, import_mode, restoring
 from tai42_skeleton.backup.storage_section import _export_storage
 from tai42_skeleton.jq_library import library_candidate, library_texts
 from tai42_skeleton.operations.state_templates import put_state_template
@@ -166,6 +172,40 @@ async def test_a_restored_file_redefining_a_stored_def_refuses_the_unit_with_not
     assert report.details == {"files": {"created": 0, "updated": 0, "skipped_existing": 0}}
     assert place.store.items == before
     assert place.published() == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "counts"),
+    [
+        ("overwrite", {"created": 1, "updated": 2, "skipped_existing": 0}),
+        ("skip", {"created": 1, "updated": 0, "skipped_existing": 2}),
+    ],
+)
+async def test_a_restore_that_loses_the_store_part_way_reports_the_files_it_stored(
+    place: LibraryPlace, monkeypatch: pytest.MonkeyPatch, mode: Literal["overwrite", "skip"], counts: dict[str, int]
+) -> None:
+    place.store.items["jq-library/files/b.jq"] = "def g: 1;"
+    upload = place.store.upload
+
+    async def _lost_at_the_last_file(path: str, content: str) -> None:
+        if path == "jq-library/files/z.jq":
+            raise ConnectionError("store lost")
+        await upload(path, content)
+
+    monkeypatch.setattr(place.store, "upload", _lost_at_the_last_file)
+    archived = {"a": "def f: 1;", "b": "def g: 2;", "y": "def y: 1;", "z": "def z: 1;"}
+    registry = BackupRegistry()
+    register_jq_library_backup_section(registry)
+    with import_mode(mode):
+        report = await registry.import_section(
+            "jq_library", _unit({f"files/{name}.jq": text for name, text in archived.items()})
+        )
+
+    assert (report.created, report.updated, report.details["files"]) == (counts["created"], counts["updated"], counts)
+    assert len(report.errors) == 1
+    assert "store lost" in report.errors[0]
+    assert place.store.items["jq-library/files/y.jq"] == "def y: 1;"
+    assert "jq-library/files/z.jq" not in place.store.items
 
 
 async def test_a_skip_restore_lands_the_new_files_and_leaves_the_stored_ones(place: LibraryPlace) -> None:

@@ -15,11 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.storage.ownership import (
     PostgresStoredFileOwnership,
     StoredFileOwnership,
@@ -29,6 +27,7 @@ from tai42_skeleton.storage.provider_records import ProviderStoredFileOwnership
 
 from .._env_gated_tiers import require_real_pg
 from .._fakes.local_storage import install_local_storage
+from .._platform_chains import apply_platform_chains
 
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5
@@ -49,7 +48,7 @@ async def records(
         return
     require_real_pg("the ownership records' table")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     yield PostgresStoredFileOwnership(), token
 
 

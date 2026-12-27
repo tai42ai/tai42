@@ -120,8 +120,11 @@ works anywhere.
   SIGTERM/SIGINT request a warm shutdown (finish the current job), a repeated
   signal escalates to RQ's cold shutdown.
   A waiting worker that loses Redis keeps reconnecting through RQ's own loop,
-  logged at ERROR, outside `RQ_RETRY_ATTEMPTS`; `--redis-url` replaces only the
-  URL, the other `RQ_` connection settings still apply.
+  logged at ERROR, outside `RQ_RETRY_ATTEMPTS`. A work loop that ends with no stop
+  asked (a Redis command that timed out ends it) ends the process as failed, so its
+  supervisor starts it again. The address given with `--redis-url` is the whole
+  worker process's, its callbacks and its schedule store included, also after a
+  config reload; the other `RQ_` connection settings still apply.
 
   On `--pool gevent` the worker must be patched by gevent's own patch
   (`gevent.monkey.patch_all`) before anything else is imported. The worker
@@ -153,24 +156,29 @@ works anywhere.
   are cancelled and run to their end, and the loop closes.
 - `beat [-b/--burst] [-i/--interval SECONDS] [-v/--verbose] [--quiet] [--path PATH] [--pid FILE] [-j/--job-class CLASS] [-u/--url URL]`
   — runs the recurring-job scheduler (`rq-scheduler`'s `Scheduler`, with its
-  option names, defaults and meanings), on the same connection settings as the
-  worker: the URL comes from `RQ_REDIS_URL` (falling back to
-  `TAI_DEFAULT_REDIS_URL`) unless `-u/--url` overrides it. The scheduler loop
-  has no reconnect of its own, so the beat rides a Redis outage only within
-  `RQ_RETRY_ATTEMPTS`; a longer one ends it. An unknown option is refused
-  before anything connects. Each fire of a schedule is a job of its own, its
-  id the schedule's name, `-fire-` and a fresh hex, while the schedule's job
-  stays in the scheduler for the next run; a fire's job requeued after a
-  failure runs under the same id again. A fire's job that succeeds is kept for
-  the worker's result TTL; one that fails is kept, with its result, for the
-  time from its fire to the schedule's next run, or, for a run by hand, to the
-  cadence's next time counted from it. Every job it moves onto the queue lands on
-  `tai42_backend_rq.queue.TaskBudgetQueue`, so it is stored with
-  `RQ_TASK_TIMEOUT`; the worker runs every job under its own current
-  `RQ_TASK_TIMEOUT`.
+  option names and meanings). With no `-i/--interval` it looks for due schedules
+  once a second, the shortest interval a schedule takes. It runs on the host's
+  thread like the worker: it joins the fleet's census, takes a reload and a recycle,
+  makes its first pass once the app is ready, and stops on the host's stop signal at
+  its next pass, within `-i/--interval`. It runs on the same connection
+  settings as the worker: the URL comes from `RQ_REDIS_URL` (falling back to
+  `TAI_DEFAULT_REDIS_URL`) unless `-u/--url` overrides it. The scheduler loop has no
+  reconnect of its own, so the beat rides a Redis outage only within
+  `RQ_RETRY_ATTEMPTS`; a longer one ends it. An unknown option is refused before
+  anything connects. Each fire of a schedule is a job of its own, its id the schedule's
+  name, `-fire-` and a fresh hex, while the schedule's job stays in the scheduler for
+  the next run; a fire's job requeued after a failure runs under the same id again. A
+  fire's job that succeeds is kept for the worker's result TTL; one that fails is kept,
+  with its result, for the time from its fire to the schedule's next run, or, for a run
+  by hand, to the cadence's next time counted from it. Every job it moves onto the queue
+  lands on `tai42_backend_rq.queue.TaskBudgetQueue`, so it is stored with
+  `RQ_TASK_TIMEOUT`; the worker runs every job under its own current `RQ_TASK_TIMEOUT`.
 - `dashboard [rq-dashboard options]` — runs the RQ web dashboard. It opens its
   own Redis connection from its `--redis-url` option, outside the backend's
-  connection settings, so the `RQ_` retry and timeouts do not apply to it.
+  connection settings, so the `RQ_` retry and timeouts do not apply to it. It runs
+  rq-dashboard's command whole: the process is no member of the fleet (no census row,
+  no reload or recycle), and a change of what it was started with is a restart by its
+  supervisor.
 
 ## Liveness
 
@@ -277,8 +285,8 @@ Task/worker tools: `backend_task_status`, `backend_task_result` (raises the
 task's stored failure — the persisted traceback text — when the task FAILED; an
 unfinished task replies `Task <id> is not ready (status: <status>)`),
 `backend_cancel_task` (RQ's own `Job.cancel` for a job no worker has claimed; a
-recurring job is first taken off the scheduler, and its latest fire's job then
-follows the same rules. `terminate=True` also stops a
+schedule's name is no task: the reply is `Task <name> not found` and the schedule
+stays, while each of its fires is cancelled by its own id. `terminate=True` also stops a
 running job with RQ's stop-job command; without `terminate` a job that has not
 started is kept from running, and a job a worker has claimed or is running is
 left to finish, its record untouched. A job that ends on the stop is marked
@@ -312,24 +320,22 @@ take a `worker_name` that narrows the call to one worker.
 
 Schedule tools: `backend_schedule_exists`, `backend_get_schedule` (the
 contract's `ScheduleDetail`: the listing row plus `args` and `kwargs`),
-`backend_list_schedules` (the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, and the schedule's
-ownership fields `enabled` / `owner` / `visibility` / `shared_with` /
-`runs_as` / `runs_as_fingerprint` / `transferred_by` / `transferred_at`;
-`paused` is always false because RQ has no paused-schedule state),
-`backend_delete_schedule`, `backend_resume_schedule` (writes nothing: no
-stored schedule is paused; replies `resumed` or `not_found`),
-`backend_pause_schedule` (raises `UnsupportedBackendTool` and leaves the
-schedule as it is — RQ has no paused-schedule state),
-`backend_run_schedule_now`, `backend_update_schedule`,
-`backend_export_schedules`, `backend_import_schedules` (the contract's
-`ScheduleRecord` rows and `ScheduleImportReport`; per-row errors surfaced as
-`{"index", "name", "error"}`, never swallowed; a name RQ takes as no job id
-(one holding anything but letters, numbers, underscores and dashes), a cadence
-RQ cannot fire (a relative interval among them) or a paused row is a per-row
-error; the export entered by the platform's own export alone, the import by its
-backup restore alone, a direct call refused). A status reply is
-`{"status", "name"}`; an update given no change replies `skipped` with `No
+`backend_list_schedules` (the contract's `ScheduleListRow`: `name` /
+`target_kind` / `target_name` / `cadence` / `paused` / `next_run_at_ts` /
+`next_run_at_iso` / `error`, and the schedule's ownership fields `enabled` / `owner` /
+`visibility` / `shared_with` / `runs_as` / `runs_as_fingerprint` / `transferred_by` /
+`transferred_at`; `paused` is always false because RQ has no paused-schedule state),
+`backend_delete_schedule`, `backend_resume_schedule` (writes nothing: no stored schedule
+is paused; replies `resumed` or `not_found`), `backend_pause_schedule` (raises
+`UnsupportedBackendTool` and leaves the schedule as it is — RQ has no paused-schedule
+state), `backend_run_schedule_now`, `backend_update_schedule`,
+`backend_export_schedules`, `backend_import_schedules` (the contract's `ScheduleRecord`
+rows and `ScheduleImportReport`; per-row errors surfaced as `{"index", "name",
+"error"}`, never swallowed; a name RQ takes as no job id (one holding anything but
+letters, numbers, underscores and dashes), a cadence RQ cannot fire (a relative interval
+among them) or a paused row is a per-row error; the export entered by the platform's own
+export alone, the import by its backup restore alone, a direct call refused). A status
+reply is `{"status", "name"}`; an update given no change replies `skipped` with `No
 changes provided; nothing updated.`
 
 Not supported on RQ (raise `UnsupportedBackendTool`): `backend_registered_tasks`,
@@ -346,21 +352,19 @@ from them.
 
 | Env var | Default | Meaning |
 | --- | --- | --- |
-| `RQ_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL (broker and results). |
+| `RQ_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL (broker and results). Each RQ stack takes its own Redis database: its schedules, its list of workers and the beat's lock are not kept apart by the queue name. |
 | `RQ_REDIS_MAX_CONNECTIONS` | — | Optional cap on the pool's connections. |
 | `RQ_RETRY_ATTEMPTS` | `0` | Times a failed Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is never retried by this setting; a waiting worker's own RQ reconnect loop and its pub/sub thread still retry it. |
 | `RQ_RETRY_ON_TIMEOUT` | `false` | With `RQ_RETRY_ATTEMPTS` at `0`, retry a timed-out command once at once. |
 | `RQ_SOCKET_TIMEOUT` | — | Seconds a Redis command may wait on its socket; redis-py's default when unset. |
 | `RQ_SOCKET_CONNECT_TIMEOUT` | — | Seconds a Redis connect may take; redis-py's default when unset. |
-| `RQ_RQ_PREFIX` | `rq:` | Key prefix RQ uses for its Redis structures. |
-| `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one Redis DB set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
+| `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. It does not keep two stacks apart: each takes its own Redis database. A change restarts the worker and beat processes; every fire goes to the queue the setting names now, a schedule stored under the old name included. |
 | `RQ_MANIFEST_KEY` | `MANIFEST_KEY` | Env key the worker CLI stores the manifest JSON under (inherited by forked work-horses). |
 | `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under (enqueued or scheduler-fired, whatever timeout the job was stored with), and how long a `sync_task` dispatch waits for its job's result. The run is cut shortly before it, to handle its own failure. |
 | `RQ_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg carrying the target tool name in a queued job. |
 
-The defaults of `RQ_MANIFEST_KEY`, `RQ_TASK_TIMEOUT`, and `RQ_TOOL_NAME_ARG`
-deliberately agree with the host's generic `BACKEND_` settings group, so the
-tool-dispatch seam meets without configuration.
+`RQ_MANIFEST_KEY` is the one value the host holds too, as its own
+`BACKEND_MANIFEST_KEY`: the defaults agree, and a change is made to both together.
 
 ## Development
 

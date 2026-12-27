@@ -219,8 +219,8 @@ async def test_a_failed_read_is_a_recorded_error_outcome(conversations_env, monk
     assert record is not None
     assert record.answer_status == "error"
     assert record.error == f"reply window read failed ({error_class})"
-    assert record.answer == outcome_module._error_answer_text(route)
-    assert [n.message for n in channel.sends] == [outcome_module._error_answer_text(route)]
+    assert record.answer == outcome_module._error_answer_text(route, ())
+    assert [n.message for n in channel.sends] == [outcome_module._error_answer_text(route, ())]
     errors = _reply_window_errors(caplog)
     assert len(errors) == 1
     assert errors[0].exc_info is not None
@@ -281,6 +281,8 @@ async def test_a_late_tool_reply_reads_the_window_fresh(conversations_env, monke
     with delivery_fire("c-late"):
         out = await turn_module.deliver_tool_completion(
             thread_id=f"bridge:tool-line:{CLIENT}",
+            route_name="tool-line",
+            client_address=CLIENT,
             inbound_kind="message",
             target_name="echo-tool",
             completion_id="c-late",
@@ -307,6 +309,8 @@ async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_e
     with caplog.at_level(logging.ERROR, logger=_TURN_LOGGER), delivery_fire("c-fault"):
         out = await deliver(
             thread_id=f"bridge:{route.route_name}:{CLIENT}",
+            route_name=route.route_name,
+            client_address=CLIENT,
             inbound_kind="message",
             target_name=route.target_name,
             completion_id="c-fault",
@@ -319,8 +323,8 @@ async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_e
     assert out == {"message_id": "c-fault"}
     delivered = await _store().get_record("c-fault")
     assert delivered is not None
-    assert delivered.answer == outcome_module._error_answer_text(route)
-    assert [n.message for n in channel.sends] == [outcome_module._error_answer_text(route)]
+    assert delivered.answer == outcome_module._error_answer_text(route, ())
+    assert [n.message for n in channel.sends] == [outcome_module._error_answer_text(route, ())]
     failures = [r for r in caplog.records if r.name == _TURN_LOGGER and r.levelno == logging.ERROR]
     assert len(failures) == 1
     assert failures[0].exc_info is not None

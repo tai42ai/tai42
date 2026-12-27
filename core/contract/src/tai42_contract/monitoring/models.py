@@ -392,7 +392,8 @@ class MonitoringTrace(BaseModel):
     ``RUN_VERSION_METADATA_KEY``. ``metadata`` is the field
     ``MonitoringFilter.metadata`` matches on; ``None`` when the root carries
     none. A record's producer metadata is never here: it is
-    ``MonitoringObservation.metadata``.
+    ``MonitoringObservation.metadata``. ``input`` and ``output`` are ``None``
+    in a trace read without payloads.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

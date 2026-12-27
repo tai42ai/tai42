@@ -39,6 +39,7 @@ from tai42_skeleton.sessions.input_binding import InputBindingError
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
+from .._fakes.binding_save_seam import patch_binding_save
 from ..conversations.fetched_media import media_door, stored_ask_image, uploads_of
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -334,6 +335,7 @@ def shaping(world, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         steps.written.append(handing)
         return HandedInput(session_id="s-1", input_id=handing.input_id, turn=1)
 
+    patch_binding_save(monkeypatch, schedule_inputs)
     monkeypatch.setattr(record_input, "bind_input", bind)
     monkeypatch.setattr(record_input, "hand_over", written)
     monkeypatch.setattr(world.hand_over, "hand_over_record_input", record_input.hand_over_record_input)
@@ -402,6 +404,21 @@ async def test_a_store_failure_while_a_run_once_schedule_s_start_program_renders
             "session", "s-1", {}, input=SessionInput(text="once"), start_expr=TemplatedText(content="{text: .text}")
         )
     assert raised.value is outage
+    assert shaping.written == []
+
+
+async def test_a_run_once_schedule_whose_binding_does_not_compile_is_refused_at_its_create(
+    world, shaping, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = patch_binding_save(monkeypatch, schedule_inputs, ValueError("jq does not compile")).calls
+
+    with pytest.raises(BadRequestError, match=r"^invalid schedule: jq does not compile$"):
+        await schedules_ops.create_schedule(
+            "session", "s-1", {}, input=SessionInput(text="once"), state_binding=_BINDING
+        )
+
+    # A run-once fire is stored under no name, so its binding has no holder.
+    assert calls == [(_BINDING, None)]
     assert shaping.written == []
 
 

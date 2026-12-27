@@ -339,6 +339,7 @@ async def test_a_blank_inbound_gets_one_unsupported_notice(
             "sender_identity": _TWILIO,
             "kind": kind,
             "reason": InboundRejectionReason.UNSUPPORTED_TYPE,
+            "locale": None,
         }
     ]
     assert any("blank" in record.message for record in caplog.records)
@@ -430,6 +431,7 @@ async def test_a_blank_inbound_is_never_an_answer(
             "sender_identity": _TWILIO,
             "kind": "location",
             "reason": InboundRejectionReason.UNSUPPORTED_TYPE,
+            "locale": None,
         }
     ]
     assert not fake_httpx.calls
@@ -761,6 +763,7 @@ async def test_over_cap_media_blank_body_notifies_too_large_and_acks(
             "sender_identity": _TWILIO,
             "kind": "image",
             "reason": InboundRejectionReason.TOO_LARGE,
+            "locale": None,
         }
     ]
     assert stub_app.conversations.accept_calls == []  # no caption -> no turn, never a silent drop

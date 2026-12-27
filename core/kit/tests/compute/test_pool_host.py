@@ -50,7 +50,7 @@ import time
 
 from tai42_kit.backend.reshaped_threads import bind_future_chaining
 from tai42_kit.compute import ComputePool, ComputePoolUnavailableError, compute_pool, stop_compute_pool
-from tai42_kit.process_testing import process_stat_fields
+from tai42_kit.process_stat import process_stat_fields
 from tai42_kit.time_testing import condition_holds_within_bound_blocking
 
 bind_future_chaining()

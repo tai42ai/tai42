@@ -16,10 +16,6 @@ class SSEUDSTransport(BaseUDSTransport):
     @asynccontextmanager
     async def connect_session(self, **session_kwargs: Any) -> AsyncGenerator[ClientSession]:
         """Open an MCP client session over the socket's SSE endpoint."""
-        client_cm = sse_client(
-            url="http://127.0.0.1/sse",
-            httpx_client_factory=self._socket_factory,
-            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
-        )
+        client_cm = self._socket_client(sse_client, "/sse")
         async with self._run_session(client_cm, session_kwargs) as session:
             yield session

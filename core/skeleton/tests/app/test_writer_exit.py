@@ -17,7 +17,7 @@ import asyncio
 from typing import cast
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.app.writer_exit import (
@@ -80,6 +80,51 @@ async def test_a_scope_closed_unsettled_releases_its_holds_and_logs_the_debt(
     assert bus.exit_requests == []
     assert bus.exit_deferred is None
     assert any("its edge closed before the exit ran" in record.message for record in caplog.records)
+
+
+async def test_a_cancel_while_the_owed_exit_waits_for_another_change_logs_the_debt(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bus = _bus()
+    other_change = bus.defer_exit("another change")
+    owed = asyncio.Event()
+
+    async def edge() -> None:
+        with writer_exit_scope() as exits:
+            _owe(bus)
+            owed.set()
+            await exits.settle()
+
+    with caplog.at_level("ERROR"):
+        settling = asyncio.create_task(edge())
+        # The exit released its own hold and waits for the other change's.
+        await poll_until(lambda: owed.is_set() and bus.deferred_exits == ["another change"])
+        settling.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await settling
+
+    assert bus.exit_requests == []
+    assert bus.departing is None
+    assert any("this worker awaits a respawn" in record.getMessage() for record in caplog.records)
+    bus.release_deferred_exit(other_change)
+    assert bus.exit_deferred is None
+
+
+async def test_a_cancel_once_the_owed_exit_was_decided_logs_no_debt(caplog: pytest.LogCaptureFixture) -> None:
+    # The decision is final: the worker leaves, so nothing is owed any more.
+    bus = _bus()
+
+    async def cancelled_after_the_decision() -> None:
+        raise asyncio.CancelledError
+
+    bus.announce_departure = cancelled_after_the_decision
+    with caplog.at_level("ERROR"), writer_exit_scope() as exits:
+        _owe(bus)
+        with pytest.raises(asyncio.CancelledError):
+            await exits.settle()
+
+    assert bus.departing == WRITER_EXIT_REASON
+    assert caplog.records == []
 
 
 async def test_a_settled_scope_refuses_a_later_debt() -> None:

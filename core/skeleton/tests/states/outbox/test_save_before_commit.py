@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tai42_contract.states.models import StateContext
+from tai42_contract.states.models import StateContext, WriteOrigin
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
@@ -85,3 +85,15 @@ async def test_a_save_leaves_what_the_turn_held_before_it_parked_to_the_commit(m
     [(rearmed, status)] = await execute(of_turn, (turn,))
     assert status == "awaiting_outcome"
     assert saved < rearmed
+
+
+async def test_a_save_through_a_merged_name_holds_a_survivor_that_has_no_record(bed: OutboxBed) -> None:
+    try:
+        await bed.svc.fold(
+            bed.state, bed.subject("old"), bed.subject("new"), "switch", origin=WriteOrigin(consumer="c")
+        )
+        await bed.enqueue(bed.write(bed.subject("old"), [_set("n", 1)]))
+        # The save is held back from dispatch: the read applies it first because it holds the survivor.
+        assert await _data(bed, "new") == {"n": 1}
+    finally:
+        await execute("DELETE FROM state_subject_aliases WHERE state = %s", (bed.state,))

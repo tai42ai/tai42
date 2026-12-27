@@ -3,7 +3,7 @@
 A small in-memory async stand-in for the kit ``RedisClient`` surface the provider
 touches — ``get``/``set``/``delete`` (the ``user_id -> hash`` reverse lookup),
 ``hgetall``/``hset(key, mapping=...)`` (the identity record hash), ``scan_iter``
-(enumeration), and a WATCH/MULTI pipeline (the provision and description writes) — plus a factory
+(enumeration), and a WATCH/MULTI pipeline (every write) — plus a factory
 that yields it through the ``client_ctx`` seam the provider imports. No real redis.
 """
 
@@ -34,6 +34,9 @@ class FakeRedis:
         # concurrent commit inside the WATCH/EXEC window (that EXEC then raises
         # ``WatchError``). Cleared after it fires so the retry runs clean.
         self.on_first_exec: Callable[[], None] | None = None
+        # One-shot: the first pipeline EXEC applies its writes and its reply is lost, which redis-py
+        # raises as ``WatchError`` on a pipeline that watches.
+        self.lose_first_exec_reply = False
 
     async def get(self, key):
         return self._strings.get(key)
@@ -163,6 +166,9 @@ class _FakePipeline:
                 raise AssertionError(f"unhandled queued op {op!r}")
         self._queue = []
         self._watched = {}
+        if self._fake.lose_first_exec_reply:
+            self._fake.lose_first_exec_reply = False
+            raise WatchError("A ConnectionError occurred on while watching one or more keys")
         return results
 
 

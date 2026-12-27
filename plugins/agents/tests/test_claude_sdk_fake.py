@@ -37,7 +37,7 @@ from mcp.server import Server
 
 from . import _claude_sdk_fake
 from . import _claude_sdk_frames as frames
-from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested, ScriptedClaude
+from ._claude_sdk_fake import SETTINGS_TAKEN, Connected, Disconnected, Queried, Requested, ScriptedClaude
 from ._waits import until
 
 
@@ -110,6 +110,15 @@ def test_every_act_is_kept_in_order():
         Disconnected(),
     ]
     assert claude.requests == [stop, rewind, {"subtype": "mcp_status"}]
+
+
+def test_the_question_about_the_settings_is_answered_and_is_no_act():
+    async def body(claude: ScriptedClaude, client: ClaudeSDKClient) -> None:
+        assert await _send(client, {"subtype": "get_settings"}, timeout=9) == SETTINGS_TAKEN
+        assert claude.acts == [Connected(options)]
+
+    options = ClaudeAgentOptions()
+    _connected(body, options)
 
 
 def test_next_returns_each_act_once_and_waits_for_the_one_to_come():

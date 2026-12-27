@@ -17,7 +17,7 @@ from psycopg import AsyncConnection
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import TupleRow
 from psycopg.types.json import Json
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from tai42_contract.errors import ErrorKind, register_error_kind
 
 from tai42_kit.clients.backoff import connect_retry_delay
@@ -51,7 +51,11 @@ ConnectionCallback = Callable[[AsyncConnection[Any]], Awaitable[None]]
 
 
 class _CancelSurfacingPool(AsyncConnectionPool[AsyncConnection[TupleRow]]):
-    """The kit's Postgres pool: a cancellation requested during a checkout reaches the caller.
+    """The kit's Postgres pool: a checkout tells a busy pool from a lost database, and lets a cancellation through.
+
+    A checkout that runs out of time while a caller holds a connection is a busy pool's
+    ``PoolTimeout``. With none held, the pool had no working connection to give: that raises
+    ``psycopg.OperationalError``, a lost connection.
 
     The checkout validates each connection with the ``check`` callback, and the pool treats a
     ``CancelledError`` raised inside that check as a failed check: it returns the connection and
@@ -66,6 +70,10 @@ class _CancelSurfacingPool(AsyncConnectionPool[AsyncConnection[TupleRow]]):
     resolves concretely.
     """
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._held: set[AsyncConnection[TupleRow]] = set()
+
     async def getconn(self, timeout: float | None = None) -> AsyncConnection[TupleRow]:
         task = asyncio.current_task()
         cancelling_before = task.cancelling() if task is not None else 0
@@ -74,11 +82,18 @@ class _CancelSurfacingPool(AsyncConnectionPool[AsyncConnection[TupleRow]]):
         except Exception as exc:
             if task is not None and task.cancelling() > cancelling_before:
                 raise asyncio.CancelledError from exc
+            if isinstance(exc, PoolTimeout) and not self._held:
+                raise psycopg.OperationalError(f"the pool has no working connection to the database: {exc}") from exc
             raise
+        self._held.add(conn)
         if task is not None and task.cancelling() > cancelling_before:
             await self.putconn(conn)
             raise asyncio.CancelledError
         return conn
+
+    async def putconn(self, conn: AsyncConnection[TupleRow]) -> None:
+        self._held.discard(conn)
+        await super().putconn(conn)
 
 
 # Connection kwargs a Postgres client accepts. ``dsn`` is the pool identity;
@@ -404,9 +419,10 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
         """Whether ``exc`` says the connection is lost, read from the error's severity.
 
         The server ends the session on ``FATAL`` and ``PANIC``, never on ``ERROR``; an error with
-        no severity came from the driver or the pool.
+        no severity came from the driver or from a pool with no working connection. A checkout the
+        pool could not serve in time is the wait of a busy pool, whose connections live on.
         """
-        if not super()._is_disconnection_error(exc):
+        if not super()._is_disconnection_error(exc) or isinstance(exc, PoolTimeout):
             return False
         return not (isinstance(exc, psycopg.Error) and exc.diag.severity_nonlocalized == "ERROR")
 

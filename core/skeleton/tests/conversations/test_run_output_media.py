@@ -106,6 +106,8 @@ async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[dict[st
             "c-1",
             answer,
             PARK_COMPLETION_SUCCEEDED,
+            route_name="tool-line",
+            client_address=_ADDRESS,
             inbound_kind="message",
             target_name="echo-tool",
         )

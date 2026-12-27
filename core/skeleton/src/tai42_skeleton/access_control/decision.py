@@ -2,12 +2,14 @@
 
 One acting principal per request: the caller's execution identity — the account's own, or the
 minted key's — is rebuilt from its live grants once, after its credential and standing resolve,
-and bound before anything renders as the caller. The bind spans the policy decision (a stored
+and bound before anything renders as the caller, marked a request's and carrying the request's
+verified sign-in details. The bind spans the policy decision (a stored
 condition renders as the caller's use of it), the resource guard and the route.
 """
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 
 from starlette.authentication import AuthCredentials, AuthenticationError, UnauthenticatedUser
 from starlette.requests import HTTPConnection
@@ -16,7 +18,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.middleware import deny_request
-from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope, rebuild_execution_identity
+from tai42_skeleton.access_control.request_binding import request_identity_scope
+from tai42_skeleton.authz.execution import IdentityBindError, rebuild_execution_identity
 from tai42_skeleton.middleware.door_deposit import route_door
 
 logger = logging.getLogger(__name__)
@@ -67,7 +70,8 @@ class AccessDecisionMiddleware:
             logger.warning("access_control: denied %s — %s", user_id, refusal)
             await deny_request(scope, receive, send, 503, str(refusal), _REASON_IDENTITY_UNBOUND)
             return
-        with execution_identity_scope(identity):
+        identity = replace(identity, claims=caller.user.token.claims, is_request=True)
+        with request_identity_scope(scope, identity):
             try:
                 await self.backend.decide_policy(conn, caller)
             except AuthenticationError as exc:

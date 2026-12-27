@@ -361,6 +361,77 @@ async def test_a_target_whose_exit_is_deferred_to_its_own_change_is_recorded_sel
     assert fake.published == [("recycle", ("serve-2",)), ("recycle", ("serve-3",))]
 
 
+class _OwnRestartBus(_DeferringTargetBus):
+    """``serve-2`` restarts by itself while the roll waits on ``serve-3``, whose place ``after_recycle`` fills.
+
+    ``deferring`` is the target that answers ``exit_deferred``, ``""`` when none does. ``after_recycle``
+    are the lives on the census, beside the writer, once the recycle op reached ``serve-3``, and
+    ``dead_row_ms`` what is left of the row ``serve-2``'s old life left behind, ``None`` for no row.
+    """
+
+    def __init__(self, *, deferring: str, after_recycle: list[tuple[str, int]], dead_row_ms: int | None = None) -> None:
+        super().__init__([_row(f"serve-{n}", WorkerKind.serve) for n in (1, 2, 3)], deferring=deferring)
+        self._after_recycle = after_recycle
+        self._dead_rows = [] if dead_row_ms is None else [_row("serve-2", WorkerKind.serve, pttl_ms=dead_row_ms)]
+
+    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
+        answer = await super().publish(op, targets, local)
+        if op.op == "recycle" and targets == ["serve-3"]:
+            self._rows = [
+                _row("serve-1", WorkerKind.serve),
+                *(_row(name, WorkerKind.serve, generation=generation) for name, generation in self._after_recycle),
+                *self._dead_rows,
+            ]
+        return answer
+
+
+@pytest.mark.parametrize("taken", ["serve-2", "serve-3"])
+async def test_the_new_life_of_a_self_deferred_target_never_covers_a_target_that_did_not_return(taken: str) -> None:
+    # serve-2 left through its own change's exit and came back, in its own place or in the one
+    # serve-3 freed; serve-3's replacement never started, so the fleet misses one worker.
+    fake = _OwnRestartBus(deferring="serve-2", after_recycle=[(taken, 2)])
+    with pytest.raises(RecycleTimeoutError) as excinfo:
+        await _run(fake, kinds=[WorkerKind.serve], deferred=False, step_timeout=0.05)
+
+    assert excinfo.value.name == "serve-3"
+    assert excinfo.value.unsatisfied == "fresh READY capacity short (0/1)"
+    assert [(r.name, r.status) for r in excinfo.value.report.rows] == [
+        ("serve-2", SELF_DEFERRED),
+        ("serve-3", TIMED_OUT),
+    ]
+
+
+async def test_the_new_life_of_a_worker_that_restarted_by_itself_never_covers_a_target_that_did_not_return() -> None:
+    # serve-2, confirmed clean and not visited, restarts for a reason of its own.
+    fake = _OwnRestartBus(deferring="", after_recycle=[("serve-2", 2)])
+    with pytest.raises(RecycleTimeoutError) as excinfo:
+        await _run(fake, kinds=[WorkerKind.serve], deferred=False, step_timeout=0.05, clean=frozenset({"serve-2"}))
+
+    assert excinfo.value.name == "serve-3"
+    assert excinfo.value.unsatisfied == "fresh READY capacity short (0/1)"
+
+
+@pytest.mark.parametrize("dead_row_ms", [None, 4000], ids=["row-gone", "row-decayed"])
+async def test_the_successor_of_a_crashed_worker_in_the_place_of_a_target_never_covers_it(
+    dead_row_ms: int | None,
+) -> None:
+    # serve-2, confirmed clean, crashes; its successor takes serve-3's place, the only new worker on the census.
+    fake = _OwnRestartBus(deferring="", after_recycle=[("serve-3", 2)], dead_row_ms=dead_row_ms)
+    with pytest.raises(RecycleTimeoutError) as excinfo:
+        await _run(fake, kinds=[WorkerKind.serve], deferred=False, step_timeout=0.05, clean=frozenset({"serve-2"}))
+
+    assert excinfo.value.name == "serve-3"
+    assert excinfo.value.unsatisfied == "fresh READY capacity short (0/1)"
+
+
+async def test_a_roll_beside_a_worker_that_restarted_by_itself_converges_once_both_are_back() -> None:
+    fake = _OwnRestartBus(deferring="serve-2", after_recycle=[("serve-3", 2), ("serve-2", 2)])
+    report = await _run(fake, kinds=[WorkerKind.serve], deferred=False, step_timeout=0.2)
+
+    assert report.converged
+    assert [(r.name, r.status) for r in report.rows] == [("serve-2", SELF_DEFERRED), ("serve-3", RECYCLED)]
+
+
 # -- the two acceptance facts -------------------------------------------------
 
 
@@ -472,7 +543,8 @@ async def test_gap_row_that_never_readies_times_out_naming_its_state() -> None:
     assert "never returned to ready" in excinfo.value.unsatisfied
     assert "resyncing" in excinfo.value.unsatisfied
     assert fake.published == []  # no recycle op was ever sent
-    assert [(r.name, r.status) for r in excinfo.value.report.rows] == [("backend-1", TIMED_OUT)]
+    # The worker still runs on the old value of the key it reported.
+    assert [(r.name, r.status, r.keys) for r in excinfo.value.report.rows] == [("backend-1", TIMED_OUT, [_KEY])]
 
 
 # -- a computed bus verdict is awaited on reality -------------------------------

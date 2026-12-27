@@ -52,16 +52,14 @@ async def test_the_acts_on_a_running_turn_and_on_no_turn_are_refused_with_their_
     await close(api, session_id)
 
 
-async def test_the_files_door_refuses_a_path_outside_the_workspace_and_the_platform_s_marker(
+async def test_a_traversal_out_of_the_workspace_and_the_platform_s_marker_are_refused(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
     session_id = await opened(api, await template(api, uniq))
     files = f"/api/sessions/{session_id}/files"
-    assert await refusal_of(api, "PUT", f"{files}/a/%2E%2E/%2E%2E/escape.txt", content=b"x") == (
-        400,
-        "path leaves the workspace",
-    )
+    # Access control refuses a request path with a dot segment before the door reads it.
+    assert await refusal_of(api, "PUT", f"{files}/a/%2E%2E/%2E%2E/escape.txt", content=b"x") == (403, "Forbidden")
     marker = ".tai42-session"
     assert await refusal_of(api, "PUT", f"{files}/{marker}", content=b"x") == (400, f"path {marker} is the platform's")
     assert await refusal_of(api, "GET", f"{files}/{marker}") == (400, f"path {marker} is the platform's")

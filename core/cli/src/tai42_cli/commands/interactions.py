@@ -2,9 +2,10 @@
 
 ``list`` reads one page of the pending questions from ``GET /api/interactions``;
 ``pending`` reads the operator-only audit of PARKED (async) asks awaiting an answer
-from ``GET /api/interactions/pending``; ``stream`` tails the inbox live (a tail-only
-add/answered/removed feed, no backlog); ``answer`` posts a human answer; ``cancel``
-withdraws a pending ask without answering it.
+from ``GET /api/interactions/pending``, holding only the questions its caller may read, an
+administrator's too; ``stream`` tails the inbox live (a tail-only add/answered/removed feed,
+no backlog); ``answer`` posts a human answer; ``cancel`` withdraws a pending ask without
+answering it.
 """
 
 from __future__ import annotations
@@ -66,9 +67,10 @@ def list_pending_interactions(
         int | None, typer.Option("--limit", help="Max parked asks to return, 1..1000 (default 500).")
     ] = None,
 ) -> None:
-    """Print the parked (async) interactions awaiting an answer.
+    """Print the parked (async) interactions awaiting an answer that you may read.
 
     The operator-only audit a watchdog reads to spot asks nearing or past their expiry.
+    A question addressed to another person is left out, for an administrator too.
 
     Example: ``tai interactions pending --limit 100``
     """

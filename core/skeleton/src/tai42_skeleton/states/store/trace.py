@@ -9,6 +9,7 @@ from tai42_contract.states import path_overlaps
 from tai42_contract.states.errors import RegimeViolationError
 from tai42_contract.states.models import CompletedOrigin
 from tai42_contract.states.ops import APPEND, KEYED_OPS
+from tai42_kit.states.templates.trace import TRACE_FIELD
 
 
 def _iso_now() -> str:
@@ -66,9 +67,9 @@ def _traced_paths(attachment_rows: list[dict[str, Any]]) -> tuple[tuple[str | in
 def _refuse_composing_shape(ops: list[dict[str, Any]], regime_paths: list[tuple[list[Any], str, str]]) -> None:
     """Refuse a write whose SHAPE violates a ``composing`` path.
 
-    A whole-path ``set``/``remove`` over a composing path admits only a keyed op or an append ``set``
-    (path ending ``"-"``). Anything else raises :class:`RegimeViolationError` naming the
-    path — BEFORE the ledger insert, so a refused batch consumes no op-id.
+    A plain ``set``/``remove`` is refused where the longest regime path at or above the written path is
+    composing, and where it would write over a composing path below it; a keyed op and an append ``set``
+    (path ending ``"-"``) are not. The refusal is a :class:`RegimeViolationError` naming the path.
     """
     for op in ops:
         path = op.get("path")
@@ -80,8 +81,12 @@ def _refuse_composing_shape(ops: list[dict[str, Any]], regime_paths: list[tuple[
             continue
         if kind not in ("set", "remove"):
             continue
-        for abs_pattern, regime, template_name in regime_paths:
-            if regime == "composing" and path_overlaps(path, abs_pattern):
+        overlapping = [rule for rule in regime_paths if path_overlaps(path, rule[0])]
+        above = [rule for rule in overlapping if len(rule[0]) <= len(path)]
+        governing = [max(above, key=lambda rule: len(rule[0]))] if above else []
+        below = [rule for rule in overlapping if len(rule[0]) > len(path)]
+        for abs_pattern, regime, template_name in (*governing, *below):
+            if regime == "composing":
                 raise RegimeViolationError(
                     f"composing path {abs_pattern} of template {template_name!r} admits only keyed ops or an append "
                     f"set (path ending '-'); this write uses {kind!r} at {path}"
@@ -99,42 +104,35 @@ def _under_traced_path(path: list[Any], traced_paths: tuple[tuple[str | int, ...
     return False
 
 
-def _stamp_items(value: Any, stamp: dict[str, Any]) -> None:
-    """Stamp ``_trace`` into ``value`` when it is an object, or into each object item when it is a list.
+def _stamped(value: Any, stamp: dict[str, Any]) -> Any:
+    """``value`` with ``_trace`` in it when it is an object, or in each object item when it is a list.
 
-    Non-objects are untouched.
+    Anything else is returned as it is.
     """
     if isinstance(value, dict):
-        value["_trace"] = dict(stamp)
-    elif isinstance(value, list):
-        for item in value:
-            if isinstance(item, dict):
-                item["_trace"] = dict(stamp)
+        return {**value, TRACE_FIELD: dict(stamp)}
+    if isinstance(value, list):
+        return [{**item, TRACE_FIELD: dict(stamp)} if isinstance(item, dict) else item for item in value]
+    return value
 
 
 def stamp_trace(
     ops: list[dict[str, Any]], traced_paths: tuple[tuple[str | int, ...], ...], stamp: dict[str, Any]
-) -> None:
-    """Stamp ``_trace`` into every object an op WRITES, for each op under a tracing attach path.
+) -> list[dict[str, Any]]:
+    """The ops with ``_trace`` in every object they WRITE, for each op under a tracing attach path.
 
-    Mutates the ops in place before the apply, so the effective schema's ``_trace`` property admits the
-    stamped field. Keyed ops carry an item object or a list of them; ``set_by_key_each`` carries a
-    ``{key: [items…]}`` fan-out; a ``set`` (including a ``"-"`` append) carries the object value. Non-object
-    values — scalars, arrays of scalars, remove keys — are untouched.
+    The given ops and their values are left as they were. A ``set`` (including a ``"-"`` append) and a
+    keyed op carry an object or a list of them; ``set_by_key_each`` carries a ``{key: [items…]}`` fan-out.
+    Non-object values — scalars, arrays of scalars, remove keys — are untouched.
     """
+    stamped: list[dict[str, Any]] = []
     for op in ops:
         path = op.get("path")
-        if not isinstance(path, list) or not _under_traced_path(path, traced_paths):
-            continue
-        kind = op.get("op")
-        if kind == "set_by_key_each":
-            value = op.get("value")
-            if isinstance(value, dict):
-                for items in value.values():
-                    _stamp_items(items, stamp)
-        elif kind in ("set_by_key", "merge_by_key"):
-            _stamp_items(op.get("value"), stamp)
-        elif kind == "set":
-            value = op.get("value")
-            if isinstance(value, dict):
-                value["_trace"] = dict(stamp)
+        value = op.get("value")
+        if isinstance(path, list) and _under_traced_path(path, traced_paths):
+            if op.get("op") == "set_by_key_each" and isinstance(value, dict):
+                op = {**op, "value": {key: _stamped(items, stamp) for key, items in value.items()}}
+            elif op.get("op") in ("set", "set_by_key", "merge_by_key"):
+                op = {**op, "value": _stamped(value, stamp)}
+        stamped.append(op)
+    return stamped

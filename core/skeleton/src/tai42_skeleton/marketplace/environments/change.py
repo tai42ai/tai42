@@ -7,8 +7,9 @@ operation; the new pin's own server environment, built fresh; and every server d
 pin lives in after the operation (the old pin's, when the new pin no longer lives there, and
 any an earlier operation left), removed. :func:`prepare_change` builds them beside the ones in
 use; :meth:`OperationChange.swap` makes the builds current and withdraws the ``current`` of
-each server directory being removed, so its commands are no longer exposed; a later failure
-calls :meth:`OperationChange.swap_back`, which restores the previous builds with no pip call;
+each server directory being removed, so its commands are no longer exposed, or, failing part-way,
+leaves every environment as it was; a later failure calls :meth:`OperationChange.swap_back`,
+which restores the previous builds with no pip call;
 once the operation's install store write is done, :meth:`OperationChange.finish` deletes every
 other build and every removed server's whole directory.
 """
@@ -32,6 +33,7 @@ from tai42_skeleton.marketplace.environments.swap import (
     swap_back,
 )
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, Targets, unnamed_server_dirs
+from tai42_skeleton.marketplace.errors import InstallUnwindError
 from tai42_skeleton.marketplace.pip import PipRunner
 from tai42_skeleton.runs.recorded_values import error_text
 
@@ -125,9 +127,26 @@ class OperationChange:
         return "\n".join(outputs) if outputs else None
 
     def swap(self) -> None:
-        """Make every new build current."""
-        for change in self.changes:
-            change.swap()
+        """Make every new build current, or, when one swap fails, none of them.
+
+        A failure deletes the builds not made current, then restores the environments already
+        swapped, and re-raises; a restoration that fails too raises :class:`InstallUnwindError`
+        naming both.
+        """
+        swapped: list[EnvironmentChange] = []
+        try:
+            for change in self.changes:
+                change.swap()
+                swapped.append(change)
+        except Exception as swap_error:
+            try:
+                for change in self.changes[len(swapped) :]:
+                    change.discard()
+                for change in reversed(swapped):
+                    change.swap_back()
+            except Exception as unwind_error:
+                raise InstallUnwindError(swap_error, unwind_error) from swap_error
+            raise
 
     def swap_back(self) -> None:
         """Restore every environment's previous build, in reverse order."""

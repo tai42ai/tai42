@@ -583,6 +583,8 @@ async def test_a_completion_record_fires_with_the_turn_it_answers(lua_env, hooks
     with delivery_fire("cmpl-1"):
         await deliver_tool_completion(
             thread_id=route_thread_id("line", _ADDRESS),
+            route_name="line",
+            client_address=_ADDRESS,
             message_id="t-1",
             inbound_kind="message",
             target_name="echo",

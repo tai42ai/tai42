@@ -8,8 +8,9 @@ can be produced.
 """
 
 import copy
-from collections.abc import Iterator
 from typing import Any
+
+from tai42_kit.utils.data.json_schema_util.schema_places import iter_schema_nodes
 
 # Platform serialization ceiling: the checkpoint serializer encodes an ``int``
 # as a native msgpack integer, which is bounded to signed 64-bit. An integer
@@ -88,52 +89,14 @@ def inject_int64_bounds(schema: dict[str, Any]) -> dict[str, Any]:
 
     For each integer-typed node the bounds are tightened, never loosened:
     ``minimum = max(existing, INT64_MIN)`` and ``maximum = min(existing, INT64_MAX)``
-    (an absent bound is set to the int64 edge). Walks every nested site an integer
-    can hide in — ``properties``, ``patternProperties``, ``items``, ``prefixItems``,
-    ``additionalProperties``, ``anyOf``/``oneOf``/``allOf`` and ``$defs`` (a ``$ref``
-    is bounded through its ``$defs`` target). ``number`` (float) nodes are left
-    untouched — only ``integer`` overflows the msgpack integer encoding.
+    (an absent bound is set to the int64 edge). Every node of the schema is reached, a ``$ref``'s
+    target through its own place. ``number`` (float) nodes are left untouched — only ``integer``
+    overflows the msgpack integer encoding.
     """
     result = copy.deepcopy(schema)
-    _tighten_int64(result)
+    for node, _ in iter_schema_nodes(result):
+        node_type = node.get("type")
+        if node_type == "integer" or (isinstance(node_type, list) and "integer" in node_type):
+            node["minimum"] = max(node["minimum"], INT64_MIN) if "minimum" in node else INT64_MIN
+            node["maximum"] = min(node["maximum"], INT64_MAX) if "maximum" in node else INT64_MAX
     return result
-
-
-def _subschemas(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
-    """Every child schema node of ``node``.
-
-    ``properties``/``patternProperties``/``$defs`` values, ``anyOf``/``oneOf``/``allOf``/``prefixItems``
-    members, ``items``, and ``additionalProperties``.
-    """
-    for mapping_key in ("properties", "patternProperties", "$defs"):
-        mapping = node.get(mapping_key)
-        if isinstance(mapping, dict):
-            yield from (sub for sub in mapping.values() if isinstance(sub, dict))
-
-    for list_key in ("anyOf", "oneOf", "allOf", "prefixItems"):
-        subschemas = node.get(list_key)
-        if isinstance(subschemas, list):
-            yield from (sub for sub in subschemas if isinstance(sub, dict))
-
-    items = node.get("items")
-    if isinstance(items, dict):
-        yield items
-    elif isinstance(items, list):
-        yield from (sub for sub in items if isinstance(sub, dict))
-
-    additional = node.get("additionalProperties")
-    if isinstance(additional, dict):
-        yield additional
-
-
-def _tighten_int64(node: Any) -> None:
-    if not isinstance(node, dict):
-        return
-
-    node_type = node.get("type")
-    if node_type == "integer" or (isinstance(node_type, list) and "integer" in node_type):
-        node["minimum"] = max(node["minimum"], INT64_MIN) if "minimum" in node else INT64_MIN
-        node["maximum"] = min(node["maximum"], INT64_MAX) if "maximum" in node else INT64_MAX
-
-    for sub in _subschemas(node):
-        _tighten_int64(sub)

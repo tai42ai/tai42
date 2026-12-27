@@ -13,9 +13,9 @@ import json
 import logging
 
 import pytest
-from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED, RunTerminalFailed, SuspendedInteraction
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -157,7 +157,9 @@ async def test_a_raised_failure_uses_the_route_reply_texts_error(conversations_e
     # A raised failure is surfaced with the route's own participant-facing wording when it carries one.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
     channel = FakeChannel()
-    route = _tool_channel_route(reply_expr=".result.reply // null", reply_texts=ReplyTexts(error=spanish))
+    route = _tool_channel_route(
+        reply_expr=".result.reply // null", reply_texts=reply_texts_in("es", error=spanish), locale="es"
+    )
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, _raise({"status": "aborted", "result": {"reply": "half-finished"}}))
 
@@ -395,6 +397,8 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(conv
     with delivery_fire("c-resume"):
         out = await turn_module.deliver_tool_completion(
             thread_id=thread_id,
+            route_name="tool-line",
+            client_address="+15550002222",
             inbound_kind="message",
             target_name="echo-tool",
             completion_id="c-resume",

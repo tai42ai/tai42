@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Final
 
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -33,8 +33,14 @@ def commands_key(session_id: str) -> str:
 
 
 @asynccontextmanager
-async def _redis(*, fresh: bool = False) -> AsyncIterator[Any]:
-    async with client_ctx(RedisClient, sessions_settings().redis, fresh=fresh) as redis:
+async def _redis() -> AsyncIterator[Any]:
+    async with client_ctx(RedisClient, sessions_settings().redis) as redis:
+        yield redis
+
+
+@asynccontextmanager
+async def _blocking_redis() -> AsyncIterator[Any]:
+    async with client_ctx(RedisClient, blocking_read_settings(sessions_settings().redis), fresh=True) as redis:
         yield redis
 
 
@@ -106,7 +112,7 @@ def _id_after(first: str, second: str) -> bool:
 
 async def read_stream(key: str, position: str, block_seconds: float) -> list[tuple[str, dict[str, str]]]:
     """The entries of ``key`` after ``position``, blocking at most ``block_seconds`` for one."""
-    async with _redis(fresh=True) as redis:
+    async with _blocking_redis() as redis:
         answer = await redis.xread({key: position}, block=max(1, int(block_seconds * 1000)), count=500)
     if not answer:
         return []

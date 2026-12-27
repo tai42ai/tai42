@@ -64,14 +64,14 @@ _REFERENCE_TEXTS = [
 ]
 
 
-async def _reference_render(manager: ResourceManager, text: TemplatedText, locale: str | None) -> str:
+async def _reference_render(manager: ResourceManager, text: TemplatedText, locales: tuple[str, ...]) -> str:
     """The rendering path spelled out: a stored id resolves through the compiled-template
     path, inline content compiles in the sandboxed engine, and both render with the
     text's own kwargs under the resolved locale."""
     if text.id is not None:
-        return await manager.render_by_id(text.id, text.kwargs, locale=locale)
+        return await manager.render_by_id(text.id, text.kwargs, locales=locales)
     assert text.content is not None
-    context = with_locale(text.kwargs, locale)
+    context = with_locale(text.kwargs, locales)
     content = text.content
     loop = asyncio.get_running_loop()
 
@@ -84,10 +84,12 @@ async def _reference_render(manager: ResourceManager, text: TemplatedText, local
 
 
 @pytest.mark.parametrize("text", _REFERENCE_TEXTS)
-@pytest.mark.parametrize("locale", [None, "he"])
-async def test_render_templated_text_matches_the_reference_render(text: TemplatedText, locale: str | None) -> None:
+@pytest.mark.parametrize("locales", [(), ("he",)])
+async def test_render_templated_text_matches_the_reference_render(
+    text: TemplatedText, locales: tuple[str, ...]
+) -> None:
     manager, _ = _manager({"g.j2": "Hi {{ name }}", "empty.j2": ""})
-    assert await manager.render_templated_text(text, locale) == await _reference_render(manager, text, locale)
+    assert await manager.render_templated_text(text, locales) == await _reference_render(manager, text, locales)
 
 
 # --- fetch + compile error path ---------------------------------------------

@@ -9,8 +9,8 @@ fault never changes the stored outcome.
 
 from __future__ import annotations
 
-from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, RunTerminalFailed
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -65,7 +65,11 @@ def test_the_topic_name_is_the_documented_one():
 async def test_a_failed_message_turn_emits_the_event_once(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     message_id = await accept_turn()
@@ -91,7 +95,11 @@ async def test_a_failed_event_turn_is_logged_with_its_record_and_emits_the_event
 ):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
@@ -188,11 +196,17 @@ async def test_a_redrive_that_loses_the_guard_emits_no_event(conversations_env, 
 async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
 
     out = await fire_in_delivery(
         turn_module.deliver_tool_completion,
         thread_id="bridge:tool-line:+15550002222",
+        route_name="tool-line",
+        client_address="+15550002222",
         completion_id="c-1",
         result=OUTCOME,
         status=PARK_COMPLETION_FAILED,
@@ -218,7 +232,11 @@ async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(convers
 
 async def test_a_hooks_manager_fault_leaves_the_failed_turn_stored_as_it_was(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")),
+        channel,
+    )
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
     hooks = FailingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)

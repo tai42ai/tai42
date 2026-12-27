@@ -172,13 +172,6 @@ async def _extract_unpin_public_route(request: Request) -> dict:
     return {"url": _require_str(body, "url")}
 
 
-async def _extract_list_routes(request: Request) -> dict:
-    # The op stays request-free: hand it the app's live route table. At runtime
-    # ``request.app`` is the route-bearing Starlette app (its ``.routes`` is the live
-    # table the catalog reads); the sub-MCP Mount is filtered in the op.
-    return {"routes": list(request.app.routes)}
-
-
 async def _extract_create_api_key(request: Request) -> dict:
     body = await read_json_object(request)
     return {
@@ -192,20 +185,9 @@ async def _extract_create_api_key(request: Request) -> dict:
 
 
 async def _extract_edit_api_key(request: Request) -> dict:
-    # A PATCH-style partial edit: only the fields actually PRESENT in the body are
-    # collected, so an absent field is preserved by the operation at its stored value
-    # (distinct from an explicit ``null`` that clears an optional gate).
-    body = await read_json_object(request)
-    updates: dict[str, Any] = {}
-    if "description" in body:
-        updates["description"] = body["description"]
-    if "scopes" in body:
-        updates["scopes"] = _require_str_list(body, "scopes")
-    if "policy_data" in body:
-        updates["policy_data"] = _opt_dict(body, "policy_data")
-    if "condition" in body:
-        updates["condition"] = _opt_templated_text(body, "condition")
-    return {"updates": updates}
+    # The body goes through as sent: a field left out differs from an explicit ``null``, and
+    # the operation reads and refuses the fields.
+    return {"updates": await read_json_object(request)}
 
 
 async def _extract_key_scopes(request: Request) -> dict:
@@ -306,7 +288,6 @@ list_routes = register_operation_route(
     door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/routes",
     method="GET",
-    context_extractor=_extract_list_routes,
     action="read",
 )
 
@@ -548,3 +529,8 @@ modify_api_key_scopes = register_operation_route(
     action="write",
     self_service=True,
 )
+
+# A user id or a scope name may hold a slash: these doors match on the raw path, so an encoded
+# ``%2F`` stays inside its one segment.
+tai42_app.http.use_raw_path_key(f"{AUTH_API_PREFIX}/api-keys/{{user_id}}")
+tai42_app.http.use_raw_path_key(f"{AUTH_API_PREFIX}/scopes/{{scope_id}}")

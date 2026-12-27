@@ -230,8 +230,8 @@ test.describe('', { tag: declared }, () => {
       await expect(page.getByText(summary)).toBeHidden({ timeout: 2_000 });
     }).toPass({ timeout: 45_000 });
 
-    // 8. Update through the UI: the update-available affordance to 0.2.0.
-    await expect(page.getByText('Update available: v0.2.0')).toBeVisible();
+    // 8. Update through the UI: the badge says there is an update, the update brings 0.2.0.
+    await expect(page.getByText('Update available', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Update', exact: true }).click();
     await confirmDialog(page, 'Update plugin', 'Update');
     await expect

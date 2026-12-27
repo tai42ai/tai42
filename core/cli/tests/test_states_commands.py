@@ -298,6 +298,19 @@ def test_detach_reads_the_migration_program_from_its_file(monkeypatch: pytest.Mo
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize("name", [".", ".."])
+def test_detach_of_a_template_named_as_a_dot_segment_sends_nothing(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(f"{request.method} {request.url.path}")
+        return data_response({"version": 3, "migrated": None})
+
+    result = run_cli(monkeypatch, handler, ["states", "detach", "status", name])
+    assert sent == []
+    assert result.exit_code == 2, result.output
+
+
 def test_detach_deletes_the_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "DELETE"

@@ -4,6 +4,7 @@ and names it, with that run's open question, to a resumer that leaves the call w
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -14,6 +15,8 @@ from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction, de
 from tai42_kit.interactions.park_adoption import is_chained_park_key
 from tai42_kit.time_testing import wait_reached
 
+from tai42_skeleton.interactions import continuation_dispatch
+from tai42_skeleton.operations import interactions as interaction_ops
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL, stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause import drive, persist
@@ -23,7 +26,7 @@ from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 
 from ..._fakes.scripted_chat import answer
 from ._another_driver import DOOR_LANDS, a_run_of_another_driver, questions_of
-from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, subject_context, tool_call
 from ._rig import DURABLE, HeldTool
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
@@ -287,3 +290,39 @@ async def test_an_answer_that_leaves_a_call_waiting_names_its_own_open_question_
     waiting = await resume_model_call(callers, "round")
 
     assert waiting == ResumeBuffered(remaining_ids=[own, *behind], resume_owner=MODEL_CALL_RESUME_TOOL, expiry_at=later)
+
+
+async def _answered_beside(question: str) -> None:
+    """Answer ``question`` and let the resume it fires end, while another resume runs."""
+    running = set(continuation_dispatch._CONTINUATION_TASKS)
+    with subject_context():
+        await interaction_ops.answer_interaction(question, "blue")
+    await asyncio.gather(*(continuation_dispatch._CONTINUATION_TASKS - running))
+
+
+async def test_a_deadline_moved_while_a_resumed_call_pauses_again_reaches_the_call_it_is_nested_in(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await platform.saved_call("middle", tools=["nested", "ask"], thread="m", checkpoint_provider=DURABLE)
+    platform.stores.script(step(tool_call("middle", input={"text": "go on"})))
+    platform.stores.script(step(ask_call("m1")))
+    await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["middle"])
+    [first] = await questions_of(platform, "m1?")
+    platform.stores.script(step(tool_call("nested", "m2", input={"text": "ask them"})))
+    platform.stores.script(step(ask_call("n1")))
+    platform.stores.script(step(ask_call("n2", expiry_at=datetime.now(UTC) + _LATER)))
+    write, outside = drive.persist_pause, contextvars.copy_context()
+
+    async def _asked_again_first(identity: persist.PauseIdentity, *given: Any, **named: Any) -> None:
+        if identity.thread_key == thread_key(DURABLE, stored_thread_name("alice", "m")):
+            monkeypatch.setattr(drive, "persist_pause", write)
+            [question] = await questions_of(platform, "n1?")
+            await asyncio.create_task(_answered_beside(question), context=outside)
+        await write(identity, *given, **named)
+
+    monkeypatch.setattr(drive, "persist_pause", _asked_again_first)
+
+    await platform.answer(first, "go")
+
+    assert await _held_for(platform, "m") >= _LATER.total_seconds()
+    assert await _held_for(platform, "t") >= _LATER.total_seconds()

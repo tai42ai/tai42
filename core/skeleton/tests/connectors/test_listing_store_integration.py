@@ -12,13 +12,12 @@ from collections.abc import AsyncIterator
 
 import mcp.types
 import pytest
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.store.listing_store import forget_kept_listings, keep_listing, read_kept_listing
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from .._refused_text import each_refused_text
 from .._written_order import FORM, written
 
@@ -29,7 +28,7 @@ pytestmark = pytest.mark.integration
 async def title() -> AsyncIterator[str]:
     require_real_pg("a json column's member order")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     title = f"entry_{uuid.uuid4().hex[:12]}"
     yield title
     await forget_kept_listings([title])

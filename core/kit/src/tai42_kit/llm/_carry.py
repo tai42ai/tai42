@@ -21,6 +21,9 @@ from pydantic.fields import FieldInfo
 # the SDK call that model will make.
 type Forwardable = frozenset[str] | Callable[[type[BaseModel], dict[str, Any], dict[str, Any]], frozenset[str]] | None
 
+# Sent as the key of a call that sets its own channel and no key; a key-less server ignores it.
+NO_KEY = "no-key"
+
 
 def _field_names(name: str, info: FieldInfo) -> frozenset[str]:
     """The names one field is accepted by: its own and its aliases."""
@@ -72,6 +75,36 @@ def refuse_twice(provider: str, first: str, second: str) -> None:
     raise ValueError(f"{provider}: {first!r} and {second!r} are the same setting given twice; give only one")
 
 
+def _refuse_fields_given_twice(
+    provider: str, model_cls: type[BaseModel], flat: Collection[str], nested: Collection[str]
+) -> None:
+    """Refuse a field of ``model_cls`` given under two of its names, ``flat`` or ``nested`` in ``model_kwargs``.
+
+    A ``model_kwargs`` inside ``model_kwargs`` is a parameter of the call it is forwarded to, not the field again.
+    """
+    for field, info in model_cls.model_fields.items():
+        if field == "model_kwargs":
+            continue
+        names = _field_names(field, info)
+        places = [
+            *sorted(names.intersection(flat)),
+            *(f"model_kwargs[{name!r}]" for name in sorted(names.intersection(nested))),
+        ]
+        if len(places) > 1:
+            refuse_twice(provider, places[0], places[1])
+
+
+def fields_lifted(provider: str, kwargs: Mapping[str, Any], model_cls: type[BaseModel]) -> dict[str, Any]:
+    """``kwargs`` with each ``model_kwargs`` entry that names a field of ``model_cls`` given as that field."""
+    nested = kwargs.get("model_kwargs") or {}
+    _refuse_fields_given_twice(provider, model_cls, kwargs, nested)
+    fields = declared_names(model_cls).intersection(nested) - {"model_kwargs"}
+    if not fields:
+        return dict(kwargs)
+    rest = {name: value for name, value in nested.items() if name not in fields}
+    return {**kwargs, **{name: nested[name] for name in fields}, "model_kwargs": rest}
+
+
 def carried(
     provider: str,
     kwargs: Mapping[str, Any],
@@ -86,12 +119,13 @@ def carried(
     ``forwardable`` names what the model's SDK call accepts through ``model_kwargs`` (``None``: any
     name, written into the request body; empty: the model forwards none). ``unsent`` names declared
     fields the model never applies; they are refused even where any other name is forwarded. A name
-    given both directly and inside ``model_kwargs`` is refused as given twice, and any ``model_kwargs``
-    entry the SDK call does not accept is refused with the rest.
+    given both directly and inside ``model_kwargs`` is refused as given twice, as is a field given under
+    two of its names, and any ``model_kwargs`` entry the SDK call does not accept is refused with the rest.
     """
     declared = declared_names(model_cls) - unsent
     built = {key: value for key, value in kwargs.items() if key in declared}
     given = dict(built.pop("model_kwargs", None) or {}) if "model_kwargs" in declared else {}
+    _refuse_fields_given_twice(provider, model_cls, kwargs, given)
     undeclared = {key: value for key, value in kwargs.items() if key not in declared and key not in unsent}
     for key in undeclared:
         if key in given:
@@ -122,6 +156,7 @@ def set_client_option(
     flat: str,
     header: bool = False,
     also: tuple[str, ...] = (),
+    keep: bool = False,
 ) -> None:
     """Set the client option ``kwargs[path[0]]…[path[-1]] = value`` for the flat setting ``flat``.
 
@@ -129,14 +164,16 @@ def set_client_option(
     case (HTTP header names are case-insensitive). ``also`` names other containers whose entries reach
     the same client (a per-client override of ``path[0]``, merged over it one level deep): one the caller
     set, holding its own ``path[1]`` where the path is deeper, gets the value too. A value the caller already set
-    at that place in any of them is refused as the same setting given twice, never overwritten; a null or
-    empty one is no value and is replaced.
+    at that place in any of them is refused as the same setting given twice, or, with ``keep``, stands
+    there while the other containers get ``value``; a null or empty one is no value and is replaced.
     """
     taken = client_option_taken(kwargs, path, header=header, also=also)
-    if taken is not None:
+    if taken is not None and not keep:
         refuse_twice(provider, flat, taken)
     for container in (path[0], *also):
         if container != path[0] and not _holds(kwargs, (container, *path[1:-1])):
+            continue
+        if client_option_taken(kwargs, (container, *path[1:]), header=header) is not None:
             continue
         target = kwargs
         for part in (container, *path[1:-1]):

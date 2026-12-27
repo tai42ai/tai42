@@ -58,7 +58,7 @@ _CLOSERS: Final = frozenset(
     {_EOF, _SEMICOLON, _CLOSE_PAREN, _CLOSE_BRACKET, _CLOSE_BRACE, _COLON, _THEN, _ELIF, _ELSE, _END}
 )
 _LITERALS: Final = frozenset({"true", "false", "null"})
-_KEY_TOKENS: Final = frozenset({"ident", "kw", "var", "fmt", "num"})
+_KEY_TOKENS: Final = frozenset({"ident", "kw", "var", "num"})
 
 
 def free_calls(definition: Sequence[Token]) -> frozenset[str]:
@@ -219,17 +219,12 @@ class _CallWalk:
             pass
 
     def _object(self) -> None:
-        """The entries after ``{`` up to its ``}``: a key (a word, a ``$name``, a string, ``(E)``) and its value."""
+        """The entries after ``{`` up to its ``}``: a key and its value."""
         while True:
             key = self._next()
-            if key.kind == "str":
-                self._interpolations(key)
-            elif (key.kind, key.text) == _CLOSE_BRACE:
+            if (key.kind, key.text) == _CLOSE_BRACE:
                 return
-            elif (key.kind, key.text) == ("op", "("):
-                self._arguments()
-            elif key.kind not in _KEY_TOKENS:
-                raise UnboundedProgramError(_unexpected(key))
+            self._key(key)
             if self._peek().kind == "op" and self._peek().text == ":":
                 self._next()
                 self.expression(frozenset({_COMMA, _CLOSE_BRACE}))
@@ -238,6 +233,16 @@ class _CallWalk:
                 return
             if (closer.kind, closer.text) != _COMMA:
                 raise UnboundedProgramError(_unexpected(closer))
+
+    def _key(self, key: Token) -> None:
+        """The key ``key`` starts: a word, a ``$name``, a string, a format and its string, or ``(E)``."""
+        text = self._next() if key.kind == "fmt" else key
+        if text.kind == "str":
+            self._interpolations(text)
+        elif (key.kind, key.text) == ("op", "("):
+            self._arguments()
+        elif key.kind not in _KEY_TOKENS:
+            raise UnboundedProgramError(_unexpected(text))
 
     def _next_of(self, tok: Token) -> tuple[str, str]:
         """Consume ``tok``, the token the expression just read stopped at; returns its kind and text."""

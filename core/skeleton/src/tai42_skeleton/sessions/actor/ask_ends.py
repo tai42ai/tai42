@@ -218,8 +218,7 @@ async def _hand(holder: Holder, asked: LoggedEvent, outcome: AskOutcome) -> None
     if isinstance(outcome, AskExpired) and asked.data.get("on_expiry") == "kill":
         turn = held.turn
         if turn is not None and turn.number == asked.turn and not turn.stopped:
-            turn.ended_cause = ASK_EXPIRED_STOP_CAUSE
-            await stop_turn(holder, turn)
+            await stop_turn(holder, turn, ended_cause=ASK_EXPIRED_STOP_CAUSE)
         return
     await held.kind.answer(holder.runtime, ask_id, outcome)
 

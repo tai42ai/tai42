@@ -19,7 +19,10 @@ from typing import cast
 import pytest
 from pydantic import SecretStr
 from pydantic_settings import SettingsConfigDict
+from starlette.applications import Starlette
 from starlette.requests import Request
+from starlette.routing import Route
+from starlette.testclient import TestClient
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider, ReadinessTarget
 from tai42_kit.access_control import registry
 from tai42_kit.clients import ClientSettings, PostgresConnectionSettings, RedisConnectionSettings
@@ -29,9 +32,11 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.readiness import ReadinessRegistry
+from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.routers import health
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.client_ctx import client_ctx_raising
 from .._http_responses import response_json
 
 
@@ -430,6 +435,29 @@ async def test_wired_connections_gates_rate_limit_on_one_enabled_family(monkeypa
 
     rate_limit = [(name, cls) for name, cls, _ in wired if name == "rate_limit"]
     assert rate_limit == [("rate_limit", RedisClient)]
+
+
+def test_the_probes_answer_through_the_limiter_with_its_counter_store_down(monkeypatch) -> None:
+    down = RedisConnectionSettings(redis_url="redis://rl")
+    _stub_wired(monkeypatch, [("rate_limit", RedisClient, down)])
+    monkeypatch.setattr(health, "client_ctx", _make_client_ctx([], frozenset({"redis://rl"}), _RedisBoomError))
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_raising(_RedisBoomError, "unreachable"))
+    monkeypatch.setenv("TAI_RATE_LIMIT_REDIS_URL", "redis://rl")
+    reset_all_settings()
+    routes = [
+        Route("/health", health.health_check, methods=["GET"]),
+        Route("/ready", health.readiness_check, methods=["GET"]),
+    ]
+    client = TestClient(rate_limit.RateLimitMiddleware(Starlette(routes=routes)))
+    try:
+        live = client.get("/health")
+        ready = client.get("/ready")
+    finally:
+        monkeypatch.delenv("TAI_RATE_LIMIT_REDIS_URL")
+        reset_all_settings()
+    assert (live.status_code, live.text) == (200, "OK")
+    assert ready.status_code == 503
+    assert ready.json() == {"status": "not_ready", "checks": {"rate_limit": "_RedisBoomError"}}
 
 
 async def test_wired_connections_drops_rate_limit_when_every_family_is_off(monkeypatch) -> None:

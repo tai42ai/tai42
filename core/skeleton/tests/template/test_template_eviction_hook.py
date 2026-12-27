@@ -142,7 +142,7 @@ def test_a_coroutine_handler_is_refused_at_registration():
 
 async def test_a_by_id_render_records_its_whole_locale_chain(manager):
     with app.storage.template_reads() as reads:
-        assert await manager.render_by_id("greet", locale="he-IL") == "shalom"
+        assert await manager.render_by_id("greet", locales=("he-IL", "he")) == "shalom"
     assert reads == {"greet@he-IL", "greet@he", "greet"}
 
 

@@ -114,3 +114,8 @@ def make_response(
     else:
         resp.raise_for_status.return_value = None
     return resp
+
+
+def head_answer(sha: object = "0123456789abcdef0123456789abcdef01234567"):
+    """The Git refs API's answer naming the branch's head commit."""
+    return make_response(status=200, json_body={"ref": "refs/heads/dev", "object": {"type": "commit", "sha": sha}})

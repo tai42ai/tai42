@@ -17,14 +17,12 @@ from contextlib import AbstractAsyncContextManager
 
 import pytest
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, OwnershipLevel
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.ownership import standing as standing_module
 from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
@@ -32,6 +30,7 @@ from tai42_skeleton.storage.stored_files import delete_stored_files
 
 from .._env_gated_tiers import require_real_pg
 from .._fakes.stored_file_ownership import install_stored_file_ownership
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -52,7 +51,7 @@ def small_pool(monkeypatch: pytest.MonkeyPatch) -> None:
 async def principal(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     require_real_pg("advisory locks")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
     user_id = f"it_{uuid.uuid4().hex[:12]}"
     await _add_principal(user_id)

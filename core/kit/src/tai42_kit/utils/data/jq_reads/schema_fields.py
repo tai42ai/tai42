@@ -190,21 +190,24 @@ def _walk_object_schema(
 def declared_field(fields: Mapping[str, FieldDecl], path: tuple[PathSegment, ...]) -> FieldDecl | None:
     """The declared facts of the field the read ``path`` reaches in ``fields``, or ``None`` when it is untyped.
 
-    An element step is transparent below a field declared ``array`` (its element fields are keyed under the
-    array's own path, :func:`_walk_object_schema`) and types nothing anywhere else: below an object it streams the
-    object's values, not a declared field. A read that ends on an element step, or that steps through a key
-    carrying a ``.``, is untyped.
+    One element step is transparent below a field declared ``array`` (its element fields are keyed under the
+    array's own path, :func:`_walk_object_schema`) and types nothing anywhere else: below an object, an element of
+    that array included, it streams the object's values, not a declared field. A read that ends on an element step,
+    or that steps through a key carrying a ``.``, is untyped.
     """
     prefix = ""
+    in_element = False
     for segment in path:
         if isinstance(segment, ElementStep):
             decl = fields.get(prefix) if prefix else None
-            if decl is None or decl.type != "array":
+            if in_element or decl is None or decl.type != "array":
                 return None
+            in_element = True
         elif "." in segment:
             return None
         else:
             prefix = f"{prefix}.{segment}" if prefix else segment
+            in_element = False
     if not path or isinstance(path[-1], ElementStep):
         return None
     return fields.get(prefix)

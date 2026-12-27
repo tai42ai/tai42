@@ -64,9 +64,8 @@ def _define_late_plugin_group() -> type[TaiBaseSettings]:
 
 @pytest.fixture
 def boot_bus(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Hand the boot env bridge the bus a test puts in the list; the app's bus is restored afterwards."""
+    """Hand the boot env bridge the bus a test puts in the list."""
     buses: list[Any] = [FakeBus(origin="serve-1")]
-    monkeypatch.setattr(app, "_bus", None)
     monkeypatch.setattr(app, "_build_bus", lambda kind: buses[0])
     return buses
 
@@ -107,9 +106,8 @@ class _BusesByTheirSettings:
 
 @pytest.fixture
 def buses_by_their_settings(monkeypatch: pytest.MonkeyPatch) -> _BusesByTheirSettings:
-    """Hand the boot env bridge a bus built under the settings in force; the app's bus is restored afterwards."""
+    """Hand the boot env bridge a bus built under the settings in force."""
     buses = _BusesByTheirSettings()
-    monkeypatch.setattr(app, "_bus", None)
     monkeypatch.setattr(app, "_build_bus", buses)
     return buses
 
@@ -205,7 +203,6 @@ async def test_the_bus_joins_under_the_bus_settings_the_boot_bridge_applied(monk
     reset_deployment_env()
     reset_all_settings()
     applied_env._loaded_env_keys = set()
-    monkeypatch.setattr(app, "_bus", None)
     monkeypatch.setattr(
         app.config.config_manager,
         "read_env",
@@ -282,11 +279,7 @@ async def test_a_process_whose_stored_namespace_another_workers_deployment_sets_
 
 
 @pytest.mark.usefixtures("app_context_requiring_the_boot_read")
-async def test_app_context_refuses_to_start_without_the_bus_the_boot_bridge_builds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(app, "_bus", None)
-
+async def test_app_context_refuses_to_start_without_the_bus_the_boot_bridge_builds() -> None:
     with pytest.raises(RuntimeError, match="read_boot_manifest builds the worker bus"):
         async with app.app_context(Manifest.model_validate({})):
             pass

@@ -1,8 +1,9 @@
 """The engine's packet filter as one event loop's serving generation holds it, and the helper that writes it.
 
 The filter lives in the engine daemon's network namespace, which an engine restart recreates
-empty. The engine's event stream is held open, and its end is read as the filter gone. A loop's
-generation holds, per engine, one lock its acts take once each, the stream, and the reach it takes
+empty. Each start and build asks the engine whether the filter stands. The engine's event stream is
+held open beside it, and its end is read as the filter gone: a connection that died in silence never
+ends it. A loop's generation holds, per engine, one lock its acts take once each, the stream, and the reach it takes
 the filter to stand with. The helper is a one-shot container on the daemon's own network
 namespace, root and holding ``NET_ADMIN``, that runs one script.
 """
@@ -134,14 +135,13 @@ class InstalledFilter:
         raise SandboxError(f"{_FAILED}: the engine restarted during the install")
 
     async def ensure_installed(self, writer: FilterWriter, reach: ReachPolicy, *, forked: bool) -> None:
-        """Install the filter for ``reach`` where it is not known to stand with it; the caller holds :attr:`lock`.
+        """Install the filter for ``reach`` where it does not stand with it; the caller holds :attr:`lock`.
 
-        A process ``forked`` from the one its provider was made in may hold a reach older than the
-        filter standing: where every tier's jump stands, it is taken as it is and nothing is written.
+        A filter this holder wrote for ``reach`` is asked of the engine at every call: it stands where every
+        tier's jump does. A process ``forked`` from the one its provider was made in may hold a reach older
+        than the filter standing: where every jump stands, it is taken as it is and nothing is written.
         """
-        if self.installed_reach == reach:
-            return
-        if forked:
+        if forked or self.installed_reach == reach:
             await self._open_stream_where_ended(writer)
             if jumps_stand(await writer.run(JUMPS_SCRIPT)) and self.stream_open:
                 self.installed_reach = reach

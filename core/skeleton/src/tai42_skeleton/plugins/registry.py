@@ -106,12 +106,13 @@ OPTIONAL_VENDOR_MODULES: dict[str, str] = {
 
 
 def _is_valid_asset_path(value: str) -> bool:
-    """Charset-valid AND no ``..`` segment.
+    """Charset-valid AND no ``.`` or ``..`` segment.
 
-    The charset permits dots (for ``index.min.js``), so ``..`` slips the regex — reject it
-    explicitly here as defense in depth; the realpath check at load is the backstop.
+    The charset permits dots (for ``index.min.js``), so both slip the regex. A browser resolves
+    them before it asks, so the address it requests is never the listed one; ``..`` could also
+    leave the root, where the realpath check at load is the backstop.
     """
-    return bool(_ASSET_PATH_RE.match(value)) and ".." not in value.split("/")
+    return bool(_ASSET_PATH_RE.match(value)) and not {".", ".."}.intersection(value.split("/"))
 
 
 class StudioPluginError(RuntimeError):

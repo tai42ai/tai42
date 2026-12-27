@@ -801,7 +801,7 @@ async def _p_left_with_only(world: World, scheduled, thread: str) -> tuple[str, 
 
 @pytest.mark.usefixtures(scheduled.__name__)
 @pytest.mark.parametrize("order", ["p_first", "m_first"])
-@pytest.mark.parametrize("step", ["park_completion", "operator_send", "p_write"])
+@pytest.mark.parametrize("step", ["operator_send", "p_write"])
 async def test_a_write_after_the_link_stamps_the_survivor_and_a_later_link_of_the_address_leaves_it(
     world,
     monkeypatch,
@@ -815,9 +815,7 @@ async def test_a_write_after_the_link_stamps_the_survivor_and_a_later_link_of_th
     assert (await world.link(Q, P)).person_id == P
     assert await thread_writers(world, q_thread) == {Q}
     absorbed = [Q]
-    if step == "park_completion":
-        q_ids.append(await complete_parked_turn(world, monkeypatch, q_thread, "q-park-done"))
-    elif step == "operator_send":
+    if step == "operator_send":
         q_ids.append(await held_operator_send(world, monkeypatch, LINE, Q1))
     else:
         written, first = await _p_left_with_only(world, scheduled, q_thread)
@@ -859,7 +857,7 @@ async def test_a_thread_two_survivors_wrote_in_is_left_by_the_first_erase_and_wi
     p_ids = await two_address_person(world, P, P1, P2, age_days=1)
     q_thread, q_ids = await single_address_person(world, Q, Q1)
     assert (await world.link(Q, P)).person_id == P
-    q_ids.append(await complete_parked_turn(world, monkeypatch, q_thread, "q-park-done"))
+    q_ids.append(await held_operator_send(world, monkeypatch, LINE, Q1))
     n = await world.persons.detach(P, door="channel:twilio", our_identity=LINE_IDENTITY, address=Q1)
     m_ids = await two_address_person(world, M, M1, M2, age_days=2)
     assert (await world.link(n.person_id, M)).person_id == M

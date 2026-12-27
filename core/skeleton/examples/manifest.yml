@@ -78,6 +78,8 @@ extensions_modules: []      # modules registering tool extensions
 #     module: tai42_skeleton.tools.builtin.interactions  # ask (human-in-the-loop)
 #   - title: get-pairing-code
 #     module: tai42_skeleton.tools.builtin.get_pairing_code  # get_pairing_code (mint a channel pair code)
+#   - title: conversation-language
+#     module: tai42_skeleton.tools.builtin.conversation_language  # state_conversation_language (a run states its conversation's language)
 #   - title: conversation-doors
 #     module: tai42_skeleton.tools.builtin.doors  # send_conversation_message / send_conversation_event (self-call a route under the run's identity)
 #

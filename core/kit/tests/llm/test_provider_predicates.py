@@ -23,7 +23,12 @@ from tai42_kit.llm import models
 from tai42_kit.llm.middleware import history_middlewares
 from tai42_kit.llm.middleware.leading_user import _CONVERSATION_START_MARKER, LeadingUserMiddleware
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
-from tai42_kit.llm.models import cache_mark_key, requires_leading_user_turn, system_prompt_cache_mark
+from tai42_kit.llm.models import (
+    cache_mark_key,
+    native_representability_reason_for_provider,
+    requires_leading_user_turn,
+    system_prompt_cache_mark,
+)
 
 _PROVIDERS = ("anthropic", "mistral", "openai", "google", "xai", "ollama", "huggingface")
 
@@ -175,3 +180,84 @@ def test_history_middlewares_returns_middleware_instances() -> None:
 
     assert all(isinstance(m, AgentMiddleware) for m in history_middlewares("anthropic"))
     assert typing.get_type_hints(history_middlewares)["return"] == list[AgentMiddleware]
+
+
+_ITEM = {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False}
+
+
+@pytest.mark.parametrize("provider", ["openai", "xai"])
+@pytest.mark.parametrize(
+    ("schema", "reason"),
+    [
+        ({"anyOf": [_ITEM]}, "a top-level anyOf at $"),
+        ({"oneOf": [_ITEM]}, "a top-level oneOf at $"),
+        ({"$ref": "#/$defs/Item", "$defs": {"Item": _ITEM}}, "a top-level $ref at $"),
+        ({**_ITEM, "anyOf": [{"required": ["a"]}]}, "a top-level anyOf at $"),
+        ({"type": "string"}, "a top level that is no object with properties at $"),
+        ({"type": "object", "additionalProperties": False}, "a top level that is no object with properties at $"),
+        (_ITEM, None),
+    ],
+    ids=["anyOf", "oneOf", "$ref", "anyOf beside properties", "string", "object without properties", "plain object"],
+)
+def test_the_openai_shaped_grammar_takes_a_plain_object_root_alone(
+    provider: str, schema: dict[str, Any], reason: str | None
+) -> None:
+    assert native_representability_reason_for_provider(provider, {"title": "T", **schema}) == reason
+
+
+_PATTERN = "a string pattern with a backreference, a lookaround or a word boundary at $.properties.x"
+
+
+@pytest.mark.parametrize(
+    ("node", "reason"),
+    [
+        ({"oneOf": [{"type": "string"}]}, "a oneOf at $.properties.x"),
+        ({"not": {"type": "string"}}, "a not at $.properties.x"),
+        ({"type": "string", "anyOf": [{"const": "a"}]}, "an anyOf beside other keywords at $.properties.x"),
+        ({"anyOf": [_ITEM], "properties": {}}, "an anyOf beside other keywords at $.properties.x"),
+        ({"anyOf": [{"type": "string"}], "title": "X", "description": "d", "default": "a"}, None),
+        ({"type": "string", "minLength": 1, "maxLength": 9}, None),
+        ({"type": "string", "pattern": r"^[a-z]+(-\d{2,4})?$"}, None),
+        ({"type": "string", "pattern": r"^(?:a|b)\\bin$"}, None),
+        ({"type": "string", "pattern": r"(a)\1"}, _PATTERN),
+        ({"type": "string", "pattern": r"(?P<n>a)(?P=n)"}, _PATTERN),
+        ({"type": "string", "pattern": r"a(?=b)"}, _PATTERN),
+        ({"type": "string", "pattern": r"a(?!b)"}, _PATTERN),
+        ({"type": "string", "pattern": r"(?<=a)b"}, _PATTERN),
+        ({"type": "string", "pattern": r"(?<!a)b"}, _PATTERN),
+        ({"type": "string", "pattern": r"\bword"}, _PATTERN),
+        ({"type": "string", "pattern": r"\Bword"}, _PATTERN),
+    ],
+    ids=[
+        "oneOf",
+        "not",
+        "anyOf beside type",
+        "anyOf beside properties",
+        "anyOf beside annotations",
+        "string lengths",
+        "a pattern",
+        "a pattern with an escaped backslash",
+        "a backreference",
+        "a named backreference",
+        "a lookahead",
+        "a negative lookahead",
+        "a lookbehind",
+        "a negative lookbehind",
+        "a word boundary",
+        "a non-boundary",
+    ],
+)
+def test_what_the_anthropic_contract_takes_in_a_node(node: dict[str, Any], reason: str | None) -> None:
+    schema = {
+        "title": "T",
+        "type": "object",
+        "properties": {"x": node},
+        "required": ["x"],
+        "additionalProperties": False,
+    }
+    assert native_representability_reason_for_provider("anthropic", schema) == reason
+
+
+def test_an_anthropic_any_of_beside_the_definitions_it_names_is_representable() -> None:
+    schema = {"title": "T", "anyOf": [{"$ref": "#/$defs/Item"}, {"type": "null"}], "$defs": {"Item": _ITEM}}
+    assert native_representability_reason_for_provider("anthropic", schema) is None

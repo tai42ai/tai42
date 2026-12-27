@@ -6,9 +6,10 @@ description: "The eight Stripe checkout, reconciliation and webhook-endpoint too
 Eight tools: four that take a payment through Stripe Checkout and reconcile the result
 back to a blocked interaction, one that expires an open checkout session early, and three
 that provision the account's webhook endpoints.
-The full deployment — the money-pinning preset, the manifest
-wiring, the verifier binding, the reconciliation schedule, and the confused-deputy
-rules that make it safe to hand an agent — is a guide that stays central; see
+The wiring of a payment ask — the manifest, the money-pinning preset, the verifier
+binding, the hook, and the reconciliation schedule — is in the package's
+[README](https://github.com/tai42ai/tai42/blob/main/plugins/tools-stripe/README.md#the-payment-ask-checkout--confirm--reconcile).
+The rules that make an external confirmation safe to hand an agent are in
 [Use interactions](/guides/use-interactions). This page is the
 per-tool index and the settings.
 
@@ -83,5 +84,5 @@ through the same pinned bridge path. Run it on a schedule as the recovery layer 
 
 ## See also
 
-- [Use interactions](/guides/use-interactions) — the full Stripe payments deployment, in order.
+- [Use interactions](/guides/use-interactions) — an external confirmation deployed end to end, and its safety rules.
 - [Triggers and webhooks](/concepts/triggers-and-webhooks) — the verifier that authenticates the signed callback.

@@ -15,6 +15,7 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from types import SimpleNamespace
@@ -29,6 +30,8 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import server as server_module
+from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.tool_runs import ToolRunStore
@@ -39,7 +42,7 @@ from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
-from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.caller_identity import bound_caller_identity, bound_request_caller_id, caller_identity, executing_as
 from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.function_tool import function_tool_running
 from .._fakes.runnable_tools import RunnableTools
@@ -518,7 +521,14 @@ async def test_process_death_persists_lost_and_stays(wired):
     # It is persisted (stored status is now lost) and one-way: even a resurrected
     # liveness key cannot flip it back — reconciliation only acts on running.
     assert (await wired.store.get_run(wired.fake, "r1"))["status"] == "lost"
-    await wired.store.refresh_liveness(wired.fake, "r1", wired.settings.liveness_ttl_seconds)
+    await wired.store.refresh_liveness(
+        wired.fake,
+        "r1",
+        tool_name="alpha",
+        key=None,
+        result_ttl_seconds=wired.settings.result_ttl_seconds,
+        liveness_ttl_seconds=wired.settings.liveness_ttl_seconds,
+    )
     assert response_data(await router.get_run(path_params_request(run_id="r1")))["status"] == "lost"
 
 
@@ -579,7 +589,7 @@ async def test_reconcile_reflects_real_terminal_when_cas_loses_the_race(wired):
 
 
 async def test_liveness_refresher_survives_a_transient_refresh_error():
-    # A single failing ``SET`` must not permanently kill the refresher: it logs and
+    # A single failing pass must not permanently kill the refresher: it logs and
     # keeps refreshing on the next cadence. A refresher that died on the error would
     # never set the liveness key, so a live run could be wrongly marked ``lost``.
     class _FlakyOnceRedis(FakeRedis):
@@ -587,16 +597,26 @@ async def test_liveness_refresher_survives_a_transient_refresh_error():
             super().__init__()
             self._blips = 1
 
-        async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        def _set(self, key: str, value: str, ex: int | None = None) -> bool:
             if self._blips > 0:
                 self._blips -= 1
                 raise RuntimeError("redis blip")
-            return await super().set(key, value, ex=ex)
+            return super()._set(key, value, ex=ex)
 
     store = ToolRunStore("trtest:")
     redis = _FlakyOnceRedis()
     settings = ToolRunsSettings(liveness_ttl_seconds=1)  # cadence ~0.33s
-    task = asyncio.create_task(ops._refresh_liveness_loop(redis, store, "r1", settings.liveness_ttl_seconds))
+    task = asyncio.create_task(
+        ops._refresh_liveness_loop(
+            redis,
+            store,
+            "r1",
+            tool_name="alpha",
+            key=None,
+            result_ttl_seconds=settings.result_ttl_seconds,
+            liveness_ttl_seconds=settings.liveness_ttl_seconds,
+        )
+    )
     try:
         # The first refresh raises; a surviving loop reaches a later successful one
         # that finally sets the liveness key.
@@ -686,9 +706,12 @@ async def test_result_ttl_applied_on_create_and_terminal(wired):
     tools.result = {"ok": True}
     run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     run_key = wired.store.run_key(run_id)
-    assert wired.fake.ttl_of(run_key) == wired.settings.result_ttl_seconds
+    # A running record outlives its liveness mark by the result's life.
+    running_life = wired.settings.liveness_ttl_seconds + wired.settings.result_ttl_seconds
+    assert wired.fake.ttl_of(run_key) == running_life
+    assert wired.fake.ttl_of(wired.store.recent_key("alpha")) == running_life
     await _drain()
-    # Terminal write refreshes the record TTL so the result outlives the run.
+    # The terminal write leaves the result its own life, from the run's end.
     assert wired.fake.ttl_of(run_key) == wired.settings.result_ttl_seconds
 
 
@@ -742,6 +765,26 @@ async def _seed(
         principal=principal,
         key=key,
     )
+
+
+async def test_a_submitted_run_acts_without_its_request_s_sign_in(wired, monkeypatch):
+    # The run outlives the request, so it acts as the identity a run started again after a restart is built as:
+    # the key and its owner, no mark of a request and none of its sign-in details.
+    tools = wired.install_tools()
+    acted_as: list[CallerIdentity | None] = []
+    run_tool = tools.run_tool
+
+    async def _recording(key, arguments, **kwargs):
+        acted_as.append(get_execution_identity())
+        return await run_tool(key, arguments, **kwargs)
+
+    monkeypatch.setattr(tools, "run_tool", _recording)
+    built = caller_identity("keyA", owner="alice")
+    signed_in = {"sub": "keyA", "email": "a@site.example", "exp": 1, **(built.claims or {})}
+    with bound_request_caller_id("keyA"), executing_as(replace(built, claims=signed_in, is_request=True)):
+        await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
+    await _drain()
+    assert acted_as == [built]
 
 
 async def test_submit_stamps_principal_and_key_and_writes_the_per_key_index(wired):

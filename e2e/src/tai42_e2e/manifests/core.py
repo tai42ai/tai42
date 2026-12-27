@@ -361,26 +361,26 @@ def build_caller_sweep_stack(res: StackResources, variants: Variants) -> StackCo
 def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(1) + backend + queue worker ``b``, SUPERVISED — the settings-profile RECYCLE leg.
 
-    One serve worker (the applier) plus two backend workers on the bus — the one on the
-    settings queue and the ``backend-queue-b`` worker serving only queue ``b`` — carrying the
+    One serve worker (the applier) plus the backend processes on the bus — the worker on the
+    settings queue, the ``backend-queue-b`` worker serving only queue ``b`` and the backend
+    variant's beat where it has one — carrying the
     skeleton component store (profiles) and the sync-task probe branch (an observably
     in-flight backend job). ``supervised=True`` runs the harness respawn-on-exit supervisor, so
     a recycle self-exit (the applier's own deferred exit AND each orchestrated sibling) is
     re-launched and rejoins the census under a fresh origin.
 
-    ``BACKEND_MANIFEST_KEY`` / ``BACKEND_TOOL_NAME_ARG`` are the recycle-class fields the flip
-    test diffs (``reload_class="recycle"``): neither is in the deployment env, so the app may
-    change them through its config doors.
-    The recycle step budget is widened so a real worker RESPAWN boot fits inside the per-step
+    ``BACKEND_MANIFEST_KEY`` is the recycle-class field the flip test diffs
+    (``reload_class="recycle"``): it is not in the deployment env, so the app may change it
+    through its config doors. The recycle step budget is widened so a real worker RESPAWN boot fits inside the per-step
     census wait ``orchestrate_recycle`` allows the replacement. The backup router is mounted so
     a backup ``env`` restore — an env write — rolls the same recycle.
 
     The tool doors of an env write beyond MCP ride here too: ``run_tool_async_task`` queues the
     projected ``write_env`` or ``apply_profile`` as a backend job and ``run_tool_sync_task`` runs
     ``write_env`` as one. A backend job runs under its job budget, so its change hands
-    the roll to the backend worker that ran it, which rolls the serve worker and the queue
-    worker ``b`` — a backend sibling whose drain the job could not wait out — and then restarts
-    itself."""
+    the roll to the backend worker that ran it, which rolls the serve worker and its backend
+    siblings — the queue worker ``b``, whose drain the job could not wait out, and the beat —
+    and then restarts itself."""
     manifest = {
         "default_routers": "none",
         "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.backup"],

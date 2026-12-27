@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from tai42_kit.process_existence import process_exists
+from tai42_kit.process_stat import process_stat_fields
 from tai42_kit.time_testing import condition_holds_within_bound, poll_until
 
 __all__ = [
@@ -27,7 +28,6 @@ __all__ = [
     "posix_lock_pids",
     "process_has_ended",
     "process_is_gone",
-    "process_stat_fields",
     "until_a_descendant_computes",
 ]
 
@@ -45,18 +45,6 @@ async def process_is_gone(pid: int) -> bool:
     (an orphan, reaped by init).
     """
     return await condition_holds_within_bound(lambda: not process_exists(pid))
-
-
-def process_stat_fields(pid: int) -> list[str]:
-    """The fields of process ``pid``'s ``stat`` after its command name, its state first; none once it is gone.
-
-    The fields are read past the last ``)``, since the command name may hold any character.
-    """
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):  # reaped before the open, or between the open and the read
-        return []
-    return stat.rpartition(")")[2].split()
 
 
 def process_has_ended(pid: int) -> bool:

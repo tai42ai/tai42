@@ -23,6 +23,7 @@ from __future__ import annotations
 import sys
 from typing import Annotated, Any, Protocol
 
+import click
 import typer
 
 from tai42_cli.commands._common import (
@@ -88,7 +89,7 @@ def _resolve_token(token: str | None) -> str:
     if token is not None:
         return token
     if _stdin_is_interactive():
-        return typer.prompt("Setup token", hide_input=True)
+        return click.prompt("Setup token", hide_input=True, err=True)
     raise typer.BadParameter("pass --token, set TAI_SETUP_TOKEN, or pipe the token with --token -")
 
 
@@ -121,10 +122,10 @@ def _prompt_login(kinds: list[str]) -> dict[str, Any] | None:
     """
     if not _stdin_is_interactive():
         raise typer.BadParameter("choose --password/--password-file, --invite, or --no-login")
-    if not typer.confirm("Attach the owner's login now? (No = keys only)"):
+    if not click.confirm("Attach the owner's login now? (No = keys only)", err=True):
         return None
-    email = typer.prompt("Email")
-    password = typer.prompt("Password", hide_input=True, confirmation_prompt=True)
+    email = click.prompt("Email", err=True)
+    password = click.prompt("Password", hide_input=True, confirmation_prompt=True, err=True)
     return _password_login(kinds, email, password)
 
 

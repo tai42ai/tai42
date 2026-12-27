@@ -240,7 +240,7 @@ class StoredTemplates:
         """Start with no template stored."""
         self.templates: dict[str, str] = {}
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         """Render ``text`` from its inline content or its stored template."""
         if text.content is not None:
             return text.content

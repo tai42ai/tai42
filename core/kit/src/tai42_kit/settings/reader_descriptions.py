@@ -67,7 +67,6 @@ class EnvReader(BaseModel):
     qualname: str
     nested_delimiter: str | None
     nested_max_split: int | None
-    case_sensitive: bool
     fields: tuple[EnvReaderField, ...]
 
 
@@ -94,36 +93,22 @@ def _alias_strings(field_info: FieldInfo) -> tuple[str, ...]:
 def _describe(cls: type[BaseSettings], field_type: Callable[[str, FieldInfo], str]) -> EnvReader:
     """The description of ``cls``, each scalar field's JSON-schema type given by ``field_type``."""
     config = cls.model_config
-    env_prefix = config.get("env_prefix", "")
-    case_sensitive = bool(config.get("case_sensitive"))
     fields: list[EnvReaderField] = []
     for name, field_info in cls.model_fields.items():
         member = _settings_member(field_info.annotation)
-        if member is not None:
-            # A nested group is read as JSON under ``env_prefix + name``, its alias aside.
-            env_name = env_prefix + name
-            fields.append(
-                EnvReaderField(
-                    name=name,
-                    env_names=(env_name if case_sensitive else env_name.upper(),),
-                    aliases=_alias_strings(field_info),
-                    nested=_qualname(member),
-                )
-            )
-            continue
         fields.append(
             EnvReaderField(
                 name=name,
-                env_names=tuple(_accepted_env_vars(name, field_info, env_prefix, case_sensitive)),
+                env_names=tuple(_accepted_env_vars(name, field_info, config)),
                 aliases=_alias_strings(field_info),
-                complex=field_type(name, field_info) in _COMPLEX_TYPES,
+                nested=None if member is None else _qualname(member),
+                complex=member is None and field_type(name, field_info) in _COMPLEX_TYPES,
             )
         )
     return EnvReader(
         qualname=_qualname(cls),
         nested_delimiter=config.get("env_nested_delimiter") or None,
         nested_max_split=config.get("env_nested_max_split") or None,
-        case_sensitive=case_sensitive,
         fields=tuple(fields),
     )
 

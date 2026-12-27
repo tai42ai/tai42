@@ -55,9 +55,13 @@ class ConfigReloadMixin(LifecycleState):
 
         The env is applied under the fleet's deployment ownership, read from the bus census on
         the serving loop (a census the bus cannot answer is judged by the fleet's names last read,
-        logged): a stored key any worker's deployment sets is not applied.
+        logged): a stored key any worker's deployment sets is not applied. A store whose env was
+        never written is an empty env, as at boot.
         """
-        env = self._config_manager.read_env()
+        try:
+            env = self._config_manager.read_env()
+        except FileNotFoundError:
+            env = {}
 
         from tai42_skeleton.app.epoch import build_and_swap_epoch
         from tai42_skeleton.config.deployment_env import resolve_deployment_ownership

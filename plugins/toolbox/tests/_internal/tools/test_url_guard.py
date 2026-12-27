@@ -32,7 +32,7 @@ def _enable(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> UrlGuardSettings:
 def test_http_tool_rejects_a_hostless_url(monkeypatch: pytest.MonkeyPatch) -> None:
     _enable(monkeypatch)
     with pytest.raises(UrlGuardError, match="no host"):
-        asyncio.run(request("file:///etc/passwd"))
+        asyncio.run(request("http:///x"))
 
 
 @pytest.mark.usefixtures("curl_app")
@@ -122,36 +122,20 @@ def test_http_tool_pins_each_host_in_a_pooled_session(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.usefixtures("curl_app")
+@pytest.mark.parametrize("given_in", ["session_params", "request_params"])
+@pytest.mark.parametrize(
+    "proxy", [{"proxies": {"all": "http://10.0.0.1:8888"}}, {"proxy": "http://169.254.169.254:80"}]
+)
 def test_http_tool_rejects_a_caller_proxy_at_an_internal_address(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any
+    monkeypatch: pytest.MonkeyPatch, local_server: Any, proxy: dict[str, Any], given_in: str
 ) -> None:
     # curl's native path leaves a caller proxy unguarded, so the guard validates each proxy host
     # and rejects an internal one before any request.
     _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
-    with pytest.raises(UrlGuardError):
-        asyncio.run(
-            request(
-                f"{local_server.base_url}/ok",
-                session_params={"proxies": {"all": "http://10.0.0.1:8888"}},
-            )
-        )
+    params: dict[str, Any] = {given_in: proxy}
+    with pytest.raises(UrlGuardError, match="non-public address"):
+        asyncio.run(request(f"{local_server.base_url}/ok", **params))
     # The proxy was rejected up front; the destination server was never reached.
-    assert local_server.requests == []
-
-
-@pytest.mark.usefixtures("curl_app")
-def test_http_tool_rejects_a_caller_proxy_string_at_an_internal_address(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any
-) -> None:
-    # curl's singular ``proxy`` string form is validated too.
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
-    with pytest.raises(UrlGuardError):
-        asyncio.run(
-            request(
-                f"{local_server.base_url}/ok",
-                session_params={"proxy": "http://169.254.169.254:80"},
-            )
-        )
     assert local_server.requests == []
 
 
@@ -164,18 +148,18 @@ class _FakeResp:
         self.cookies: dict[str, str] = {}
         self.history: list[Any] = []
         self.header_size = 0
-        self.charset: str | None = "utf-8"
-        self.encoding: str | None = None
+        self.encoding = "utf-8"
+        self.astream_task = asyncio.ensure_future(asyncio.sleep(0))
 
     async def aiter_content(self) -> Any:
         yield b"ok"
 
-    async def aclose(self) -> None:
-        return None
-
 
 class _FakeCookies:
     def clear(self) -> None:
+        return None
+
+    def update(self, cookies: Any) -> None:
         return None
 
 
@@ -214,9 +198,9 @@ class _FakeApp:
 
 def test_http_tool_pins_a_caller_proxy_to_its_validated_ip(monkeypatch: pytest.MonkeyPatch) -> None:
     """A caller-supplied proxy that passes the guard is pinned to its validated address in curl's
-    RESOLVE map (closing DNS-rebinding on the proxy hop), so the map carries a proxy pin alongside
-    the destination pin."""
-    from curl_cffi import CurlOpt
+    RESOLVE map (closing DNS-rebinding on the proxy hop), and every connection past it is sent to
+    the destination's validated address. The session's own options are back once the call ends."""
+    from curl_cffi import CurlOpt, ffi
 
     from tai42_toolbox._internal.tools import http_client
 
@@ -237,10 +221,9 @@ def test_http_tool_pins_a_caller_proxy_to_its_validated_ip(monkeypatch: pytest.M
         )
     )
 
-    resolve_map = session.captured_options[CurlOpt.RESOLVE]
-    # The destination pin and the proxy pin both reach curl's RESOLVE map.
-    assert "dest.example:80:203.0.113.1" in resolve_map
-    assert "proxy.example:8080:203.0.113.9" in resolve_map
+    assert session.captured_options[CurlOpt.RESOLVE] == ["proxy.example:8080:203.0.113.9"]
+    assert ffi.string(session.captured_options[CurlOpt.CONNECT_TO].data) == b"::203.0.113.1:"
+    assert session.curl_options == {}
 
 
 def test_validate_proxies_returns_pins_for_each_proxy(monkeypatch: pytest.MonkeyPatch) -> None:

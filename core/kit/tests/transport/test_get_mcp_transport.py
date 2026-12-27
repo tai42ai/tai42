@@ -4,6 +4,8 @@ a command server gets fastmcp's stdio transport carrying its resolved command an
 Every kit-built MCP HTTP client keeps its idle connections for
 ``MCP_CLIENT_KEEPALIVE_EXPIRY_SECONDS``."""
 
+import asyncio
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -11,15 +13,20 @@ import pytest
 from fastmcp.client.transports.http import StreamableHttpTransport
 from fastmcp.client.transports.sse import SSETransport
 from fastmcp.client.transports.stdio import StdioTransport
-from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
+from mcp.server.fastmcp import FastMCP
+from mcp.shared._httpx_utils import MCP_DEFAULT_TIMEOUT
 from pydantic import ValidationError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.transport import Transport
 
 from tai42_kit.clients.settings import MCPClientSettings
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.transport import HTTPUDSTransport, SSEUDSTransport, get_mcp_transport
+from tai42_kit.transport import utils as transport_utils
 from tai42_kit.transport.mcp_http import mcp_http_client, mcp_http_limits
+
+from .served_mcp import served_on_a_port
 
 
 def _pool_of(client: httpx.AsyncClient) -> Any:
@@ -118,7 +125,7 @@ async def test_the_kit_client_keeps_idle_connections_for_the_setting():
         assert pool._max_connections == 100
         assert pool._max_keepalive_connections == 20
         assert client.follow_redirects is True
-        assert client.timeout == httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT)
+        assert client.timeout == httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=None)
 
 
 async def test_the_keepalive_expiry_follows_the_setting(monkeypatch: pytest.MonkeyPatch):
@@ -132,12 +139,36 @@ async def test_the_keepalive_expiry_follows_the_setting(monkeypatch: pytest.Monk
 
 async def test_the_kit_client_carries_what_the_transport_passes():
     auth = httpx.BasicAuth("alice", "pw")
-    timeout = httpx.Timeout(30.0, read=7.0)
+    timeout = httpx.Timeout(connect=1.0, read=2.0, write=3.0, pool=4.0)
 
     async with mcp_http_client(headers={"X-Key": "v"}, auth=auth, follow_redirects=True, timeout=timeout) as client:
         assert client.headers["X-Key"] == "v"
         assert client.auth is auth
-        assert client.timeout == timeout
+        assert client.timeout == httpx.Timeout(connect=1.0, read=None, write=3.0, pool=4.0)
+
+
+@pytest.mark.parametrize("protocol", ["http", "sse"])
+async def test_a_connected_remote_transports_client_has_no_read_timeout(
+    monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    clients: list[httpx.AsyncClient] = []
+
+    def recorded(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        clients.append(mcp_http_client(*args, **kwargs))
+        return clients[-1]
+
+    server = FastMCP("plain")
+    app = server.streamable_http_app() if protocol == "http" else server.sse_app()
+
+    async with served_on_a_port(app) as origin, asyncio.timeout(WAIT_TIMEOUT_S):
+        url = f"{origin}/mcp" if protocol == "http" else f"{origin}/sse"
+        monkeypatch.setattr(transport_utils, "mcp_http_client", recorded)
+        transport = get_mcp_transport(TaiMCPConfig(title="srv", config=MCPConfig(url=url)))
+        async with transport.connect_session(read_timeout_seconds=timedelta(seconds=20)) as session:
+            await session.initialize()
+
+    assert clients
+    assert all(client.timeout.read is None for client in clients)
 
 
 def test_the_kit_client_refuses_an_unknown_keyword():

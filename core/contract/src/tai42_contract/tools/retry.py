@@ -39,8 +39,11 @@ DEFAULT_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset({ErrorKind.TIMED_OUT, 
 
 #: Kinds a policy may never declare retryable: an UNKNOWN failure is one nothing
 #: classified (blind-retrying it is the exact hazard the allowlist exists to
-#: prevent), and a cancellation is a control-flow signal, not a failure.
-NEVER_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset({ErrorKind.UNKNOWN, ErrorKind.CANCELLED})
+#: prevent), a cancellation is a control-flow signal, not a failure, and a landed
+#: act is never repeated.
+NEVER_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset(
+    {ErrorKind.UNKNOWN, ErrorKind.CANCELLED, ErrorKind.COMPLETION_OWED}
+)
 
 #: Hard ceiling on ``max_attempts`` — bounded by construction, so a declaration
 #: can never spin a dispatch into an effectively unbounded loop.
@@ -52,11 +55,11 @@ class ToolRetryBackoff(BaseModel):
 
     Attempt ``n`` waits ``min(cap_seconds, initial_seconds * multiplier**(n-1))`` before attempt
     ``n+1``. A server-provided ``retry_after`` on the failed attempt's error WIDENS the wait when
-    it asks for longer (the medium's own ask wins, even past the cap — the cap bounds the
-    platform's growth, not the server's explicit request).
+    it asks for longer, even past the cap, up to five minutes: the cap bounds the platform's
+    growth, the five minutes one wait the server asked for.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     initial_seconds: float = Field(default=1.0, gt=0)
     multiplier: float = Field(default=2.0, ge=1.0)
@@ -93,7 +96,7 @@ class ToolRetryPolicy(BaseModel):
     allowlisted kind is never retried.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     max_attempts: int = Field(ge=1, le=MAX_ATTEMPTS_CEILING)
     backoff: ToolRetryBackoff = ToolRetryBackoff()

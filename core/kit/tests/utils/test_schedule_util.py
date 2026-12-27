@@ -89,6 +89,26 @@ class TestNormalizeSchedule:
         out = normalize_schedule({"type": "crontab", "expression": "0 0 * * *", "hour": "6"})
         assert out == CrontabCadence(minute="0", hour="6")
 
+    @pytest.mark.parametrize(
+        ("spec", "key"),
+        [
+            ({"type": "interval", "every": 5, "unit": "hours"}, "unit"),
+            ({"type": "crontab", "expr": "0 9 * * *"}, "expr"),
+            ({"type": "crontab", "expression": "0 9 * * *", "timezone": "UTC"}, "timezone"),
+        ],
+    )
+    def test_a_friendly_key_the_form_does_not_know_is_refused_by_name(self, spec, key):
+        with pytest.raises(ValueError, match=rf"^unknown {spec['type']} schedule key '{key}'; the keys are "):
+            normalize_schedule(spec)
+
+    def test_every_unknown_friendly_key_is_named(self):
+        with pytest.raises(ValueError, match=r"^unknown interval schedule keys 'at', 'unit'; "):
+            normalize_schedule({"type": "interval", "every": 5, "unit": "hours", "at": 1})
+
+    def test_a_friendly_crontab_naming_no_expression_and_no_field_is_refused(self):
+        with pytest.raises(ValueError, match=r"^crontab schedule requires 'expression' or one of 'minute', "):
+            normalize_schedule({"type": "crontab"})
+
     def test_a_redbeat_tagged_mapping_is_refused(self):
         with pytest.raises(ValueError, match="unsupported schedule spec: dict"):
             normalize_schedule({"__type__": "interval", "every": 10, "relative": False})

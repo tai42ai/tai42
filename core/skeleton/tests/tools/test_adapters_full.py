@@ -12,13 +12,24 @@ from __future__ import annotations
 import asyncio
 import inspect
 import keyword
-from typing import ClassVar, cast
+import uuid
+from datetime import date
+from typing import Annotated, Any, ClassVar, Literal, cast
 from unittest.mock import patch
 
 import mcp.types
 import pytest
 from langchain_core.tools import BaseTool
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Strict,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+)
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.utils.unset import UNSET
 
@@ -29,6 +40,7 @@ from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     _build_input_model,
     _build_input_value,
     _build_output_schema,
+    _build_signature,
     mcp_tool_call_wrapper,
     mcp_tool_to_func,
 )
@@ -179,7 +191,6 @@ def _declared_names(func) -> set[str]:
 def test_build_signature_advertises_a_field_default_and_leaves_the_parameter_unset():
     # A required field maps to ``Parameter.empty``; a field WITH a default maps to
     # ``UNSET`` and carries its default on the parameter's advertised schema.
-    from tai42_skeleton.tools.adapters.mcp_tool_to_func import _build_signature
 
     class _M(BaseModel):
         q: str
@@ -545,8 +556,10 @@ def test_lc_tool_model_schema_sync_with_default_factory():
     func = lc_tool_to_func(_EchoTool(), async_mode=False)
     params = inspect.signature(func).parameters
     assert set(params) == {"x", "y", "tags"}
-    # A default_factory field synthesizes its real default ([]), not None.
-    assert params["tags"].default == []
+    # An optional parameter is left unset, so the tool fills its own default.
+    assert params["x"].default is inspect.Parameter.empty
+    assert params["y"].default is UNSET
+    assert params["tags"].default is UNSET
     assert func(x=1) == {"x": 1, "y": "hi", "tags": []}
 
 
@@ -646,6 +659,21 @@ def test_lc_tool_with_an_open_args_schema_passes_its_undeclared_keys():
         func(x=1, k="s")
 
 
+def test_an_open_root_shows_the_limits_of_its_undeclared_values():
+    tool = mcp.types.Tool(
+        name="t",
+        inputSchema={
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "additionalProperties": {"type": "integer", "maximum": 3},
+        },
+    )
+    sig = _build_signature(input_root(_build_input_model(tool, 50), "t"), {}, 50)
+
+    shown = TypeAdapter(sig.parameters["extra"].annotation).json_schema()
+    assert (shown["type"], shown["maximum"]) == ("integer", 3)
+
+
 class _NoneArgs(BaseModel):
     n: int | None = 5
 
@@ -664,8 +692,97 @@ def test_lc_tool_preserves_explicit_none():
     # An explicitly-passed ``None`` (differing from the default 5) is preserved,
     # not silently dropped as ``exclude_none`` would.
     assert func(n=None) == {"n": None}
-    # A value equal to the default drops from the forwarded dict; the tool fills it.
     assert func(n=5) == {"n": 5}
+    assert func() == {"n": 5}
+
+
+def _lc_tool(schema: type[BaseModel]) -> BaseTool:
+    """A toolkit tool of ``schema`` that answers the arguments it ran on."""
+
+    class _AnswersItsArguments(BaseTool):
+        name: str = "answers"
+        description: str = "answers its arguments"
+        args_schema: type = schema
+
+        def _run(self, **kwargs: Any) -> dict[str, Any]:
+            return kwargs
+
+    return _AnswersItsArguments()
+
+
+class _Forecast(BaseModel):
+    days: int = Field(description="How many days ahead.", ge=1, le=9)
+    unit: Annotated[str, StringConstraints(max_length=3)] = Field(default="C", description="The unit.")
+    day: Annotated[date, Strict()] = date(2026, 1, 2)
+    label: Annotated[str, AfterValidator(lambda text: f"{text}!")] = "x"
+
+
+def test_lc_tool_parameters_carry_their_descriptions_and_bounds():
+    func = lc_tool_to_func(_lc_tool(_Forecast), async_mode=False)
+    parameters = inspect.signature(func).parameters
+
+    assert TypeAdapter(parameters["days"].annotation).json_schema() == {
+        "type": "integer",
+        "description": "How many days ahead.",
+        "minimum": 1,
+        "maximum": 9,
+    }
+    assert TypeAdapter(parameters["unit"].annotation).json_schema() == {
+        "type": "string",
+        "description": "The unit.",
+        "maxLength": 3,
+        "default": "C",
+    }
+    assert TypeAdapter(parameters["day"].annotation).json_schema() == {
+        "type": "string",
+        "format": "date",
+        "default": "2026-01-02",
+    }
+    with pytest.raises(ValidationError):
+        TypeAdapter(parameters["days"].annotation).validate_python(0)
+    # What changes a value stays with the tool's own schema, so it runs on the value the caller gave.
+    assert TypeAdapter(parameters["label"].annotation).validate_python("a") == "a"
+    assert TypeAdapter(parameters["day"].annotation).validate_python("2026-03-04") == date(2026, 3, 4)
+
+
+class _Mail(BaseModel):
+    via: Literal["mail"] = "mail"
+    retries: int = 1
+
+
+class _Text(BaseModel):
+    via: Literal["text"] = "text"
+    retries: int = 1
+    note: str = cast(str, None)
+
+
+class _Send(BaseModel):
+    how: _Mail | _Text
+
+
+class _TaggedSend(BaseModel):
+    how: _Mail | _Text = Field(discriminator="via")
+
+
+@pytest.mark.parametrize("schema", [_Send, _TaggedSend])
+def test_lc_tool_runs_on_the_shape_the_caller_sent(schema: type[BaseModel]):
+    func = lc_tool_to_func(_lc_tool(schema), async_mode=False)
+
+    assert func(how={"via": "text", "retries": 7}) == {"how": _Text(retries=7)}
+
+
+class _Request(BaseModel):
+    request_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    limit: int = cast(int, None)
+
+
+def test_lc_tool_makes_a_generated_default_anew_on_every_call():
+    func = lc_tool_to_func(_lc_tool(_Request), async_mode=False)
+    first, second = func(), func()
+
+    assert first["request_id"] != second["request_id"]
+    assert first["limit"] is None
+    assert func(request_id="r")["request_id"] == "r"
 
 
 def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside_it(provider_g):

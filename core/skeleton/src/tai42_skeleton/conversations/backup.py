@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.conversations import ConversationRoute, ConversationRouteBody
 from tai42_contract.states.errors import StatesError
+from tai42_kit.backup.report import section_report
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
@@ -39,7 +40,7 @@ logger = logging.getLogger(__name__)
 def _empty_report() -> BackupSectionReport:
     # ``skipped_existing`` (routes left untouched under ``skip``) and the once-shown
     # ``new_callback_secrets`` are this section's own counts, so they ride ``details``.
-    return BackupSectionReport(details={"skipped_existing": 0, "new_callback_secrets": []})
+    return section_report(BackupSectionReport(details={"skipped_existing": 0, "new_callback_secrets": []}))
 
 
 async def export_conversation_routes() -> dict[str, Any]:
@@ -152,8 +153,9 @@ async def import_conversation_routes(
     write service the create door uses (the bind check, the expressions, the canonical
     ``(channel, our_identity)`` claim, the store's door-flip refusal). A row failing any of these
     is a per-row rejection in the report, never an aborted restore of the rest; a store or
-    transport failure fails the section. The target's existence is not checked: a route may name
-    a target a later section restores or a later registration provides.
+    transport failure fails the section, which keeps the report of the rows before it. The target's
+    existence is not checked: a route may name a target a later section restores or a later
+    registration provides.
     """
     if not isinstance(payload, dict):
         raise ValueError(f"conversations section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour

@@ -97,8 +97,9 @@ async def put_state_template(
     A replace recomposes the schema of every state the template is attached to. A state whose stored records the new
     schema removes or narrows a field of, or does not fit, refuses the whole replace by name, unless ``migration``
     (``{"program": "<jq>"}``) rewrites them: the program runs once per stored document of every attached state, where
-    ``.`` is the part of the document at the attach path, ``$subject`` its subject and ``$parameters`` the attachment's
-    parameters, and emits that part in the new shape. Every state is rewritten in one transaction, or nothing changes.
+    ``.`` is the part of the document at the attach path, ``$subject`` its subject, ``$parameters`` the attachment's
+    parameters and ``$declarations`` its declarations, and emits that part in the new shape. Every state is rewritten in
+    one transaction, or nothing changes.
     ``version`` answers the template's new version and ``migrated`` how many documents were rewritten over all states.
     """
     doc = validate_body(

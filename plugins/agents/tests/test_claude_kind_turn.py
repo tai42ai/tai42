@@ -162,7 +162,7 @@ def test_the_turn_an_attach_found_running_is_gone_on_with_and_a_turn_after_it_is
     run(scenario)
 
 
-def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_read_on() -> None:
+def test_a_turn_the_platform_closes_early_is_stopped_and_waited_out_and_the_next_one_runs() -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
         events = kind.turn(rt, ResolvedInput(turn=3, text="Go"))
@@ -171,15 +171,72 @@ def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_rea
         assert (await read(relay))["type"] == "turn"
         send(relay, final(1, 3, "Half"))
         assert await first == final_event("Half", "life/1")
-        await events.aclose()
+        closing = asyncio.create_task(events.aclose())
+        stop = await read(relay)
+        assert (stop["type"], stop["turn"]) == ("interrupt", 3)
         assert await acks(relay, 1) == [1]
-        send(relay, TurnDoneFrame(seq=2, turn=3))
+        send(relay, TakenFrame(id=stop["id"]), final(2, 3, "Late"))
         assert await acks(relay, 1) == [2]
+        await let_run(20)
+        assert not closing.done()
+        send(relay, TurnDoneFrame(seq=3, turn=3))
+        await closing
+        assert await acks(relay, 1) == [3]
         next_turn = aiter(kind.turn(rt, ResolvedInput(turn=4, text="Next")))
         waiting = asyncio.ensure_future(anext(next_turn))
         assert (await read(relay))["turn"] == 4
-        send(relay, final(3, 4, "Done"))
-        assert await waiting == final_event("Done", "life/3")
+        send(relay, final(4, 4, "Done"))
+        assert await waiting == final_event("Done", "life/4")
+
+    run(scenario)
+
+
+def test_a_turn_the_platform_closes_early_answers_its_calls_ended_and_is_stopped_without_waiting() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        bridge = rt._bridge = HeldBridge()
+        events = kind.turn(rt, ResolvedInput(turn=3, text="Go"))
+        assert isinstance(events, AsyncGenerator)
+        first = asyncio.ensure_future(anext(events))
+        assert (await read(relay))["type"] == "turn"
+        send(relay, CallFrame(seq=1, turn=3, call_id="c1", name="relay_send", arguments={}), final(2, 3, "Half"))
+        assert await first == final_event("Half", "life/2")
+        closing = asyncio.create_task(events.aclose())
+        # The event's ``ack`` is written beside them.
+        told = [frame for frame in [await read(relay) for _ in range(3)] if frame["type"] != "ack"]
+        ended = {"type": "call_result", "call_id": "c1", "ok": False, "error": "turn 3 ended"}
+        assert told == [ended, {"type": "interrupt", "id": told[1]["id"], "turn": 3}]
+        send(relay, TakenFrame(id=told[1]["id"]), TurnDoneFrame(seq=3, turn=3))
+        await closing
+        assert await acks(relay, 1) == [3]
+        bridge.release.set()
+        await let_run(20)
+        assert relay.written.empty()
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("end", ["engine_gone", "engine_protocol"])
+def test_a_turn_closed_early_is_waited_for_no_longer_than_its_relays(end: str) -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        events = kind.turn(rt, ResolvedInput(turn=3, text="Go"))
+        assert isinstance(events, AsyncGenerator)
+        first = asyncio.ensure_future(anext(events))
+        assert (await read(relay))["type"] == "turn"
+        send(relay, final(1, 3, "Half"))
+        await first
+        closing = asyncio.create_task(events.aclose())
+        assert (await read(relay))["type"] == "interrupt"
+        assert await acks(relay, 1) == [1]
+        if end == "engine_gone":
+            relay.exit(1)
+            (await next_relay(rt)).exit(REFUSED)
+        else:
+            relay.send(b"no frame\n")
+        await closing
+        assert rt.gone == ([ENGINE_ENDED] if end == "engine_gone" else [])
+        assert rt.failures == []
 
     run(scenario)
 
@@ -494,7 +551,7 @@ def test_the_engines_end_is_reported_and_then_ends_the_turn_with_its_usage(figur
         ending = asyncio.ensure_future(anext(events))
         relay.exit(1)
         (await next_relay(rt)).exit(REFUSED)
-        assert await ending == (usage("life/1", 2) if figures else usage(None))
+        assert await ending == usage(None, 2 if figures else None)
         assert rt.gone == [ENGINE_ENDED]
         with pytest.raises(StopAsyncIteration):
             await anext(events)

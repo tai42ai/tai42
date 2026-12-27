@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from tai42_contract.channels import Channel, ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import AnswerPart, channel_door, current_conversation_turn, door_channel
+from tai42_contract.conversations import AnswerPart, channel_door, door_channel
 from tai42_contract.interactions import MediaItem
 from tai42_contract.monitoring import MonitoringLevel
 
@@ -42,6 +42,7 @@ from tai42_skeleton.conversations.record_send import SendEndStatus, SendPlacemen
 from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, send_route
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn_lead import turn_lead_record
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.runs.recorded_values import named_error_text
 
@@ -113,28 +114,18 @@ def notification_media(notification: ChannelNotification) -> list[MediaItem]:
     return _parts_media([notification_part(notification)])
 
 
-async def _thread_for(route: ConversationRoute, address: str) -> str:
-    from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
-
-    multichannel = await _multichannel_context(
-        route,
-        address=address,
-        accountable=address,
-    )
-    return await _resolve_thread_id(route, multichannel, address)
-
-
 async def _attribute(store: ConversationRecordStore, route: ConversationRoute, address: str) -> _Placement:
     """The thread of ``address`` on ``route``, or the ambient turn's own thread when it is that turn's participant."""
+    # Deferred: the turn package reads this module.
+    from tai42_skeleton.conversations.turn.routing import resolve_thread_id
+
     client_address = canonical_address(address)
-    thread_id = await _thread_for(route, client_address)
+    thread_id = await resolve_thread_id(route, client_address)
     turn_message_id = None
-    turn = current_conversation_turn()
-    if turn is not None and turn.route_name == route.route_name:
-        lead = await store.get_record(turn.message_id)
-        if lead is not None and lead.route_name == route.route_name and lead.client_address == client_address:
-            thread_id = lead.thread_id
-            turn_message_id = turn.message_id
+    lead = await turn_lead_record(store)
+    if lead is not None and lead.route_name == route.route_name and lead.client_address == client_address:
+        thread_id = lead.thread_id
+        turn_message_id = lead.message_id
     if route.our_identity is None:
         raise RuntimeError(f"conversations: channel route {route.route_name!r} carries no our_identity")
     return _Placement(

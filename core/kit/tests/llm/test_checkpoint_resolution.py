@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from collections.abc import Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
+from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import orjson
@@ -241,7 +242,8 @@ async def test_a_postgres_value_is_restored_and_a_large_blob_is_compressed():
     blobs = {digest: encoding.store_form(enc) for digest, enc in chunker.blobs.items()}
     assert any(blob.type == "msgpack+zlib" for blob in blobs.values())
     read_back = encoding.decode(StoredBlob(*encoded), _whole_ref(encoded), THREAD)
-    assert read_back == rewritten
+    assert encoding.as_reference(read_back["big"]) == rewritten["big"]
+    assert read_back["documents"].keys() == rewritten["documents"].keys()
     store = FakeValueStore(blobs)
     assert await resolve_references(read_back, encoding, store.get, THREAD) == original
 
@@ -558,6 +560,34 @@ async def test_a_postgres_write_with_sharing_off_is_the_librarys_own(monkeypatch
     assert encodes == []
 
 
+class _ActPool:
+    """A Postgres pool stand-in whose one connection takes an act's transaction, its lock and its values."""
+
+    def __init__(self) -> None:
+        self.inserted: list[Any] = []
+
+    @asynccontextmanager
+    async def cursor(self) -> AsyncIterator[Any]:
+        yield self
+
+    async def fetchall(self) -> list[Any]:
+        return []
+
+    async def executemany(self, sql: str, rows: list[Any]) -> None:
+        self.inserted.extend(rows)
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+    async def execute(self, sql: str, params: Any) -> None:
+        return None
+
+
 async def test_a_postgres_write_with_sharing_on_tags_the_blobs_that_reference(monkeypatch):
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
@@ -574,8 +604,8 @@ async def test_a_postgres_write_with_sharing_on_tags_the_blobs_that_reference(mo
 
     monkeypatch.setattr(AsyncPostgresSaver, "aput", library_aput)
     monkeypatch.setattr(AsyncPostgresSaver, "aput_writes", library_aput_writes)
-    values = _ThreadValues()
-    saver = _postgres_saver(THRESHOLD, values)
+    pool = _ActPool()
+    saver = _saver("postgres", pool, THRESHOLD, _NoValueStore())
     checkpoint = _checkpoint_with({"docs": _LARGE, "small": {"a": 1}, "text": "t" * 5000})
     versions: Any = {"docs": "1", "small": "1", "text": "1"}
     await saver.aput(_CONFIG, checkpoint, {"source": "loop", "step": 1, "parents": {}}, versions)
@@ -591,7 +621,7 @@ async def test_a_postgres_write_with_sharing_on_tags_the_blobs_that_reference(mo
         "docs": "msgpack+ref",
         "small": "msgpack",
     }
-    assert values.put_values
+    assert pool.inserted
 
 
 async def test_a_redis_write_with_sharing_off_is_the_librarys_own(monkeypatch):

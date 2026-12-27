@@ -5,16 +5,29 @@ A state record ``{key}`` legitimately carries ``/`` (a thread key is
 record doors are raw-path-matched, so the resolver keeps the encoded slash to ONE segment
 and resolves them to their protected resource — while an encoded slash on ANY OTHER route
 is fenced off fail-closed (the router would decode it and serve a different path).
+
+A request whose path holds an empty or dot segment is refused before any handler: the router
+serves the path as sent, the folded form names another route.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Route
+from starlette.types import Message
 
-from tai42_skeleton.access_control.path_canon import MalformedPathError
+from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
+from tai42_skeleton.access_control.settings import AccessControlSettings
+
+from .conftest import FakeAccessControlPg
 
 _RECORD = "/api/states/s/records/agent/a-42/thread/bridge:web:acme.example.com%2F+1555%2Fu-42"
 
@@ -28,7 +41,10 @@ def _routes_imported() -> Iterator[None]:
     from tai42_skeleton.app import instance
 
     with tai42_app.bound(instance.build_app()):
-        import tai42_skeleton.routers.states  # noqa: F401 - registers the record doors
+        import tai42_skeleton.routers.login
+        import tai42_skeleton.routers.sessions
+        import tai42_skeleton.routers.states
+        import tai42_skeleton.routers.storage  # noqa: F401 - registers the doors the tests resolve
 
         reset_route_index()
         yield
@@ -74,10 +90,10 @@ def test_encoded_slash_matching_the_spa_catch_all_is_refused():
         resolve_route_meta("/api%2Fsecret", "GET")
 
 
-def test_a_traversal_in_the_record_path_is_normalized_not_followed_to_the_door():
-    # A ``..`` (plain or percent-encoded) is dot-resolved per decoded segment BEFORE route
-    # matching, so it cannot smuggle a traversal into the record door: it pops the segment
-    # ahead of it and lands on a different path, which is not the record route.
+def test_a_traversal_in_a_stored_path_is_normalized_not_followed_to_the_door():
+    # A ``..`` (plain or percent-encoded) of a stored or configured path is dot-resolved per
+    # decoded segment BEFORE route matching: it pops the segment ahead of it and lands on a
+    # different path, which is not the record route.
     for traversal in ("thread/..", "thread/%2E%2E"):
         meta = resolve_route_meta(f"/api/states/s/records/agent/a-42/{traversal}/plain", "GET")
         assert meta is None or meta.name != "read_state_record"
@@ -98,3 +114,78 @@ def test_a_key_whose_tail_is_a_subaction_resolves_to_the_record_door():
     writes = resolve_route_meta("/api/states/s/records/agent/a-42/thread/conv%2Fx/writes", "GET")
     assert writes is not None
     assert writes.name == "list_state_writes"
+
+
+def test_the_address_of_a_whole_workspace_resolves_to_the_files_route():
+    # The final ``.`` names the workspace itself: it is a segment of its own, plain or encoded.
+    for sent in ("/api/sessions/s1/files/%2E", "/api/sessions/s1/files/."):
+        canonical = request_canonical_path({"raw_path": sent.encode("ascii"), "path": "/api/sessions/s1/files/."})
+        assert canonical == "/api/sessions/s1/files/."
+        meta = resolve_route_meta(canonical, "GET")
+        assert meta is not None
+        assert meta.path == "/api/sessions/{session_id}/files/{path:path}"
+
+
+_PUBLIC_PROBE = "/api/probe-page"
+
+
+async def _answer(request: Request) -> Response:
+    return PlainTextResponse("reached")
+
+
+async def _unauthenticated_status(raw_target: str) -> int:
+    """The status of a request with no credential, through the access-control stack and a real router."""
+    app = Starlette(
+        routes=[
+            Route(path, _answer, methods=["GET"])
+            for path in (
+                "/api/login/methods",
+                "/api/storage/entries/{resource_id:path}",
+                _PUBLIC_PROBE,
+                f"{_PUBLIC_PROBE}/{{rest:path}}",
+            )
+        ],
+        middleware=AuthAdapter(AccessControlSettings()).get_middleware(),
+    )
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "method": "GET",
+        "path": raw_target.replace("%2E", "."),
+        "raw_path": raw_target.encode("ascii"),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [],
+    }
+    await app(scope, receive, send)
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+@pytest.mark.parametrize(
+    ("raw_target", "status"),
+    [
+        ("/api/login/methods", 200),
+        ("/api/probe-page", 200),
+        ("/api/storage/entries/a", 401),
+        ("/api/storage/entries/../../login/methods", 403),
+        ("/api/storage/entries/%2E%2E/%2E%2E/login/methods", 403),
+        ("/api/probe-page/x/..", 403),
+        ("/api/probe-page//", 403),
+        ("/api/probe-page/./", 403),
+        ("/api/probe-page/.", 401),
+        ("/api/probe-page/%2E", 401),
+    ],
+)
+async def test_no_spelling_of_a_public_address_reaches_a_protected_handler_without_a_sign_in(
+    ac_env: FakeAccessControlPg, raw_target: str, status: int
+) -> None:
+    ac_env.add_route(_PUBLIC_PROBE, AccessControlSettings().public_resource_id)
+    ac_env.add_route("/api/probe-records", "things", pattern=rf"^{_PUBLIC_PROBE}/.+$")
+    assert await _unauthenticated_status(raw_target) == status

@@ -3,39 +3,52 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.agent_kinds import Acknowledged, AcknowledgedTurn, RewindResult, ShutdownResult
+from tai42_contract.agent_kinds import (
+    Acknowledged,
+    AcknowledgedTurn,
+    KindEvent,
+    ResolvedInput,
+    RewindResult,
+    ShutdownResult,
+)
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
 
 from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.protocol import (
     CLAUDE_AGENT_SDK_VERSION,
+    CallFrame,
     FailFrame,
     FatalFrame,
     HelloFrame,
     RewindResultFrame,
     ShutdownResultFrame,
     TakenFrame,
+    TurnDoneFrame,
 )
 from tai42_agents.claude_code.kind.credentials import CredentialPlacementError
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED, DeliveryEndedError
+from tai42_agents.claude_code.kind.rewind import RewindRefusedError
 
-from ._kind_engine import REFUSED, next_relay, read, send, started
+from ._kind_engine import HELLO, REFUSED, next_relay, read, send, started, usage
 from ._session_runtime_fake import (
     HOME_READ,
     ExecCall,
     FakeExecHandle,
     FakeSessionRuntime,
     FakeSessionSandbox,
+    HeldBridge,
     agent_template,
     exited,
 )
-from ._waits import DEADLINE_SECONDS, until
+from ._waits import DEADLINE_SECONDS, let_run, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
@@ -102,6 +115,43 @@ def test_one_sessions_shutdown_leaves_anothers_relay() -> None:
         await shut_down(kind, other, others)
 
     run(scenario)
+
+
+def test_a_call_still_running_when_its_engine_was_shut_down_is_answered_to_no_engine(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        bridge = rt._bridge = HeldBridge()
+        relay = await started(kind, rt)
+
+        async def turn() -> list[KindEvent]:
+            return [event async for event in kind.turn(rt, ResolvedInput(turn=1, text="Go"))]
+
+        running = asyncio.create_task(turn())
+        assert (await read(relay))["type"] == "turn"
+        send(relay, CallFrame(seq=1, turn=1, call_id="c1", name="relay_send", arguments={}))
+        await until(lambda: bridge.calls)
+        stopping = asyncio.create_task(kind.shutdown(rt))
+        frame = await read(relay)
+        send(relay, TurnDoneFrame(seq=2, turn=1), ShutdownResultFrame(id=frame["id"], ok=True))
+        assert await running == [usage("life/2")]
+        relay.exit(0)
+        assert (await stopping).failure is None
+
+        starting = asyncio.create_task(kind.start(rt))
+        later = await next_relay(rt)
+        send(later, replace(HELLO, engine_id="next"))
+        await starting
+        assert (await read(later))["held"] == []
+        bridge.release.set()
+        await let_run(20)
+        assert later.written.empty()
+        assert (rt.failures, rt.gone) == ([], [])
+
+    with caplog.at_level(logging.WARNING):
+        run(scenario)
+    assert caplog.records == []
 
 
 def test_a_hold_that_ends_ends_its_relay_and_is_not_kept() -> None:
@@ -335,9 +385,9 @@ def test_a_relay_the_sandbox_kills_ends_a_rewinds_wait() -> None:
         rewinding, relay, _ = await _rewinding(kind, rt)
         execs = len(rt.sandbox.execs)
         relay.exit(137, output_truncated=True)
-        with pytest.raises(DeliveryEndedError) as raised:
+        with pytest.raises(RewindRefusedError) as raised:
             await rewinding
-        assert str(raised.value) == RELAY_KILLED
+        assert str(raised.value).startswith(f"the end of the rewind to turn 2 is not known: {RELAY_KILLED}; ")
         assert rt.failures == [("relay_killed", RELAY_KILLED)]
         assert len(rt.sandbox.execs) == execs
 

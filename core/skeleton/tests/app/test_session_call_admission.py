@@ -239,6 +239,7 @@ async def test_no_call_is_admitted_outside_a_long_lived_stream() -> None:
 @dataclass
 class _RequestContext:
     request_id: object
+    request: Any = None
 
 
 @dataclass

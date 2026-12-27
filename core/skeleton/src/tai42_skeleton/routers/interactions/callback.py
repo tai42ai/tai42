@@ -7,7 +7,9 @@ never deleted, single-use is enforced by the answered-state guard in ``record_an
 and a duplicate callback resolves idempotently to 200. The door is NOT audience-gated —
 the ticket IS the authorization (an external-answer flow deliberately addresses
 outsiders); the ticket is delivered ONLY over the configured channel, so no stream or
-read frame ever carries it.
+read frame ever carries it. The door takes no platform sign-in: a credential a request
+presents is never verified as one, so the secret that locks a question may ride any header,
+``Authorization`` included.
 """
 
 from __future__ import annotations
@@ -38,7 +40,6 @@ from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entr
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
-from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import AskReply
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
@@ -50,9 +51,9 @@ from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.answer_check import check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import (
+    EXPIRY_ANSWERED_BY,
     EXTERNAL_CALLBACK_ANSWERED_BY,
     continuation_due_timing,
-    fire_continuation_after_claim,
 )
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
@@ -60,18 +61,15 @@ from tai42_skeleton.interactions.reaction import (
     enforce_submitted_check,
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore, ttl
 from tai42_skeleton.interactions.withdrawal import withdrawn_mark_refusal, withdrawn_refusal
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.interactions import (
-    _claim_storable_answer,
-    _reply_ttl,
-)
+from tai42_skeleton.operations.interactions import _claim_storable_answer, _let_the_run_go_on
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
-from .callback_envelope import callback_json, callback_post_size_guard
+from .callback_envelope import callback_json, callback_post
 from .form_controls import FormRenderError
 from .form_render import _render_form_page
 from .pages import (
@@ -193,7 +191,7 @@ async def _record_callback_answer(
             r,
             response,
             state.group_id,
-            _reply_ttl(state.request),
+            ttl.reply_ttl(state.request, settings.blocking_grace_seconds),
             ticket=ticket,
             ticket_ttl=settings.idle_ttl_seconds,
             continuation_horizon=due_horizon,
@@ -203,11 +201,9 @@ async def _record_callback_answer(
         return callback_json({"error": exc.message}, 400)
     if not claimed:
         return await _ended_reply(r, store, interaction_id, await store.get_state(r, interaction_id))
-    # This door claimed the answer: record the reply on the ask's send record, then fire an async
-    # park's stored continuation ONCE (the shared post-claim seam both answer doors run).
+    # Only the door that claimed the answer comes here, so the reply is recorded and the run goes on once.
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
-    await fire_continuation_after_claim(r, store, state.request, response)
-    await complete_owed_settle(r, store, interaction_id)
+    await _let_the_run_go_on(store, r, state.request, response)
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
 
 
@@ -219,19 +215,26 @@ async def _unheld_reply(r: Any, store: InteractionStore, interaction_id: str) ->
     return callback_json({"error": "not found"}, 404)
 
 
+def _closed_by_expiry(state: InteractionState) -> bool:
+    """Whether the question was closed by its own expiry, not by a person's answer."""
+    return state.response is not None and state.response.answered_by == EXPIRY_ANSWERED_BY
+
+
 async def _ended_reply(
     r: Any, store: InteractionStore, interaction_id: str, state: InteractionState | None
 ) -> JSONResponse:
-    """The reply to an answer whose question ended before it: gone, withdrawn, or answered by someone else.
+    """The reply to an answer whose question ended before it: gone, withdrawn, expired, or answered by someone else.
 
-    :func:`_unheld_reply` for a state gone, the withdrawn refusal (409) for a withdrawal, the idempotent
-    200 ``already_answered`` for an answer.
+    :func:`_unheld_reply` for a state gone, the withdrawn refusal (409) for a withdrawal, the uniform 404 for an
+    expiry, the idempotent 200 ``already_answered`` for an answer.
     """
     if state is None:
         return await _unheld_reply(r, store, interaction_id)
     withdrawn = withdrawn_refusal(state)
     if withdrawn is not None:
         return callback_json({"error": withdrawn}, 409)
+    if _closed_by_expiry(state):
+        return callback_json({"error": "not found"}, 404)
     return callback_json({"data": {"status": "already_answered"}}, 200)
 
 
@@ -548,14 +551,11 @@ async def _callback_post(
     if denied is not None:
         return denied
 
-    withdrawn = withdrawn_refusal(state)
-    if withdrawn is not None:
-        return callback_json({"error": withdrawn}, 409)
-    if state.status == "answered":
+    if state.status != "pending":
         # Idempotent duplicate handling (incl. provider retries after success);
         # the ticket is never deleted and its TTL was refreshed on claim. A bound
         # question reaches this only after passing verification above.
-        return callback_json({"data": {"status": "already_answered"}}, 200)
+        return await _ended_reply(r, store, interaction_id, state)
 
     if state.request.answer_format is not AnswerFormat.EXTERNAL:
         return await _claim_channel_typed(request, r, store, settings, ticket, interaction_id, state, raw)
@@ -595,8 +595,8 @@ async def _callback_get(request: Request, r: Any, store: InteractionStore, setti
         # live, answered, or dead. The ticket for a bound question is never
         # exported to a human, so no legitimate reader loses anything.
         return _callback_gone(settings)
-    if state.status == "withdrawn":
-        # A withdrawn question takes no answer: the same page as a question that is gone.
+    if state.status == "withdrawn" or _closed_by_expiry(state):
+        # A question withdrawn or expired takes no answer: the same page as a question that is gone.
         return _callback_gone(settings)
     if state.status == "answered":
         return HTMLResponse(_render_done_page(_page_wording(state)), headers=_HTML_HEADERS)
@@ -641,6 +641,7 @@ class InteractionCallbackAck(BaseModel):
     response_model=InteractionCallbackAck,
     success_media_types={"GET": ("text/html",)},
     authed=False,
+    pre_auth=True,
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=False,
@@ -656,29 +657,12 @@ async def callback(request: Request) -> Response:
     # (tunable/disable via ``TAI_RATE_LIMIT_*``); it runs ahead of this route for
     # the interactions-callback rate-limit family.
     settings = _pkg.interactions_settings()
-    store = InteractionStore(settings.key_prefix)
-
-    # OFF gate — BEFORE client_ctx. This is an UNAUTHENTICATED route, so an
-    # unconfigured store must answer the route's OWN uniform 404 (indistinguishable
-    # from an unknown/expired ticket), never a discriminable 501 that would oracle
-    # the store's absence to an outsider.
+    # The router serves HEAD wherever it serves GET; the server drops its body.
+    if request.method not in ("GET", "HEAD"):
+        return await callback_post(request, settings, _callback_post)
+    # This route is UNAUTHENTICATED, so an unconfigured store answers the page's own uniform 404,
+    # never a discriminable 501 that would tell an outsider the store is absent.
     if not _pkg.interactions_store_configured():
-        if request.method == "GET":
-            return _callback_gone(settings)
-        # A POST still runs the SAME size guard the configured path runs BEFORE the
-        # uniform 404, so an oversized POST answers 413 identically in both states —
-        # the size cap is not a configured-vs-off oracle on this public route.
-        oversized = await callback_post_size_guard(request, settings)
-        if isinstance(oversized, Response):
-            return oversized
-        return callback_json({"error": "not found"}, 404)
-
+        return _callback_gone(settings)
     async with _pkg.client_ctx(RedisClient, settings.redis) as r:
-        if request.method == "GET":
-            return await _callback_get(request, r, store, settings)
-        # Size caps (query string + actual body bytes) come first — the SAME guard the OFF
-        # gate runs, so an oversized POST answers 413 in both states.
-        guarded = await callback_post_size_guard(request, settings)
-        if isinstance(guarded, Response):
-            return guarded
-        return await _callback_post(request, r, store, settings, guarded)
+        return await _callback_get(request, r, InteractionStore(settings.key_prefix), settings)

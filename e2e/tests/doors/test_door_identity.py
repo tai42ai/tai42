@@ -379,7 +379,7 @@ async def test_a_resume_whose_key_was_minted_again_ends_the_park_failed(
 
     await wait_for_async(left_the_inbox, deadline=30.0, message=f"park {interaction_id!r} never left the inbox")
     failed = await _failed_outcome(stack, subject)
-    assert list(failed["result"].values()) == [f"the continuation door's identity cannot be bound: {_REMINTED}"], failed
+    assert list(failed["error"].values()) == [f"the continuation door's identity cannot be bound: {_REMINTED}"], failed
     await wait_absent_async(
         lambda: _probe_records(stack, f"door_context_resume:{interaction_id}"),
         window=3.0,

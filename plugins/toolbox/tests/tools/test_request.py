@@ -78,3 +78,8 @@ def test_a_keyed_request_shares_its_pool_through_share_key(local_server: Any, mo
 def test_registration(load_registrations: Callable[[str], Any]) -> None:
     app = load_registrations("tai42_toolbox.tools.request")
     assert set(app.tools.registered) == {"request"}
+
+
+def test_the_advertised_text_says_what_a_session_key_shares() -> None:
+    text = " ".join((request.__doc__ or "").split())
+    assert "Requests sharing a key and equal ``session_params`` share cookies and connections" in text

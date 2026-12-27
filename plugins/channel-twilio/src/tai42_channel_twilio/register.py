@@ -1,6 +1,6 @@
 """Registration side-effects: the ``"twilio"`` channel and its inbound route.
 
-Loaded when the manifest's ``channel_modules`` lists ``tai42_channel_twilio``.
+Loaded when the manifest's ``channel_modules`` lists ``tai42_channel_twilio.register``.
 Importing THIS module registers the channel on ``tai42_app.channels`` and (via
 the ``inbound`` import) the unauthenticated webhook route; importing the package
 ``__init__`` alone does NOT (library use).

@@ -1,7 +1,7 @@
 """A turn's stop: its bridge calls in flight ended, then ``kind.interrupt``; its asks are withdrawn at its end.
 
-The first stop names a turn's causes: ``stop_turn`` writes its cause whatever the turn reads, so each door stops a
-turn only where it finds it not stopped.
+The first stop names a turn's causes: ``stop_turn`` writes its causes over a stop's before it, so each door stops a
+turn only where it finds it not stopped. A stop that reaches a turn whose events have ended does nothing.
 """
 
 from __future__ import annotations
@@ -21,13 +21,19 @@ if TYPE_CHECKING:
 ENGINE_GONE_CAUSE: WithdrawCause = "engine gone"
 
 
-async def stop_turn(holder: Holder, turn: RunningTurn, cause: WithdrawCause = "stopped") -> None:
+async def stop_turn(
+    holder: Holder, turn: RunningTurn, cause: WithdrawCause = "stopped", *, ended_cause: str | None = None
+) -> None:
     """Stop ``turn`` as ``stop`` does: its bridge calls in flight ended, their ends written, then ``kind.interrupt``.
 
-    ``cause`` is why the turn's end withdraws its pending asks.
+    ``cause`` is why the turn's end withdraws its pending asks, ``ended_cause`` the cause its ``turn.ended`` names,
+    where one does. A turn whose events have ended is left to end as it went.
     """
+    if turn.events_ended:
+        return
     turn.stopped = True
     turn.stop_cause = cause
+    turn.ended_cause = ended_cause
     await _end_calls_and_interrupt(holder, turn)
 
 

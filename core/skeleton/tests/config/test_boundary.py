@@ -228,6 +228,14 @@ async def test_validate_replace_allows_unchanged_key_material_carry(km_key: str)
     await service.validate_profile_env({km_key: "provisioned", "EXISTING": "1"}, DeploymentOwnership())  # no raise
 
 
+@pytest.mark.parametrize("km_key", _KEY_MATERIAL_KEYS)
+async def test_validate_replace_allows_leaving_out_a_key_material_key(km_key: str) -> None:
+    store = FakeConfigStore(manifest={}, env={km_key: "provisioned", "EXISTING": "1"})
+    service, _admin, _bus = _service(store)
+
+    await service.validate_profile_env({"EXISTING": "1"}, DeploymentOwnership())  # no raise
+
+
 def test_refuse_key_material_names_offenders_and_the_rotation_path() -> None:
     # A CHANGE (new value vs. empty current) names the offender + rotation path.
     with pytest.raises(ValueError, match="CONNECTORS_KEK") as exc:

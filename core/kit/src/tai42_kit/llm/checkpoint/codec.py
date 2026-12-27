@@ -13,7 +13,10 @@ A ``datetime`` or ``time`` is stored as its fields: the wall-clock text, its ``t
 the same offset and name) or an IANA zone (``zoneinfo.ZoneInfo``, by its key); any other ``tzinfo``, and a
 zone read from a file (which has no key), is refused at write.
 
-Every kind is carried by the kit envelope (:mod:`tai42_kit.llm.checkpoint.envelope`).
+Every kind is carried by the kit envelope (:mod:`tai42_kit.llm.checkpoint.envelope`), LangGraph's own
+``Interrupt``, ``Send`` and ``_DeltaSnapshot`` among them. A dictionary JSON has no object for, one with a key
+that is no text or one shaped as a marker a read gives a meaning of its own, is stored as its items, so data
+of any shape reads back as the data it is.
 
 Where large values are stored once per thread, a sub-value whose encoding is above
 ``LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES`` is stored in the saver's value store and the checkpoint
@@ -59,7 +62,7 @@ from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
 
 CODEC_KINDS: Final[frozenset[str]] = frozenset(
     {
-        "int_key_dict",
+        "dict",
         "datetime",
         "date",
         "time",
@@ -78,6 +81,9 @@ CODEC_KINDS: Final[frozenset[str]] = frozenset(
         "inflate",
         "zoneinfo",
         "ref",
+        "interrupt",
+        "send",
+        "snapshot",
     }
 )
 
@@ -178,26 +184,24 @@ def _validated_record(record: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # The write side: one copy-on-write walk
 # --------------------------------------------------------------------------- #
-def _class_ref(cls: type, path: str) -> list[str]:
-    if "<locals>" in cls.__qualname__:
-        raise CheckpointSerializationError(
-            f"checkpoint value at {path} of type {cls.__qualname__} cannot be stored faithfully on the redis "
-            "checkpointer: a class defined inside a function cannot be imported to read it back"
-        )
-    return [cls.__module__, cls.__qualname__]
-
-
-def _dataclass_envelope(value: Any, fields: dict[str, Any], path: str) -> dict[str, Any]:
-    """The ``dataclass`` envelope of ``value`` carrying its already written ``fields``."""
-    return envelope("dataclass", [*_class_ref(type(value), path), fields])
-
-
 def _refuse(value: Any, path: str, reason: str | None = None) -> CheckpointSerializationError:
     message = (
         f"checkpoint value at {path} of type {type(value).__qualname__} cannot be stored faithfully on the redis "
         "checkpointer"
     )
     return CheckpointSerializationError(message if reason is None else f"{message}: {reason}")
+
+
+def _class_ref(value: Any, path: str) -> list[str]:
+    """The import path of ``value``'s class, refused where it gives back no class."""
+    cls = type(value)
+    try:
+        found = _import_class(cls.__module__, cls.__qualname__)
+    except (ImportError, AttributeError, ValueError):
+        found = None
+    if not isinstance(found, type):
+        raise _refuse(value, path, f"importing {cls.__module__}.{cls.__qualname__} gives back no class to read it with")
+    return [cls.__module__, cls.__qualname__]
 
 
 def _finite(value: float, path: str) -> float:
@@ -211,13 +215,37 @@ def _walk_items(items: Any, path: str) -> list[Any]:
     return [_walk(item, f"{path}[{index}]") for index, item in enumerate(items)]
 
 
+def _is_marker(value: dict[Any, Any]) -> bool:
+    """Whether a read of the store takes a dictionary of ``value``'s shape for something else than data."""
+    return (
+        (value.get("lc") in (1, 2) and value.get("type") == "constructor")
+        or ("__bytes__" in value and len(value) == 1)
+        or any(value.get(name) is True for name in ("__interrupt__", "__send__", "__delta_snapshot__"))
+    )
+
+
 def _walk_dict(value: dict[Any, Any], path: str) -> Any:
-    if all(type(key) is str for key in value):
+    if all(type(key) is str for key in value) and not _is_marker(value):
         return {key: _walk(item, f"{path}.{key}") for key, item in value.items()}
     return envelope(
-        "int_key_dict",
+        "dict",
         [[_walk(key, f"{path}<key>"), _walk(item, f"{path}[{key!r}]")] for key, item in value.items()],
     )
+
+
+def _walk_dataclass(value: Any, path: str) -> dict[str, Any]:
+    """The envelope of a dataclass instance: every attribute it holds, its fields first."""
+    held: dict[str, Any] = {}
+    for field in dataclasses.fields(value):
+        try:
+            held[field.name] = getattr(value, field.name)
+        except AttributeError as exc:
+            raise _refuse(value, path, f"its field {field.name!r} is not set") from exc
+    state: Any = object.__getstate__(value)
+    for attributes in state if isinstance(state, tuple) else (state,):
+        for name, item in (attributes or {}).items():
+            held.setdefault(name, item)
+    return envelope("dataclass", [*_class_ref(value, path), _walk_dict(held, path)])
 
 
 def _is_class_path(ident: Any) -> TypeIs[list[str]]:
@@ -250,7 +278,7 @@ def _walk_langchain(value: Serializable, path: str) -> Any:
             LC_REVIVER.init_validator(ident, kwargs)
         except Exception as exc:
             raise _refuse(value, path, f"LangChain will not revive {ident!r} from a checkpoint: {exc}") from exc
-    return {**data, "kwargs": {name: _walk(item, f"{path}.{name}") for name, item in kwargs.items()}}
+    return {**data, "kwargs": _walk_dict(kwargs, path)}
 
 
 def _walk_timedelta(value: timedelta) -> dict[str, Any]:
@@ -309,13 +337,14 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
     if kind is float:
         return _finite(value, path)
     if isinstance(value, BaseException):
-        return envelope("exception", exception_record(value))
+        return envelope("exception", _walk(exception_record(value), path))
     if isinstance(value, enum.Enum):
-        return envelope("enum", [*_class_ref(kind, path), _walk(value.value, f"{path}.value")])
+        return envelope("enum", [*_class_ref(value, path), _walk(value.value, f"{path}.value")])
     if isinstance(value, Interrupt):
-        return Interrupt(value=_walk(value.value, f"{path}.value"), id=value.id, response_schema=value.response_schema)
+        schema = _walk(value.response_schema, f"{path}.response_schema")
+        return Interrupt(value=_walk(value.value, f"{path}.value"), id=value.id, response_schema=schema)
     if isinstance(value, Send):
-        return Send(value.node, _walk(value.arg, f"{path}.arg"))
+        return Send(value.node, _walk(value.arg, f"{path}.arg"), timeout=value.timeout)
     if isinstance(value, _DeltaSnapshot):
         return RedisSnapshot(_walk(value.value, f"{path}.value"))
     if isinstance(value, SharedValue):
@@ -323,13 +352,10 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
     if isinstance(value, Serializable) and value.is_lc_serializable():
         return _walk_langchain(value, path)
     if isinstance(value, pydantic.BaseModel):
-        dumped = value.model_dump(by_alias=True, round_trip=True)
-        return envelope("model", [*_class_ref(kind, path), _walk(dumped, path)])
+        dumped = value.model_dump(by_alias=False, round_trip=True)
+        return envelope("model", [*_class_ref(value, path), _walk(dumped, path)])
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = {
-            field.name: _walk(getattr(value, field.name), f"{path}.{field.name}") for field in dataclasses.fields(value)
-        }
-        return _dataclass_envelope(value, fields, path)
+        return _walk_dataclass(value, path)
     scalar = _walk_scalar(value, path)
     if scalar is not None:
         return scalar
@@ -408,18 +434,25 @@ def _subclass_of(module: Any, qualname: Any, base: type) -> Any:
     return cls
 
 
+def _decode_model(payload: Any) -> pydantic.BaseModel:
+    module, qualname, values = payload
+    return _subclass_of(module, qualname, pydantic.BaseModel).model_validate(values, by_alias=False, by_name=True)
+
+
 def _decode_dataclass(payload: Any) -> Any:
+    """The instance as it was held: its attributes set, its constructor not run."""
     module, qualname, values = payload
     cls = _import_class(module, qualname)
     if not (isinstance(cls, type) and dataclasses.is_dataclass(cls)):
         raise TypeError(f"{module}.{qualname} is not a dataclass")
     if not isinstance(values, dict):
-        raise TypeError("dataclass fields must be an object")
-    fields = dataclasses.fields(cls)
-    obj = cls(**{field.name: values[field.name] for field in fields if field.init})
-    for field in fields:
-        if not field.init:
-            object.__setattr__(obj, field.name, values[field.name])
+        raise TypeError("dataclass attributes must be an object")
+    missing = [field.name for field in dataclasses.fields(cls) if field.name not in values]
+    if missing:
+        raise ValueError(f"{module}.{qualname} has a field {missing[0]!r} the stored value does not hold")
+    obj = object.__new__(cls)
+    for name, item in values.items():
+        object.__setattr__(obj, name, item)
     return obj
 
 
@@ -462,8 +495,18 @@ def _decode_timedelta(payload: Any) -> timedelta:
     return timedelta(days=_expect(days, int), seconds=_expect(seconds, int), microseconds=_expect(microseconds, int))
 
 
+def _decode_interrupt(payload: Any) -> Interrupt:
+    value, ident, schema = payload
+    return Interrupt(value=value, id=_expect(ident, str), response_schema=schema)
+
+
+def _decode_send(payload: Any) -> Send:
+    node, arg, timeout = payload
+    return Send(_expect(node, str), arg, timeout=timeout)
+
+
 _SIMPLE_DECODERS: Final[dict[str, Callable[[Any], Any]]] = {
-    "int_key_dict": lambda p: dict(_expect(p, list)),
+    "dict": lambda p: dict(_expect(p, list)),
     "datetime": lambda p: _decode_wall_clock(p, datetime.fromisoformat),
     "date": lambda p: date.fromisoformat(_expect(p, str)),
     "time": lambda p: _decode_wall_clock(p, time.fromisoformat),
@@ -477,21 +520,24 @@ _SIMPLE_DECODERS: Final[dict[str, Callable[[Any], Any]]] = {
     "frozenset": lambda p: frozenset(_expect(p, list)),
     "bytes": _decode_bytes,
     "enum": lambda p: _subclass_of(p[0], p[1], enum.Enum)(p[2]),
-    "model": lambda p: _subclass_of(p[0], p[1], pydantic.BaseModel).model_validate(p[2]),
+    "model": _decode_model,
     "dataclass": _decode_dataclass,
     "exception": lambda p: CheckpointedException(_validated_record(p)),
+    "interrupt": _decode_interrupt,
+    "send": _decode_send,
+    "snapshot": _DeltaSnapshot,
 }
 
 
 class FaithfulRedisSerializer(JsonPlusRedisSerializer):
     """The Redis saver's serializer with the kit reviver: every kit envelope is decoded by the kit.
 
-    The write side is the library serializer, except that a :class:`SharedValue` the walk kept as a marker
-    is written as its ``dataclass`` envelope. On read, a kit envelope is decoded by the kit
-    table; an envelope that cannot be decoded, any other lc:2 constructor envelope that is not a
-    type the library itself marks safe (the kit writes none), and any lc:1 constructor envelope the
-    kit write gate refuses, raises :class:`CheckpointSerializationError` and is recorded for the read
-    in progress.
+    The write side is the library serializer, except that a marker the walk kept (a LangGraph ``Interrupt``,
+    ``Send`` or ``_DeltaSnapshot``, a :class:`SharedValue`) is written as its kit envelope. On read, a kit
+    envelope is decoded by the kit table; an envelope that cannot be decoded, any other lc:2 constructor
+    envelope that is not a type the library itself marks safe (the kit writes none), and any lc:1
+    constructor envelope the kit write gate refuses, raises :class:`CheckpointSerializationError` and is
+    recorded for the read in progress.
     """
 
     def _decode_kit(self, value: dict[str, Any]) -> Any:
@@ -546,9 +592,13 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
 
     def _default_handler(self, obj: Any) -> Any:
         if isinstance(obj, SharedValue):
-            return _dataclass_envelope(obj, {"value": obj.value}, "$")
+            return envelope("dataclass", [*_class_ref(obj, "$"), {"value": obj.value}])
+        if isinstance(obj, Interrupt):
+            return envelope("interrupt", [obj.value, obj.id, obj.response_schema])
+        if isinstance(obj, Send):
+            return envelope("send", [obj.node, obj.arg, _walk(obj.timeout, "$.timeout")])
         if isinstance(obj, RedisSnapshot):
-            obj = _DeltaSnapshot(obj.value)
+            return envelope("snapshot", obj.value)
         return super()._default_handler(obj)
 
     def _reconstruct_dataclass_constructor(self, obj: dict[str, Any], cls: type[Any]) -> Any:

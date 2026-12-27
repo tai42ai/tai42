@@ -50,7 +50,7 @@ class StartedHolder:
         try:
             await _kill(self.process, self.name)
         finally:
-            _close(self.process)
+            _close_aside(self.process)
 
 
 async def start_holder(
@@ -98,7 +98,7 @@ async def start_holder(
                     said.add_note(note)
                 raise said from None
         finally:
-            _close(process)
+            _close_aside(process)
         if isinstance(failed, OSError):
             raise SandboxError(f"{name} cannot be found: {failed}") from failed
         raise
@@ -149,6 +149,14 @@ def _pipe(pipe: IO[bytes] | None, name: str) -> IO[bytes]:
     if pipe is None:
         raise SandboxError(f"{name} was started without its pipes")
     return pipe
+
+
+def _close_aside(process: subprocess.Popen[bytes]) -> None:
+    """:func:`_close` in a thread of its own.
+
+    Closing a pipe waits for a read of it, which lasts while a process holds the pipe's other end.
+    """
+    threading.Thread(target=_close, args=(process,), name=f"closer-{process.pid}", daemon=True).start()
 
 
 def _close(process: subprocess.Popen[bytes]) -> None:

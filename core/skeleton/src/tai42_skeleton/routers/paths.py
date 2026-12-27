@@ -1,12 +1,15 @@
 """The served paths of the core doors another module addresses, spelled once.
 
 Each router registers its door on the constant here, and every module that addresses the
-door (the access-control projection, the runs_as fire, the studio plugin registry) imports
-the same constant. A route-less helper: importing it registers nothing, so a reader never
+door imports the same constant. A route-less helper: importing it registers nothing, so a reader never
 mounts a router as a side effect of reading its path.
 """
 
 from __future__ import annotations
+
+# The liveness and readiness probes.
+HEALTH_PATH = "/health"
+READY_PATH = "/ready"
 
 # The access-control administration surface the api-keys, roles and policy doors serve under.
 AUTH_API_PREFIX = "/api/auth"

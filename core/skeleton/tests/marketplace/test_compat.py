@@ -387,6 +387,19 @@ def test_update_targets_null_contract_range_counts_compatible() -> None:
     assert targets.update_available is True
 
 
+def test_update_targets_name_each_version_as_it_was_published() -> None:
+    targets = update_targets(
+        [_row("2025.01.01", contract_range=">=0.4,<0.5"), _row("2024.02.01"), _row("2024.01.01")],
+        installed_version="2024.01.01",
+        contract_version="0.3.0",
+    )
+    assert (targets.latest, targets.latest_compatible, targets.incompatible_newer) == (
+        "2025.01.01",
+        "2024.02.01",
+        "2025.01.01",
+    )
+
+
 @pytest.mark.parametrize(
     "rows",
     [

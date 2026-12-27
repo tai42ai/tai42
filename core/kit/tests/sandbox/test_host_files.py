@@ -6,12 +6,15 @@ from __future__ import annotations
 import asyncio
 import errno
 import io
+import json
 import os
+import shutil
 import stat
 import tarfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tai42_contract.sandbox import (
@@ -153,7 +156,7 @@ async def test_a_write_whose_landing_fails_leaves_the_file_and_nothing_beside_it
     path = os.path.join(root, "note.txt")
     Path(path).write_bytes(b"before")
 
-    def _refused(_source: str, _target: str) -> None:
+    def _refused(_source: str, _target: str, **_directories: int) -> None:
         raise PermissionError(errno.EACCES, "refused")
 
     monkeypatch.setattr(os, "replace", _refused)
@@ -183,11 +186,11 @@ async def test_a_write_whose_directory_takes_no_new_entry_is_refused_naming_its_
     refused: list[str] = []
 
     # The host's refusal of a new entry, given whatever user the test runs as: root writes past a mode of 0o555.
-    def _no_new_entry(file: str, flags: int, *args: int) -> int:
-        if flags & os.O_CREAT and os.path.dirname(file) == str(directory):
+    def _no_new_entry(file: str, flags: int, *args: int, dir_fd: int | None = None) -> int:
+        if flags & os.O_CREAT and dir_fd is not None and os.path.samestat(os.fstat(dir_fd), directory.stat()):
             refused.append(file)
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), file)
-        return open_path(file, flags, *args)
+        return open_path(file, flags, *args, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", _no_new_entry)
     with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': Permission denied$") as failed:
@@ -197,12 +200,196 @@ async def test_a_write_whose_directory_takes_no_new_entry_is_refused_naming_its_
     assert (Path(path).read_bytes(), os.listdir(directory)) == (b"before", ["note.txt"])
 
 
-async def test_a_write_through_a_link_to_a_file_writes_its_target(root: str) -> None:
-    Path(root, "real.txt").write_bytes(b"old")
-    os.symlink("real.txt", os.path.join(root, "link.txt"))
-    await write_host_file(os.path.join(root, "link.txt"), b"new")
-    assert Path(root, "real.txt").read_bytes() == b"new"
-    assert os.path.islink(os.path.join(root, "link.txt"))
+@pytest.fixture
+def swapped(root: str) -> _Swapped:
+    """A workspace whose directory ``dir`` was swapped for a link to a directory outside it."""
+    return _Swapped(root)
+
+
+class _Swapped:
+    def __init__(self, root: str) -> None:
+        self.root = Path(root)
+        self.outside = self.root.parent / "outside"
+        (self.outside / "sub").mkdir(parents=True)
+        (self.outside / "note.txt").write_bytes(b"outside")
+        (self.outside / "sub" / "inner.txt").write_bytes(b"outside")
+        self.before = _held(self.outside)
+        self.directory = self.root / "dir"
+        self.directory.symlink_to(self.outside)
+
+
+def _held(directory: Path) -> dict[str, tuple[int, float, bytes]]:
+    """Each entry under ``directory``: its mode, its time and a file's bytes."""
+    return {
+        str(path.relative_to(directory)): (
+            path.lstat().st_mode,
+            path.lstat().st_mtime,
+            path.read_bytes() if path.is_file() else b"",
+        )
+        for path in directory.rglob("*")
+    }
+
+
+async def test_a_read_through_a_directory_swapped_for_a_link_reads_nothing_outside(swapped: _Swapped) -> None:
+    with pytest.raises(SandboxFileNotFoundError):
+        await read_host_file(str(swapped.directory / "note.txt"))
+    with pytest.raises(SandboxFileNotFoundError):
+        await read_host_file(str(swapped.directory / "sub" / "inner.txt"))
+
+
+async def test_a_read_of_a_file_swapped_for_a_link_is_the_base_error(swapped: _Swapped) -> None:
+    (swapped.root / "note.txt").symlink_to(swapped.outside / "note.txt")
+    with pytest.raises(SandboxError, match="sandbox get_file failed for") as refused:
+        await read_host_file(str(swapped.root / "note.txt"))
+    assert type(refused.value) is SandboxError
+
+
+@pytest.mark.parametrize("path", ["dir/note.txt", "dir/new.txt", "dir/made/new.txt", "dir/sub/inner.txt"])
+async def test_a_write_through_a_directory_swapped_for_a_link_writes_nothing_outside(
+    swapped: _Swapped, path: str
+) -> None:
+    with pytest.raises(SandboxError, match="sandbox put_file failed for"):
+        await write_host_file(str(swapped.root / path), b"written")
+    assert _held(swapped.outside) == swapped.before
+
+
+async def test_a_write_to_a_file_swapped_for_a_link_is_refused_and_its_target_stays(swapped: _Swapped) -> None:
+    link = swapped.root / "note.txt"
+    link.symlink_to(swapped.outside / "note.txt")
+    with pytest.raises(SandboxError, match=rf"^sandbox path '{link}' is not a regular file$"):
+        await write_host_file(str(link), b"written")
+    assert _held(swapped.outside) == swapped.before
+
+
+@pytest.mark.parametrize("path", ["dir", "dir/sub"])
+def test_a_listing_through_a_directory_swapped_for_a_link_is_refused(swapped: _Swapped, path: str) -> None:
+    with pytest.raises(SandboxError, match="sandbox list_dir failed for"):
+        list_host_directory(str(swapped.root / path))
+
+
+def test_a_stat_through_a_directory_swapped_for_a_link_is_refused(swapped: _Swapped) -> None:
+    with pytest.raises(SandboxError, match="sandbox stat of"):
+        stat_host_path(str(swapped.directory / "note.txt"))
+
+
+@pytest.mark.parametrize("path", ["dir", "dir/sub"])
+async def test_a_pack_through_a_directory_swapped_for_a_link_is_refused(swapped: _Swapped, path: str) -> None:
+    with pytest.raises(SandboxError, match=r"sandbox get_file\(directory=True\) failed for"):
+        await pack_host_directory(str(swapped.root / path))
+
+
+async def test_a_pack_whose_inner_directory_is_swapped_for_a_link_as_it_runs_carries_nothing_outside(
+    swapped: _Swapped, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = swapped.root / "packed"
+    (packed / "inner").mkdir(parents=True)
+    lstat = os.lstat
+
+    def swapped_once_seen(path: str, **kwargs: int) -> os.stat_result:
+        seen = lstat(path, **kwargs)
+        if os.path.basename(path) == "inner" and stat.S_ISDIR(seen.st_mode):
+            (packed / "inner").rmdir()
+            (packed / "inner").symlink_to(swapped.outside)
+        return seen
+
+    monkeypatch.setattr(os, "lstat", swapped_once_seen)
+    with pytest.raises(SandboxError, match=r"sandbox get_file\(directory=True\) failed for"):
+        await pack_host_directory(str(packed))
+
+
+def _tar_of(*members: tuple[str, bytes, bytes]) -> bytes:
+    """A tar of ``(name, type, value)`` members of mode 0777: a file's bytes, a link's target."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, kind, value in members:
+            member = tarfile.TarInfo(name)
+            member.type, member.mode = kind, 0o777
+            if kind == tarfile.REGTYPE:
+                member.size = len(value)
+            member.linkname = value.decode() if kind == tarfile.SYMTYPE else ""
+            archive.addfile(member, io.BytesIO(value) if kind == tarfile.REGTYPE else None)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("path", ["dir", "dir/sub", "dir/made"])
+async def test_an_unpack_in_a_directory_swapped_for_a_link_writes_nothing_outside(swapped: _Swapped, path: str) -> None:
+    stream = _tar_of((".", tarfile.DIRTYPE, b""), ("note.txt", tarfile.REGTYPE, b"laid"))
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
+        await _unpack_where_the_host_is_the_session(swapped.root, str(swapped.root / path), stream)
+    assert _held(swapped.outside) == swapped.before
+
+
+@pytest.mark.parametrize("kind", [tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.FIFOTYPE])
+@pytest.mark.parametrize("name", ["inner/note.txt", "inner/new"], ids=["over-a-file", "where-nothing-is"])
+async def test_an_unpack_whose_member_s_directory_is_swapped_for_a_link_once_judged_writes_nothing_outside(
+    swapped: _Swapped, monkeypatch: pytest.MonkeyPatch, name: str, kind: bytes
+) -> None:
+    inner = swapped.root / "inner"
+    inner.mkdir()
+    judged = host_files.walk_member_landing
+
+    async def swapped_once_judged(member: str, **asked: Any) -> tuple[str, str | None]:
+        landing = await judged(member, **asked)
+        inner.rmdir()
+        inner.symlink_to(swapped.outside)
+        return landing
+
+    monkeypatch.setattr(host_files, "walk_member_landing", swapped_once_judged)
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
+        await _unpack_where_the_host_is_the_session(swapped.root, str(swapped.root), _tar_of((name, kind, b"laid")))
+    assert _held(swapped.outside) == swapped.before
+
+
+async def test_a_directory_swapped_for_a_link_before_its_mode_is_set_leaves_the_link_s_target_as_it_was(
+    swapped: _Swapped, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged = host_files.walk_member_landing
+
+    async def swapped_before_the_last(member: str, **asked: Any) -> tuple[str, str | None]:
+        if member == "last":
+            (swapped.root / "made").rmdir()
+            (swapped.root / "made").symlink_to(swapped.outside)
+        return await judged(member, **asked)
+
+    monkeypatch.setattr(host_files, "walk_member_landing", swapped_before_the_last)
+    stream = _tar_of(("made", tarfile.DIRTYPE, b""), ("last", tarfile.REGTYPE, b"laid"))
+    outside_mode = swapped.outside.stat().st_mode
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
+        await _unpack_where_the_host_is_the_session(swapped.root, str(swapped.root), stream)
+    assert swapped.outside.stat().st_mode == outside_mode
+
+
+async def test_an_unpack_whose_caller_timed_out_lands_nothing_more(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    judged = host_files.walk_member_landing
+    unpack = host_files._DirectoryPut.unpack
+    at_the_second, reported, ended = threading.Event(), threading.Event(), threading.Event()
+
+    async def held_at_the_second(member: str, **asked: Any) -> tuple[str, str | None]:
+        landing = await judged(member, **asked)
+        if member == "second":
+            at_the_second.set()
+            await asyncio.to_thread(reported.wait, WAIT_TIMEOUT_S)
+        return landing
+
+    def noted(put: host_files._DirectoryPut, tar_stream: bytes) -> None:
+        try:
+            unpack(put, tar_stream)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(host_files, "walk_member_landing", held_at_the_second)
+    monkeypatch.setattr(host_files._DirectoryPut, "unpack", noted)
+    stream = _tar_of(*((name, tarfile.REGTYPE, b"laid") for name in ("first", "second", "third")))
+    putting = asyncio.ensure_future(_unpack_where_the_host_is_the_session(Path(root), f"{root}/put", stream))
+    assert await asyncio.to_thread(at_the_second.wait, WAIT_TIMEOUT_S)
+    putting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await putting
+    # A removal of the workspace meanwhile stays one.
+    shutil.rmtree(Path(root, "put"))
+    reported.set()
+    assert await asyncio.to_thread(ended.wait, WAIT_TIMEOUT_S)
+    assert os.listdir(root) == []
 
 
 def test_an_entry_is_answered_by_its_kind(root: str) -> None:
@@ -291,6 +478,36 @@ def test_a_directory_is_listed_by_name_each_entry_as_it_is(tmp_path: Path) -> No
     listed = {entry.name: (entry.kind, entry.bytes) for entry in list_host_directory(str(tmp_path))}
     assert list(listed) == ["hard", "out", "pipe", "sub"]
     assert listed == {"hard": ("file", 5), "out": ("file", 0), "pipe": ("file", 0), "sub": ("dir", 0)}
+
+
+def test_an_entry_that_goes_while_its_directory_is_listed_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "gone", "z"):
+        (tmp_path / name).write_bytes(b"x")
+    listed_as = host_files._listed
+
+    def gone_before_its_read(*entry: Any) -> object:
+        (tmp_path / "gone").unlink(missing_ok=True)
+        return listed_as(*entry)
+
+    monkeypatch.setattr(host_files, "_listed", gone_before_its_read)
+    assert [entry.name for entry in list_host_directory(str(tmp_path))] == ["a", "z"]
+
+
+def test_a_name_that_is_no_utf_8_is_listed_as_text_json_holds_among_the_others(tmp_path: Path) -> None:
+    for name in (b"a", b"caf\xe9", b"z"):
+        Path(os.fsdecode(os.fsencode(tmp_path) + b"/" + name)).write_bytes(b"x")
+    listed = list_host_directory(str(tmp_path))
+    assert [json.loads(entry.model_dump_json())["name"] for entry in listed] == ["a", "caf\ufffd", "z"]
+
+
+def test_a_link_that_leads_nowhere_is_listed_as_the_link_it_is(tmp_path: Path) -> None:
+    (tmp_path / "file").write_bytes(b"bytes")
+    (tmp_path / "loop").symlink_to("loop")
+    (tmp_path / "through-a-file").symlink_to("file/inner")
+    listed = {entry.name: (entry.kind, entry.bytes) for entry in list_host_directory(str(tmp_path))}
+    assert listed == {"file": ("file", 5), "loop": ("file", 0), "through-a-file": ("file", 0)}
 
 
 def test_a_listing_of_a_path_that_names_nothing_is_a_miss_naming_it(tmp_path: Path) -> None:
@@ -500,11 +717,11 @@ async def test_a_link_member_the_host_cannot_make_fails_the_put(
     refused: list[str] = []
 
     # The host's refusal of the link, given whatever user the test runs as: root writes past a mode of 0o555.
-    def refuse_at_the_link(target: str, path: str, target_is_directory: bool = False) -> None:
-        if os.fspath(path) == str(tmp_path / "closed" / "new"):
-            refused.append(os.fspath(path))
+    def refuse_at_the_link(target: str, path: str, *, dir_fd: int) -> None:
+        if os.path.samestat(os.fstat(dir_fd), (tmp_path / "closed").stat()):
+            refused.append(path)
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
-        make_link(target, path, target_is_directory)
+        make_link(target, path, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "symlink", refuse_at_the_link)
     with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
@@ -524,7 +741,7 @@ async def test_a_member_whose_mode_or_time_the_host_refuses_fails_the_put(
     refused = getattr(os, step)
 
     def refuse_at_the_entry(path: str, *args: object, **kwargs: object) -> None:
-        if os.fspath(path) == str(landing / "entry"):
+        if stat.S_ISREG(os.stat(path).st_mode):
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
         refused(path, *args, **kwargs)
 

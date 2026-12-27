@@ -34,6 +34,7 @@ from tai42_skeleton.operations.conversations import set_conversation_person_loca
 from tai42_skeleton.operations.conversations import set_conversation_thread_mode as _set_conversation_thread_mode_op
 from tai42_skeleton.operations.conversations import share_conversation_route as _share_conversation_route_op
 from tai42_skeleton.operations.conversations import unshare_conversation_route as _unshare_conversation_route_op
+from tai42_skeleton.operations.conversations.persons import PersonLocaleRequest
 
 from .extractors import (
     _extract_person_locale_body,
@@ -203,6 +204,7 @@ set_conversation_person_locale = register_operation_route(
     path="/api/conversations/persons/{person_id}/locale",
     method="PUT",
     context_extractor=_extract_person_locale_body,
+    request_model=PersonLocaleRequest,
     action="write",
 )
 

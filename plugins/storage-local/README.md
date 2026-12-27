@@ -89,6 +89,8 @@ exist lists as empty. A relative root resolves against the process working direc
 - **Whole uploads:** an upload is written to a new file under the store's own
   directory `.tai42-storage-local-partial` beneath the root, then renamed over its
   object in one step, so a reader sees the object as it stood or the new one entire.
+  A rename cannot cross filesystems, so the whole tree under the root must be one
+  filesystem, with no folder in it a separate mount.
 
 Every path is resolved under the configured root and rejected if it escapes it (a
 path-boundary check, not a string prefix), and removing the storage root is refused.
@@ -97,9 +99,11 @@ never shows that directory.
 
 ## Development
 
+From `plugins/storage-local` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

@@ -4,8 +4,9 @@ Every transport app the platform assembles (the main streamable-HTTP and SSE app
 sub-MCP mount's) carries :class:`TransportStreamDrainExemptMiddleware` beside its body cap,
 built with the path its transport serves the stream on and whether the stream carries its
 session's replies (the SSE transport's does). Every FastMCP server the platform builds
-carries :class:`SessionCallAdmissionMiddleware`, so a call of an SSE session is counted
-against the drain as a request of its own until its stream has written its reply. An SSE
+carries :class:`SessionCallAdmissionMiddleware`, which admits each call of a session as a
+request of its own: a call acts as the caller of the request that carries it, and a call of
+an SSE session is counted against the drain until its stream has written its reply. An SSE
 app records, when it is assembled, how its live sessions are ended
 (:func:`bind_sse_session_ender`); the lifespan that owns the app ends them when its
 generation closes its transports.
@@ -22,6 +23,7 @@ from mcp.server.sse import SseServerTransport
 from starlette.routing import Mount
 
 from tai42_skeleton.access_control.path_canon import decoded_request_path
+from tai42_skeleton.access_control.request_binding import carried_call_scope
 from tai42_skeleton.app.admission import (
     admit_session_call,
     mark_current_request_drain_exempt,
@@ -100,30 +102,31 @@ class TransportStreamDrainExemptMiddleware:
 
 
 class SessionCallAdmissionMiddleware(McpMiddleware):
-    """Counts each call of a session served on a long-lived stream (SSE) as a request of its own.
+    """Admits each call of a session as a request of its own: whose it is, and that it counts.
 
     A call here is a request that reaches the server's middleware: a tool, resource or
-    prompt request. The call is admitted on its generation when it enters the middleware
-    and released once its task has ended and its session stream has written its reply or
-    ended (:func:`~tai42_skeleton.app.admission.admit_session_call`). Requests the session
-    answers without the middleware (``ping``, ``logging/setLevel``) are not counted. A streamable-HTTP call is
-    counted by its own ``POST`` and admits nothing here. ``initialize`` is answered inline
-    by the session's own receive loop, before that loop reads its next message, so the
-    session's end cannot overtake it and it is not admitted.
+    prompt request. Its session runs in the context of the request that opened it, so the
+    call runs under the bind of the request that carries it instead
+    (:func:`~tai42_skeleton.access_control.request_binding.carried_call_scope`).
+
+    A call of a session served on a long-lived stream (SSE) is admitted on its generation when
+    it enters the middleware and released once its task has ended and its session stream has
+    written its reply or ended (:func:`~tai42_skeleton.app.admission.admit_session_call`).
+    Requests the session answers without the middleware (``ping``, ``logging/setLevel``) are not
+    counted. A streamable-HTTP call is counted by its own ``POST`` and admits nothing here.
+    ``initialize`` is answered inline by the session's own receive loop, before that loop reads
+    its next message, so the session's end cannot overtake it and it is neither admitted nor bound.
     """
 
     async def on_request(self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]) -> Any:
-        """Admit the call (when it runs on a long-lived stream), then run it."""
-        if context.method != "initialize":
-            admit_session_call(_request_id(context))
-        return await call_next(context)
-
-
-def _request_id(context: MiddlewareContext[Any]) -> object | None:
-    """The JSON-RPC id of the request ``context`` runs, as the MCP SDK request context holds it, or ``None``."""
-    fastmcp_context = context.fastmcp_context
-    request_context = fastmcp_context.request_context if fastmcp_context is not None else None
-    return request_context.request_id if request_context is not None else None
+        """Admit the call (when it runs on a long-lived stream), then run it as the caller that sent it."""
+        if context.method == "initialize":
+            return await call_next(context)
+        fastmcp_context = context.fastmcp_context
+        call = fastmcp_context.request_context if fastmcp_context is not None else None
+        admit_session_call(None if call is None else call.request_id)
+        with carried_call_scope(None if call is None else call.request):
+            return await call_next(context)
 
 
 def _sse_transport(app: Starlette, message_path: str) -> SseServerTransport:

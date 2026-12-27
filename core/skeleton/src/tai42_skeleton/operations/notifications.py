@@ -29,7 +29,7 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
@@ -39,7 +39,6 @@ from tai42_contract.channels import (
     OptionSection,
     check_footer,
     check_header,
-    check_interactive_composition,
     check_sections,
 )
 from tai42_contract.errors import UnavailableError
@@ -243,29 +242,6 @@ with warnings.catch_warnings():
                 check_form_tag(value)
             return value
 
-        @model_validator(mode="after")
-        def _check_composition(self) -> NotifyUser:
-            # The SHARED cross-field composition matrix every option-carrying carrier enforces
-            # (ChannelNotification, AnswerPart), so the operator send model and the delivered
-            # notification can never diverge — reused, never duplicated. The channels helper
-            # re-validates by constructing the ChannelNotification, but enforcing it HERE gives the
-            # operator door a clean 400 at the request boundary.
-            check_interactive_composition(
-                message=self.message,
-                media=self.media,
-                location=self.location,
-                template=self.template,
-                options=self.options,
-                sections=self.sections,
-                schema=self.schema,
-                header=self.header,
-                footer=self.footer,
-                wording=self.wording,
-                has_pages=self.pages is not None,
-                noun="notification",
-            )
-            return self
-
 
 @operation(summary="List internal notifications", tags=["notifications"], response_model=NotificationListing)
 async def list_notifications() -> dict:
@@ -351,13 +327,13 @@ async def notify_user(
     message) and ``schema`` (an ask-less form's answer schema — the channel renders the
     message as the form's prompt, and a submission enters the conversation as a message from
     the person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's
-    ``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this
-    request model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``
-    excludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone
-    out-of-window send exclusive with every other content/interactive field; ``options``/
-    ``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is
-    a 400). On a
-    named channel each needs a channel that advertises the matching capability
+    ``AnswerPart`` vocabulary. The notification's own check enforces the contract's shared
+    composition matrix and answers a blank or wrongly combined send with a 400 naming the rule:
+    ``options`` XOR ``sections`` (one choice surface); ``schema`` excludes both;
+    ``header``/``footer`` require a choice surface; ``template`` is the standalone out-of-window
+    send exclusive with every other content/interactive field; ``options``/``sections`` may each
+    combine with ``media``/``location``. On a named channel each needs a channel that advertises
+    the matching capability
     (``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→
     interactive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no
     flag of their own) — otherwise

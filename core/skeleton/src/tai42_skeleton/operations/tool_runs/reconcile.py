@@ -18,12 +18,14 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 from tai42_contract.access_control import reset_request_secret_capability, set_request_secret_capability
 from tai42_contract.app import tai42_app
+from tai42_contract.monitoring import RunAttribution
 from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
 
 import tai42_skeleton.operations.tool_runs as _pkg
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.tools.attribution import reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.run_admission import detached_submit_run
 
@@ -182,7 +184,8 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     grants, so a mid-life de-scope/revocation lands on the re-drive) AND deposits the
     fire's persisted ``state_context`` around the replay, so the re-driven run runs under
     the SAME subject the original fire did: its park indexes where the original's would
-    have and a caller ask can still be raised. It then replays
+    have and a caller ask can still be raised. The replay's trace is attributed to that same ``key``
+    or ``principal``, as the submit's was. It then replays
     ``run_recorded(tool_name, persisted arguments, extras=persisted extras)`` as the submit's detached
     run, which its door starts as ``tool-submit``: every crash-resume record is a background submit's.
     When the principal's live grants no longer carry authority the reconstruction binds ``None`` (identity-less),
@@ -216,10 +219,12 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     # fail-closed ``False`` when the key no longer carries authority — mirroring
     # ``bind_execution_identity``.
     secret_token = set_request_secret_capability(identity.is_admin if identity is not None else False)
+    attribution_token = set_run_attribution(RunAttribution(user_id=acted_as) if acted_as is not None else None)
     try:
         with state_context(context), detached_submit_run():
             await supervisor.run_recorded(tool_name, arguments, extras=extras, crash_resume_eligible=True)
     finally:
+        reset_run_attribution(attribution_token)
         reset_request_secret_capability(secret_token)
         reset_execution_identity(token)
 

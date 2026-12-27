@@ -19,6 +19,7 @@ from typing import Any, Protocol
 
 from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
+    Acknowledged,
     AskExpiryAction,
     BridgeCallResult,
     BridgeTool,
@@ -37,7 +38,12 @@ from tai42_contract.interactions.models.formats import AnswerFormat
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
-from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
+from tai42_skeleton.sessions.act_refusals import (
+    ActRefusedError,
+    LeftToNextHolderError,
+    turn_ended_text,
+    work_not_open_text,
+)
 from tai42_skeleton.sessions.actor.asks import AskSite
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -85,6 +91,10 @@ class HolderActs(Protocol):
         """Take the kind's report that the engine up under the holder has ended."""
         ...
 
+    async def logged_acknowledgement(self) -> Acknowledged:
+        """What the log holds of the engine's frames."""
+        ...
+
     def work_is_open(self, work_id: str) -> bool:
         """Whether ``work_id`` is open on the record."""
         ...
@@ -109,16 +119,6 @@ class HolderActs(Protocol):
     def work_turn(self, work_id: str) -> int:
         """The turn that started the open work ``work_id``."""
         ...
-
-
-def _work_not_open(work_id: str) -> str:
-    """The refusal of an act through work ``work_id``, which is not open."""
-    return f"work {work_id} is not open"
-
-
-def _turn_ended(turn: int) -> str:
-    """The refusal of an act through engine turn ``turn``, which has ended."""
-    return f"turn {turn} ended"
 
 
 class _RefusingBridge:
@@ -243,7 +243,7 @@ class HolderRuntime:
         """This runtime bound to the open work ``work_id``."""
         with _refused_as_the_contract():
             if not self._acts.work_is_open(work_id):
-                raise ActRefusedError(_work_not_open(work_id))
+                raise ActRefusedError(work_not_open_text(work_id))
             return _WorkRuntime(work_id, self._acts)
 
     async def open_turn(self, origin: EngineOrigin, frame_id: str) -> TurnRuntime:
@@ -251,6 +251,11 @@ class HolderRuntime:
         with _refused_as_the_contract():
             turn = await self._acts.open_engine_turn(origin, frame_id)
             return _TurnRuntime(turn, self._acts)
+
+    async def acknowledged(self) -> Acknowledged:
+        """What the log holds of the engine's frames now."""
+        with _refused_as_the_contract():
+            return await self._acts.logged_acknowledgement()
 
     @property
     def hold_ended(self) -> bool:
@@ -282,14 +287,14 @@ class _WorkRuntime:
 
     def _refuse_closed(self) -> None:
         if not self._acts.work_is_open(self._work_id):
-            raise ActRefusedError(_work_not_open(self._work_id))
+            raise ActRefusedError(work_not_open_text(self._work_id))
 
     @property
     def bridge(self) -> ToolBridge:
         """The tool bridge of the running turn; outside a turn every call is refused."""
         with _refused_as_the_contract():
             if not self._acts.work_is_open(self._work_id):
-                return _RefusingBridge(_work_not_open(self._work_id))
+                return _RefusingBridge(work_not_open_text(self._work_id))
             return _KindBridge(self._acts.bridge_for(work_id=self._work_id, turn=None))
 
     async def emit(self, event: KindEvent) -> None:
@@ -337,7 +342,7 @@ class _TurnRuntime:
         """The tool bridge of the running turn; outside a turn every call is refused."""
         with _refused_as_the_contract():
             if not self._acts.turn_is_running(self._turn):
-                return _RefusingBridge(_turn_ended(self._turn))
+                return _RefusingBridge(turn_ended_text(self._turn))
             return _KindBridge(self._acts.bridge_for(work_id=None, turn=self._turn))
 
     async def emit(self, event: KindEvent) -> None:
@@ -365,7 +370,7 @@ class _TurnRuntime:
         """Raise an ask of the bound turn; its id."""
         with _refused_as_the_contract():
             if not self._acts.turn_is_running(self._turn):
-                raise ActRefusedError(_turn_ended(self._turn))
+                raise ActRefusedError(turn_ended_text(self._turn))
             site = AskSite(turn=self._turn, frame_id=frame_id, on_expiry=on_expiry)
             return await self._acts.raise_kind_ask(
                 site, question, answer_format, options=options, schema=schema, expiry_at=expiry_at

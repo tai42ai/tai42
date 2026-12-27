@@ -5,14 +5,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Final
 from uuid import uuid4
 
 import claude_agent_sdk
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, CLIJSONDecodeError, Message
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    CLIJSONDecodeError,
+    Message,
+    ResultMessage,
+)
 
 from .asks import Asks
 from .background_work import EngineTasks
@@ -35,6 +42,7 @@ from .login import (
     read_login_state,
     sign_in,
 )
+from .message_table import COST_LIMIT_SUBTYPE
 from .options import build_options
 from .owner_terminal import refused_for_signin, start_owner_terminal
 from .permission_callback import PermissionCallback
@@ -64,6 +72,7 @@ from .redaction import record_placed_values
 from .restart import ClaudeCodeSubprocess, EngineActivity, SubprocessStart
 from .rewind import Rewinder, RewindRefused
 from .rewind_record import RewindRecord
+from .settings_document import refused_settings
 from .shutdown import RedactOwed, Shutdown
 from .task_lineage import TaskLineage
 from .turn_drive import TurnDrive
@@ -217,7 +226,8 @@ class Engine:
                 self._begin(self._drive.interrupt(frame.turn))
             case AnswerFrame():
                 if not self._asks.take_answer(frame):
-                    self._report(ErrorCode.UNKNOWN_ASK, f"the engine holds no question {frame.ask_id}")
+                    # Whoever asked is gone, so the answer changes nothing.
+                    _logger.warning("the end of a question the engine does not hold: %s", frame.ask_id)
             case CredentialsFrame():
                 record_secrets = partial(record_placed_values, self._engine_home) if self._is_redacting else None
                 self._subprocess.place(read_placement(self._engine_home, frame, record_secrets=record_secrets))
@@ -244,10 +254,11 @@ class Engine:
     def _restart_where_due(self) -> None:
         self._begin(self._subprocess.restart_between_turns())
 
-    def _client_factory(
-        self, composed: Mapping[str, Any], environment: Mapping[str, str], *, reach: Sequence[ReachTool] | None
-    ) -> ClientFactory:
-        """What makes each client, the platform's parts in it; ``reach`` is its turn's, ``None`` outside a turn."""
+    def _client_factory(self, placement: Placement | None, *, reach: Sequence[ReachTool] | None) -> ClientFactory:
+        """What makes each client, the platform's parts in it; ``reach`` is its turn's, ``None`` outside a turn.
+
+        With no ``placement`` yet, a client has the options the engine was started with and no credential.
+        """
 
         def make_client(point: ConnectPoint) -> ClaudeSDKClient:
             # Here, where no other Claude Code runs any more: the bridge forgets what the last one announced.
@@ -256,12 +267,13 @@ class Engine:
             else:
                 self._bridge.start_in_turn(reach)
             options = build_options(
-                composed,
+                self._start_options if placement is None else placement.options,
                 workspace=self._workspace,
                 home=Path.home(),
-                credentials=environment,
+                credentials={} if placement is None else placement.environment,
                 cli_path=bundled_claude_path(),
                 write_log_line=_write_log_line,
+                runs_on_login=placement is not None and placement.runs_on_login,
                 resume=point.resume,
                 platform_servers=self._bridge.mcp_servers(),
                 platform_permissions=_PLATFORM_PERMISSIONS,
@@ -291,10 +303,11 @@ class Engine:
         return True
 
     async def _connect_client(self, start: SubprocessStart, *, in_turn: bool) -> Connected | None:
-        """The client connected, its owner terminal started; ``None`` where a resume was refused between turns."""
-        make_client = self._client_factory(
-            start.placement.options, start.placement.environment, reach=start.reach if in_turn else None
-        )
+        """The client connected, its owner terminal started.
+
+        ``None`` where the settings were refused, or a resume between turns: it is reported, and no client is left.
+        """
+        make_client = self._client_factory(start.placement, reach=start.reach if in_turn else None)
         if in_turn:
             connected = await self._conversation.connect_in_turn(make_client, self._report_refused_resume)
         else:
@@ -304,10 +317,16 @@ class Engine:
                 self._report_refused_resume(refused.error)
                 return None
         try:
-            await self._start_owner_terminal(connected.client, start.placement)
+            refusal = await refused_settings(connected.client, self._exec_timeout_seconds)
+            if refusal is None:
+                await self._start_owner_terminal(connected.client, start.placement)
         except BaseException:
             await connected.client.disconnect()
             raise
+        if refusal is not None:
+            await connected.client.disconnect()
+            self._drive.report_error(ErrorCode.ENGINE_RESULT_ERROR, refusal, ends_turn=in_turn)
+            return None
         return connected
 
     def _report_refused_resume(self, error: FrameError) -> None:
@@ -341,6 +360,8 @@ class Engine:
     def _read_message(self, message: Message) -> None:
         self._conversation.read_message(message)
         self._note_login_failure(message)
+        if isinstance(message, ResultMessage) and message.subtype == COST_LIMIT_SUBTYPE:
+            self._subprocess.note_cost_limit()
 
     async def _disconnect(self) -> None:
         # First: a turn that began in a message read after the disconnect would have no end.
@@ -358,14 +379,13 @@ class Engine:
             placement = self._subprocess.placement
             # A session can be rewound before any credentials frame of this engine's: the restore calls no model.
             composed = self._start_options if placement is None else placement.options
-            environment = {} if placement is None else placement.environment
             try:
                 files_restored = await self._rewinder.rewind(
                     frame.turn,
                     files_checkpointed=composed.get("enable_file_checkpointing", False),
                     engine_in_turn=self._drive.holds_engine_turn or not self._drive.is_idle,
                     disconnect=end_subprocess,
-                    make_client=self._client_factory(composed, environment, reach=None),
+                    make_client=self._client_factory(placement, reach=None),
                 )
             except RewindRefused as refused:
                 result = RewindResultFrame(id=frame.id, error=refused.error)

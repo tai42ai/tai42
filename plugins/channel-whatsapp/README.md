@@ -56,15 +56,14 @@ uv add --editable ../tai42/plugins/channel-whatsapp
 The runtime discovers this plugin through the manifest's `channel_modules` key:
 
 ```yaml
-channel_modules: ["tai42_channel_whatsapp"]
+channel_modules: ["tai42_channel_whatsapp.register"]
 ```
 
-At app load the runtime imports every module under the package, and
-`register.py` fires the registrations as its import side-effect: the
-`"whatsapp"` channel on `tai42_app.channels`, and — via the `inbound`
-import — the unauthenticated webhook route on `tai42_app.http`. A bare
-`import tai42_channel_whatsapp` registers **nothing** — the package is
-library-safe; only the register module carries the side-effect.
+At app load the runtime imports `register.py`, which fires the registrations as
+its import side-effect: the `"whatsapp"` channel on `tai42_app.channels`, and —
+via the `inbound` import — the unauthenticated webhook route on
+`tai42_app.http`. A bare `import tai42_channel_whatsapp` registers **nothing** —
+the package is library-safe; only the register module carries the side-effect.
 
 ## Configuration
 
@@ -504,9 +503,11 @@ status is acknowledged, never retried.
 
 ## Development
 
+From `plugins/channel-whatsapp` of a source checkout, install the package with its dev tools into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

@@ -32,7 +32,7 @@ from the project settings.
 | `LANGFUSE_SECRET_KEY` | unset | Project secret key. Required. Secret. |
 | `LANGFUSE_HOST` | unset | Langfuse base URL — the cloud endpoint or your own instance. Required. |
 | `LANGFUSE_TIMEOUT_SECONDS` | `30` | Read request timeout. |
-| `LANGFUSE_TRACING_ENVIRONMENT` | `tai` | Langfuse `environment` stamped on every record (as `deployment.environment.name`), and the scope every read filters by. |
+| `LANGFUSE_TRACING_ENVIRONMENT` | `tai` | Langfuse `environment` stamped on every record (as `deployment.environment.name`), and the scope every read filters by. 1 to 40 characters of `a-z`, `0-9`, `-` and `_`, not beginning with `langfuse`; any other name is refused at startup. |
 
 These five are the only `LANGFUSE_*` names the backend reads, and `LANGFUSE_` is an
 [owned settings prefix](/concepts/config-and-secrets#owned-settings-prefixes)
@@ -48,7 +48,7 @@ is tuned through the `OTEL_*` environment below and the collector.
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) | yes | The collector's OTLP/HTTP endpoint, e.g. `http://otel-collector:4318/v1/traces`. |
 | `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED` | yes, `true` | Turns on the span processor's own counter, through which records dropped by a full export queue are counted. |
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | no | The resource every record carries. |
-| `OTEL_BSP_MAX_QUEUE_SIZE` / `OTEL_BSP_SCHEDULE_DELAY` / `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | no | Export queue and batching (SDK defaults 2048 / 5000 ms / 512). |
+| `OTEL_BSP_MAX_QUEUE_SIZE` / `OTEL_BSP_SCHEDULE_DELAY` / `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | no | Export queue and batching (SDK defaults 2048 / 5000 ms / 512). Each must be above 0, and the queue not below the batch: a queue below 512 needs a smaller batch set beside it. A value that breaks this is refused at startup. |
 | `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `…_COMPRESSION`, `…_HEADERS` | no | The exporter's request options. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | no | How often the queue-drop count is collected (default 60000 ms); every flush collects it too. |
 

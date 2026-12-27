@@ -2,7 +2,8 @@
 
 Every api key belongs to a principal, so every identity record must carry the owner claim.
 A record written WITHOUT it (a corrupt shape) is an invariant breach: the read path
-refuses it loudly and denies the credential, never resolving it as a valid identity.
+refuses it loudly and never resolves it as a valid identity. The key could not be checked,
+so the answer is the 503 of a check that failed, not the 401 of an invalid key.
 
 Redis-identity variant only: the ownerless record is written directly into the redis
 provider's ``ac:key:*`` storage, which the fixture-identity leg does not use.
@@ -57,7 +58,7 @@ async def test_ownerless_identity_record_is_refused(setup_stack: TaiStack) -> No
     # a full ``*`` policy row for it notwithstanding.
     ghost = ApiClient(setup_stack.origin(setup_stack.port_a), auth_token=raw)
     resp = await ghost.request_raw("GET", "/api/auth/me")
-    assert resp.status_code == 401, f"an ownerless key record must 401: {resp.status_code} {resp.text}"
+    assert resp.status_code == 503, f"an ownerless key record must be refused: {resp.status_code} {resp.text}"
 
     # The refusal is loud: the read path logs the ownerless-record breach.
     log_path = setup_stack.process("serve").log_path

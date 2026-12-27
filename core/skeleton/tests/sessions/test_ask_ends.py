@@ -1,5 +1,6 @@
 """A session ask's end is read off who resolved it, never off the value; a bridge call's ask returns or raises it; a
-withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery where it holds it; a
+withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery where it holds it; an
+expiry that kills stops its turn only while the turn's events run; a
 take-over withdraws an unheld ask only where nothing ended it and no ``answer`` command awaits it."""
 
 from __future__ import annotations
@@ -23,12 +24,15 @@ from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
 from tai42_skeleton.sessions.actor import ask_ends
 from tai42_skeleton.sessions.actor.ask_ends import (
     answer_outcome,
+    execute_answer,
     execute_withdraw,
     withdraw_unheld_asks,
 )
 from tai42_skeleton.sessions.actor.asks import call_answer
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.queue import Command
+
+from .conftest import running_turn
 
 _ANSWER = {"answer": "withdrawn", "reply_to": None, "params": None}
 
@@ -157,6 +161,44 @@ async def test_a_close_that_raises_leaves_the_withdraw_not_done(monkeypatch: pyt
     with pytest.raises(RuntimeError, match="refused the close"):
         await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False))
     assert held.acts == [("take", 7, "hold-1")]
+
+
+@pytest.mark.parametrize("events_ended", [False, True], ids=["events running", "events ended"])
+async def test_an_expiry_that_kills_stops_its_turn_only_while_the_turn_s_events_run(
+    monkeypatch: pytest.MonkeyPatch, events_ended: bool
+) -> None:
+    interrupted: list[object] = []
+    turn = running_turn(input_id="in-1", door="api:sessions")
+    turn.events_ended = events_ended
+
+    async def interrupt(runtime: object) -> None:
+        interrupted.append(runtime)
+
+    async def ask_raised(session_id: str, ask_id: str) -> LoggedEvent:
+        data = {"ask_id": ask_id, "on_expiry": "kill"}
+        return LoggedEvent(session_id="s1", seq=1, turn=turn.number, at=datetime.now(UTC), event="ask", data=data)
+
+    class _AnswerWrite:
+        async def done_answer(self, command_id: int) -> None:
+            pass
+
+    @asynccontextmanager
+    async def fenced() -> AsyncIterator[Any]:
+        yield _AnswerWrite()
+
+    monkeypatch.setattr(ask_ends, "ask_raised", ask_raised)
+    held = SimpleNamespace(
+        session_id="s1", turn=turn, bridge_calls={}, kind=SimpleNamespace(interrupt=interrupt), fenced=fenced
+    )
+    now = datetime.now(UTC)
+    payload = {"ask_id": "a1", "answer": None, "answered_by": EXPIRY_ANSWERED_BY}
+    command = Command(3, "s1", "answer", payload, now, now, "lost-hold")
+
+    await execute_answer(cast(Any, SimpleNamespace(held=held, runtime="rt")), command)
+
+    stopped = not events_ended
+    assert (turn.stopped, turn.ended_cause) == (stopped, "ask expired" if stopped else None)
+    assert interrupted == (["rt"] if stopped else [])
 
 
 def _asked(ask_id: str) -> LoggedEvent:

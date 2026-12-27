@@ -140,6 +140,9 @@ def test_a_free_view_carries_its_schema() -> None:
     ("answer_format", "arguments", "match"),
     [
         ("essay", {}, "unknown answer_format: 'essay'"),
+        ("text", {"schema": _INTEGER}, "schema is not valid with answer_format 'text'"),
+        ("confirm", {"schema": _INTEGER}, "schema is not valid with answer_format 'confirm'"),
+        ("select", {"options": ["a"], "schema": _INTEGER}, "schema is not valid with answer_format 'select'"),
         ("confirm", {"options": ["a"]}, "options are not valid with answer_format 'confirm'"),
         ("select", {"data": {"values": {}}}, "data and pages are not valid with answer_format 'select'"),
         ("text", {"reactions": {"choices": []}}, "reaction_tool and reactions are not valid with answer_format 'text'"),
@@ -149,6 +152,9 @@ def test_a_free_view_carries_its_schema() -> None:
     ],
     ids=[
         "unknown-format",
+        "schema-on-text",
+        "schema-on-confirm",
+        "schema-on-select",
         "options-on-confirm",
         "data-on-select",
         "reactions-on-text",

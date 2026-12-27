@@ -25,12 +25,15 @@ carries the titles its structured-output names come from; it builds no LangChain
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from itertools import count
 from typing import Any, Literal, TypeGuard
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.utils.json_schema import dereference_refs
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.models import (
@@ -64,14 +67,15 @@ class StructuredOutputUnsupportedError(Exception):
 class StructuredOutputPlan:
     """The resolved structured-output plan for one compiled run.
 
-    ``mode`` selects native vs tool. ``name`` is the schema title / class name (the
-    structured-output name). ``provider`` is the resolved LLM provider (for the native
-    bind kwargs). ``provider_schema`` is the shape the provider receives (native mode only):
+    ``mode`` selects native vs tool. ``name`` is the structured-output name the provider is sent:
+    the schema title / class name as :func:`sent_name` gives it. ``provider`` is the resolved LLM
+    provider (for the native bind kwargs). ``provider_schema`` is the shape the provider receives (native mode only):
     the authored schema verbatim where the provider binds it directly, otherwise the
     minimally-adapted native form. ``validation_schema`` is the ORIGINAL authored dict or pydantic
     class — what every door keeps validating produced output against, unchanged.
     ``tool_schema`` is what the tool tier binds: the authored dict with its local ``$ref``s
-    dereferenced, or the authored pydantic class (tool mode only).
+    dereferenced and its tools' names sent as :func:`sent_name` gives them, or the authored
+    pydantic class (tool mode only).
     """
 
     mode: Literal["native", "tool"]
@@ -94,6 +98,36 @@ _UNINLINABLE_REFS = (
     "response_format: its $refs cannot be inlined: write each as a path of plain names from the root, "
     "such as #/$defs/Item, use $ref as no property's name and no key of a value, and keep their chain short"
 )
+
+
+_UNSENDABLE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def sent_name(title: str) -> str:
+    """The structured-output name a provider is sent for ``title``.
+
+    Every provider takes ASCII letters, digits, ``_`` and ``-``; any other character becomes ``_``,
+    and the name is cut to the length of a bound tool name.
+    """
+    return _UNSENDABLE.sub("_", title)[:TOOL_NAME_MAX_LEN]
+
+
+def _sent_names(titles: list[str]) -> list[str]:
+    """The name each of a union's ``titles`` is sent under, in order.
+
+    A changed name another variant already has ends with its variant's place, or the first number after it that
+    makes a name no variant has.
+    """
+    taken = {title for title in titles if sent_name(title) == title}
+    names = []
+    for index, title in enumerate(titles):
+        name = sent_name(title)
+        if name != title and name in taken:
+            numbered = (name[: TOOL_NAME_MAX_LEN - len(end)] + end for end in (f"_{n}" for n in count(index)))
+            name = next(candidate for candidate in numbered if candidate not in taken)
+        taken.add(name)
+        names.append(name)
+    return names
 
 
 def _is_title(value: Any) -> TypeGuard[str]:
@@ -173,29 +207,30 @@ def _read_response_format(
 
 
 def _tool_schema(tool_source: dict[str, Any] | type[BaseModel], name: str) -> dict[str, Any] | type[BaseModel]:
-    """What the tool tier binds for ``tool_source`` named ``name``.
+    """What the tool tier binds for ``tool_source`` titled ``name``, each tool under the name it is sent by.
 
     A dict arrives with its ``$ref``s resolved, so a root ``$ref`` is judged by the schema it names.
-    The ``anyOf`` fan-out is presentation only: validation stays against the authored ``anyOf``.
+    The names and the ``oneOf`` fan-out are presentation only: validation stays against the authored schema.
     """
     if not isinstance(tool_source, dict):
-        return tool_source
-    if _is_union_node(tool_source):
-        _refuse_unbound_leaves(name, "oneOf", _one_of_leaves(tool_source))
-        return tool_source
-    if "anyOf" not in tool_source or _is_object_schema(tool_source):
+        sent = sent_name(name)
+        return tool_source if sent == name else create_model(sent, __base__=tool_source, __doc__=tool_source.__doc__)
+    union = "oneOf" if _is_union_node(tool_source) else "anyOf"
+    if union not in tool_source or _is_object_schema(tool_source):
         kind = _unbound_kind(tool_source, as_variant=False)
         if kind is not None:
             raise _untiered_top_level(name, kind)
-        return tool_source
-    leaves = _one_of_leaves({"oneOf": tool_source["anyOf"]})
-    _refuse_unbound_leaves(name, "anyOf", leaves)
-    fan_out = {key: value for key, value in tool_source.items() if key != "anyOf"}
-    titled = [
-        {**leaf, "title": leaf["title"] if _is_title(leaf.get("title")) else f"{name}_any{index}"}
-        for index, leaf in enumerate(leaves)
-    ]
-    return {**fan_out, "title": name, "oneOf": titled}
+        return {**tool_source, "title": sent_name(name)}
+    leaves = _one_of_leaves({"oneOf": tool_source[union]})
+    _refuse_unbound_leaves(name, union, leaves)
+    names = _sent_names(
+        [leaf["title"] if _is_title(leaf.get("title")) else f"{name}_any{index}" for index, leaf in enumerate(leaves)]
+    )
+    return {
+        **{key: value for key, value in tool_source.items() if key != union},
+        "title": sent_name(name),
+        "oneOf": [{**leaf, "title": sent} for leaf, sent in zip(leaves, names, strict=True)],
+    }
 
 
 def _is_object_schema(node: Any) -> bool:
@@ -260,7 +295,7 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
     if native_declared and native_bindable and nonrepresentable_reason is None:
         return StructuredOutputPlan(
             mode="native",
-            name=name,
+            name=sent_name(name),
             provider=provider,
             validation_schema=validation_schema,
             provider_schema=shaped_schema,
@@ -269,7 +304,7 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
     if forced_allowed:
         return StructuredOutputPlan(
             mode="tool",
-            name=name,
+            name=sent_name(name),
             provider=provider,
             validation_schema=validation_schema,
             tool_schema=_tool_schema(tool_source, name),

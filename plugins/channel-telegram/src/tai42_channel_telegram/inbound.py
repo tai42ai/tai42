@@ -50,6 +50,7 @@ from tai42_channel_telegram.correlation import claim_delivery, get_options, sett
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
     _ignored,
+    _inbound_locale,
     _is_recipient_chat,
     _misconfigured,
     _our_identity,
@@ -127,7 +128,9 @@ async def _bridge_stale_tap(
     """
     label = _tapped_label(message, data)
     if label is None:
-        return await _notify_rejected(settings, chat_id, "callback_query", InboundRejectionReason.CHOICE_UNAVAILABLE)
+        return await _notify_rejected(
+            settings, chat_id, update, "callback_query", InboundRejectionReason.CHOICE_UNAVAILABLE
+        )
     return await _bridge(
         settings,
         chat_id,
@@ -139,7 +142,7 @@ async def _bridge_stale_tap(
 
 
 async def _notify_rejected(
-    settings: TelegramSettings, chat_id: int, kind: str, reason: InboundRejectionReason
+    settings: TelegramSettings, chat_id: int, update: dict[str, object], kind: str, reason: InboundRejectionReason
 ) -> Response:
     """Send the user the one notice for an inbound content that cannot become a turn, then ack.
 
@@ -156,6 +159,7 @@ async def _notify_rejected(
         sender_identity=our_identity,
         kind=kind,
         reason=reason,
+        locale=_inbound_locale(update),
     )
     return _ignored(f"inbound {kind} rejected: {reason}")
 
@@ -500,7 +504,7 @@ async def _route_update(settings: TelegramSettings, update: dict[str, object]) -
     if isinstance(fields, Response):
         return fields
     if isinstance(fields, _Refused):
-        return await _notify_rejected(settings, fields.chat_id, fields.kind, fields.reason)
+        return await _notify_rejected(settings, fields.chat_id, update, fields.kind, fields.reason)
 
     # A media message is fetched and ingested into served media FIRST, then routed by the same
     # reply-correlation the text path uses: a reply to a still-pending ask resolves it (text +

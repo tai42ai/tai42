@@ -21,15 +21,14 @@ from pathlib import Path
 import pytest
 from psycopg import sql
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.db import apply_migrations
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -52,7 +51,7 @@ class _Plugin:
 async def plugin() -> AsyncIterator[_Plugin]:
     require_real_pg("the real chain applied")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
 
     token = uuid.uuid4().hex[:12]
     import_pkg = f"tai42_layers_mig_{token}"

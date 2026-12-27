@@ -25,8 +25,14 @@ from tai42_contract.versioning.models import DocumentRecord
 from tai42_skeleton.versioning import restore_checks
 from tai42_skeleton.versioning.backup import import_versioned_documents
 from tai42_skeleton.versioning.restore_checks import (
+    AfterRestoreOutcome,
     RestoreChecker,
+    RestoredLive,
+    after_restore,
+    is_history_only,
+    register_after_restore,
     register_configuration_reader,
+    register_history_only,
     register_restore_check,
     restore_check_opener,
 )
@@ -169,7 +175,7 @@ async def test_a_refused_document_is_skipped_with_its_versions_and_reported(pg, 
     assert report.skipped == 1
     assert report.created == 1
     assert [d["name"] for d in pg.documents] == ["doc-b"]
-    assert [v["document_id"] for v in pg.versions] == [2]
+    assert [v["body"] for v in pg.versions] == [{"n": 1}]
 
 
 async def test_a_row_that_is_no_document_record_is_refused_unchecked(pg, seen) -> None:
@@ -181,7 +187,7 @@ async def test_a_row_that_is_no_document_record_is_refused_unchecked(pg, seen) -
     assert report.errors == ["probe-doc 'doc-a': ownership: Input should be a valid dictionary"]
     assert (report.created, report.skipped) == (1, 1)
     assert seen == [("doc-b", {"n": 1})]
-    assert [v["document_id"] for v in pg.versions] == [2]
+    assert [v["body"] for v in pg.versions] == [{"n": 1}]
 
 
 @pytest.mark.parametrize("refusal", ["fault", "unbound", "transport"])
@@ -222,6 +228,96 @@ async def test_an_active_document_whose_active_version_is_absent_is_refused(pg, 
     assert pg.documents == []
     assert pg.versions == []
     assert seen == []
+
+
+async def test_a_document_of_a_kind_with_no_check_whose_active_version_is_absent_is_refused(pg) -> None:
+    payload = {
+        "documents": [_document(1, "a", active=2, kind="other-kind")],
+        "versions": [_version(1, 1, 1, {"n": 1})],
+    }
+    report = await import_versioned_documents(payload)
+    assert report.errors == ["other-kind 'a': its active version 2 is not in the backup"]
+    assert pg.documents == []
+
+
+def test_a_kind_registers_as_history_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(restore_checks, "_history_only", set())
+    assert not is_history_only(_KIND)
+    register_history_only(_KIND)
+    assert is_history_only(_KIND)
+    with pytest.raises(ValueError, match="already registered"):
+        register_history_only(_KIND)
+
+
+def test_a_second_after_restore_step_for_one_kind_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _run(_restored: RestoredLive) -> AfterRestoreOutcome:
+        return AfterRestoreOutcome()
+
+    monkeypatch.setattr(restore_checks, "_after_restore", {})
+    register_after_restore(_KIND, _run)
+    assert after_restore(_KIND) is _run
+    with pytest.raises(ValueError, match="already registered"):
+        register_after_restore(_KIND, _run)
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch, pg) -> list[int]:
+    """Register an after-restore step for ``probe-doc`` that records how many documents stood as it ran."""
+    ran: list[int] = []
+
+    async def _run(_restored: RestoredLive) -> AfterRestoreOutcome:
+        ran.append(len(pg.documents))
+        return AfterRestoreOutcome()
+
+    monkeypatch.setitem(restore_checks._after_restore, _KIND, _run)
+    return ran
+
+
+async def test_a_kind_s_after_restore_step_runs_once_when_a_live_document_s_text_was_written(pg, steps) -> None:
+    payload = {
+        "documents": [_document(1, "a"), _document(2, "b")],
+        "versions": [_version(1, 1, 1, {"n": 1}), _version(2, 2, 1, {"n": 1})],
+    }
+    await import_versioned_documents(payload)
+    assert steps == [2]
+
+    await import_versioned_documents(payload, "overwrite")
+    await import_versioned_documents(payload, "skip")
+    assert steps == [2]
+
+    payload["versions"][0]["body"] = {"n": 2}
+    await import_versioned_documents(payload, "overwrite")
+    assert steps == [2, 2]
+
+
+async def test_no_after_restore_step_runs_for_a_refused_or_a_deleted_document(pg, seen, steps) -> None:
+    payload = {
+        "documents": [_document(1, "a"), _document(2, "b", is_active=False)],
+        "versions": [_version(1, 1, 1, {"refuse": "value"}), _version(2, 2, 1, {"n": 1})],
+    }
+    await import_versioned_documents(payload)
+    assert steps == []
+
+
+async def test_an_after_restore_step_that_raises_is_one_error_line_and_the_next_kind_s_step_still_runs(
+    pg, steps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _raise(_restored: RestoredLive) -> AfterRestoreOutcome:
+        raise ConnectionError("the version could not be moved")
+
+    earlier = "a-probe"
+    assert earlier < _KIND
+    monkeypatch.setitem(restore_checks._after_restore, earlier, _raise)
+    payload = {
+        "documents": [_document(1, "a"), _document(2, "b") | {"kind": earlier}],
+        "versions": [_version(1, 1, 1, {"n": 1}), _version(2, 2, 1, {"n": 1})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["a-probe: its after-restore step failed: the version could not be moved"]
+    assert steps == [2]
+    assert report.created == 2
 
 
 async def test_an_existing_document_under_skip_is_left_unchecked(pg, seen) -> None:
@@ -370,7 +466,7 @@ async def test_the_files_every_configuration_names_are_held_once_and_each_docume
         "probe-config 'c': stored id 'f/absent' at files is not a stored template",
     ]
     assert [d["name"] for d in pg.documents] == ["a"]
-    assert [v["document_id"] for v in pg.versions] == [1]
+    assert [v["body"] for v in pg.versions] == [{"files": ["f/everyone"]}]
 
 
 async def test_a_document_refused_by_its_check_is_read_for_no_file(

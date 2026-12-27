@@ -1265,6 +1265,39 @@ async def test_a_shape_checked_ask_publishes_endpoint_driven_and_caches_its_side
     }
 
 
+_PLAIN_BOUND_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "email": {"type": "string", "format": "email"},
+        "seats": {"type": "integer"},
+        "size": {"type": "string", "enum": ["small", "large"]},
+        "note": {"type": "string"},
+    },
+}
+
+
+async def test_a_notify_form_carries_the_callers_sentence_of_a_plain_number_and_a_choice(
+    reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    from tai42_contract.interactions.models import FieldWording, FormWording, Wording
+
+    fields = {"seats": FieldWording(invalid="Une valeur entière"), "size": FieldWording(invalid="Choisissez")}
+    fake_httpx.get_responses.append(flow_list_page())
+    fake_httpx.responses.append(_flow_created("flow-plain"))
+    fake_httpx.responses.append(_published())
+    fake_httpx.responses.append(_accepted("wamid.P"))
+
+    await WhatsAppChannel().notify(
+        _form_notification(schema=_PLAIN_BOUND_SCHEMA, wording=Wording(form=FormWording(fields=fields)))
+    )
+
+    send = next(call["json"] for call in fake_httpx.calls if (call.get("json") or {}).get("type") == "interactive")
+    data = send["interactive"]["action"]["parameters"]["flow_action_payload"]["data"]
+    assert data["seats__invalid"] == "Une valeur entière"
+    assert data["size__invalid"] == "Choisissez"
+    assert "note__invalid" not in data
+
+
 async def test_a_shape_checked_ask_caches_the_callers_required_sentences_and_form_lines(
     reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):

@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
+from typing import Any
+
+import fakeredis
 import pytest
 from fastmcp import Context
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 from tai42_kit.backend import CallbackSchema, callback_execution, prepare_backend_kwargs
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings.cache_registry import reset_all_settings
 from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_kit.utils.detached_util import in_detached_run
 
+from tai42_backend_rq import tasks
+from tai42_backend_rq import worker as worker_module
 from tai42_backend_rq.settings import rq_settings
+
+from .conftest import FakeRedisConn, FakeRqWorker, finished_job
 
 
 async def test_rendered_fields_default_to_empty():
@@ -144,3 +153,25 @@ def test_bare_condition_syntax_error_propagates():
     callback = CallbackSchema(tool="t", condition=TemplatedText(content="((broken"))
     with pytest.raises(ValueError, match="syntax error"):
         asyncio.run(callback_execution(1, callback, settings=rq_settings()))
+
+
+async def test_a_callback_finds_its_first_job_at_the_address_the_worker_was_given(app, monkeypatch):
+    monkeypatch.setenv("RQ_REDIS_URL", "redis://configured:6390/2")
+    reset_all_settings()
+    servers = {
+        url: fakeredis.FakeRedis(server=fakeredis.FakeServer())
+        for url in ("redis://configured:6390/2", "redis://given:6391/3")
+    }
+
+    def lease(client_cls: type, *, url: str, **kwargs: Any) -> AbstractAsyncContextManager[Any]:
+        return client_ctx_yielding(servers[url])(client_cls)
+
+    monkeypatch.setattr(tasks, "client_ctx", lease)
+    monkeypatch.setattr(worker_module, "_build_worker", lambda *args: (FakeRqWorker(), FakeRedisConn()))
+    await worker_module.RqWorkerRuntime.from_args(["--redis-url", "redis://given:6391/3"]).build()
+    first = finished_job(servers["redis://given:6391/3"], {"n": 3})
+    app.tools.run_result = "chained"
+
+    callback = CallbackSchema(tool="next", expr=TemplatedText(content="{value: .n}"))
+    assert await tasks.callback_job(first.id, callback) == "chained"
+    assert app.tools.run_calls == [("next", {"value": 3})]

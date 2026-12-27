@@ -26,9 +26,12 @@ from .fakes import (
     FakeDispatchSettings,
     FakeForkingBackend,
     FakeOnLoopBackend,
+    FakeOnLoopReporter,
     FakeOnLoopWorker,
     FakeSchedulerRuntime,
+    FakeThreadReporter,
     FakeThreadWorker,
+    RecordingRuntime,
     running_runtime,
 )
 
@@ -116,6 +119,13 @@ class _ConsumesInline(_Bare):
         return None
 
 
+class _Unstoppable(_Bare):
+    mode = ExecutionMode.on_loop
+
+    async def run_on_loop(self) -> None:
+        return None
+
+
 class _TurnoverWithNoBinding(FakeOnLoopWorker):
     pool_turnover_required = True
 
@@ -155,7 +165,9 @@ def _backend_for(runtime_cls: type[BackendRuntime]) -> ManagedBackend:
         (_NoLiveness, "declares no liveness, so the host cannot tell how it signals it is alive"),
         (_OnLoopWithNoBody, "declares mode=on_loop but implements no run_on_loop"),
         (_BlockingWithNoBody, "declares mode=worker_thread but implements no run_blocking"),
-        (_ConsumesWithNoDrain, "declares consumes_work but implements no request_drain"),
+        (_ConsumesWithNoDrain, "declares no request_drain: the host cannot ask its run body to return"),
+        (_Unstoppable, "declares no request_drain: the host cannot ask its run body to return"),
+        (_Unstoppable, "declares no drain_window: the host cannot bound its stop"),
         (_ConsumesInline, "declares consumes_work with mode=inline"),
         (_TurnoverWithNoBinding, "declares pool_turnover_required but implements no turn_over_pool"),
         (_TurnoverWithoutConsuming, "declares pool_turnover_required without consumes_work"),
@@ -254,8 +266,8 @@ async def test_a_blocking_body_runs_on_a_dedicated_daemon_thread(app: FakeApp) -
 
 
 async def test_an_inline_body_blocks_the_loop_and_is_wired_to_nothing() -> None:
-    # A non-consuming inline runtime keeps its engine's own signal disposition:
-    # nothing else runs on that loop, so there is nothing to compose with.
+    # An inline runtime keeps its engine's own signal disposition: no subscriber of
+    # the host could run on the loop it blocks.
     class _ObservingScheduler(FakeSchedulerRuntime):
         observed: tuple[str, ...] = ()
 
@@ -337,14 +349,49 @@ def _chain_signals_installed() -> bool:
     return all(signal.getsignal(sig) not in (signal.SIG_DFL, signal.default_int_handler) for sig in STOP_SIGNALS)
 
 
-async def test_a_non_consuming_runtime_skips_the_readiness_gate_but_still_builds() -> None:
-    # No app is bound at all here: a runtime that pulls no work never touches the
-    # readiness latch, so it must not reach for the app handle. Building is not
-    # gating — it is every runtime's own step — so it still runs.
+async def test_an_inline_runtime_skips_the_readiness_gate_but_still_builds() -> None:
+    # No app is bound at all here: an inline runtime never touches the readiness
+    # latch, so it must not reach for the app handle. Building is not gating — it is
+    # every runtime's own step — so it still runs.
     await FakeOnLoopBackend().launch(["scheduler"])
 
     runtime = FakeSchedulerRuntime.latest
     assert runtime is not None
+    assert runtime.calls == ["build", "run", "drained", "aclose"]
+
+
+@pytest.mark.parametrize(
+    ("backend_cls", "runtime_cls"),
+    [
+        pytest.param(FakeOnLoopBackend, FakeOnLoopReporter, id="on-loop"),
+        pytest.param(FakeForkingBackend, FakeThreadReporter, id="worker-thread"),
+    ],
+)
+async def test_a_runtime_that_pulls_no_work_waits_for_the_boot_too(
+    app: FakeApp, backend_cls: type[ManagedBackend], runtime_cls: type[RecordingRuntime]
+) -> None:
+    # A scheduler that runs before the boot resync would fire under values the resync replaces.
+    lifecycle = app.lifecycle
+    wait_until_ready = lifecycle.wait_until_ready
+    gated = asyncio.Event()
+
+    async def _ready() -> None:
+        gated.set()
+        await wait_until_ready()
+
+    lifecycle.wait_until_ready = _ready  # type: ignore[method-assign]
+    task = asyncio.create_task(backend_cls().launch(["reporter"]))
+    await asyncio.wait_for(gated.wait(), timeout=WAIT_TIMEOUT_S)
+    runtime = runtime_cls.latest
+    assert runtime is not None
+    assert runtime.calls == ["build"]
+
+    lifecycle.mark_ready()
+    assert await running_runtime(runtime_cls) is runtime
+
+    # The body runs and the loop is free: this coroutine goes on.
+    runtime.release()
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert runtime.calls == ["build", "run", "drained", "aclose"]
 
 
@@ -409,14 +456,32 @@ async def test_engine_resources_are_released_when_the_build_raises(app: FakeApp)
 # -- budgets ------------------------------------------------------------------
 
 
-def test_the_default_drain_budget_is_the_deployments_job_budget_plus_a_margin(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A warm drain waits for in-flight work to finish, so a bound below the job
-    # budget abandons — and severs — exactly the work it exists to protect.
+async def test_the_drain_budget_is_the_launched_runtimes_window_plus_a_margin(
+    app: FakeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Before a launch selected its runtime there is no body to wait for: the margin alone.
     backend = FakeOnLoopBackend()
+    assert backend.drain_timeout == DRAIN_MARGIN_SECONDS
+
+    task = asyncio.create_task(backend.launch(["worker"]))
+    app.lifecycle.mark_ready()
+    runtime = await running_runtime(FakeOnLoopWorker)
     assert backend.drain_timeout == float(FakeDispatchSettings().task_timeout) + DRAIN_MARGIN_SECONDS
 
+    # Read at each call, so a wider window widens the next stop.
     monkeypatch.setenv("FAKEBACKEND_TASK_TIMEOUT", "1200")
     assert backend.drain_timeout == 1200.0 + DRAIN_MARGIN_SECONDS
+
+    runtime.release()
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
+
+
+async def test_the_drain_budget_of_an_inline_runtime_is_the_margin_alone() -> None:
+    # The host waits for no inline body: its engine stops it.
+    backend = FakeOnLoopBackend()
+    await backend.launch(["scheduler"])
+
+    assert backend.drain_timeout == DRAIN_MARGIN_SECONDS
 
 
 def test_a_binding_can_read_its_drain_budget_from_live_settings() -> None:

@@ -118,7 +118,7 @@ def fleet_mcp_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> I
 
 async def _await_fleet(stack: TaiStack) -> tuple[list[BusWorker], BusWorker]:
     """Poll the bus presence census until it shows the full expected fleet — the two
-    serve workers and the one backend runtime — and return ``(serve_workers, backend)``.
+    serve workers and the backend worker, by its pid — and return ``(serve_workers, backend)``.
 
     The census is a point-in-time scan of the presence keys and is eventually
     consistent: a whole-fleet reload (:func:`_normalize`) momentarily churns every
@@ -129,7 +129,7 @@ async def _await_fleet(stack: TaiStack) -> tuple[list[BusWorker], BusWorker]:
     async def probe() -> tuple[list[BusWorker], BusWorker] | None:
         workers = stack.census()
         serve = [worker for worker in workers if worker.kind == "serve"]
-        backend = [worker for worker in workers if worker.kind == "backend"]
+        backend = [worker for worker in workers if worker.pid == stack.process("backend").pid]
         return (serve, backend[0]) if len(serve) == 2 and len(backend) == 1 else None
 
     return await wait_for_async(

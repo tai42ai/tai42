@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 import tai42_kit.db.migrations as kit_migrations
 from tai42_kit.db import (
+    ChecksumMismatch,
     ComponentStatus,
     MigrationDiscoveryError,
     MigrationEntry,
@@ -46,7 +47,11 @@ from .._http_requests import http_request
 from .._http_responses import response_json
 from . import _chain_plugin as probe
 
-_REMEDIATION = "Run 'tai db migrate' to apply the pending migrations, then restart."
+_REMEDIATION = (
+    "For a database ahead of the code: run the version that wrote it, or restore the database. "
+    "For a changed migration file: recreate that component's schema. "
+    "For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart."
+)
 _REFUSAL = "database schema is out of date — refusing to start: "
 _PROBE_PENDING = f"{probe.COMPONENT}: 1 pending ({probe.CHAIN_FILE})"
 
@@ -119,11 +124,15 @@ def _configure(monkeypatch: pytest.MonkeyPatch, *, configured: set[str], binding
 
 
 def _fake_status(
-    monkeypatch: pytest.MonkeyPatch, *, pending: Mapping[str, Sequence[MigrationScript] | None] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pending: Mapping[str, Sequence[MigrationScript] | None] | None = None,
+    mismatches: Mapping[str, ChecksumMismatch] | None = None,
 ) -> list[MigrationEntry]:
     """Fake kit's ``migration_status``: a component in ``pending`` has those scripts pending.
 
-    ``None`` as a component's value means its whole packaged chain is pending. Returns the list
+    ``None`` as a component's value means its whole packaged chain is pending. A component in
+    ``mismatches`` has that applied version unmatched by a file. Returns the list
     the checked entries are recorded into.
     """
     checked: list[MigrationEntry] = []
@@ -137,8 +146,14 @@ def _fake_status(
             if entry.component in pending:
                 listed = pending[entry.component]
                 scripts = discover_migrations(entry.migrations_dir) if listed is None else listed
+            mismatch = (mismatches or {}).get(entry.component)
             verdicts.append(
-                ComponentStatus(component=entry.component, applied_versions=(1,), pending=tuple(scripts), mismatches=())
+                ComponentStatus(
+                    component=entry.component,
+                    applied_versions=(1,),
+                    pending=tuple(scripts),
+                    mismatches=() if mismatch is None else (mismatch,),
+                )
             )
         return verdicts
 
@@ -156,13 +171,18 @@ def test_gate_re_exports_the_kit_primitive() -> None:
 # --- the platform chains ------------------------------------------------------
 
 
-async def test_gate_checks_nothing_when_no_database_is_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_gate_checks_nothing_when_no_database_is_configured(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     _configure(monkeypatch, configured=set(), binding_declared=False)
     checked = _fake_status(monkeypatch)
 
-    await boot_gate.assert_deployment_schemas_applied(Manifest.model_validate({}), _installed())
+    with caplog.at_level(logging.INFO, logger=boot_gate.__name__):
+        await boot_gate.assert_deployment_schemas_applied(Manifest.model_validate({}), _installed())
 
     assert checked == []
+    for component in (SKELETON_COMPONENT, STATES_COMPONENT):
+        assert chain_skip_message(SkippedChain(component, unconfigured_database="default")) in caplog.text
 
 
 async def test_gate_verifies_the_platform_chains_on_their_runtime_stores(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,6 +204,33 @@ async def test_skeleton_refusal_is_byte_exact(monkeypatch: pytest.MonkeyPatch) -
         await boot_gate.assert_deployment_schemas_applied(Manifest.model_validate({}), _installed())
 
     assert str(excinfo.value) == f"{_REFUSAL}skeleton: 1 pending (0002_add_thing.sql). {_REMEDIATION}"
+
+
+@pytest.mark.parametrize(
+    ("current_checksum", "cause"),
+    [
+        (None, "version(s) 2 applied but absent from this version, so the database is ahead of the code"),
+        ("def", "checksum mismatch on version(s) 2"),
+    ],
+    ids=["database ahead", "changed file"],
+)
+async def test_an_applied_version_with_no_matching_file_is_refused_by_its_cause(
+    monkeypatch: pytest.MonkeyPatch, current_checksum: str | None, cause: str
+) -> None:
+    _configure(monkeypatch, configured={SKELETON_COMPONENT})
+    mismatch = ChecksumMismatch(
+        component=SKELETON_COMPONENT,
+        version=2,
+        name="add_thing",
+        recorded_checksum="abc",
+        current_checksum=current_checksum,
+    )
+    _fake_status(monkeypatch, mismatches={SKELETON_COMPONENT: mismatch})
+
+    with pytest.raises(SchemaOutOfDateError) as excinfo:
+        await boot_gate.assert_deployment_schemas_applied(Manifest.model_validate({}), _installed())
+
+    assert str(excinfo.value) == f"{_REFUSAL}skeleton: {cause}. {_REMEDIATION}"
 
 
 # --- a loaded plugin's chain --------------------------------------------------
@@ -295,7 +342,7 @@ async def test_default_identity_with_an_unconfigured_store_is_a_logged_skip(
         await boot_gate.assert_deployment_schemas_applied(_manifest_loading_probe(), _installed())
 
     assert checked == []
-    assert f"the {probe.DIST!r} database is not configured — skipping its migration check" in caplog.text
+    assert chain_skip_message(SkippedChain(probe.DIST, unconfigured_database="default")) in caplog.text
 
 
 async def test_default_identity_with_a_configured_store_is_gated(

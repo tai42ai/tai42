@@ -106,6 +106,7 @@ class ConversationsFacet:
         sender_identity: str,
         kind: str,
         reason: InboundRejectionReason,
+        locale: str | None = None,
     ) -> None:
         """Reply once and record a platform event when a recognised inbound content cannot become a turn."""
         await self._app._conversation_notify_inbound_rejected(
@@ -114,6 +115,7 @@ class ConversationsFacet:
             sender_identity=sender_identity,
             kind=kind,
             reason=reason,
+            locale=locale,
         )
 
     async def pending_messages(self, *, after: str) -> list[PendingMessage]:

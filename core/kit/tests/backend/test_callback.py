@@ -52,9 +52,9 @@ class _FakeResourceManager(StoredTemplates):
         super().__init__()
         self.rendered_as: list[str | None] = []
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         self.rendered_as.append(bound_identity())
-        return await super().render_templated_text(text, locale)
+        return await super().render_templated_text(text, locales)
 
 
 class _FakeTools:

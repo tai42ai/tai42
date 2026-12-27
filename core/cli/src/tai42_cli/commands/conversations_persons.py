@@ -19,10 +19,10 @@ def get_person(
 ) -> None:
     """Read a person — its identity, folded addresses and stored ``locale``.
 
-    ``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when
-    none is known. The person is read as the caller's routes show it: only its addresses on the
-    routes the caller reads, each address's ``routes`` cut to those. A person none of whose routes
-    the caller reads is a 404, as an unknown one is.
+    ``locale`` is the BCP 47 tag of the person's stored language, or ``null`` when none is
+    stored. The person is read as the caller's routes show it: only its addresses on the routes the
+    caller reads, each address's ``routes`` cut to those. A person none of whose routes the caller
+    reads is a 404, as an unknown one is.
 
     Example: ``tai conversations get-person 4f1c0e2a-...``
     """
@@ -44,9 +44,10 @@ def set_person_locale(
 ) -> None:
     """Set (or clear) a person's stored ``locale``.
 
-    ``locale`` is the operator override the rendering layer resolves text against, winning over
-    the channel-seeded value on every later turn. Omit ``locale`` to clear it back to
-    no-locale-known. The same write grant that forgets a thread sets a person's locale.
+    A conversation's languages are the one its run last stated, the person's stored one, the message's
+    own, then the route's; each fixed reply takes the first it has a text for. The value
+    set replaces the one the channel seeded; omit ``locale`` to clear it. The same write grant that
+    forgets a thread sets a person's locale.
 
     Example: ``tai conversations set-person-locale 4f1c0e2a-... he-IL``
     """
@@ -65,8 +66,8 @@ def delete_person(
     """Erase a linked person ENTIRELY — its aggregated thread, its person row and every address index.
 
     The aggregated ``bridge:@person:<id>`` thread carries the agent checkpoint, answer records,
-    thread indexes and mode override across every route it spans; the person row and every
-    address→person index mapping are dropped too. Every person it absorbed by a link is cleared
+    thread indexes, mode override and stated language across every route it spans; the person row
+    and every address→person index mapping are dropped too. Every person it absorbed by a link is cleared
     with it: that person's aggregated thread, and every thread on any route that only this person
     and the persons it absorbed wrote in. A thread another person also wrote in is left to them.
     The answer's ``absorbed_person_ids`` lists the absorbed ids it cleared, so their run traces

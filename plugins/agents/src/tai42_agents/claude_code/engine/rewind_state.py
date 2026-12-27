@@ -15,7 +15,7 @@ class RewindProgress:
     """A rewind to before one turn, as the engine's home holds it."""
 
     recorded: RecordedRewind | None
-    """The record of that rewind, where it was begun and no later rewind's record replaced it."""
+    """The record of that rewind, where it was begun and neither a later rewind nor a turn came after it."""
 
     message: str | None
     """The turn's first message, while the turn's line stands."""
@@ -36,10 +36,10 @@ def read_rewind_progress(record: RewindRecord, turns: TurnsLedger, turn: int) ->
     Raises:
         ValueError: the record or the ledger holds what is no record of it.
     """
-    recorded = record.read()
-    if recorded is not None and recorded.turn != turn:
+    recorded, ledger = record.read(), turns.read()
+    if recorded is not None and (recorded.turn != turn or recorded.was_followed(ledger)):
         recorded = None
-    return RewindProgress(recorded, turns.read().first_message(turn))
+    return RewindProgress(recorded, ledger.first_message(turn))
 
 
 def rewind_state(engine_home: Path, turn: int) -> RewindState:

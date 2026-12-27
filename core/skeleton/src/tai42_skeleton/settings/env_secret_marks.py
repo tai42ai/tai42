@@ -10,12 +10,12 @@ them. Masking driven by these marks is display-side (Studio); the marks
 themselves are plain data.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Final
 
 from pydantic import Field, field_validator
 from pydantic_settings import NoDecode
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import TaiBaseSettings, present_env_value, settings_cache
 
 # The env var holding the operator's marks: a comma-separated list of env key names.
 SECRET_MARKS_ENV_VAR: Final = "TAI_ENV_SECRET_KEYS"  # noqa: S105 constant identifier, not a secret value
@@ -65,6 +65,13 @@ def env_secret_marks_settings() -> EnvSecretMarksSettings:
     return EnvSecretMarksSettings()
 
 
-def effective_secret_keys() -> tuple[str, ...]:
-    """The env key names masked as secret — the stored operator marks — deduped and sorted."""
-    return tuple(sorted(set(env_secret_marks_settings().secret_keys)))
+def effective_secret_keys(stored: Mapping[str, str], *, deployment_set: bool) -> tuple[str, ...]:
+    """The env key names masked as secret, deduped and sorted.
+
+    They are the marks in the ``stored`` env, so they are as new as the values read with them. Where
+    the deployment sets the marks variable (``deployment_set``) a stored copy never takes effect, and
+    they are this process's own.
+    """
+    if deployment_set:
+        return tuple(sorted(set(env_secret_marks_settings().secret_keys)))
+    return tuple(sorted(parse_secret_marks(present_env_value(stored, SECRET_MARKS_ENV_VAR))))

@@ -2,7 +2,8 @@
 
 S3 stores bytes and content-types natively; ``stat`` reports the stored
 ``ContentType`` and ``ContentLength`` and maps a missing object to
-``FileNotFoundError``; ``load_object`` answers the bytes with the stored ``ContentType``
+``FileNotFoundError``, a missing bucket staying its own error; a key the store refuses is a
+``ValueError`` naming it; ``load_object`` answers the bytes with the stored ``ContentType``
 from one ``get_object``; ``load_range`` reads a byte range with a ranged ``get_object``;
 ``list`` of a directory pages only the keys under its prefix; ``delete_objects`` deletes a
 set of keys with one ``delete_objects`` request per 1000.
@@ -11,7 +12,9 @@ set of keys with one ``delete_objects`` request per 1000.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+import mimetypes
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, Final
 
 from botocore.exceptions import ClientError
@@ -33,6 +36,12 @@ logger = logging.getLogger(__name__)
 # S3 error codes for a missing key across get/head operations.
 _NOT_FOUND_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
 
+# The code of a HEAD refused with a 400: its answer has no body, so it carries no reason.
+_BARE_BAD_REQUEST_CODE: Final = "400"
+
+# The codes that refuse the key itself: S3's for a key over 1024 bytes, MinIO's for a name in it over 255.
+_REFUSED_KEY_CODES: Final = frozenset({"KeyTooLongError", "XMinioInvalidObjectName"})
+
 # S3's error code for a range whose start is at or past the object's end.
 _INVALID_RANGE_CODE: Final = "InvalidRange"
 
@@ -43,8 +52,50 @@ _DELETE_BATCH_SIZE = 1000
 _TEXT_CONTENT_TYPE: Final = "text/plain; charset=utf-8"
 
 
+def _error_code(error: ClientError) -> str | None:
+    return error.response.get("Error", {}).get("Code")
+
+
 def _is_not_found(error: ClientError) -> bool:
-    return error.response.get("Error", {}).get("Code") in _NOT_FOUND_CODES
+    return _error_code(error) in _NOT_FOUND_CODES
+
+
+@contextmanager
+def _refused_key_named(path: str) -> Iterator[None]:
+    """Raise ``ValueError`` naming ``path`` and the store's reason where the store refuses the key itself."""
+    try:
+        yield
+    except ClientError as e:
+        if _error_code(e) not in _REFUSED_KEY_CODES:
+            raise
+        raise ValueError(f"The store refuses the key {path!r}: {e.response['Error'].get('Message')}") from e
+
+
+async def _head(client: Any, bucket: str, key: str) -> dict[str, Any] | None:
+    """The ``head_object`` answer for ``key``, or ``None`` on a 404, which a missing bucket answers too.
+
+    A bare 400 carries no reason, so the key is asked again with ``get_object``, whose refusal does.
+    """
+    try:
+        answer: dict[str, Any] = await client.head_object(Bucket=bucket, Key=key)
+    except ClientError as e:
+        if _is_not_found(e):
+            return None
+        if _error_code(e) == _BARE_BAD_REQUEST_CODE:
+            resp = await client.get_object(Bucket=bucket, Key=key)
+            async with resp["Body"]:
+                pass
+        raise
+    return answer
+
+
+async def _head_stored(client: Any, bucket: str, path: str) -> dict[str, Any]:
+    """The ``head_object`` answer for ``path``; ``FileNotFoundError`` where the bucket answers and holds no such key."""
+    answer = await _head(client, bucket, path)
+    if answer is None:
+        await client.head_bucket(Bucket=bucket)
+        raise FileNotFoundError(f"Object not found: {path}")
+    return answer
 
 
 def _ancestor_keys(path: str) -> list[str]:
@@ -58,14 +109,17 @@ def _ancestor_keys(path: str) -> list[str]:
 
 
 async def _list_keys(client: Any, bucket: str, prefix: str | None) -> list[str]:
-    """Every key in ``bucket``, or only those starting with ``prefix``, read page by page."""
+    """Every object key in ``bucket``, or only those starting with ``prefix``, read page by page.
+
+    A key ending in ``/`` is a console's folder marker, not an object, and is left out.
+    """
     paginator = client.get_paginator("list_objects_v2")
     page_kwargs: dict[str, str] = {"Bucket": bucket}
     if prefix is not None:
         page_kwargs["Prefix"] = prefix
     keys: list[str] = []
     async for page in paginator.paginate(**page_kwargs):
-        keys.extend(obj["Key"] for obj in page.get("Contents", []))
+        keys.extend(obj["Key"] for obj in page.get("Contents", []) if not obj["Key"].endswith("/"))
     return keys
 
 
@@ -112,7 +166,8 @@ class S3Storage(Storage):
         bucket = _bucket()
         async with tai42_app.clients.client_ctx(S3Client) as client:
             try:
-                resp = await client.get_object(Bucket=bucket, Key=path)
+                with _refused_key_named(path):
+                    resp = await client.get_object(Bucket=bucket, Key=path)
             except ClientError as e:
                 if _is_not_found(e):
                     raise FileNotFoundError(f"Object not found: {path}") from e
@@ -133,18 +188,24 @@ class S3Storage(Storage):
         await self.upload_bytes(path, content.encode("utf-8"), content_type=_TEXT_CONTENT_TYPE)
 
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        """Upload ``data`` at ``path`` with an optional ``content_type``, refusing a flat-key-space collision."""
+        """Upload ``data`` at ``path``, refusing a flat-key-space collision.
+
+        Without a ``content_type`` the object is stored with the type its name gives, if any.
+        """
         bucket = _bucket()
         # put_object does not require a request-body checksum (the S3 API marks it optional), and
         # forcing an explicit ChecksumAlgorithm makes botocore stream a trailing checksum with
         # aws-chunked transfer encoding, which not every S3-compatible store implements. The
         # optional upload checksum is left to the client's request_checksum_calculation config.
         put_kwargs: dict[str, Any] = {"Bucket": bucket, "Key": path, "Body": data}
+        if content_type is None:
+            content_type, _ = mimetypes.guess_type(path)
         if content_type is not None:
             put_kwargs["ContentType"] = content_type
         async with tai42_app.clients.client_ctx(S3Client) as client:
-            await self._assert_no_path_conflict(client, bucket, path)
-            await client.put_object(**put_kwargs)
+            with _refused_key_named(path):
+                await self._assert_no_path_conflict(client, bucket, path)
+                await client.put_object(**put_kwargs)
         logger.info("Uploaded object to %s", path)
 
     @staticmethod
@@ -161,13 +222,8 @@ class S3Storage(Storage):
         if under:
             raise StoragePathConflictError(path, sorted(under))
         for ancestor in _ancestor_keys(path):
-            try:
-                await client.head_object(Bucket=bucket, Key=ancestor)
-            except ClientError as e:
-                if _is_not_found(e):
-                    continue
-                raise
-            raise StoragePathConflictError(path, [ancestor])
+            if await _head(client, bucket, ancestor) is not None:
+                raise StoragePathConflictError(path, [ancestor])
 
     async def delete(self, path: str) -> None:
         """Delete the object at ``path``, raising ``FileNotFoundError`` when absent."""
@@ -175,12 +231,8 @@ class S3Storage(Storage):
         async with tai42_app.clients.client_ctx(S3Client) as client:
             # delete_object is silent on a missing key; confirm existence first
             # to honor the FileNotFoundError contract.
-            try:
-                await client.head_object(Bucket=bucket, Key=path)
-            except ClientError as e:
-                if _is_not_found(e):
-                    raise FileNotFoundError(f"Object not found: {path}") from e
-                raise
+            with _refused_key_named(path):
+                await _head_stored(client, bucket, path)
             await client.delete_object(Bucket=bucket, Key=path)
         logger.info("Deleted object %s", path)
 
@@ -207,12 +259,8 @@ class S3Storage(Storage):
         """The :class:`ObjectStat` for ``path``, raising ``FileNotFoundError`` when absent."""
         bucket = _bucket()
         async with tai42_app.clients.client_ctx(S3Client) as client:
-            try:
-                resp = await client.head_object(Bucket=bucket, Key=path)
-            except ClientError as e:
-                if _is_not_found(e):
-                    raise FileNotFoundError(f"Object not found: {path}") from e
-                raise
+            with _refused_key_named(path):
+                resp = await _head_stored(client, bucket, path)
             return ObjectStat(content_type=resp.get("ContentType"), size=resp["ContentLength"])
 
     async def load_range(self, path: str, start: int, length: int) -> bytes:
@@ -226,11 +274,12 @@ class S3Storage(Storage):
         bucket = _bucket()
         async with tai42_app.clients.client_ctx(S3Client) as client:
             try:
-                resp = await client.get_object(Bucket=bucket, Key=path, Range=f"bytes={start}-{start + length - 1}")
+                with _refused_key_named(path):
+                    resp = await client.get_object(Bucket=bucket, Key=path, Range=f"bytes={start}-{start + length - 1}")
             except ClientError as e:
                 if _is_not_found(e):
                     raise FileNotFoundError(f"Object not found: {path}") from e
-                if e.response.get("Error", {}).get("Code") == _INVALID_RANGE_CODE:
+                if _error_code(e) == _INVALID_RANGE_CODE:
                     return b""
                 raise
             async with resp["Body"] as stream:

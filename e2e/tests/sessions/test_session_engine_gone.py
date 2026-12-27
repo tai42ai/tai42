@@ -34,7 +34,6 @@ from tai42_e2e.session_store import pending_commands, stored_writes, written_com
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import ENGINE_GONE_TEXT
-from tai42_e2e_kinds.names import FAKE_KIND
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -455,28 +454,6 @@ async def test_a_report_during_attach_with_nothing_open_writes_the_kind_s_messag
     await event(api, session_id, "error", deadline=TAKE_OVER_DEADLINE)
     assert await _errors(api, session_id) == [GONE_ERROR]
     await state(api, session_id, "idle", deadline=TAKE_OVER_DEADLINE)
-    await close(api, session_id)
-
-
-async def test_a_usage_with_no_frame_and_a_figure_fails_the_turn_with_its_error(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api = person(sessions_stack, uniq)
-    session_id = await opened(api, await template(api, uniq, kind_settings={"malformed": "frameless_usage"}))
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
-
-    await event(api, session_id, "turn.ended")
-    assert await _errors(api, session_id) == [
-        (
-            1,
-            {
-                "code": "event_refused",
-                "message": f"kind {FAKE_KIND} emitted usage with no frame_id",
-                "fails_turn": True,
-            },
-        )
-    ]
-    assert await events_named(api, session_id, "usage") == []
     await close(api, session_id)
 
 

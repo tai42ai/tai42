@@ -3,7 +3,8 @@
 Connection, credential and generation settings configured on the model object are not part of a call;
 the settings that shape an embedding model's vectors are.
 A message is identified by what the model sees of it; its ``id``, ``response_metadata`` and
-``usage_metadata`` differ between two runs of the same conversation and are left out.
+``usage_metadata`` differ between two runs of the same conversation and are left out, as is the random id the
+library gives a content block it builds.
 """
 
 import hashlib
@@ -12,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from langchain_core.messages import BaseMessage
+from langchain_core.utils.utils import LC_AUTO_PREFIX
 
 from tai42_kit.llm.replay._errors import ModelReplayKeyError
 
@@ -64,7 +66,7 @@ def key_of(projection: Mapping[str, Any]) -> str:
 
 
 def _message(message: BaseMessage) -> dict[str, Any]:
-    projected: dict[str, Any] = {"type": message.type, "content": message.content}
+    projected: dict[str, Any] = {"type": message.type, "content": _content(message.content)}
     for field in _OPTIONAL_MESSAGE_FIELDS:
         value = getattr(message, field, None)
         if value:
@@ -73,6 +75,18 @@ def _message(message: BaseMessage) -> dict[str, Any]:
     if tool_calls:
         projected["tool_calls"] = [{name: call[name] for name in ("name", "args", "id")} for call in tool_calls]
     return projected
+
+
+def _content(content: str | list[Any]) -> str | list[Any]:
+    if isinstance(content, str):
+        return content
+    return [_without_random_id(block) if isinstance(block, dict) else block for block in content]
+
+
+def _without_random_id(block: dict[str, Any]) -> dict[str, Any]:
+    if not str(block.get("id")).startswith(LC_AUTO_PREFIX):
+        return block
+    return {key: value for key, value in block.items() if key != "id"}
 
 
 def _canonical(value: Any) -> bytes:

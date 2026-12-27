@@ -3,8 +3,8 @@
 The drain is the runtime's stop phase plus the bounds the app's modules declare for their
 lifespan-shutdown steps. The runtime that owns the process's stop declares its phase, once per
 process: a backend process declares its backend's own drain bound
-(:attr:`tai42_contract.backend.Backend.drain_timeout`: how long its worker may take to finish its
-in-flight work when it stops), a CLI serve worker its server's graceful-shutdown cap. The app's
+(:attr:`tai42_contract.backend.Backend.drain_timeout`: how long the launched runtime may take to
+return once asked to stop), a CLI serve worker its server's graceful-shutdown cap. The app's
 lifespan shutdown runs after that phase in every process that runs the app lifespan, its steps
 one after another; a module whose shutdown step waits a grace of its own declares that grace
 under its own owner name, and a step with no grace of its own declares nothing. A process whose

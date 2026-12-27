@@ -112,10 +112,17 @@ async def test_an_accept_option_not_named_is_refused() -> None:
 async def test_a_rejection_notice_is_recorded() -> None:
     conversations = StubConversations(accept_options=())
     await conversations.notify_inbound_rejected(
-        channel_id="chat-line", recipient="us", sender_identity=None, kind="unbound", reason="no route"
+        channel_id="chat-line", recipient="us", sender_identity=None, kind="unbound", reason="no route", locale="he"
     )
     assert conversations.rejected_calls == [
-        {"channel_id": "chat-line", "recipient": "us", "sender_identity": None, "kind": "unbound", "reason": "no route"}
+        {
+            "channel_id": "chat-line",
+            "recipient": "us",
+            "sender_identity": None,
+            "kind": "unbound",
+            "reason": "no route",
+            "locale": "he",
+        }
     ]
 
 

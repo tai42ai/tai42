@@ -217,7 +217,7 @@ class FakeStatesPg:
         self.attachments: dict[tuple[str, str], dict[str, Any]] = {}  # (state, template) -> row
         self.records: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self.aliases: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
-        self.applied_ops: dict[str, datetime] = {}  # op_id -> applied_at
+        self.applied_ops: dict[tuple[str, str, str, str, str, str], datetime] = {}  # record + op_id -> applied_at
         self.writes: list[dict[str, Any]] = []
         self.migrations: list[dict[str, Any]] = []
         self.outbox: dict[int, dict[str, Any]] = {}  # id -> row
@@ -375,6 +375,12 @@ def _decl_version(cur, pg, norm, params):
     (name,) = params
     row = pg.declarations.get(name)
     cur._one = None if row is None else {"version": row["version"]}
+
+
+@_on(r"SELECT name FROM state_declarations WHERE name = ANY\(%s\) ORDER BY name FOR SHARE$")
+def _share_decls(cur, pg, norm, params):
+    (names,) = params
+    cur._all = [{"name": n} for n in sorted(names) if n in pg.declarations]
 
 
 @_on(r"SELECT name, version FROM state_declarations WHERE name = ANY\(%s\)$")
@@ -808,33 +814,78 @@ def _resolve_alias(cur, pg, norm, params):
 
 
 # -- record reads ------------------------------------------------------------
-@_on(
-    r"SELECT data, extract\(epoch FROM updated_at\)::float8 AS seq FROM state_records WHERE state = %s "
-    r"AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s$"
+_RECORD_VIEW = (
+    "WITH canonical AS (SELECT COALESCE(a.canonical_kind, %(kind)s) AS kind, "
+    "COALESCE(a.canonical_key, %(key)s) AS key FROM (SELECT 1) AS one LEFT JOIN state_subject_aliases a "
+    "ON a.state = %(state)s AND a.target_kind = %(tk)s AND a.target_name = %(tn)s "
+    "AND a.alias_kind = %(kind)s AND a.alias_key = %(key)s) "
+    "SELECT c.kind, c.key, r.data, extract(epoch FROM r.updated_at)::float8 AS seq, "
+    "COALESCE((SELECT json_agg(json_build_array(f.alias_kind, f.alias_key) "
+    "ORDER BY f.alias_kind, f.alias_key) FROM state_subject_aliases f "
+    "WHERE f.state = %(state)s AND f.target_kind = %(tk)s AND f.target_name = %(tn)s "
+    "AND f.canonical_kind = c.kind AND f.canonical_key = c.key), '[]'::json) AS folded_from"
 )
-def _read_record(cur, pg, norm, params):
-    key = tuple(params)
-    row = pg.records.get(key)
-    cur._one = None if row is None else {"data": row["data"], "seq": _seq(row["updated_at"])}
+_RECORD_VIEW_PENDING = (
+    ", EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %(keys)s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND {unapplied_for('%(turn)s::text')}) AS outbox_pending"
+)
+_RECORD_VIEW_FROM = (
+    " FROM canonical c LEFT JOIN state_records r "
+    "ON r.state = %(state)s AND r.target_kind = %(tk)s AND r.target_name = %(tn)s "
+    "AND r.subject_kind = c.kind AND r.subject_key = c.key"
+)
+
+
+@_on(f"^{re.escape(_RECORD_VIEW)}(?P<pending>{re.escape(_RECORD_VIEW_PENDING)})?{re.escape(_RECORD_VIEW_FROM)}$")
+def _record_view(cur, pg, norm, params):
+    scope = (params["state"], params["tk"], params["tn"])
+    alias = pg.aliases.get((*scope, params["kind"], params["key"]))
+    name = (params["kind"], params["key"]) if alias is None else (alias["canonical_kind"], alias["canonical_key"])
+    record = pg.records.get((*scope, *name))
+    cur._one = {
+        "kind": name[0],
+        "key": name[1],
+        "data": None if record is None else record["data"],
+        "seq": None if record is None else _seq(record["updated_at"]),
+        "folded_from": sorted(
+            [key[3], key[4]]
+            for key, row in pg.aliases.items()
+            if key[:3] == scope and (row["canonical_kind"], row["canonical_key"]) == name
+        ),
+    }
+    if _RECORD_VIEW_PENDING in norm:
+        cur._one["outbox_pending"] = any(
+            _unapplied(o) and not _held_for(o, params["turn"]) and _overlaps(o["record_keys"], params["keys"])
+            for o in pg.outbox.values()
+        )
 
 
 @_on(
-    r"SELECT alias_kind, alias_key FROM state_subject_aliases WHERE state = %s AND target_kind = %s "
-    r"AND target_name = %s AND canonical_kind = %s AND canonical_key = %s ORDER BY alias_kind, alias_key$"
+    r"SELECT n\.place, a\.canonical_kind, a\.canonical_key FROM unnest\(%s::text\[\], %s::text\[\], %s::text\[\], "
+    r"%s::text\[\], %s::text\[\]\) WITH ORDINALITY "
+    r"AS n\(state, target_kind, target_name, alias_kind, alias_key, place\) "
+    r"JOIN state_subject_aliases a USING \(state, target_kind, target_name, alias_kind, alias_key\)$"
 )
-def _list_folded_from(cur, pg, norm, params):
-    state, tk, tn, ck, ckey = params
-    rows = [
-        v
-        for v in pg.aliases.values()
-        if v["state"] == state
-        and v["target_kind"] == tk
-        and v["target_name"] == tn
-        and v["canonical_kind"] == ck
-        and v["canonical_key"] == ckey
+def _survivors_of(cur, pg, norm, params):
+    cur._all = [
+        {"place": place, "canonical_kind": row["canonical_kind"], "canonical_key": row["canonical_key"]}
+        for place, name in enumerate(zip(*params, strict=True), start=1)
+        if (row := pg.aliases.get(name)) is not None
     ]
-    rows.sort(key=lambda r: (r["alias_kind"], r["alias_key"]))
-    cur._all = [{"alias_kind": r["alias_kind"], "alias_key": r["alias_key"]} for r in rows]
+
+
+@_on(
+    r"SELECT target_kind, target_name, subject_kind, subject_key FROM unnest\(%s::text\[\], %s::text\[\], "
+    r"%s::text\[\], %s::text\[\]\) AS n\(target_kind, target_name, subject_kind, subject_key\) "
+    r"JOIN state_records r USING \(target_kind, target_name, subject_kind, subject_key\) WHERE r\.state = %s$"
+)
+def _subjects_with_a_record(cur, pg, norm, params):
+    *columns, state = params
+    cur._all = [
+        dict(zip(("target_kind", "target_name", "subject_kind", "subject_key"), name, strict=True))
+        for name in zip(*columns, strict=True)
+        if (state, *name) in pg.records
+    ]
 
 
 @_on(
@@ -859,7 +910,7 @@ def _export_records(cur, pg, norm, params):
 
 @_on(
     r"SELECT target_kind, target_name, alias_kind, alias_key, canonical_kind, canonical_key, mode "
-    r"FROM state_subject_aliases WHERE state = %s ORDER BY target_kind, target_name, alias_kind, alias_key$"
+    r"FROM state_subject_aliases WHERE state = %s( ORDER BY target_kind, target_name, alias_kind, alias_key)?$"
 )
 def _list_aliases(cur, pg, norm, params):
     (state,) = params
@@ -885,10 +936,10 @@ def _list_aliases(cur, pg, norm, params):
 # -- write ledger ------------------------------------------------------------
 @_on(
     r"INSERT INTO state_writes \(state, target_kind, target_name, subject_kind, subject_key, seq, at, door, "
-    r"actor, consumer, meta, run_id, turn_id, paths, op_id\)"
+    r"actor, consumer, meta, run_id, turn_id, inbound_id, paths, op_id\)"
 )
 def _insert_write(cur, pg, norm, params):
-    (state, tk, tn, kind, key, seq, door, actor, consumer, meta, run_id, turn_id, paths, op_id) = params
+    (state, tk, tn, kind, key, seq, door, actor, consumer, meta, run_id, turn_id, inbound_id, paths, op_id) = params
     pg.writes.append(
         {
             "id": pg.next_write_id(),
@@ -905,6 +956,7 @@ def _insert_write(cur, pg, norm, params):
             "meta": _unwrap(meta) if meta is not None else None,
             "run_id": run_id,
             "turn_id": turn_id,
+            "inbound_id": inbound_id,
             "paths": _unwrap(paths),
             "op_id": op_id,
         }
@@ -987,18 +1039,20 @@ def _update_record_data(cur, pg, norm, params):
 @_on(
     r"SELECT state FROM state_records WHERE target_kind = %s AND target_name = %s AND subject_kind = %s "
     r"AND subject_key = %s UNION SELECT state FROM state_subject_aliases WHERE target_kind = %s "
-    r"AND target_name = %s AND alias_kind = %s AND alias_key = %s$"
+    r"AND target_name = %s AND alias_kind = %s AND alias_key = %s UNION SELECT state FROM state_subject_aliases "
+    r"WHERE target_kind = %s AND target_name = %s AND canonical_kind = %s AND canonical_key = %s$"
 )
 def _clear_subject_states(cur, pg, norm, params):
-    # The cross-state clear's candidate states: every state the subject holds a record OR an
-    # alias in. A UNION of distinct states (Postgres de-duplicates), order-independent.
+    # The cross-state clear's candidate states: every state the subject holds a record in, or is an
+    # alias or the survivor of one in. A UNION of distinct states (Postgres de-duplicates), order-independent.
     tk, tn, kind, key = params[:4]
     states: set[str] = set()
     for rec in pg.records.values():
         if (rec["target_kind"], rec["target_name"], rec["subject_kind"], rec["subject_key"]) == (tk, tn, kind, key):
             states.add(rec["state"])
     for alias in pg.aliases.values():
-        if (alias["target_kind"], alias["target_name"], alias["alias_kind"], alias["alias_key"]) == (tk, tn, kind, key):
+        names = ((alias["alias_kind"], alias["alias_key"]), (alias["canonical_kind"], alias["canonical_key"]))
+        if (alias["target_kind"], alias["target_name"]) == (tk, tn) and (kind, key) in names:
             states.add(alias["state"])
     cur._all = [{"state": s} for s in sorted(states)]
 
@@ -1017,8 +1071,8 @@ def _delete_record(cur, pg, norm, params):
     r"WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s "
     r"RETURNING extract\(epoch FROM updated_at\)::float8 AS seq\), w AS \(INSERT INTO state_writes "
     r"\(state, target_kind, target_name, subject_kind, subject_key, seq, at, door, actor, consumer, meta, "
-    r"run_id, turn_id, paths, op_id\) "
-    r"SELECT %s, %s, %s, %s, %s, \(SELECT seq FROM upd\), now\(\), %s, %s, %s, %s, %s, %s, %s, %s\) "
+    r"run_id, turn_id, inbound_id, paths, op_id\) "
+    r"SELECT %s, %s, %s, %s, %s, \(SELECT seq FROM upd\), now\(\), %s, %s, %s, %s, %s, %s, %s, %s, %s\) "
     r"SELECT seq FROM upd$"
 )
 def _apply_ops_write_cte(cur, pg, norm, params):
@@ -1043,6 +1097,7 @@ def _apply_ops_write_cte(cur, pg, norm, params):
         meta,
         run_id,
         turn_id,
+        inbound_id,
         paths,
         op_id,
     ) = params
@@ -1070,6 +1125,7 @@ def _apply_ops_write_cte(cur, pg, norm, params):
             "meta": _unwrap(meta) if meta is not None else None,
             "run_id": run_id,
             "turn_id": turn_id,
+            "inbound_id": inbound_id,
             "paths": _unwrap(paths),
             "op_id": op_id,
         }
@@ -1077,30 +1133,61 @@ def _apply_ops_write_cte(cur, pg, norm, params):
 
 
 # -- op ledger ---------------------------------------------------------------
-@_on(r"SELECT 1 AS present FROM state_applied_ops WHERE op_id = %s$")
+_LEDGER_KEY = (
+    r"state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s AND op_id = %s"
+)
+
+
+@_on(rf"SELECT 1 AS present FROM state_applied_ops WHERE {_LEDGER_KEY}$")  # noqa: S608 a fake-store match pattern, never executed
 def _select_applied_op(cur, pg, norm, params):
-    (op_id,) = params
-    cur._one = {"present": 1} if op_id in pg.applied_ops else None
+    cur._one = {"present": 1} if tuple(params) in pg.applied_ops else None
 
 
-@_on(r"INSERT INTO state_applied_ops \(op_id, applied_at\) VALUES \(%s, now\(\)\) ON CONFLICT DO NOTHING$")
+@_on(
+    r"INSERT INTO state_applied_ops \(state, target_kind, target_name, subject_kind, subject_key, op_id, applied_at\) "
+    r"VALUES \(%s, %s, %s, %s, %s, %s, now\(\)\) ON CONFLICT DO NOTHING$"
+)
 def _insert_applied_op(cur, pg, norm, params):
-    (op_id,) = params
-    if op_id in pg.applied_ops:
+    if tuple(params) in pg.applied_ops:
         cur.rowcount = 0
     else:
-        pg.applied_ops[op_id] = pg.now()
+        pg.applied_ops[tuple(params)] = pg.now()
         cur.rowcount = 1
 
 
-@_on(r"DELETE FROM state_applied_ops WHERE applied_at < now\(\) - make_interval\(days => %s\)$")
+@_on(rf"DELETE FROM state_applied_ops WHERE {_LEDGER_KEY}$")  # noqa: S608 a fake-store match pattern, never executed
+def _delete_applied_op(cur, pg, norm, params):
+    cur.rowcount = int(pg.applied_ops.pop(tuple(params), None) is not None)
+
+
+@_on(
+    r"INSERT INTO state_applied_ops \(state, target_kind, target_name, subject_kind, subject_key, op_id, applied_at\) "
+    r"SELECT state, target_kind, target_name, %s, %s, op_id, applied_at FROM state_applied_ops WHERE state = %s "
+    r"AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s ON CONFLICT DO NOTHING$"
+)
+def _copy_applied_ops(cur, pg, norm, params):
+    kind, key, *folded = params
+    for (*record, op_id), at in list(pg.applied_ops.items()):
+        if record == folded:
+            pg.applied_ops.setdefault((*record[:3], kind, key, op_id), at)
+
+
+@_on(
+    r"DELETE FROM state_applied_ops "
+    r"WHERE applied_at < now\(\) - least\(make_interval\(days => %s\), now\(\) - to_timestamp\(0\)\)$"
+)
 def _prune_applied_ops(cur, pg, norm, params):
     (days,) = params
-    threshold = pg.now() - timedelta(days=days)
-    victims = [op for op, at in pg.applied_ops.items() if at < threshold]
+    now = pg.now()
+    victims = [op for op, at in pg.applied_ops.items() if _older_than(now, at, days)]
     for op in victims:
         del pg.applied_ops[op]
     cur.rowcount = len(victims)
+
+
+def _older_than(now: datetime, at: datetime, days: int) -> bool:
+    """``now - at > make_interval(days => days)``: Postgres holds windows a ``timedelta`` cannot."""
+    return (now - at).total_seconds() > days * 86400
 
 
 # -- fold --------------------------------------------------------------------
@@ -1116,7 +1203,7 @@ def _select_record_data(cur, pg, norm, params):
 
 @_on(
     r"INSERT INTO state_subject_aliases \(state, target_kind, target_name, alias_kind, alias_key, canonical_kind, "
-    r"canonical_key, mode\) VALUES \(%s, %s, %s, %s, %s, %s, %s, %s\)( ON CONFLICT)?"
+    r"canonical_key, mode\) VALUES \(%s, %s, %s, %s, %s, %s, %s, %s\)$"
 )
 def _insert_alias(cur, pg, norm, params):
     state, tk, tn, ak, akey, ck, ckey, mode = params
@@ -1131,16 +1218,23 @@ def _insert_alias(cur, pg, norm, params):
         "canonical_key": ckey,
         "mode": mode,
     }
-    if "DO NOTHING" in norm and key in pg.aliases:
-        cur.rowcount = 0
-        return
     cur.rowcount = 1
-    if "ON CONFLICT" in norm:
-        pg.aliases[key] = values
-        return
     if key in pg.aliases:
         raise UniqueViolation()
     pg.aliases[key] = values
+
+
+@_on(
+    r"INSERT INTO state_subject_aliases \(state, target_kind, target_name, alias_kind, alias_key, canonical_kind, "
+    r"canonical_key, mode\) SELECT %s, n\.\* FROM unnest\((%s::text\[\],? ?){7}\) AS n "
+    r"ON CONFLICT \(state, target_kind, target_name, alias_kind, alias_key\) DO UPDATE SET "
+    r"canonical_kind = EXCLUDED\.canonical_kind, canonical_key = EXCLUDED\.canonical_key, mode = EXCLUDED\.mode$"
+)
+def _restore_aliases(cur, pg, norm, params):
+    state, *columns = params
+    names = ("target_kind", "target_name", "alias_kind", "alias_key", "canonical_kind", "canonical_key", "mode")
+    for values in zip(*columns, strict=True):
+        pg.aliases[(state, *values[:4])] = {"state": state, **dict(zip(names, values, strict=True))}
 
 
 @_on(
@@ -1291,53 +1385,58 @@ def _list_records_kind(cur, pg, norm, params):
 
 
 # -- writes page -------------------------------------------------------------
-def _writes_page(pg, state, tk, tn, kind, key, before, limit):
+_WRITES_PAGE = (
+    "WITH names AS (SELECT %(kind)s::text AS subject_kind, %(key)s::text AS subject_key "
+    "UNION SELECT alias_kind, alias_key FROM state_subject_aliases "
+    "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
+    "AND canonical_kind = %(kind)s AND canonical_key = %(key)s) "
+    "SELECT w.id, w.seq, w.at, w.door, w.actor, w.consumer, w.meta, w.run_id, w.turn_id, w.inbound_id, "
+    "w.paths, w.op_id FROM names CROSS JOIN LATERAL (SELECT * FROM state_writes "
+    "WHERE state = %(state)s AND target_kind = %(tk)s AND target_name = %(tn)s "
+    "AND subject_kind = names.subject_kind AND subject_key = names.subject_key "
+)
+_WRITES_PAGE_ORDER = "ORDER BY id DESC LIMIT %(limit)s) AS w ORDER BY w.id DESC LIMIT %(limit)s"
+_WRITE_COLS = (
+    "id",
+    "seq",
+    "at",
+    "door",
+    "actor",
+    "consumer",
+    "meta",
+    "run_id",
+    "turn_id",
+    "inbound_id",
+    "paths",
+    "op_id",
+)
+
+
+@_on(rf"^{re.escape(_WRITES_PAGE)}(AND id < %\(before\)s )?{re.escape(_WRITES_PAGE_ORDER)}$")
+def _writes_page(cur, pg, norm, params):
+    scope = (params["state"], params["tk"], params["tn"])
+    survivor = (params["kind"], params["key"])
+    names = {survivor} | {
+        key[3:]
+        for key, row in pg.aliases.items()
+        if key[:3] == scope and (row["canonical_kind"], row["canonical_key"]) == survivor
+    }
     rows = [
         w
         for w in pg.writes
-        if w["state"] == state
-        and w["target_kind"] == tk
-        and w["target_name"] == tn
-        and w["subject_kind"] == kind
-        and w["subject_key"] == key
+        if (w["state"], w["target_kind"], w["target_name"]) == scope
+        and (w["subject_kind"], w["subject_key"]) in names
+        and ("AND id <" not in norm or w["id"] < params["before"])
     ]
-    if before is not None:
-        rows = [w for w in rows if w["id"] < before]
     rows.sort(key=lambda w: w["id"], reverse=True)
-    return [
-        {
-            k2: w[k2]
-            for k2 in ("id", "seq", "at", "door", "actor", "consumer", "meta", "run_id", "turn_id", "paths", "op_id")
-        }
-        for w in rows[:limit]
-    ]
-
-
-@_on(
-    r"SELECT id, seq, at, door, actor, consumer, meta, run_id, turn_id, paths, op_id FROM state_writes "
-    r"WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s "
-    r"ORDER BY id DESC LIMIT %s$"
-)
-def _writes_first(cur, pg, norm, params):
-    state, tk, tn, kind, key, limit = params
-    cur._all = _writes_page(pg, state, tk, tn, kind, key, None, limit)
-
-
-@_on(
-    r"SELECT id, seq, at, door, actor, consumer, meta, run_id, turn_id, paths, op_id FROM state_writes "
-    r"WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s "
-    r"AND id < %s ORDER BY id DESC LIMIT %s$"
-)
-def _writes_cursor(cur, pg, norm, params):
-    state, tk, tn, kind, key, before, limit = params
-    cur._all = _writes_page(pg, state, tk, tn, kind, key, before, limit)
+    cur._all = [{col: w[col] for col in _WRITE_COLS} for w in rows[: params["limit"]]]
 
 
 # -- retention sweep ---------------------------------------------------------
 @_on(
     r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 a fake-store match pattern, never executed
     r"AND COALESCE\(d.retention_days, %\(default\)s\) IS NOT NULL "
-    r"AND r.updated_at < now\(\) - make_interval\(days => COALESCE\(d.retention_days, %\(default\)s\)\) "
+    r"AND now\(\) - r.updated_at > make_interval\(days => COALESCE\(d.retention_days, %\(default\)s\)\) "
     r"AND NOT EXISTS \(SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest\(record_keys\) AS written "
     rf"WHERE {re.escape(UNAPPLIED)} "
     r"AND written::jsonb = jsonb_build_array\(r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key\)\) "
@@ -1355,7 +1454,7 @@ def _prune_expired(cur, pg, norm, params):
         eff = decl["retention_days"] if decl["retention_days"] is not None else default
         if eff is None:
             continue
-        if rec["updated_at"] < now - timedelta(days=eff):
+        if _older_than(now, rec["updated_at"], eff):
             victims.append(rkey)
     for rkey in victims:
         state = pg.records[rkey]["state"]

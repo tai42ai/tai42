@@ -62,14 +62,16 @@ class LibraryWrite:
     changes: JqLibraryChanges
     """What :meth:`commit` applies; a change that leaves a stored text as it is is not in it."""
 
-    async def commit(self) -> FleetResult | None:
+    async def commit(self, *, on_stored: Callable[[str], None] | None = None) -> FleetResult | None:
         """Store :attr:`changes` under one fleet eviction of the library place; ``None`` when there is none.
 
-        Deletes run first: a new file's id may name a directory where a removed file stands. A failure after any
-        write still publishes the eviction, then raises. A removed file a stored object came to hold raises the
-        template layer's :class:`~tai42_skeleton.template.errors.StoredObjectHeldError`.
+        Every process stores them, a forked job child as well. Deletes run first: a new file's id may name a
+        directory where a removed file stands. A failure of a delete or a store, a removed file a stored object came
+        to hold included, still publishes the eviction, then raises
+        :class:`~tai42_skeleton.operations._broadcast.FleetBroadcastError` from it. ``on_stored`` is told each file id
+        as its text is stored, so a caller knows what stands after such a failure.
         """
-        from tai42_skeleton.operations._broadcast import broadcast
+        from tai42_skeleton.operations._broadcast import broadcast_after_change
 
         if not self.changes:
             return None
@@ -81,15 +83,15 @@ class LibraryWrite:
                 await self.manager.delete_template(file_id, standing=nullcontext())
             for file_id, text in written:
                 await self.manager.upload_template(file_id, text)
+                if on_stored is not None:
+                    on_stored(file_id)
 
-        return FleetResult.model_validate(
-            await broadcast(
-                EvictTemplate(op="evict_template", path=LIBRARY_DIR_ID, prefix=True),
-                None,
-                write,
-                publish_on_local_failure=(Exception,),
-            )
+        _, report = await broadcast_after_change(
+            EvictTemplate(op="evict_template", path=LIBRARY_DIR_ID, prefix=True),
+            write,
+            publish_on_failure=(Exception,),
         )
+        return FleetResult.model_validate(report)
 
 
 @asynccontextmanager

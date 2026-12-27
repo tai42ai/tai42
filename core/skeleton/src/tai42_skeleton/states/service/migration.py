@@ -11,14 +11,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from tai42_contract.states import StateMigration, StateMigrationEntry
 from tai42_contract.states.errors import MigrationFailedError, MigrationProgramError
 from tai42_kit.states.record_validation import document_reasons
 from tai42_kit.states.template_jq import record_subtree
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_bounded
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
+from tai42_kit.utils.data.json_schema_util import schema_validator
 
 from tai42_skeleton.states.service.base import _StatesServiceBase
 
@@ -38,17 +37,20 @@ class ProgramBinding:
     ``path`` is the place in the document the program owns: empty for the program of a state's operator, which
     reads and returns the whole document; the attach path for the program of a template's author, which reads and
     returns the attached subtree as the template's other programs read it. ``parameters`` are then the
-    attachment's effective parameters, bound as ``$parameters``, and ``prelude`` the template's sibling defs.
+    attachment's effective parameters, bound as ``$parameters``, ``declarations`` its declarations, bound as
+    ``$declarations``, and ``prelude`` the template's sibling defs, which read both.
     """
 
     path: tuple[str, ...] = ()
     parameters: dict[str, Any] | None = None
+    declarations: dict[str, Any] | None = None
     prelude: str = ""
 
     @property
     def variables(self) -> dict[str, Any]:
         """The variables bound beside ``$subject``."""
-        return {} if self.parameters is None else {"parameters": self.parameters}
+        bound = {"parameters": self.parameters, "declarations": self.declarations}
+        return {name: value for name, value in bound.items() if value is not None}
 
     def read(self, document: dict[str, Any]) -> dict[str, Any]:
         """The program's ``.`` in ``document``; an absent or non-object place reads as ``{}``."""
@@ -102,7 +104,7 @@ def record_migrator(
     Raises :class:`MigrationFailedError` naming the record, with ``extra`` beside it, when the program fails on
     it, does not emit exactly one JSON object, or makes a document the schema refuses.
     """
-    validator = Draft202012Validator(effective_schema, registry=SCHEMA_REFS)
+    validator = schema_validator(effective_schema)
 
     async def migrate(row: dict[str, Any]) -> dict[str, Any]:
         subject = {

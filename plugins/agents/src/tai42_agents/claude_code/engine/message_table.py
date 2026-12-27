@@ -9,7 +9,7 @@ any other stream event                         none                             
 an assistant message                           ``tool.call`` per tool use of the engine's own      the turn in flight
 a user message with tool results               ``tool.result`` per result of such a call           the turn in flight
 any other user message, an echo                none                                                the turn in flight
-a result                                       ``message.final``, ``error``                        the turn in flight
+a result                                       ``message.final``, or ``error`` where it failed     the turn in flight
 any of those with a ``parent_tool_use_id``     the same                                            its agent's
 a task's start, update or notification         the background work's                               its task's
 every other message                            none                                                the engine's
@@ -45,7 +45,9 @@ from .protocol import EngineEvent
 TurnMessage = StreamEvent | AssistantMessage | UserMessage
 TaskMessage = TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage
 
-_BOUND_SUBTYPES: Final = frozenset({"error_max_turns", "error_max_budget_usd"})
+#: The result of a turn that ended at the cost limit.
+COST_LIMIT_SUBTYPE: Final = "error_max_budget_usd"
+_BOUND_SUBTYPES: Final = frozenset({"error_max_turns", COST_LIMIT_SUBTYPE})
 _ABORTED_REASONS: Final = frozenset({"aborted_streaming", "aborted_tools"})
 
 
@@ -133,20 +135,19 @@ def _delta_events(event: Mapping[str, Any]) -> list[EngineEvent]:
 def result_events(
     result: ResultMessage, *, is_interrupted: bool, ends_turn: bool, with_log_tail: Callable[[str], str]
 ) -> list[EngineEvent]:
-    """The events of a result, in their order: its answer, then its error.
+    """The event of a result: its error where it failed, else its answer; none where it holds neither.
 
     ``is_interrupted`` says the daemon sent the interrupt for the result's turn: its abort is then no error, the stop or
     the timeout naming that end. ``ends_turn`` says the turn ends at the result, so an error of it fails the turn. An
     error that is no bound the template set has the engine's log behind its text, by ``with_log_tail``.
     """
-    events: list[EngineEvent] = []
-    if result.result or result.structured_output is not None:
-        data = {"text": result.result or "", "structured": result.structured_output}
-        events.append(EngineEvent(name="message.final", data=data))
     if result.is_error and not (is_interrupted and _is_aborted(result)):
         error = _result_error(result, with_log_tail)
-        events.append(error_failing_its_turn(error) if ends_turn else error)
-    return events
+        return [error_failing_its_turn(error) if ends_turn else error]
+    if result.result or result.structured_output is not None:
+        data = {"text": result.result or "", "structured": result.structured_output}
+        return [EngineEvent(name="message.final", data=data)]
+    return []
 
 
 def _is_aborted(result: ResultMessage) -> bool:

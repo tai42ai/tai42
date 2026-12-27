@@ -503,7 +503,9 @@ async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
         async def __call__(self, scope, receive, send):
             if scope["type"] == "http" and dict(scope["headers"]).get(b"authorization"):
                 scope["user"] = SimpleNamespace(
-                    is_authenticated=True, token=SimpleNamespace(client_id="tester", scopes=["*"], claims={})
+                    is_authenticated=True,
+                    is_admin=True,
+                    token=SimpleNamespace(client_id="tester", scopes=["*"], claims={}),
                 )
                 scope["auth"] = AuthCredentials(["*"])
             await self._app(scope, receive, send)

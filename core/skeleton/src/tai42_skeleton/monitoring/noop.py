@@ -228,7 +228,7 @@ class NoOpReader:
         """Return no spans."""
         return []
 
-    async def get_trace(self, trace_id: str) -> MonitoringTrace:
+    async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
         """Raise :class:`TraceNotFoundError`; a no-op reader holds no traces."""
         # No data in the double, so every trace is absent — raise rather than
         # return None (the contract's ``get_trace`` is non-optional).

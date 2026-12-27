@@ -16,7 +16,7 @@ import json
 import math
 from collections.abc import Callable
 from typing import Any, NamedTuple
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 from jsonschema import Draft202012Validator
 from referencing.exceptions import Unresolvable
@@ -24,7 +24,8 @@ from referencing.jsonschema import DRAFT202012
 from tai42_contract.states.errors import SchemaValidationError
 
 from tai42_kit.states.schema_walk import schema_nodes, subschemas
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
+from tai42_kit.states.templates.trace import as_declared
+from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS, schema_validator
 
 # The keywords a record is checked by; any other describes a value or names a schema and refuses nothing.
 # Four are read by the keyword beside them (``if``, ``contains``), so the validator lists them nowhere.
@@ -38,13 +39,34 @@ _RANGE_ENDS = (("minimum", "exclusiveMinimum", 1), ("maximum", "exclusiveMaximum
 # The types whose every value can be listed.
 _FEW_VALUES = {"boolean": [True, False], "null": [None]}
 _RANGE = frozenset({"minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum"})
-# What leaving a keyword out means, where that is a value of the keyword itself.
-_DEFAULTS: dict[str, Any] = {"minLength": 0, "minItems": 0, "minProperties": 0, "minContains": 1, "uniqueItems": False}
+# What leaving a keyword out means, where that is a value of the keyword itself; a keyword at that value asks
+# nothing (``_asked``).
+_DEFAULTS: dict[str, Any] = {
+    "minLength": 0,
+    "minItems": 0,
+    "minProperties": 0,
+    "minContains": 1,
+    "uniqueItems": False,
+    "properties": {},
+    "dependentSchemas": {},
+    "required": [],
+}
 # Each refuses values on its own, so dropping one only loosens the schema.
 _STANDALONE = frozenset({"pattern", "multipleOf", "uniqueItems"})
 
 # The keywords that hold a schema a record's value is walked into.
-_HOLDING = frozenset({"$ref", "allOf", "anyOf", "oneOf", "properties", "items", "additionalProperties"})
+_HOLDING = frozenset(
+    {
+        "$ref",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "properties",
+        "items",
+        "additionalProperties",
+        "dependentSchemas",
+    }
+)
 
 # The types a keyword has a say over; a value of any other type passes it.
 _APPLIES_TO: dict[str, frozenset[str]] = {
@@ -104,14 +126,25 @@ def narrowing_reasons(old_schema: dict[str, Any], new_schema: dict[str, Any]) ->
     choice of branches, and by its first reason at every other.
 
     Both are schemas :func:`~tai42_kit.states.schema_rules.validate_schema` accepts, so every
-    ``$ref`` in them resolves. A renamed field is a removed one.
+    ``$ref`` in them resolves. A renamed field is a removed one. Both are read as declared: the room a
+    tracing attachment makes for the write stamp (:func:`~tai42_kit.states.templates.trace.as_declared`)
+    is no part of either, and whether a stored stamp still fits is judged over the records.
     """
     try:
+        old_schema, new_schema = as_declared(old_schema), as_declared(new_schema)
         comparison = _Comparison(old_schema, new_schema)
         comparison.compare(old_schema, new_schema, "$")
     except RecursionError as exc:
         raise SchemaValidationError("state schema nests too deeply to compare with the stored one") from exc
     return list(dict.fromkeys(f"{reason.path}: {reason.why}{reason.branches}" for reason in comparison.reasons))
+
+
+def _asked(schema: dict[str, Any]) -> set[str]:
+    """The keywords ``schema`` asks something by: the asserting ones, but one at what leaving it out means."""
+    asked = schema.keys() & _ASSERTING
+    if at_default := asked & _DEFAULTS.keys():
+        return asked - {keyword for keyword in at_default if schema[keyword] == _DEFAULTS[keyword]}
+    return asked
 
 
 class _Reason(NamedTuple):
@@ -127,7 +160,7 @@ class _Document:
     def __init__(self, root: dict[str, Any]) -> None:
         self._base = root.get("$id", "")
         self._resolver = SCHEMA_REFS.resolver_with_root(DRAFT202012.create_resource(root))
-        self._validator = Draft202012Validator(root, registry=SCHEMA_REFS)
+        self._validator = schema_validator(root)
         self._targets: dict[str, Any] = {}
         # What was read of a schema, by its identity.
         self._listed: dict[int, list[Any] | None] = {}
@@ -158,7 +191,7 @@ class _Document:
         the type of each branch.
         """
         while isinstance(schema, dict):
-            asked = schema.keys() & _ASSERTING
+            asked = _asked(schema)
             if asked == {"$ref"}:
                 target = self.target(schema["$ref"])
                 if target is _ABSENT:
@@ -213,7 +246,7 @@ class _Document:
 
     def branches(self, schema: dict[str, Any]) -> list[Any] | None:
         """The branches of a schema that asks for nothing but one of them; ``None`` for any other schema."""
-        asked = schema.keys() & _ASSERTING
+        asked = _asked(schema)
         return schema[next(iter(asked))] if asked in ({"anyOf"}, {"oneOf"}) else None
 
     def told_apart(self, branches: list[Any]) -> bool:
@@ -255,6 +288,7 @@ class _Comparison:
             "required": self._required,
             "items": self._items,
             "additionalProperties": self._additional_properties,
+            "dependentSchemas": self._dependent_schemas,
             "allOf": self._all_of,
             "anyOf": self._any_of,
             "oneOf": self._one_of,
@@ -307,6 +341,13 @@ class _Comparison:
         old_branches, new_branches = self._old_document.branches(old), self._new_document.branches(new)
         if new_branches is not None and "oneOf" in new and not self._new_document.told_apart(new_branches):
             self._compare_keywords(old, new, path)
+        elif (
+            old_branches is not None
+            and new_branches is not None
+            and "oneOf" in old
+            and not self._old_document.told_apart(old_branches)
+        ):
+            self._compare_whole(old, old_branches, new, new_branches, path)
         elif old_branches is not None:
             for branch in old_branches:
                 self.compare(branch, new, path)
@@ -315,6 +356,19 @@ class _Comparison:
                 self._some_branch(one_type, new_branches, path)
         else:
             self._compare_keywords(old, new, path)
+
+    def _compare_whole(
+        self, old: dict[str, Any], old_branches: list[Any], new: dict[str, Any], new_branches: list[Any], path: str
+    ) -> None:
+        """Compare ``old``, a ``oneOf`` whose branches are not told apart, as one branch of the union ``new``.
+
+        A value two of its branches accept is refused by it, so it is more than its branches; where
+        no branch of ``new`` takes it whole, ``new`` still takes it by taking each of them.
+        """
+        if any(not self._attempt(old, branch, path) for branch in new_branches):
+            return
+        if any(self._attempt(branch, new, path) for branch in old_branches):
+            self._some_branch(old, new_branches, path)
 
     def _compare_to_listed(self, old: dict[str, Any], new: dict[str, Any], path: str) -> None:
         """Compare ``old``, which lists no values, with ``new``, which does."""
@@ -343,7 +397,7 @@ class _Comparison:
         # A trial ends at its first reason, so there what a schema asks itself comes before what the
         # schemas it holds ask, which takes a walk.
         for keyword in sorted(
-            (old.keys() | new.keys()) & _ASSERTING, key=lambda name: (self._trials > 0 and name in _HOLDING, name)
+            _asked(old) | _asked(new), key=lambda name: (self._trials > 0 and name in _HOLDING, name)
         ):
             if self._trials and len(self.reasons) > start:
                 return
@@ -431,21 +485,19 @@ class _Comparison:
         if refused := _type_names(old) - _with_integer(after):
             self._narrowed(path, f"type(s) {sorted(refused)} no longer accepted")
 
-    def _properties(self, old: Any, new: Any, path: str) -> None:
-        before, after = {} if old is _ABSENT else old, {} if new is _ABSENT else new
-        removed = [name for name in before if name not in after]
+    def _properties(self, old: dict[str, Any], new: dict[str, Any], path: str) -> None:
+        removed = [name for name in old if name not in new]
         for name in removed:
             self._narrowed(f"{path}.{name}", "the field is removed")
         if removed and self._trials:
             return
-        for name in before:
-            if name in after:
-                self.compare(before[name], after[name], f"{path}.{name}")
+        for name in old:
+            if name in new:
+                self.compare(old[name], new[name], f"{path}.{name}")
 
-    def _required(self, old: Any, new: Any, path: str) -> None:
-        before = [] if old is _ABSENT else old
-        for name in [] if new is _ABSENT else new:
-            if name not in before:
+    def _required(self, old: list[str], new: list[str], path: str) -> None:
+        for name in new:
+            if name not in old:
                 self._narrowed(f"{path}.{name}", "the field is now required")
 
     def _items(self, old: Any, new: Any, path: str) -> None:
@@ -453,6 +505,10 @@ class _Comparison:
 
     def _additional_properties(self, old: Any, new: Any, path: str) -> None:
         self._open_place("additionalProperties", old, new, path, f"{path}.*")
+
+    def _dependent_schemas(self, old: dict[str, Any], new: dict[str, Any], path: str) -> None:
+        for name in old.keys() | new.keys() if self._reads_evaluated else new:
+            self.compare(old.get(name, True), new.get(name, True), path)
 
     def _open_place(self, keyword: str, old: Any, new: Any, path: str, place: str) -> None:
         """Compare a keyword whose absence accepts anything at ``place``."""
@@ -553,11 +609,17 @@ def _read_exclusive(
     if not one_types == other_types == {"object"}:
         return False
     one_fields, other_fields = one.get("properties", {}), other.get("properties", {})
-    for name in one_fields.keys() & other_fields.keys():
-        values = one_document.listed_values(one_fields[name])
-        if values is not None and not any(other_document.accepts(other_fields[name], value) for value in values):
-            return True
-    return False
+    return any(
+        _no_listed_value_fits(one_document, one_fields[name], other_document, other_fields[name])
+        or _no_listed_value_fits(other_document, other_fields[name], one_document, one_fields[name])
+        for name in one_fields.keys() & other_fields.keys()
+    )
+
+
+def _no_listed_value_fits(listing: _Document, field: Any, judging: _Document, other_field: Any) -> bool:
+    """Whether ``field`` lists its values and ``other_field`` accepts none of them."""
+    values = listing.listed_values(field)
+    return values is not None and not any(judging.accepts(other_field, value) for value in values)
 
 
 def _with_integer(names: set[str]) -> set[str]:
@@ -576,11 +638,11 @@ def _effect(keyword: str, value: Any, document: _Document) -> str:
         for node in list(subschemas(schema)):
             if "$ref" in node:
                 target = document.target(node["$ref"])
-                if target is _ABSENT:
-                    node["$ref"] = document.absolute(node["$ref"])
-                else:
-                    pending.append((node["$ref"], target))
-            for dropped in node.keys() - _ASSERTING:
+                named = document.absolute(node["$ref"]) if target is _ABSENT else unquote(node["$ref"])
+                node["$ref"] = named
+                if target is not _ABSENT:
+                    pending.append((named, target))
+            for dropped in node.keys() - _asked(node):
                 del node[dropped]
     return canonical(effect)
 

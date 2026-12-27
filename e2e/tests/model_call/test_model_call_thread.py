@@ -5,7 +5,8 @@ worker, sends the model the first's input and answer, and a call with no ``threa
 first still runs waits for its end and follows it, its answer after the first's in the thread; two principals
 naming one ``thread`` each hold their own conversation; the ``unseen`` lines reach the model before the input, in
 the order handed, a ``user`` line's image as a content block of its message and an ``assistant`` line's file named in
-its text, and stand in the thread after a provider's error; a refused call on a thread writes nothing into it; a call
+its text; where the provider refuses the request that held them, the input leaves the thread and the lines stay, each
+file named in its line's text; a refused call on a thread writes nothing into it; a call
 stopped inside a tool is answered for in the next call as interrupted; a ``checkpoint`` of an earlier call is continued
 with what followed it gone; and ``checkpoint_provider`` names another store, whose thread of the name is its own.
 """
@@ -157,7 +158,7 @@ async def test_a_refused_call_on_a_thread_writes_nothing_into_it(
     assert not holds(request["messages"], refused_text)
 
 
-async def test_the_lines_files_reach_the_model_and_all_of_it_stands_after_a_provider_s_error(
+async def test_the_lines_files_reach_the_model_and_stay_in_words_after_the_provider_refuses_the_request(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     api = person(model_call_stack, uniq)
@@ -182,14 +183,14 @@ async def test_the_lines_files_reach_the_model_and_all_of_it_stands_after_a_prov
     again = uniq("again")
     await called(api, {"input": text_input(again), "thread": thread})
 
-    for index, expected in (
-        (0, [("user", said), ("assistant", named), ("user", asked)]),
-        (1, [("user", said), ("assistant", named), ("user", asked), ("user", again)]),
+    in_words = f"{said}\nAttached file: {theirs} (image/png)"
+    for index, expected, images in (
+        (0, [("user", said), ("assistant", named), ("user", asked)], [1, 0, 0]),
+        (1, [("user", in_words), ("assistant", named), ("user", again)], [0, 0, 0]),
     ):
         spoken = [message for message in sent_messages(llm_stub, index) if message["role"] != "system"]
         assert [(message["role"], message_text(message)) for message in spoken] == expected
-        assert len(image_urls(spoken[0])) == 1
-        assert all(image_urls(message) == [] for message in spoken[1:])
+        assert [len(image_urls(message)) for message in spoken] == images
 
 
 async def test_a_call_stopped_inside_a_tool_is_answered_as_interrupted_in_the_next_call(

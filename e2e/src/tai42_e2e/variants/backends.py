@@ -62,6 +62,9 @@ class BackendVariant(abc.ABC):
     provider_class: str
     provider_module: str
 
+    # The env key of the settings queue every worker without a label serves.
+    queue_name_env: str
+
     @abc.abstractmethod
     def feature_env(self, res: StackResources) -> dict[str, str]:
         """The backend plugin's env group, pointed at this stack's resources."""
@@ -88,6 +91,16 @@ class BackendVariant(abc.ABC):
         queue job the worker runs, whereas celery's RedBeat and rq's rq-scheduler
         each need their own long-lived process before a ``schedule_task`` schedule
         can ever fire."""
+
+    def beat_window_seconds(self) -> float | None:
+        """The longest the stack's beat may take to stop once asked, the sleep between its passes;
+        ``None`` where the backend runs no beat process."""
+        return None
+
+    def beat_lock_key(self, res: StackResources) -> str | None:
+        """The key on the stack's Redis the running beat holds against a second one; ``None``
+        where the backend runs no beat process."""
+        return None
 
     def liveness_processes(self) -> dict[str, LivenessProcess]:
         """The process shapes, by name, that report their liveness in a way the plain worker
@@ -136,6 +149,7 @@ class BackendVariant(abc.ABC):
 
 class ArqVariant(BackendVariant):
     name = "arq"
+    queue_name_env = "ARQ_QUEUE_NAME"
     module = "tai42_backend_arq"
     provider_class = "ArqBackend"
     provider_module = "tai42_backend_arq.backend"
@@ -177,6 +191,7 @@ class ArqVariant(BackendVariant):
 
 class RqVariant(BackendVariant):
     name = "rq"
+    queue_name_env = "RQ_QUEUE_NAME"
     module = "tai42_backend_rq"
     provider_class = "RqBackend"
     provider_module = "tai42_backend_rq.backend"
@@ -203,6 +218,12 @@ class RqVariant(BackendVariant):
         # ``enqueue_at`` jobs). ``tai backend beat`` runs that daemon; ``-i 1`` polls once
         # a second so a short-interval schedule fires promptly.
         return [["beat", "-i", "1"]]
+
+    def beat_window_seconds(self) -> float:
+        return 1.0
+
+    def beat_lock_key(self, res: StackResources) -> str:
+        return "rq:scheduler_lock"
 
     def liveness_processes(self) -> dict[str, LivenessProcess]:
         # ``solo`` runs each job in the worker process itself: a monitor thread reports the
@@ -232,6 +253,7 @@ class RqVariant(BackendVariant):
 
 class CeleryVariant(BackendVariant):
     name = "celery"
+    queue_name_env = "CELERY_QUEUE_NAME"
     module = "tai42_backend_celery"
     provider_class = "CeleryBackend"
     provider_module = "tai42_backend_celery.core.backend"
@@ -296,6 +318,12 @@ class CeleryVariant(BackendVariant):
         # ``--max-interval 2`` bounds the beat loop so a schedule created after
         # beat starts is picked up within ~2s rather than the 60s conf default.
         return [["beat", "--max-interval", "2"]]
+
+    def beat_window_seconds(self) -> float:
+        return 2.0
+
+    def beat_lock_key(self, res: StackResources) -> str:
+        return f"{res.bus_namespace}:redbeat::lock"
 
     def liveness_processes(self) -> dict[str, LivenessProcess]:
         # ``solo`` runs each job on the worker's own loop thread, so the job reports the

@@ -54,8 +54,8 @@ def _int_attribute(attributes: Mapping[str, Any], key: str) -> int | None:
     return None if value is None else int(value)
 
 
-def span_to_observation(span: ReadableSpan) -> MonitoringObservation:
-    """One exported span as the observation the writer recorded."""
+def span_to_observation(span: ReadableSpan, *, with_payloads: bool = True) -> MonitoringObservation:
+    """One exported span as the observation the writer recorded; its input and output only ``with_payloads``."""
     attributes: Mapping[str, Any] = span.attributes or {}
     kind = SpanKind(attributes[attr.SPAN_KIND])
     context = span.get_span_context()
@@ -72,8 +72,8 @@ def span_to_observation(span: ReadableSpan) -> MonitoringObservation:
         name=span.name,
         level=attributes.get(attr.LEVEL),
         status_message=status_message,
-        input=decode_payload(attributes[input_key]) if input_key in attributes else None,
-        output=decode_payload(attributes[output_key]) if output_key in attributes else None,
+        input=decode_payload(attributes[input_key]) if with_payloads and input_key in attributes else None,
+        output=decode_payload(attributes[output_key]) if with_payloads and output_key in attributes else None,
         metadata=decode_producer_metadata(attributes, span_id),
         input_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_INPUT_TOKENS),
         output_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_OUTPUT_TOKENS),
@@ -101,13 +101,13 @@ class InMemoryOtelReader:
             raise TraceNotFoundError(f"trace {trace_id} not found")
         return sorted(spans, key=lambda s: s.start_time or 0)
 
-    async def get_trace(self, trace_id: str) -> MonitoringTrace:
+    async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
         """Every observation of ``trace_id``, with its root's attribution tags and metadata.
 
         Its root is the earliest observation whose parent is not in the trace; ``TraceNotFoundError`` when absent.
         """
         spans = self._trace_spans(trace_id)
-        observations = [span_to_observation(s) for s in spans]
+        observations = [span_to_observation(s, with_payloads=with_payloads) for s in spans]
         ids = {o.id for o in observations}
         root_index = next((i for i, o in enumerate(observations) if o.parent_id not in ids), None)
         if root_index is None:

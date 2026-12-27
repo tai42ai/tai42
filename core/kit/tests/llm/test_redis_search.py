@@ -126,3 +126,20 @@ async def test_a_whole_answer_is_read_document_by_document() -> None:
         {"id": "checkpoint:t:b", "payload": None},
     ]
     assert await index.query(CountQuery(filter_expression=Tag("thread_id") == "t")) == 2
+
+
+@pytest.mark.parametrize(
+    ("option", "query"),
+    [
+        ("protocol", "protocol=2"),
+        ("decode_responses", "decode_responses=True"),
+        ("decode_responses", "socket_timeout=5&decode_responses=0"),
+    ],
+)
+async def test_an_address_option_that_contradicts_the_store_is_refused_at_open(option: str, query: str) -> None:
+    with pytest.raises(ValueError, match=f"the option '{option}'") as raised:
+        await checkpoint_provider("redis").open(f"redis://:secret@127.0.0.1:1/0?{query}")
+    assert str(raised.value) == (
+        f"the redis checkpoint store's address (LLM_PROVIDER_CHECKPOINT_CONN_STRING) carries the option {option!r}, "
+        "which contradicts what the store needs of its connection; remove the option from the address"
+    )

@@ -215,13 +215,13 @@ async def test_an_unauthenticated_get_under_the_sub_mcp_mount_is_refused(
                 assert status == 401, (method, target, status)
 
 
-# -- a sub-app serves only the path the gate decided on ---------------------------
+# -- a path with a dot or empty segment is refused before a sub-app sees it --------
 
 _PUBLIC_TARGETS = ["/api/login/claim", "/universal_webhook/x"]
 
 
 def _dot_spellings(slug: str, transport: str) -> list[str]:
-    """Spellings delivered under the sub-MCP mount whose canonical form is a public route."""
+    """Spellings the router delivers under the sub-MCP mount, folding to a public route."""
     spellings = [f"/app//{slug}/../../..{target}" for target in _PUBLIC_TARGETS]
     if transport == "sse":
         spellings += [f"/app//{slug}/messages/../../../..{target}" for target in _PUBLIC_TARGETS]
@@ -247,6 +247,6 @@ async def test_a_non_canonical_path_never_reaches_a_sub_app(
                 headers=MCP_POST_HEADERS,
             )
             assert "mcp-session-id" not in headers, (spelling, status)
-            assert status == 404, (spelling, status)
+            assert status == 403, (spelling, status)
             # Nothing was looked up, built or dispatched for the slug.
             assert slug not in _router()._server_cache, spelling

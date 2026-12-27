@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, RootModel, Strin
 from tai42_contract.presets import PresetSpec
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
-from tai42_kit.data_uri import data_uri_type
+from tai42_kit.data_uri import data_uri_type, read_data_uri
 
 #: The key an attachment's JSON schema carries so a schema form knows the field for the attach control.
 ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"
@@ -52,6 +52,8 @@ class ImageUrl(BaseModel):
             mime = data_uri_type(value) or "no type"
             if not mime.startswith("image/"):
                 raise ValueError(f"a data: URI attachment must be an image, got {mime!r}")
+            if not read_data_uri(value).content():
+                raise ValueError("a data: URI attachment holds no picture")
             return value
         raise ValueError("an image URL is an absolute http or https URL or a data: URI of an image")
 

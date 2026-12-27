@@ -22,13 +22,14 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 
+from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.outcome_settle import settle_outcome_writes
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row, run_calls
-from tai42_skeleton.states.outbox.drain import run_entry_drain
+from tai42_skeleton.states.outbox.drain import outbox_apply_scope, run_entry_drain
 from tai42_skeleton.states.outbox.keys import record_key, subject_key_of
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
@@ -229,6 +230,36 @@ async def test_a_write_whose_program_declares_params_but_not_status_is_refused_a
     finally:
         await execute("DELETE FROM state_attachments WHERE state = %s AND template = %s", (marks.state, template))
         await execute("DELETE FROM state_templates WHERE name = %s", (template,))
+
+
+async def test_a_hold_in_a_deferred_call_is_refused_and_one_in_a_run_it_resumes_is_kept(
+    marks: OutboxBed, probe: ProbeKind
+) -> None:
+    deferring, resumed = new_turn(), new_turn()
+    with on_turn(deferring), outbox_apply_scope(1, frozenset(), "claim-1"):
+        async with marks.svc.open_unit() as unit:
+            with pytest.raises(OutcomeWriteRefusedError, match="deferred call"):
+                await unit.stage([], on_outcome=[mark_write(marks)])
+            with pytest.raises(OutcomeWriteRefusedError, match="deferred call"):
+                await unit.defer_call_on_outcome("nudge", {})
+            await unit.commit()
+        await spawn_root_task(hold_on_outcome(marks, resumed, mark_write(marks)))
+    assert await _rows(deferring) == []
+    assert [row[1] for row in await _rows(resumed)] == ["awaiting_outcome"]
+
+
+async def test_a_write_held_through_a_merged_name_holds_a_survivor_that_has_no_record(marks: OutboxBed) -> None:
+    try:
+        await marks.svc.fold(
+            marks.state, marks.subject("old"), marks.subject("new"), "switch", origin=WriteOrigin(consumer="c")
+        )
+        turn = new_turn()
+        await hold_on_outcome(marks, turn, mark_write(marks, key="old"))
+        [(_id, _status, _landed, _records, _calls)] = await _rows(turn)
+        [(record_keys,)] = await execute("SELECT record_keys FROM state_outbox WHERE turn_id = %s", (turn,))
+        assert record_key(marks.state, marks.subject("new")) in record_keys
+    finally:
+        await execute("DELETE FROM state_subject_aliases WHERE state = %s", (marks.state,))
 
 
 # -- a write set staging some writes and holding the rest -----------------------------------------

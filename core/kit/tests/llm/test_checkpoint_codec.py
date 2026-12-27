@@ -12,9 +12,11 @@ from __future__ import annotations
 import base64
 import dataclasses
 import enum
+import importlib
 import importlib.resources
 import json
 import pickle
+import sys
 import zlib
 import zoneinfo
 from datetime import UTC, datetime, time, timedelta, timezone, tzinfo
@@ -32,7 +34,7 @@ from langgraph.checkpoint.serde import _msgpack as lg_msgpack
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.pregel._algo import _coerce_pending_error
-from langgraph.types import Interrupt
+from langgraph.types import Interrupt, Send, TimeoutPolicy
 from pydantic_core import TzInfo
 
 from tai42_kit.llm.checkpoint import codec, reads
@@ -86,6 +88,69 @@ class Link:
 class Opaque:
     def __repr__(self) -> str:
         return "<Opaque handle>"
+
+
+class Renamed(pydantic.BaseModel):
+    """A field written under another name, one read under another name, and one read under several."""
+
+    written: int = pydantic.Field(serialization_alias="Written")
+    read: int = pydantic.Field(validation_alias="Read")
+    either: int = pydantic.Field(default=0, validation_alias=pydantic.AliasChoices("one", "other"))
+
+
+@dataclasses.dataclass
+class Prepared:
+    """Its preparation changes a field and sets an attribute that is no field."""
+
+    text: str
+
+    def __post_init__(self) -> None:
+        self.text = f"<{self.text}>"
+        self.size = len(self.text)
+
+
+@dataclasses.dataclass
+class Halved:
+    """It refuses an odd value, so it refuses the value it leaves itself with."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        if self.value % 2:
+            raise ValueError("an odd value")
+        self.value = 3
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SlottedPoint:
+    x: int
+    y: int = 0
+
+
+#: Data shaped as each marker the store gives a meaning of its own.
+MARKER_SHAPED: dict[str, dict[str, Any]] = {
+    "a kit envelope": {"lc": 2, "type": "constructor", "id": list(KIT_ENVELOPE_ID), "args": ["decimal", "1.5"]},
+    "a broken kit envelope": {"lc": 2, "type": "constructor", "id": list(KIT_ENVELOPE_ID), "args": ["ref", "x"]},
+    "a reference": {
+        "lc": 2,
+        "type": "constructor",
+        "id": list(KIT_ENVELOPE_ID),
+        "args": ["ref", ["ab" * 32, 9, []]],
+    },
+    "a class to load": {"lc": 2, "type": "constructor", "id": ["os", "getcwd"], "args": []},
+    "a message": {
+        "lc": 1,
+        "type": "constructor",
+        "id": ["langchain", "schema", "messages", "AIMessage"],
+        "kwargs": {"content": "x"},
+    },
+    "a set": {"lc": 2, "type": "constructor", "id": ["builtins", "set"], "args": [[1, 2]]},
+    "bytes": {"__bytes__": "AAEC"},
+    "an interrupt": {"__interrupt__": True, "value": 1, "id": "i"},
+    "a send": {"__send__": True, "node": "n", "arg": 1},
+    "a snapshot": {"__delta_snapshot__": True, "value": [1]},
+    "a marker holding a marker": {"__send__": True, "node": "n", "arg": {"__bytes__": "AAEC"}},
+}
 
 
 class TaggedMessage(AIMessage):
@@ -188,7 +253,10 @@ def _raising_node_failure() -> NodeFailureError:
 
 def test_the_codec_kinds():
     assert {
-        "int_key_dict",
+        "dict",
+        "interrupt",
+        "send",
+        "snapshot",
         "datetime",
         "date",
         "time",
@@ -218,7 +286,7 @@ def test_the_codec_kinds():
     [
         (Decimal("1.5"), "decimal"),
         ((1, 2), "tuple"),
-        ({1: "a"}, "int_key_dict"),
+        ({1: "a"}, "dict"),
         (frozenset({1}), "frozenset"),
         (Shade.DARK, "enum"),
         (UTC, "timezone"),
@@ -246,8 +314,70 @@ def test_a_class_defined_in_a_function_is_refused():
     class Local(enum.Enum):
         A = 1
 
-    with pytest.raises(CheckpointSerializationError, match="defined inside a function"):
+    with pytest.raises(CheckpointSerializationError, match="gives back no class"):
         _serde().dumps_typed({"v": Local.A})
+
+
+def test_a_model_made_in_a_function_is_refused():
+    made = pydantic.create_model("Made", n=(int, ...))
+    assert "<locals>" not in made.__qualname__
+    with pytest.raises(CheckpointSerializationError, match="gives back no class"):
+        _serde().dumps_typed({"v": made(n=1)})
+
+
+def test_a_value_of_a_class_whose_module_was_imported_again_is_stored_and_read_back(monkeypatch, tmp_path):
+    (tmp_path / "shapes_imported_twice.py").write_text(
+        "import dataclasses\n\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    first = importlib.import_module("shapes_imported_twice")
+    held = first.Point(4)
+    monkeypatch.delitem(sys.modules, "shapes_imported_twice")
+    again = importlib.import_module("shapes_imported_twice")
+    assert again.Point is not first.Point
+    try:
+        got_document, got_write, _ = _both_paths(held)
+    finally:
+        sys.modules.pop("shapes_imported_twice")
+    assert got_document == got_write == again.Point(4)
+
+
+@pytest.mark.parametrize("name", list(MARKER_SHAPED))
+@pytest.mark.parametrize(
+    "hold",
+    [
+        pytest.param(lambda data: data, id="alone"),
+        pytest.param(lambda data: {"rows": [data]}, id="nested"),
+        pytest.param(lambda data: _DeltaSnapshot([data]), id="in-a-snapshot"),
+        pytest.param(lambda data: Interrupt(value=data, id="i1"), id="in-an-interrupt"),
+        pytest.param(lambda data: Send("node", data), id="in-a-send"),
+        pytest.param(lambda data: Link(data), id="in-a-dataclass"),
+        pytest.param(lambda data: AIMessage(content="", additional_kwargs=data), id="in-a-message"),
+        pytest.param(lambda data: {1: data}, id="under-an-int-key"),
+    ],
+)
+def test_data_shaped_as_a_marker_reads_back_as_the_data_it_is(name, hold):
+    value = hold(MARKER_SHAPED[name])
+    got_document, got_write, _ = _both_paths(value)
+    assert got_document == got_write == value
+
+
+@pytest.mark.parametrize("name", list(MARKER_SHAPED))
+def test_data_shaped_as_a_marker_inside_an_error_reads_back_as_the_data_it_is(name):
+    failure = NodeFailureError("failed", "n1")
+    failure.details = MARKER_SHAPED[name]  # pyright: ignore[reportAttributeAccessIssue]
+    failure.__cause__ = ValueError("root")
+    failure.__cause__.seen = [MARKER_SHAPED[name]]  # pyright: ignore[reportAttributeAccessIssue]
+    for got in _both_paths(failure)[:2]:
+        assert isinstance(got, CheckpointedException)
+        assert got.record == exception_record(failure)
+
+
+@pytest.mark.parametrize("name", list(MARKER_SHAPED))
+def test_data_shaped_as_a_marker_reads_back_from_a_compressed_value(name):
+    value = {"pad": PAD, "data": MARKER_SHAPED[name]}
+    got_document, got_write, _ = _both_paths(value)
+    assert got_document == got_write == value
 
 
 def test_the_callers_value_is_never_mutated():
@@ -282,6 +412,64 @@ def test_bool_none_and_exact_scalars_pass_unchanged():
 def test_a_frozen_dataclass_round_trips():
     got_document, got_write, _ = _both_paths(FrozenPoint(4))
     assert got_document == got_write == FrozenPoint(4)
+
+
+def test_a_slotted_dataclass_round_trips():
+    got_document, got_write, _ = _both_paths(SlottedPoint(4, 5))
+    assert got_document == got_write == SlottedPoint(4, 5)
+
+
+def test_a_dataclass_comes_back_as_it_was_held_its_constructor_not_run():
+    held = Prepared("a")
+    for got in _both_paths(held)[:2]:
+        assert type(got) is Prepared
+        assert vars(got) == vars(held) == {"text": "<a>", "size": 3}
+
+
+def test_a_dataclass_that_refuses_what_it_holds_is_read_back():
+    held = Halved(2)
+    for got in _both_paths(held)[:2]:
+        assert vars(got) == {"value": 3}
+
+
+def test_a_dataclass_attribute_with_no_stored_form_is_refused_naming_its_path():
+    held = Prepared("a")
+    held.handle = NotAModel()  # pyright: ignore[reportAttributeAccessIssue]
+    with pytest.raises(CheckpointSerializationError, match=r"at \$\.v\.handle of type NotAModel"):
+        _serde().dumps_typed({"v": held})
+
+
+def test_a_dataclass_whose_field_was_never_set_is_refused():
+    held = Prepared("a")
+    del held.text
+    with pytest.raises(CheckpointSerializationError, match="its field 'text' is not set"):
+        _serde().dumps_typed({"v": held})
+
+
+def test_a_model_is_stored_and_read_by_its_field_names():
+    held = Renamed.model_validate({"written": 1, "Read": 2, "other": 3})
+    got_document, got_write, stored = _both_paths(held)
+    assert stored["args"][1][2] == {"written": 1, "read": 2, "either": 3}
+    assert got_document == got_write == held
+
+
+def test_an_interrupt_keeps_its_response_schema():
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+    held = Interrupt(value={"amount": Decimal("1")}, id="i1", response_schema=schema)
+    for got in _both_paths(held)[:2]:
+        assert isinstance(got, Interrupt)
+        assert got == held
+        assert got.response_schema == schema
+
+
+@pytest.mark.parametrize(
+    "timeout", [None, 5.0, TimeoutPolicy(run_timeout=9.0, idle_timeout=2.5, refresh_on="heartbeat")]
+)
+def test_a_send_keeps_its_timeout(timeout):
+    held = Send("node", {"amount": Decimal("1")}, timeout=timeout)
+    for got in _both_paths(held)[:2]:
+        assert got == held
+        assert got.timeout == held.timeout
 
 
 def test_a_shared_value_round_trips_inline_through_the_faithful_codec():
@@ -921,7 +1109,7 @@ def test_a_zone_read_from_a_file_is_refused_naming_its_path():
 def test_a_delta_snapshot_keeps_its_marker_and_its_values():
     got_document, got_write, stored = _both_paths(_DeltaSnapshot([Decimal("1.5")]))
     assert got_document == got_write == _DeltaSnapshot([Decimal("1.5")])
-    assert stored["__delta_snapshot__"] is True
+    assert (stored["id"], stored["args"][0]) == (list(KIT_ENVELOPE_ID), "snapshot")
 
 
 def test_an_exception_attribute_holding_a_json_object_is_kept_as_is():
@@ -1059,11 +1247,10 @@ def test_a_pre_encoded_value_and_checkpoint_pass_the_guard_as_encoded():
     assert postgres.dumps_typed(PreEncodedValue(("msgpack", b"\x01"))) == ("msgpack", b"\x01")
 
 
-def test_the_residue_is_the_library_serializers_text_and_keeps_its_markers():
+def test_a_checkpoint_encoded_once_keeps_the_library_markers():
     from langgraph.types import Send
 
     from tai42_kit.llm.checkpoint.chunking import ValueChunker
-    from tai42_kit.llm.checkpoint.codec import _walk
     from tai42_kit.llm.checkpoint.redis_values import RedisCheckpointEncoder, RedisJsonValueEncoding
 
     values = {
@@ -1073,8 +1260,6 @@ def test_the_residue_is_the_library_serializers_text_and_keeps_its_markers():
     }
     encoder = RedisCheckpointEncoder(RedisJsonValueEncoding(FaithfulRedisSerializer(), None))
     data = encoder.encode_checkpoint(_checkpoint(values), {}, ValueChunker(encoder.encoding, None))
-    library = FaithfulRedisSerializer().dumps_typed(_walk(_checkpoint(values), "$"))[1]
-    assert orjson.loads(data) == orjson.loads(library)
     back, failures = _document_read(_serde(), orjson.loads(data)["channel_values"])
     assert failures == []
     assert back == values

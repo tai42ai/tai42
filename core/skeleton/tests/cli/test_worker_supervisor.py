@@ -2,13 +2,13 @@
 
 The supervisor is built without uvicorn's ``__init__`` (which installs process-wide signal
 handlers) and driven over fake worker processes whose ping replies and core-dump
-state are scripted; ``run_workers`` runs with the supervisor's ``__init__``/``run`` and the socket
-bind replaced.
+state are scripted; ``run_workers`` runs with the supervisor's ``__init__``/``run`` replaced.
 """
 
 from __future__ import annotations
 
 import logging
+import socket
 import sys
 import threading
 from types import SimpleNamespace
@@ -410,7 +410,6 @@ class _Recorder:
 @pytest.fixture
 def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     rec = _Recorder()
-    sock = object()
 
     def init(self: Any, config: Any, sockets: Any) -> None:
         self.config = config
@@ -430,10 +429,11 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     monkeypatch.setattr(ExitReportingMultiprocess, "__init__", init)
     monkeypatch.setattr(ExitReportingMultiprocess, "run", run)
     monkeypatch.setattr(worker_supervisor, "ChangeReload", _FakeReload)
-    monkeypatch.setattr(worker_supervisor.Config, "bind_socket", lambda self: sock)
-    rec.sock = sock  # type: ignore[attr-defined]
     return rec
 
+
+# The bound socket the run is handed: the supervisors that would use it are replaced.
+_SOCK = cast("socket.socket", object())
 
 # ``log_config=None`` keeps uvicorn from reconfiguring this test process's loggers.
 _KWARGS: dict[str, Any] = {
@@ -448,13 +448,13 @@ _KWARGS: dict[str, Any] = {
 
 
 def test_run_workers_hands_the_config_to_the_reporting_supervisor(recorder: _Recorder) -> None:
-    run_workers(_APP, workers=3, **_KWARGS)
+    run_workers(_APP, sock=_SOCK, workers=3, **_KWARGS)
 
     (kind, cls, config), (run_kind, sockets, _) = recorder.calls
     assert kind == "init"
     assert run_kind == "run"
     assert cls is ExitReportingMultiprocess
-    assert sockets == [recorder.sock]  # type: ignore[attr-defined]
+    assert sockets == [_SOCK]
     assert config.app == _APP
     assert config.workers == 3
     assert config.factory is True
@@ -465,57 +465,47 @@ def test_run_workers_hands_the_config_to_the_reporting_supervisor(recorder: _Rec
 
 
 def test_run_workers_reload_takes_precedence(recorder: _Recorder) -> None:
-    run_workers(_APP, workers=2, reload=True, **_KWARGS)
+    run_workers(_APP, sock=_SOCK, workers=2, reload=True, **_KWARGS)
 
     kinds = [call[0] for call in recorder.calls]
     assert kinds == ["reload-init", "reload-run"]
     _, config, (target, sockets) = recorder.calls[0]
     assert config.should_reload
-    assert sockets == [recorder.sock]  # type: ignore[attr-defined]
+    assert sockets == [_SOCK]
     assert target.__self__.config is config
 
 
 def test_run_workers_refuses_a_single_worker(recorder: _Recorder) -> None:
-    with pytest.raises(ValueError, match="more than one worker; got workers=1"):
-        run_workers(_APP, workers=1, **_KWARGS)
+    with pytest.raises(ValueError, match="more than one worker, or reloads; got workers=1"):
+        run_workers(_APP, sock=_SOCK, workers=1, **_KWARGS)
     assert recorder.calls == []
 
 
 def test_run_workers_puts_app_dir_on_sys_path(recorder: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(sys, "path", list(sys.path))
-    run_workers(_APP, workers=2, app_dir=str(tmp_path), **_KWARGS)
+    run_workers(_APP, sock=_SOCK, workers=2, app_dir=str(tmp_path), **_KWARGS)
     assert sys.path[0] == str(tmp_path)
 
 
-def test_run_workers_removes_the_unix_socket(recorder: _Recorder, tmp_path) -> None:
-    uds = tmp_path / "serve.sock"
-    uds.touch()
-    kwargs = {k: v for k, v in _KWARGS.items() if k not in {"host", "port"}}
-
-    run_workers(_APP, workers=2, uds=str(uds), **kwargs)
-
-    assert not uds.exists()
+def test_run_workers_reloads_a_single_worker(recorder: _Recorder) -> None:
+    run_workers(_APP, sock=_SOCK, workers=1, reload=True, **_KWARGS)
+    assert [call[0] for call in recorder.calls] == ["reload-init", "reload-run"]
 
 
 def test_run_workers_exits_with_the_startup_failure_status_when_a_worker_failed_to_start(
-    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path
+    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A worker that fails its startup stops the parent, and the parent exits with uvicorn's
     # startup-failure status, as a single-worker ``uvicorn.run`` does, so a refused boot is
-    # never a clean exit. The Unix socket is still removed on the way out.
-    uds = tmp_path / "serve.sock"
-    uds.touch()
-    kwargs = {k: v for k, v in _KWARGS.items() if k not in {"host", "port"}}
-
+    # never a clean exit.
     def failed_startup(self: Any) -> None:
         self.startup_failed = True
 
     monkeypatch.setattr(ExitReportingMultiprocess, "run", failed_startup)
     with pytest.raises(SystemExit) as exc:
-        run_workers(_APP, workers=2, uds=str(uds), **kwargs)
+        run_workers(_APP, sock=_SOCK, workers=2, **_KWARGS)
 
     assert exc.value.code == STARTUP_FAILURE
-    assert not uds.exists()
 
 
 def test_run_workers_returns_on_keyboard_interrupt(recorder: _Recorder, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -523,4 +513,4 @@ def test_run_workers_returns_on_keyboard_interrupt(recorder: _Recorder, monkeypa
         raise KeyboardInterrupt
 
     monkeypatch.setattr(ExitReportingMultiprocess, "run", interrupted)
-    run_workers(_APP, workers=2, **_KWARGS)
+    run_workers(_APP, sock=_SOCK, workers=2, **_KWARGS)

@@ -1,7 +1,8 @@
 """Readiness sentinel file — the backend readiness probe's signal.
 
 The boot-ready latch (first successful self-resync) writes this file; shutdown start
-removes it. A k8s exec readiness probe tests the path, so a pod joins Service
+removes it, and a process entering the app's lifetime removes one a hard-killed
+process left in the same container. A k8s exec readiness probe tests the path, so a pod joins Service
 endpoints only once its tool registry is built and leaves them the instant shutdown
 begins. The path (``TAI_READY_SENTINEL_PATH``, default ``/tmp/tai-ready``) MUST be
 container-local and ephemeral — a crash-restart must start unready, so it is never a
@@ -10,6 +11,7 @@ persistent mount. Bare env read, X-classified so no profile can relocate it.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 
@@ -38,6 +40,16 @@ def write_ready_sentinel() -> None:
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write("ready\n")
     os.replace(tmp, path)
+
+
+def clear_leftover_ready_sentinel() -> None:
+    """Remove a readiness sentinel left by a process killed before its shutdown; a missing file is expected.
+
+    Raises when the file cannot be removed: the probe would read this process ready before
+    its tool registry is built.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(ready_sentinel_path())
 
 
 def remove_ready_sentinel() -> None:

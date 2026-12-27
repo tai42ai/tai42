@@ -33,3 +33,35 @@ def test_a_search_answers_as_many_as_it_asks_else_as_many_as_the_setting_names(
     bound_of_two: None, max_results: int | None, found: list[str]
 ) -> None:
     assert [entry.name for entry in rank_reach(_REACH, "notes", max_results)] == found
+
+
+_SESSIONS = [
+    BridgeTool(name="archive_notes", description="Stores a note to a file, a day at a time."),
+    BridgeTool(name="list_sessions", description="Lists the sessions a caller may read, a page at a time."),
+    BridgeTool(name="start_session", description="Start a session."),
+    BridgeTool(name="stop_session", description="Stop a running session."),
+    BridgeTool(name="stop-all", description="Ends every one."),
+]
+
+
+def test_a_phrase_finds_first_the_tool_that_matches_most_of_its_words() -> None:
+    found = [entry.name for entry in rank_reach(_SESSIONS, "stop a session", 10)]
+
+    assert found == ["stop_session", "start_session", "archive_notes", "list_sessions", "stop-all"]
+
+
+def test_a_whole_name_finds_its_tool_alone() -> None:
+    assert [entry.name for entry in rank_reach(_SESSIONS, "stop_session", 10)] == ["stop_session"]
+
+
+def test_letters_inside_another_word_are_no_match() -> None:
+    assert rank_reach(_SESSIONS, "to sess art", 10) == [_SESSIONS[0]]
+
+
+def test_a_word_said_twice_counts_once() -> None:
+    reach = [
+        BridgeTool(name="one", description="notes notes notes"),
+        BridgeTool(name="two", description="reads notes"),
+    ]
+
+    assert [entry.name for entry in rank_reach(reach, "notes notes reads", 10)] == ["two", "one"]

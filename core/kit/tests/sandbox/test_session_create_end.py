@@ -33,7 +33,7 @@ from tai42_kit.time_testing import in_virtual_time, park_until, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .ledger_cases import stored_entries
-from .replaced_method import Method, replace_method
+from .replaced_method import Method, replace_method, sent_twice_once
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
 
 _EVERY_WAY = [CreateOutcome.FIRST, CreateOutcome.ADOPTION, CreateOutcome.WAKE]
@@ -276,6 +276,65 @@ async def test_a_create_cancelled_while_its_take_fails_raises_the_cancellation_n
     with pytest.raises(asyncio.CancelledError) as raised:
         await create
     assert raised.value.__notes__ == [f"the take of workspace {KEY} failed: OSError('no ledger')"]
+
+
+@pytest.mark.parametrize("way", _EVERY_WAY)
+async def test_a_create_whose_landed_take_loses_its_answer_gives_the_key_back_and_raises(
+    way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    failure = SandboxError("no reply")
+    with monkeypatch.context() as patch:
+        replace_method(patch, sandbox.session_ledger, "take_for_create", raising_once_done(failure))
+        with pytest.raises(SandboxError) as raised:
+            await sandbox.create_session(persistent_spec())
+    assert raised.value is failure
+    assert sandbox.acts == []
+    assert await row_of(sandbox) == found
+    created = await sandbox.create_session(persistent_spec())
+    assert (await created.info()).state == "running"
+    if found is not None:
+        assert created.id == found.id
+
+
+@pytest.mark.parametrize("way", _EVERY_WAY)
+async def test_a_create_whose_take_was_sent_twice_gives_the_key_back_and_names_the_lost_answer(
+    way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", sent_twice_once)
+    with pytest.raises(SandboxError, match=f"^the answer of the take of workspace {KEY} was lost$"):
+        await sandbox.create_session(persistent_spec())
+    assert sandbox.acts == []
+    assert await row_of(sandbox) == found
+
+
+async def test_a_session_slept_just_before_the_take_that_lost_its_answer_is_put_back_as_slept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(persistent_spec())
+    sleeping = preceded_by(lambda: sandbox.sleep_session(session.id))
+    with monkeypatch.context() as patch:
+        replace_method(
+            patch,
+            sandbox.session_ledger,
+            "take_for_create",
+            lambda original: sleeping(raising_once_done(SandboxError("no reply"))(original)),
+        )
+        with pytest.raises(SandboxError, match=r"^no reply$"):
+            await sandbox.create_session(persistent_spec())
+    row = await row_of(sandbox)
+    assert row is not None
+    assert (row.id, row.state, row.state_cause, row.state_detail, row.claim) == (
+        session.id,
+        "asleep",
+        "sleep",
+        None,
+        None,
+    )
 
 
 @in_virtual_time
@@ -646,6 +705,7 @@ async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
     peer = with_permissive_policy(sandbox.peer())
     ledger = sandbox.session_ledger
     original_write, original_read = ledger.write_running, ledger.read_row
+    written: list[str] = []
     woken: list[SessionRow | None] = []
 
     async def _sleep_and_wake(session_id: str) -> None:
@@ -656,13 +716,14 @@ async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
 
     async def _write_running(row: SessionRow, claim: Any, **kwargs: Any) -> bool:
         await original_write(row, claim, **kwargs)
+        written.append(row.id)
         if gap == "before-its-read":
             await _sleep_and_wake(row.id)
         raise SandboxError("no reply")
 
     async def _read_row(row_id: str) -> SessionRow | None:
         read = await original_read(row_id)
-        if gap == "after-its-read" and not woken:
+        if gap == "after-its-read" and written and not woken:
             await _sleep_and_wake(row_id)
         return read
 

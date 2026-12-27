@@ -8,8 +8,10 @@ the ``integration`` tests red. They need a live Postgres: ``TAI42_KIT_REAL_PG=1`
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -134,8 +136,6 @@ def test_a_column_by_index_reads_dict_and_tuple_rows():
 
 @pytest.mark.integration
 async def test_concurrent_first_builds_of_the_kit_tables_converge(saver_and_pool):
-    import asyncio
-
     _saver, pool = saver_and_pool
     async with pool.connection() as conn:
         await conn.execute(f"DROP TABLE IF EXISTS {postgres_store.FORMAT_TABLE}")
@@ -222,3 +222,43 @@ async def test_a_first_build_creates_its_table_under_the_build_lock(build: Any, 
     # Every statement of the build (the ledger's two tables and their index) runs inside the lock.
     last_ddl = max(index for index, line in enumerate(pool.log) if line.startswith("CREATE"))
     assert pool.log.index("COMMIT") > last_ddl
+
+
+class _InsertPool:
+    """A pool stand-in recording the rows an insert is handed."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[Any, ...]] = []
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        yield self
+
+    @asynccontextmanager
+    async def cursor(self) -> AsyncIterator[Any]:
+        yield self
+
+    async def executemany(self, sql: str, rows: Any) -> None:
+        self.rows.extend(rows)
+
+
+async def test_shared_values_are_inserted_in_digest_order() -> None:
+    pool = _InsertPool()
+    digests = [f"{byte:02x}" * 32 for byte in (3, 1, 2)]
+    await postgres_store.insert_values(cast("Any", pool), "t", [(digest, "msgpack", b"v") for digest in digests])
+    assert [row[1].hex() for row in pool.rows] == sorted(digests)
+
+
+@pytest.mark.integration
+async def test_two_writes_of_the_same_values_in_opposite_orders_both_land(saver_and_pool):
+    _saver, pool = saver_and_pool
+    await postgres_store.create_value_table(pool)
+    rows = [(uuid.uuid4().hex * 2, "msgpack", b"v" * 4000) for _ in range(300)]
+    thread_id = f"order-{uuid.uuid4().hex}"
+    for _ in range(5):
+        await asyncio.gather(
+            postgres_store.insert_values(pool, thread_id, rows),
+            postgres_store.insert_values(pool, thread_id, rows[::-1]),
+        )
+        assert len(await postgres_store.thread_values(pool, thread_id)) == len(rows)
+        await postgres_store.delete_values(pool, thread_id)

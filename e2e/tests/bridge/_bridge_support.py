@@ -255,7 +255,8 @@ class BridgeHarness:
         our_identity: str,
         initial_mode: str | None = None,
         overlap: dict[str, Any] | None = None,
-        reply_texts: dict[str, str] | None = None,
+        reply_texts: dict[str, dict[str, str]] | None = None,
+        locale: str | None = None,
         token: str | None = None,
         expect: int = 200,
     ) -> Any:
@@ -275,9 +276,11 @@ class BridgeHarness:
         if overlap is not None:
             body["overlap"] = overlap
         # Omitted leaves every route reply on its built-in English; a leg that words them names
-        # the ``reply_texts`` members here.
+        # the ``reply_texts`` members here, each a text per language, and the route's ``locale``.
         if reply_texts is not None:
             body["reply_texts"] = reply_texts
+        if locale is not None:
+            body["locale"] = locale
         return await self.api(token=token).post(f"/api/conversations/{route_name}", json=body, expect=expect)
 
     async def create_tool_channel_route(
@@ -293,7 +296,8 @@ class BridgeHarness:
         resume_expr: str | None = None,
         cancel_expr: str | None = None,
         overlap: dict[str, Any] | None = None,
-        reply_texts: dict[str, str] | None = None,
+        reply_texts: dict[str, dict[str, str]] | None = None,
+        locale: str | None = None,
         token: str | None = None,
         expect: int = 200,
     ) -> Any:
@@ -316,6 +320,8 @@ class BridgeHarness:
             body["overlap"] = overlap
         if reply_texts is not None:
             body["reply_texts"] = reply_texts
+        if locale is not None:
+            body["locale"] = locale
         return await self.api(token=token).post(f"/api/conversations/{route_name}", json=body, expect=expect)
 
     async def create_api_route(
@@ -962,11 +968,11 @@ async def open_tool_target_web_visitor(
     tag: str,
     *,
     reply_expr: str = ".result.answer",
-    reply_texts: dict[str, str] | None = None,
+    reply_texts: dict[str, dict[str, str]] | None = None,
 ) -> tuple[WebChatClient, str]:
     """Create a ``target_kind=tool`` web route onto ``e2e_tool_target_park`` (message → ``marker``
     kwarg; resumed outcome → the ``reply_expr`` reply, ``.result.answer`` by default; the route's
-    own ``reply_texts`` when given)
+    own ``reply_texts`` when given, English its language)
     and open its chat page as a first-time visitor, returning the door client bound to the session
     the page minted and the route name."""
     identity = uniq(f"{tag}-site").replace("_", "-")
@@ -982,6 +988,7 @@ async def open_tool_target_web_visitor(
         start_expr="{marker: .message}",
         reply_expr=reply_expr,
         reply_texts=reply_texts,
+        locale="en",
     )
     base_url = bridge.stack.origin(bridge.stack.port_b)
     web, page = await WebChatClient.open_page(base_url, identity, store_url=bridge.stack.resources.redis_url)

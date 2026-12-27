@@ -829,7 +829,8 @@ async def _refusing_reply_route(
         our_identity=identity,
         start_expr=f'{{key: "{uniq("l27-part-probe")}", value: .message}}',
         reply_expr=json.dumps(parts),
-        reply_texts={"error": notice},
+        reply_texts={"error": {"en": notice}},
+        locale="en",
     )
     return route_name
 

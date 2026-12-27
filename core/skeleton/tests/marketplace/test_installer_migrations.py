@@ -12,10 +12,12 @@ is resolved for real, from the server environment the harness pip lays it into.
 from __future__ import annotations
 
 import importlib.metadata
+import logging
 from typing import Any
 
 import pytest
 import yaml
+from psycopg.errors import InsufficientPrivilege
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.db import AppliedMigration, ChecksumMismatchError, MigrationEntry
 
@@ -23,6 +25,7 @@ from tai42_skeleton.marketplace import installer_base as installer_base_module
 from tai42_skeleton.marketplace.errors import PluginMigrationError
 from tai42_skeleton.operations._marketplace_errors import to_operation_error
 
+from .._fakes.migration_connection import install_migration_connections
 from ._installer_fakes import Harness, layer_inputs
 from ._specs import make_resolved, make_spec, mcp_server_item, spec_with_migrations
 
@@ -37,13 +40,16 @@ def _server_spec_with_migrations(*, version: str = "1.0.0") -> PluginSpec:
     ).model_copy(update={"migrations": "migrations"})
 
 
+_SERVER_CHAIN = "CREATE TABLE srvchain_marks (id integer PRIMARY KEY);\n"
+
+
 def _lay_server_spec_and_chain(h: Harness, spec: PluginSpec, monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the harness pip lay ``spec`` and a one-file chain into the server venv, and name the plugins dir."""
     assert spec.package is not None
     h.pip.console_scripts[spec.package] = ["srv-mcp"]
     h.pip.server_files[spec.package] = {
         "tai42_srvchain/tai-plugin.yml": yaml.safe_dump(spec.model_dump(mode="json", exclude_none=True)),
-        "tai42_srvchain/migrations/0001_baseline.sql": "CREATE TABLE srvchain_marks (id integer PRIMARY KEY);\n",
+        "tai42_srvchain/migrations/0001_baseline.sql": _SERVER_CHAIN,
     }
     monkeypatch.setattr(
         "tai42_skeleton.marketplace.environments.current_builds.configured_plugins_dir", lambda: h.plugins_dir
@@ -204,6 +210,49 @@ async def test_a_server_package_install_applies_its_chain_from_its_environment(
     assert [[entry.component for entry in entries] for entries in applied] == [[_SERVER_PACKAGE]]
     order = [e for e in h.events if e in ("pip", "migrate", "cm:write", "store:record")]
     assert order == ["pip", "migrate", "cm:write", "store:record"]
+
+
+async def test_a_chain_whose_database_is_not_configured_is_named_and_the_plugin_installs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _patch_version(monkeypatch)
+    h = Harness()
+    spec = _server_spec_with_migrations()
+    h.registry.resolved = make_resolved(spec, version="1.0.0", contract_range=None)
+    _lay_server_spec_and_chain(h, spec, monkeypatch)
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+    applied: list[list[MigrationEntry]] = []
+    monkeypatch.setattr(installer_base_module, "apply_migrations", _recording_apply(h, applied))
+
+    with caplog.at_level(logging.INFO, logger="tai42_skeleton.db.discovery"):
+        await h.installer().install("tai42/srvchain")
+
+    assert applied == []
+    assert "store:record" in h.events
+    assert f"the {_SERVER_PACKAGE!r} component is off — its database 'default' is not configured" in caplog.text
+
+
+async def test_a_database_error_of_a_chain_reaches_the_operator_with_its_script_and_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_version(monkeypatch)
+    h = Harness()
+    spec = _server_spec_with_migrations()
+    h.registry.resolved = make_resolved(spec, version="1.0.0", contract_range=None)
+    _lay_server_spec_and_chain(h, spec, monkeypatch)
+    install_migration_connections(
+        monkeypatch,
+        refused_script=_SERVER_CHAIN,
+        reason=InsufficientPrivilege("permission denied for schema public"),
+    )
+
+    with pytest.raises(PluginMigrationError) as caught:
+        await h.installer().install("tai42/srvchain")
+
+    assert to_operation_error(caught.value).message.startswith(
+        f"tai42/srvchain: its schema migrations could not be applied: component {_SERVER_PACKAGE!r} migration "
+        "0001_baseline.sql failed: permission denied for schema public"
+    )
 
 
 async def test_a_server_package_update_applies_the_new_version_s_chain(monkeypatch: pytest.MonkeyPatch) -> None:

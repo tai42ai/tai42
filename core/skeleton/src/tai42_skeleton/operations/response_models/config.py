@@ -129,14 +129,13 @@ class ProfileDiffChange(BaseModel):
 class ProfileDiff(BaseModel):
     """A settings-profile-vs-stored-env diff.
 
-    ``added``/``removed``/``recycle_keys``/``refused_keys`` are key names; ``changed`` carries the per-key value change.
+    ``added``/``removed``/``recycle_keys`` are key names; ``changed`` carries the per-key value change.
     """
 
     added: list[str]
     removed: list[str]
     changed: list[ProfileDiffChange]
     recycle_keys: list[str]
-    refused_keys: list[str]
 
 
 class ProfileVersionSummary(BaseModel):

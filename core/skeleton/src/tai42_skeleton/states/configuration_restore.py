@@ -20,16 +20,17 @@ it is in the payload and lands. A refused row refuses every row whose compositio
 fixpoint, each refusal naming its reason or the row it fell with; every row the refusal does not
 reach lands. The surviving rows are written in one transaction under the declaration locks.
 
-Under the ``skip`` import mode a template or declaration the target holds is left as stored, with
-every attachment on such a state; a payload attachment the kept state does not hold is refused, since
-landing it would change the kept composition. A kept template whose body equals the payload's is unchanged to the
-closure; one whose body differs refuses every attachment the restore would write on it, and so every
-payload state attaching it, since the backup's composition of that state is not the one the target keeps.
+Under the ``skip`` import mode a template or declaration the target holds is left as stored, with every
+attachment on such a state, unchecked; a payload attachment the kept state does not hold is refused,
+since landing it would change the kept composition. A kept template whose body equals the payload's is
+unchanged to the closure; one whose body differs refuses every attachment the restore would write on it,
+and so every payload state attaching it, since the backup's composition of that state is not the one the
+target keeps.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Collection
+from collections.abc import AsyncGenerator, Callable, Collection, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from functools import partial
@@ -154,8 +155,8 @@ async def _decide(
     """Every row's checks, the ``skip`` mode's kept rows and the composition closure; nothing is written."""
     decision = _Decision()
     await _check_templates(service, payload, decision, overwrite=overwrite, stored_with_it=stored_with_it)
-    await _check_declarations(service, payload, decision, overwrite=overwrite)
-    await _check_attachments(service, payload, decision)
+    await _check_declarations(service, payload, decision, overwrite=overwrite, stored_with_it=stored_with_it)
+    await _check_attachments(service, payload, decision, stored_with_it=stored_with_it)
     await _close_compositions(service, decision)
     return decision
 
@@ -177,6 +178,13 @@ async def _compile_judged_programs(doc: StateTemplateDocument, render: ProgramRe
             raise
 
 
+async def _assert_recorded(
+    refs: Iterable[TemplateRef], error: Callable[[str], Exception], stored_with_it: Collection[str]
+) -> None:
+    """Raise ``error`` where a reference names no recorded stored file and none the same import writes."""
+    await assert_templates_recorded([ref for ref in refs if ref.id not in stored_with_it], error)
+
+
 async def _check_templates(
     service: StatesService,
     payload: dict[str, Any],
@@ -192,8 +200,7 @@ async def _check_templates(
             if not isinstance(entry, dict):
                 raise TypeError(f"template row must be an object, got {type(entry).__name__}")
             doc = _validated_row(StateTemplateDocument, entry)
-            refs = [ref for ref in state_template_template_refs(doc) if ref.id not in stored_with_it]
-            await assert_templates_recorded(refs, TemplateValidationError)
+            await _assert_recorded(state_template_template_refs(doc), TemplateValidationError, stored_with_it)
             validate_template_document(entry)
             if isinstance(doc.schema_, dict):
                 validate_template_fragment(doc, doc.schema_)
@@ -212,7 +219,12 @@ async def _check_templates(
 
 
 async def _check_declarations(
-    service: StatesService, payload: dict[str, Any], decision: _Decision, *, overwrite: bool
+    service: StatesService,
+    payload: dict[str, Any],
+    decision: _Decision,
+    *,
+    overwrite: bool,
+    stored_with_it: Collection[str],
 ) -> None:
     for entry in payload.get("declarations") or []:
         name = entry.get("name") if isinstance(entry, dict) else None
@@ -226,7 +238,7 @@ async def _check_declarations(
             validate_schema(effective)
             if isinstance(decl.schema_, dict):
                 validate_schema(decl.schema_)
-            await assert_templates_recorded(declaration_template_refs(decl), ValueError)
+            await _assert_recorded(declaration_template_refs(decl), ValueError, stored_with_it)
             stored = await service._store.get_declaration(decl.name)
             held = None if overwrite else stored
             if held is None:
@@ -284,7 +296,9 @@ def _effective_schema(decision: _Decision, state: str) -> dict[str, Any] | None:
     return decision.kept.declarations.get(state)
 
 
-async def _check_attachments(service: StatesService, payload: dict[str, Any], decision: _Decision) -> None:
+async def _check_attachments(
+    service: StatesService, payload: dict[str, Any], decision: _Decision, *, stored_with_it: Collection[str]
+) -> None:
     render = tai42_app.storage.resource_manager.render_templated_text
     for entry in payload.get("attachments") or []:
         key = (str(entry.get("state")), str(entry.get("template"))) if isinstance(entry, dict) else ("?", "?")
@@ -292,6 +306,11 @@ async def _check_attachments(service: StatesService, payload: dict[str, Any], de
             if not isinstance(entry, dict):
                 raise TypeError(f"attachment row must be an object, got {type(entry).__name__}")
             state, template = entry["state"], entry["template"]
+            if state in decision.kept.declarations:
+                if await service._store.get_attachment(state, template) is None:
+                    raise ValueError(f"its state {state!r} is kept as stored without it")
+                decision.kept.attachments.add(key)
+                continue
             effective = _effective_schema(decision, state)
             if effective is None:
                 raise ValueError(f"its state {state!r} is not restored with it")
@@ -305,19 +324,14 @@ async def _check_attachments(service: StatesService, payload: dict[str, Any], de
             validate_attach_declarations_schema(doc, declarations)
             check = doc.declarations.check if doc.declarations is not None else None
             if check is not None and reads_stored_text(check):
-                await assert_templates_recorded(_check_refs(check), TemplateValidationError)
+                await _assert_recorded(_check_refs(check), TemplateValidationError, stored_with_it)
             else:
                 await evaluate_declarations_check(doc, declarations, parameters, render)
             await service._run_attach_validators(state, list(entry.get("path") or []), doc, declarations, effective)
         except _ROW_ERRORS as exc:
             decision.refused.attachments[key] = str(exc)
             continue
-        if state not in decision.kept.declarations:
-            decision.rows.attachments[key] = entry
-        elif await service._store.get_attachment(state, template) is not None:
-            decision.kept.attachments.add(key)
-        else:
-            decision.refused.attachments[key] = f"its state {state!r} is kept as stored without it"
+        decision.rows.attachments[key] = entry
 
 
 def _check_refs(check: TemplatedText) -> list[TemplateRef]:

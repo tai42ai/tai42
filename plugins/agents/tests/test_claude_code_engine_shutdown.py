@@ -14,7 +14,10 @@ from tai42_agents.claude_code.engine.delivery import Delivery
 from tai42_agents.claude_code.engine.life import LOCK_NAME
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
+    AskFrame,
     AttachFrame,
+    CallFrame,
+    DescribeFrame,
     EngineTurnFrame,
     FiguresFrame,
     FrameError,
@@ -184,6 +187,24 @@ def test_an_unanswered_engine_turn_is_dropped_before_the_turns_end_and_not_waite
         await running
 
         assert await engine.read() == [ShutdownResultFrame(id="d-1", ok=True)]
+
+    _run(engine_home, scenario)
+
+
+def test_a_request_of_the_claude_code_that_ended_is_not_waited_for(engine_home: Path) -> None:
+    async def scenario(engine: _Engine, running: asyncio.Task[None]) -> None:
+        for request in (
+            CallFrame(seq=1, turn=4, work_id="w", call_id="c-1", name="lookup", arguments={}),
+            DescribeFrame(seq=2, name="lookup"),
+            AskFrame(seq=3, turn=4, question="Go on?", answer_format="text"),
+        ):
+            engine.delivery.send(lambda seq, request=request: request)
+        engine.turn_ends = engine.attach
+        engine.take("d-1")
+        await running
+
+        assert await engine.read() == [ShutdownResultFrame(id="d-1", ok=True)]
+        assert not (engine_home / "creds").exists()
 
     _run(engine_home, scenario)
 

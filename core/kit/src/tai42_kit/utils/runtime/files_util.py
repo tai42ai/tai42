@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from httpx import AsyncClient, HTTPStatusError
 
 from tai42_kit.net import fetch_url, url_guard
+from tai42_kit.net.response_body import ACCEPT_ENCODING, iter_response_body
 from tai42_kit.net.url_guard import UrlGuardError
 
 logger = logging.getLogger(__name__)
@@ -88,22 +89,22 @@ async def url_to_filelike(
 async def _guarded_client_fetch(url: str, client: AsyncClient) -> tuple[bytes, str | None]:
     """Download ``url`` on the caller's ``client`` behind the SSRF guard's transport-independent pre-flight.
 
-    Resolve and validate the URL host first (no host raises :class:`UrlGuardError`), then stream the body
-    enforcing the guard's size cap per chunk.
+    Resolve and validate the URL host first (no host raises :class:`UrlGuardError`, a failed lookup
+    :class:`~tai42_kit.net.url_guard.HostLookupError`), then stream the body enforcing the guard's size cap per chunk.
     """
     host = urlparse(url).hostname
     if not host:
         raise UrlGuardError(f"SSRF guard: URL has no host to check: {url!r}")
     await url_guard.resolve_and_validate(host)
 
-    async with client.stream("GET", url) as resp:
+    async with client.stream("GET", url, headers={"Accept-Encoding": ACCEPT_ENCODING}) as resp:
         try:
             resp.raise_for_status()
         except HTTPStatusError:
             # The body is streaming and deliberately never read in full on error;
             # log a bounded snippet of it for diagnosis.
             snippet = bytearray()
-            async for chunk in resp.aiter_bytes():
+            async for chunk in iter_response_body(resp):
                 snippet.extend(chunk)
                 if len(snippet) >= _ERROR_BODY_SNIPPET_BYTES:
                     break
@@ -116,7 +117,7 @@ async def _guarded_client_fetch(url: str, client: AsyncClient) -> tuple[bytes, s
             )
             raise
         buffer = bytearray()
-        async for chunk in resp.aiter_bytes():
+        async for chunk in iter_response_body(resp):
             buffer.extend(chunk)
             url_guard.enforce_size(len(buffer))
         return bytes(buffer), resp.headers.get("Content-Type")

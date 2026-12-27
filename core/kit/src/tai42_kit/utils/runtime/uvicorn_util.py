@@ -1,10 +1,11 @@
-"""Parse ``--key value`` CLI arguments and cast them to the uvicorn ``Config`` schema."""
+"""Parse ``--key value`` CLI arguments and cast them to the options ``uvicorn.run`` takes."""
 
 import json
-import logging
-from typing import Any, get_args, get_origin, get_type_hints
+from types import UnionType
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
-logger = logging.getLogger(__name__)
+# What the command itself gives the server, never an option.
+_NOT_OPTIONS = ("app", "factory", "return")
 
 
 def _is_value_token(token: str) -> bool:
@@ -25,12 +26,12 @@ def _is_value_token(token: str) -> bool:
     return True
 
 
-def _get_cli_pairs(items: tuple[str, ...]) -> dict[str, str]:
+def _get_cli_pairs(items: tuple[str, ...]) -> dict[str, str | None]:
     """Step 1: Structural Parse.
 
-    Extracts --key value or --key=value into a raw string dictionary.
+    Extracts --key value or --key=value into a raw string dictionary; a --key with no value after it holds ``None``.
     """
-    pairs = {}
+    pairs: dict[str, str | None] = {}
     i = 0
     while i < len(items):
         item = items[i]
@@ -53,90 +54,92 @@ def _get_cli_pairs(items: tuple[str, ...]) -> dict[str, str]:
                     i += 2
                     continue
 
-            # If no value follows, treat as a flag
-            pairs[key] = "true"
+            pairs[key] = None
             i += 1
     return pairs
+
+
+def _option(key: str) -> str:
+    """The option as it is typed on the command line."""
+    return "--" + key.replace("_", "-")
+
+
+def _read_bool(value_str: str) -> bool:
+    normalized = value_str.lower().strip()
+    if normalized in ("true", "1", "yes", "on", "y"):
+        return True
+    if normalized in ("false", "0", "no", "off", "n"):
+        return False
+    raise ValueError(f"{value_str!r} is not a boolean (true/false, 1/0, yes/no, on/off, y/n)")
 
 
 def _infer_and_cast(value_str: str, target_type: Any) -> Any:
     """Step 2: Smart Casting.
 
-    Handles JSON inference and Uvicorn-specific boolean logic.
+    Reads the value as ``target_type``, one member of an option's type; raises ``ValueError`` where it is not of it.
     """
-    # A parameterized generic (``list[tuple[str, str]]``, ``dict[str, int]``)
-    # cannot be used with ``isinstance`` or called as a constructor; reduce it to
-    # its origin class for the type check.
-    check_type = get_origin(target_type) or target_type
-
-    # 1. Attempt JSON/Primitive load first
-    try:
-        val = json.loads(value_str)
-        # If the type is correct (e.g. we got an int and need an int), return it
-        if isinstance(check_type, type) and isinstance(val, check_type):
-            return val
-    except (json.JSONDecodeError, TypeError):
-        pass
-
-    # 2. Uvicorn-style Boolean Support (handles 'yes', 'no', '0', '1', 'on', 'off')
     if target_type is bool:
-        normalized = str(value_str).lower().strip()
-        if normalized in ("true", "1", "yes", "on", "y"):
-            return True
-        if normalized in ("false", "0", "no", "off", "n"):
-            return False
-        # An unrecognized token for a bool-typed arg must fail loudly: casting it
-        # via ``bool(value_str)`` would make any non-empty string truthy
-        # (``--reload maybe`` -> True), silently accepting garbage.
-        raise ValueError(
-            f"uvicorn boolean arg value {value_str!r} is not a recognized boolean token "
-            "(true/false, 1/0, yes/no, on/off, y/n)"
-        )
-
-    # 3. Standard Casts — only for a concrete, non-generic type. Calling a
-    # parameterized generic as a constructor (``list[str]("[...]")``) would split
-    # the raw JSON string into characters and return silent garbage, so pass the
-    # raw string through for uvicorn's own validation to surface instead.
-    if isinstance(target_type, type):
+        return _read_bool(value_str)
+    if target_type in (int, float):
         try:
             return target_type(value_str)
-        except (ValueError, TypeError):
-            # Best-effort cast failed; pass the raw string through so uvicorn's own
-            # validation surfaces the error. Logged so the degrade is visible.
-            logger.debug("uvicorn arg value %r not castable to %s; passing raw", value_str, target_type)
+        except ValueError:
+            raise ValueError(f"{value_str!r} is not a number of type {target_type.__name__}") from None
+    if get_origin(target_type) is Literal:
+        if value_str in get_args(target_type):
             return value_str
+        raise ValueError(f"{value_str!r} is not one of {', '.join(map(str, get_args(target_type)))}")
 
-    logger.debug("uvicorn arg value %r has non-constructible type %s; passing raw", value_str, target_type)
-    return value_str
+    # A structured value is written as JSON, and a text may be: ``list[tuple[str, str]]`` is checked by its
+    # origin class, since a parameterized generic takes no ``isinstance``.
+    check_type = get_origin(target_type) or target_type
+    if check_type in (str, list, dict):
+        try:
+            value = json.loads(value_str)
+        except ValueError:
+            value = None
+        if isinstance(value, check_type):
+            return value
+        if check_type is str:
+            return value_str
+        raise ValueError(f"{value_str!r} is not a JSON value of type {check_type.__name__}")
+    raise ValueError(f"{value_str!r} is not a value the command line can give")
+
+
+def _read_option(key: str, value_str: str | None, hint: Any) -> Any:
+    """The option's value read as the first member of its type that takes it; refused by name where none does."""
+    is_union = get_origin(hint) in (Union, UnionType)
+    members = [member for member in get_args(hint) if member is not type(None)] if is_union else [hint]
+    if value_str is None:
+        if bool in members:
+            return True
+        raise ValueError(f"{_option(key)} needs a value")
+    refusals = []
+    for member in members:
+        try:
+            return _infer_and_cast(value_str, member)
+        except ValueError as exc:
+            refusals.append(str(exc))
+    raise ValueError(f"{_option(key)}: {refusals[0]}")
 
 
 def parse_and_validate_uvicorn_args(items: tuple[str, ...]) -> dict[str, Any]:
-    """Main entry point for parsing and schema-matching."""
+    """Main entry point for parsing and schema-matching.
+
+    An option uvicorn does not take, one whose value is not of its type, or one that needs a value and is given
+    none, raises ``ValueError`` naming it.
+    """
     # Opt-in dependency (the "uvicorn" extra) — imported at call time so the
     # module (and the utils.runtime namespace) stays importable without it.
-    import uvicorn
+    from uvicorn.main import run
 
     raw_pairs = _get_cli_pairs(items)
-    hints = get_type_hints(uvicorn.Config.__init__)
-    final_kwargs = {}
+    hints = {key: hint for key, hint in get_type_hints(run).items() if key not in _NOT_OPTIONS}
+    final_kwargs: dict[str, Any] = {}
 
     for key, value_str in raw_pairs.items():
-        if key in hints:
-            target_type = hints[key]
-            # Unwrap Optional[T] or Union[T, None]
-            origin = get_origin(target_type)
-            if origin is not None:
-                args = [a for a in get_args(target_type) if a is not type(None)]
-                target_type = args[0] if args else str
-
-            final_kwargs[key] = _infer_and_cast(value_str, target_type)
-        else:
-            # Fallback for keys not in __init__ (e.g. extra settings)
-            try:
-                final_kwargs[key] = json.loads(value_str)
-            except (ValueError, TypeError):
-                # Not JSON; keep the raw string. Logged so the degrade is visible.
-                logger.debug("uvicorn extra arg %s=%r not JSON; keeping raw string", key, value_str)
-                final_kwargs[key] = value_str
+        if key not in hints:
+            raise ValueError(f"{_option(key)} is not an option of the server")
+        final_kwargs[key] = _read_option(key, value_str, hints[key])
 
     return final_kwargs

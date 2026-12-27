@@ -104,7 +104,7 @@ def tool_messages(messages: Iterable[dict[str, Any]]) -> list[str]:
 
 
 def tool_blocks(message: dict[str, Any]) -> list[Any]:
-    """A tool message's content as the model was sent it, block by block: a text block as its text, or as its JSON
+    """A message's content as the model was sent it, block by block: a text block as its text, or as its JSON
     where the text is a JSON object; an image block as ``("image", <url>)``; a file block as ``("file", <data>)``.
     """
     content = message.get("content")
@@ -118,6 +118,27 @@ def tool_blocks(message: dict[str, Any]) -> list[Any]:
             blocks.append(("image", part["image_url"]["url"]))
         else:
             blocks.append(("file", part["file"]["file_data"]))
+    return blocks
+
+
+def tool_result_blocks(llm_stub: LlmStub) -> list[Any]:
+    """The last tool result of the last model request, block by block as :func:`tool_blocks` gives them, each image and
+    file in its place.
+
+    The chat-completions API takes text alone in a tool message: an image or a file is named there by its number and
+    follows, under that number, in the user message after the results. Asserts that this is what was sent.
+    """
+    sent = sent_messages(llm_stub)
+    at = max(index for index, message in enumerate(sent) if message["role"] == "tool")
+    follow = sent[at + 1 :]
+    assert [message["role"] for message in follow] in ([], ["user"]), follow
+    after = [block for message in follow for block in tool_blocks(message)]
+    files = after[1::2]
+    assert after[::2] == [f"[attachment {number} of the tool results]" for number in range(1, len(files) + 1)], after
+    blocks = tool_blocks(sent[at])
+    assert not [block for block in blocks if isinstance(block, tuple)], blocks
+    for number, file in enumerate(files, start=1):
+        blocks[blocks.index(f"[attachment {number}, in the next user message]")] = file
     return blocks
 
 
@@ -209,4 +230,5 @@ __all__ = [
     "text_input",
     "tool_blocks",
     "tool_messages",
+    "tool_result_blocks",
 ]

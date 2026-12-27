@@ -58,13 +58,16 @@ class StateUnit(Protocol):
         :meth:`~tai42_contract.app.facets.AppStates.apply` /
         :meth:`~tai42_contract.app.facets.AppStates.apply_template_jq` would apply it, over the
         unit's current projection, and returns its provisional :class:`ApplyResult` (a re-staged
-        ``op_id`` — already staged here or already committed — answers ``applied=False`` without
-        touching the projection, mirroring the ledger at commit). The whole-document schema is
+        ``op_id`` — already staged here or already committed for the same state and surviving
+        subject — answers ``applied=False`` without touching the projection, mirroring the ledger
+        at commit). The whole-document schema is
         checked once per touched subject, on the document the batch's last write for it leaves, so
         a batch is accepted or refused as one multi-op ``apply`` would be. No store write happens.
 
         Each of ``on_outcome`` is held to be applied when this conversation turn lands with the
-        run's reply, with that landing's delivery status (the first one announced); a turn that
+        run's reply, with that landing's delivery status (the first one announced). Any run of the
+        turn may hold, a parked one that resumed included; a deferred call may not, since the reply
+        of the turn it was deferred in may have landed already. A turn that
         lands without the run's reply (``error``, merged, superseded) finishes them unmade; a turn
         that parks settles them on the record that carries its reply. Until they are applied they
         hold up every other turn's work on their subjects but nothing inside this turn, and nothing
@@ -74,15 +77,15 @@ class StateUnit(Protocol):
         delivery status there when it applies the write. Each is validated as a projected write is
         — state, subject, program, ``op_id``, origin, and the program's declared params with the
         outcome key counted as present — but not projected: its input is complete only at the
-        outcome. A held write with an ``op_id`` lands once however often it is held; one without is
-        applied each time it is held. ``commit`` writes the held writes in the same store
-        transaction as the pending save; ``discard`` drops them with the staging.
+        outcome. A held write with an ``op_id`` lands once per state and surviving subject however
+        often it is held; one without is applied each time it is held. ``commit`` writes the held
+        writes in the same store transaction as the pending save; ``discard`` drops them with the staging.
 
         Any error raises loudly and leaves nothing of the set staged or held: a validation,
         composing-shape or schema error of ``writes``, and
         :class:`~tai42_contract.states.errors.OutcomeWriteRefusedError` when ``on_outcome`` is given
-        and the run has no reply whose outcome could arrive (no state context, a door other than
-        ``conversation``, or no turn id) or a write cannot take the outcome. A committed or
+        and the run has no reply whose outcome could arrive (no state context, no turn id, or a
+        deferred call) or a write cannot take the outcome. A committed or
         discarded unit raises :class:`StateUnitClosedError`.
         """
         ...
@@ -116,7 +119,7 @@ class StateUnit(Protocol):
         same store transaction as the pending save; ``discard`` drops it with the staging.
 
         Raises :class:`~tai42_contract.states.errors.OutcomeWriteRefusedError` off a conversation
-        turn or when ``arguments`` already carries ``status``, and
+        turn, inside a deferred call, or when ``arguments`` already carries ``status``, and
         :class:`~tai42_contract.states.errors.DeferredCallRefusedError` as :meth:`defer_call` does;
         a committed or discarded unit raises :class:`StateUnitClosedError`.
         """

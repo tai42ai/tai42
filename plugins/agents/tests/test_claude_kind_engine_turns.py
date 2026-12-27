@@ -182,6 +182,64 @@ def test_an_open_runs_beside_the_reading() -> None:
     run(scenario)
 
 
+@pytest.mark.parametrize("engine_lives", [True, False])
+def test_a_turn_opened_once_its_relays_ended_is_ended_at_once_and_refused_to_an_engine_that_lives(
+    engine_lives: bool,
+) -> None:
+    async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(holder, rt)
+        opening, release = asyncio.Event(), asyncio.Event()
+        open_turn = rt.open_turn
+
+        async def held_open(origin: EngineOrigin, frame_id: str) -> TurnRuntime:
+            opening.set()
+            await release.wait()
+            return await open_turn(origin, frame_id)
+
+        rt.open_turn = held_open  # type: ignore[method-assign]
+        send(relay, EngineTurnFrame(seq=1, kind="timer"))
+        await opening.wait()
+        if engine_lives:
+            relay.send(b"no frame\n")
+            await until(lambda: rt.failures)
+        else:
+            relay.exit(1)
+            (await next_relay(rt)).exit(REFUSED)
+            await until(lambda: rt.gone)
+        release.set()
+        await until(lambda: rt.turns and rt.turns[0].ended)
+        assert rt.turns[0].events == [usage(None)]
+        starting = asyncio.create_task(holder.start(rt))
+        later = await next_relay(rt)
+        send(later, replace(HELLO, unanswered=["life/1"]) if engine_lives else replace(HELLO, engine_id="next"))
+        await starting
+        assert (await read(later))["held"] == (["life/1"] if engine_lives else [])
+        if engine_lives:
+            assert await read(later) == {"type": "turn_opened", "seq": 1, "error": "turn 1 ended"}
+        await let_run(10)
+        assert later.written.empty()
+
+    run(scenario)
+
+
+def test_the_end_of_an_engine_turn_the_engine_had_not_read_the_number_of_refuses_it_at_the_next_join() -> None:
+    async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(holder, rt)
+        turn = await opened(rt, relay)
+        relay.send(b"no frame\n")
+        await until(lambda: turn.ended)
+        starting = asyncio.create_task(holder.start(rt))
+        later = await next_relay(rt)
+        send(later, replace(HELLO, unanswered=["life/1"]))
+        await starting
+        assert (await read(later))["held"] == ["life/1"]
+        assert await read(later) == {"type": "turn_opened", "seq": 1, "error": "turn 1 ended"}
+        await let_run(10)
+        assert later.written.empty()
+
+    run(scenario)
+
+
 def test_a_stop_of_an_engine_turn_names_it() -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
@@ -281,7 +339,7 @@ def test_the_engines_end_ends_the_engine_turn_with_its_usage(figures: bool) -> N
         relay.exit(1)
         (await next_relay(rt)).exit(REFUSED)
         await until(lambda: turn.ended)
-        assert turn.events == [usage("life/2", 3) if figures else usage(None)]
+        assert turn.events == [usage(None, 3 if figures else None)]
         assert turn.ended == [None]
         assert (rt.gone, rt.failures) == ([ENGINE_ENDED], [])
 

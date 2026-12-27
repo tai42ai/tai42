@@ -11,7 +11,8 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_typ
 from pydantic import BaseModel, RootModel
 from pydantic_core import ErrorDetails
 
-_UNDECLARED = frozenset({"extra_forbidden", "unexpected_keyword_argument"})
+UNDECLARED_KEY_REFUSALS = frozenset({"extra_forbidden", "unexpected_keyword_argument"})
+"""The types of pydantic's refusal of a key nothing declares."""
 
 
 def undeclared_key(annotation: Any, given: Any, error: ErrorDetails) -> str | None:
@@ -21,7 +22,7 @@ def undeclared_key(annotation: Any, given: Any, error: ErrorDetails) -> str | No
     a call of. ``None`` for any other refusal, and for a key another form of a union takes: the value may be that
     form's, refused for another reason.
     """
-    if error["type"] not in _UNDECLARED:
+    if error["type"] not in UNDECLARED_KEY_REFUSALS:
         return None
     place = _place(_forms(annotation), given, error["loc"])
     return None if place is None else ".".join(place)
@@ -34,7 +35,7 @@ def _place(forms: list[Any], value: Any, loc: tuple[int | str, ...]) -> list[str
     first.
     """
     step, *rest = loc
-    held = _holds(value, step)
+    held = holds_step(value, step)
     if not rest:
         return [str(step)] if held and not any(_inner(form, step) for form in forms) else None
     if held:
@@ -45,7 +46,8 @@ def _place(forms: list[Any], value: Any, loc: tuple[int | str, ...]) -> list[str
     return _place([form for form in forms if step in _tags(form)] or forms, value, tuple(rest))
 
 
-def _holds(value: Any, step: int | str) -> bool:
+def holds_step(value: Any, step: int | str) -> bool:
+    """Whether ``step`` is a key or an index of ``value``."""
     if isinstance(value, Mapping):
         return step in value
     return isinstance(value, (list, tuple)) and isinstance(step, int) and 0 <= step < len(value)
@@ -106,4 +108,4 @@ def _tags(form: Any) -> list[Any]:
     return [tag for annotation in annotations if get_origin(annotation) is Literal for tag in get_args(annotation)]
 
 
-__all__ = ["undeclared_key"]
+__all__ = ["UNDECLARED_KEY_REFUSALS", "holds_step", "undeclared_key"]

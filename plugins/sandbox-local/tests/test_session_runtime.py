@@ -118,6 +118,7 @@ async def test_an_exec_is_handed_whole_to_the_entry_with_the_holder_s_namespaces
     seen = json.loads(result.stdout)
     assert seen["argv"][seen["argv"].index("--") + 1 :] == [
         "/usr/bin/setpriv",
+        "--pdeathsig=KILL",
         "--inh-caps=-all",
         "--ambient-caps=-all",
         "--no-new-privs",

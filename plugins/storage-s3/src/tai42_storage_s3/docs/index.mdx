@@ -24,8 +24,8 @@ storage_module: tai42_storage_s3
 | `STORAGE_S3_ADDRESSING_STYLE` | `auto` | `path`, `virtual`, or `auto`. MinIO usually needs `path`. |
 | `STORAGE_S3_CONNECT_TIMEOUT` | `5` | Connect timeout in seconds. |
 | `STORAGE_S3_READ_TIMEOUT` | `30` | Read timeout in seconds. |
-| `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION` | unset | `when_supported` or `when_required`, for S3-compatible services that reject the AWS default. |
-| `STORAGE_S3_CHECKSUM_ALGORITHM` | unset | Request-body checksum algorithm — `CRC32`, `CRC32C`, `SHA1`, `SHA256`, or `CRC64NVME`. Unset keeps botocore's CRC32 default; set one the store accepts (e.g. `SHA256`) for an S3-compatible store that refuses CRC32. `CRC32C` and `CRC64NVME` require the `botocore[crt]` extra. |
+| `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION` | unset | `when_supported` or `when_required`, for S3-compatible services that reject the AWS default. Uploads follow this one: with `when_required` they send no checksum. |
+| `STORAGE_S3_CHECKSUM_ALGORITHM` | unset | Checksum algorithm of bulk deletes only; uploads follow `STORAGE_S3_REQUEST_CHECKSUM_CALCULATION`. `CRC32`, `CRC32C`, `SHA1`, `SHA256`, or `CRC64NVME`. Unset keeps botocore's CRC32 default; set one the store accepts (e.g. `SHA256`) for an S3-compatible store whose bulk delete refuses CRC32. `CRC32C` and `CRC64NVME` require the `botocore[crt]` extra. |
 
 Leave the key pair unset to fall through to the AWS credential chain — an instance
 profile, IRSA, or `~/.aws/credentials`.
@@ -34,12 +34,14 @@ profile, IRSA, or `~/.aws/credentials`.
 
 The bucket policy needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and
 `s3:ListBucket` on the bucket and its contents. The driver's `HeadObject` probes
-fall under `s3:GetObject` and its multi-object delete under `s3:DeleteObject`; it
-makes no other calls.
+fall under `s3:GetObject`, its multi-object delete under `s3:DeleteObject`, and the
+`HeadBucket` call that tells a missing object from a missing bucket under
+`s3:ListBucket`; it makes no other calls.
 
 ## Content types
 
 `upload` (text) stores `ContentType: text/plain; charset=utf-8`; `stat` on a text object reports it.
+A file uploaded with no type is stored with the type its name gives.
 
 ## See also
 

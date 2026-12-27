@@ -67,6 +67,11 @@ class RecordedTurns:
         return tuple(line for line in self.lines if isinstance(line, _Turn) and line.number < turn)
 
     @property
+    def newest_turn(self) -> int | None:
+        """The highest turn number; ``None`` where no line has one."""
+        return max((line.number for line in self.lines if isinstance(line, _Turn)), default=None)
+
+    @property
     def unopened(self) -> tuple[str, ...]:
         """The first message of each turn the session has not opened, the earliest first."""
         return tuple(line.first_message for line in self.lines if isinstance(line, _Unopened))

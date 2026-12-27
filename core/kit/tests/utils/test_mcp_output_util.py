@@ -204,3 +204,12 @@ def test_the_package_imports_without_the_mcp_stack() -> None:
     child = "import sys, tai42_kit.utils.data; assert not {'mcp', 'fastmcp'} & sys.modules.keys()"
     result = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("text", ["  - a: 1\n    b: 2\n", "7" * 5000, "", " \n", "[" * 200_000], ids=str.__len__)
+def test_a_text_that_is_not_readable_as_json_is_returned_as_the_tool_sent_it(text: str) -> None:
+    assert extract_tool_output(_answer(_text(text))) == text
+
+
+def test_a_json_text_is_read_past_the_blanks_around_it():
+    assert extract_tool_output(_answer(_text(' {"a": 1}\n'))) == {"a": 1}

@@ -24,7 +24,11 @@ from tai42_skeleton.conversations.delivery import record_delivery_status
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn.completion_delivery import resolve_completion_target
-from tai42_skeleton.conversations.turn.errors import ThreadAddressUnknownError
+from tai42_skeleton.conversations.turn.errors import (
+    CompletionDeliveryError,
+    ThreadAddressUnknownError,
+    ThreadNotFoundError,
+)
 from tai42_skeleton.conversations.turn.event_door import _resolve_event_thread
 from tai42_skeleton.conversations.turn.overlap import _gather_superseded
 from tai42_skeleton.conversations.turn.record import _superseded_record
@@ -40,6 +44,7 @@ pytestmark = pytest.mark.usefixtures(world.__name__, states_pg.__name__)
 _DEPTH = 2
 _SENDS = _DEPTH + 1
 _P = "p0000001"
+_Q = "p0000002"
 _A = "+15550003001"
 _B = "+15550003002"
 _X = "+15550003003"
@@ -257,11 +262,34 @@ async def _sends_only_person(world) -> str:
 
 
 async def test_a_parked_turns_completion_returns_to_where_the_person_wrote_from(world):
-    thread = await _person_on_two_routes(world)
+    await _person_on_two_routes(world)
 
-    route, address = await resolve_completion_target(thread)
+    delivery = await resolve_completion_target(LINE.route_name, _B)
 
-    assert (route.route_name, address) == (LINE_B.route_name, _A)
+    assert (delivery.route.route_name, delivery.client_address) == (LINE_B.route_name, _A)
+
+
+async def test_the_completion_of_an_absorbed_persons_thread_goes_to_the_survivors(world):
+    await _person_on_two_routes(world)
+    await world.seed(person(_Q, channel_address(LINE, _X)))
+    assert (await world.link(_Q, _P)).person_id == _P
+
+    delivery = await resolve_completion_target(LINE.route_name, _X)
+
+    assert (delivery.route.route_name, delivery.client_address) == (LINE_B.route_name, _A)
+
+
+async def test_the_completion_of_a_person_whose_thread_holds_only_sends_goes_to_who_asked(world):
+    await _sends_only_person(world)
+
+    delivery = await resolve_completion_target(LINE_B.route_name, _B)
+
+    assert (delivery.route.route_name, delivery.client_address) == (LINE_B.route_name, _B)
+
+
+async def test_the_completion_on_a_route_that_is_gone_is_refused(world):
+    with pytest.raises(CompletionDeliveryError, match="route 'gone' of a parked run's reply no longer exists"):
+        await resolve_completion_target("gone", _A)
 
 
 async def test_an_operator_send_with_no_address_targets_where_the_person_wrote_from(world):
@@ -304,6 +332,50 @@ async def test_an_event_by_thread_id_goes_to_the_address_the_merged_person_wrote
     )
 
     assert (resolved_thread, address, principal) == (thread, _A, None)
+
+
+async def test_an_event_by_thread_id_goes_to_an_address_the_person_still_holds(world):
+    await world.routes(LINE)
+    await world.seed(person(_P, channel_address(LINE, _A), channel_address(LINE, _B)))
+    thread = person_thread_id(_P)
+    now = time.time()
+    for message_id, address, created_at in (("from-a", _A, now - 100), ("from-b", _B, now - 50)):
+        await create_record(
+            world.lua_env.store, _inbound(message_id, LINE, thread, address, created_at), route=LINE, intake_token="w"
+        )
+    await world.persons.detach(_P, door=LINE.door, our_identity=LINE.our_identity, address=_B)
+
+    resolved_thread, address, _principal, _multichannel = await _resolve_event_thread(
+        world.lua_env.store, LINE, _event(thread), "svc"
+    )
+
+    assert (resolved_thread, address) == (thread, _A)
+
+
+async def test_an_event_by_thread_id_is_refused_once_the_only_address_that_wrote_has_unlinked(world):
+    await world.routes(LINE)
+    await world.seed(person(_P, channel_address(LINE, _A), channel_address(LINE, _B)))
+    thread = person_thread_id(_P)
+    await create_record(
+        world.lua_env.store, _inbound("from-a", LINE, thread, _A, time.time() - 100), route=LINE, intake_token="w"
+    )
+    await world.persons.detach(_P, door=LINE.door, our_identity=LINE.our_identity, address=_A)
+
+    with pytest.raises(ThreadAddressUnknownError):
+        await _resolve_event_thread(world.lua_env.store, LINE, _event(thread), "svc")
+
+
+async def test_an_event_by_thread_id_to_the_thread_of_a_person_being_erased_is_not_found(world):
+    await world.routes(LINE)
+    await world.seed(person(_P, channel_address(LINE, _A)))
+    thread = person_thread_id(_P)
+    await create_record(
+        world.lua_env.store, _inbound("from-a", LINE, thread, _A, time.time() - 100), route=LINE, intake_token="w"
+    )
+    assert await world.persons.mark_erasing(_P)
+
+    with pytest.raises(ThreadNotFoundError, match="names no person"):
+        await _resolve_event_thread(world.lua_env.store, LINE, _event(thread), "svc")
 
 
 async def test_an_event_by_thread_id_enters_a_route_thread_a_send_started(world):

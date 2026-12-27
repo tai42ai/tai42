@@ -15,7 +15,7 @@ from tai42_kit.llm import classifier, embedding, models
 
 from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
 
-pytestmark = VENDOR_IMPORT_WARNINGS
+pytestmark = [*VENDOR_IMPORT_WARNINGS, pytest.mark.usefixtures("mistral_token_count_by_length")]
 
 _REFUSED = object()
 # The setting selects the request's URL path (the API version segment).
@@ -49,6 +49,11 @@ _EXPECTED: dict[str, dict[str, Any]] = {
         "max_output_tokens": _REFUSED,
         "instructions": _REFUSED,
         "openai_proxy": _REFUSED,
+        "openai_api_base": _REFUSED,
+        "openai_api_key": _REFUSED,
+        "openai_organization": _REFUSED,
+        "organization": _REFUSED,
+        "http_socket_options": _REFUSED,
     },
     "mistral": {
         "temperature": ("temperature",),
@@ -56,7 +61,7 @@ _EXPECTED: dict[str, dict[str, Any]] = {
         "top_p": ("top_p",),
         "top_k": ("top_k",),
         "n": ("n",),
-        "api_version": ("api_version",),
+        "api_version": _REFUSED,
         "reasoning_effort": ("reasoning_effort",),
         "seed": ("seed",),
         "frobnicate": ("frobnicate",),
@@ -125,6 +130,11 @@ _VALUES: dict[str, Any] = {
     "instructions": "be brief",
     "speed": "fast",
     "openai_proxy": "http://127.0.0.1:1",
+    "openai_api_base": "http://127.0.0.1:1",
+    "openai_api_key": "k",
+    "openai_organization": "o",
+    "organization": "o",
+    "http_socket_options": [],
 }
 
 # What a sent value looks like where the provider encodes it differently.
@@ -172,10 +182,27 @@ def test_the_connection_settings_reach_the_request(stub: ProviderStub, provider:
         assert stub.requests[0].headers[header[0]] == header[1]
 
 
+def test_huggingface_sends_its_model_to_a_server_at_an_address(stub: ProviderStub) -> None:
+    build_against("huggingface", stub).invoke("hello")
+    assert stub.requests[0].body["model"] == "m"
+
+
+def test_a_model_named_in_huggingfaces_extra_body_goes_out_as_written(stub: ProviderStub) -> None:
+    build_against("huggingface", stub, extra_body={"model": "b"}).invoke("hello")
+    assert stub.requests[0].body["model"] == "b"
+
+
 def test_huggingface_sends_no_generation_setting_nobody_configured(stub: ProviderStub) -> None:
     build_against("huggingface", stub).invoke("hello")
     body = stub.requests[0].body
     assert {"max_tokens", "temperature", "top_p", "seed", "n"}.isdisjoint(body), body
+
+
+@pytest.mark.parametrize("provider", list(PROVIDERS))
+def test_no_temperature_is_sent_when_none_is_given(stub: ProviderStub, provider: str) -> None:
+    build_against(provider, stub).invoke("hello")
+    body = stub.requests[0].body
+    assert "temperature" not in {**body, **body.get("generationConfig", {}), **body.get("options", {})}
 
 
 @pytest.mark.parametrize("provider", ["openai", "xai"])
@@ -250,7 +277,7 @@ def test_a_connection_setting_given_in_model_kwargs_is_refused_naming_it(
 
 # provider -> how the built model exposes the request timeout its client applies.
 _TIMEOUT_OF: dict[str, Any] = {
-    "openai": lambda llm: llm.request_timeout,
+    "openai": lambda llm: llm.request_timeout.read,
     "xai": lambda llm: llm.request_timeout,
     "mistral": lambda llm: llm.timeout,
     "anthropic": lambda llm: llm.default_request_timeout,
@@ -390,6 +417,41 @@ def test_the_embedding_connection_settings_reach_the_request(stub: ProviderStub,
     header = EMBEDDING_PROVIDERS[provider][1]
     assert header is not None
     assert stub.requests[0].headers[header[0]] == header[1]
+
+
+def test_an_openai_embedding_address_of_its_own_is_sent_the_text(stub: ProviderStub) -> None:
+    _build_embedding("openai", stub).embed_query("hello")
+    assert stub.requests[0].body["input"] == ["hello"]
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [{"check_embedding_ctx_length": True}, {"embedding_ctx_length": 100}, {"tiktoken_model_name": "gpt-4o"}],
+    ids=lambda chosen: next(iter(chosen)),
+)
+def test_an_openai_embedding_callers_token_choice_stands_at_its_own_address(
+    stub: ProviderStub, chosen: dict[str, Any]
+) -> None:
+    assert _build_embedding("openai", stub, **chosen).check_embedding_ctx_length is True
+
+
+def test_an_openai_embedding_without_an_address_of_its_own_keeps_the_librarys_token_check() -> None:
+    built: Any = embedding._build_embedding("openai", model="m", api_key="k")
+
+    assert built.check_embedding_ctx_length is True
+
+
+def test_an_openai_embedding_field_given_in_model_kwargs_is_set(stub: ProviderStub) -> None:
+    _build_embedding("openai", stub, model_kwargs={"dimensions": 512, "user": "u-1"}).embed_query("hello")
+    body = stub.requests[0].body
+    assert (body["dimensions"], body["user"]) == (512, "u-1")
+
+
+def test_an_openai_embedding_field_given_flat_and_in_model_kwargs_is_refused(stub: ProviderStub) -> None:
+    with pytest.raises(
+        ValueError, match=r"openai: 'dimensions' and \"model_kwargs\['dimensions'\]\" are the same setting given twice"
+    ):
+        _build_embedding("openai", stub, dimensions=4, model_kwargs={"dimensions": 512})
 
 
 # provider -> how the built embedding model exposes the request timeout its client applies.

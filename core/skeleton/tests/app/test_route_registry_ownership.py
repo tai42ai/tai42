@@ -208,7 +208,7 @@ def test_api_shape_index_lists_non_api_core_entries_with_no_marketplace_collisio
             public=True,
         )
     ]
-    assert find_collisions(candidate, owned, exclude_ref=None) == []
+    assert find_collisions(candidate, owned, exclude_ref=None) == {}
 
 
 def test_match_prefers_the_more_specific_core_shape() -> None:

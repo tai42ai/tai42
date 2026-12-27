@@ -34,6 +34,14 @@ async def test_a_turns_own_error_result_fails_it(tmp_path: Path, subtype: str, c
 
 
 @asynchronous
+async def test_a_failed_reply_is_logged_as_its_error_alone(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        uuid = await engine.sent_turn(1)
+        await engine.read(frames.result(uuid, text="API Error: 500") | {"is_error": True})
+        assert engine.log() == ["1 error API Error: 500", "1 figures 5 2 0.00012", "1 done"]
+
+
+@asynchronous
 async def test_an_error_result_of_another_turn_in_its_window_leaves_the_turn_to_its_own_result(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
         uuid = await engine.sent_turn(1)

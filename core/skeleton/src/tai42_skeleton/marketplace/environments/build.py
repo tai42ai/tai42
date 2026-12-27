@@ -21,18 +21,20 @@ import os
 import shutil
 import tempfile
 import venv
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from importlib.metadata import Distribution
 from pathlib import Path
 
 from packaging.utils import canonicalize_name
 
-from tai42_skeleton.marketplace.environments.consistency import overlaps, unmet_requirements
+from tai42_skeleton.marketplace.environments.consistency import Overlap, overlaps, unmet_requirements
 from tai42_skeleton.marketplace.environments.console_scripts import package_console_scripts, server_script_owners
 from tai42_skeleton.marketplace.environments.image import (
     distributions_by_name,
     environment_constraints,
     image_distributions,
+    reported_version,
 )
 from tai42_skeleton.marketplace.environments.layout import (
     EnvironmentDir,
@@ -138,9 +140,9 @@ async def build_layer(plugins_dir: Path, pins: Sequence[PluginPin], *, pip_runne
     the returned :class:`Build`. No pin left to install builds an empty layer: the directory
     layout and its record, with no pip call. ``subject`` opens every refusal (``cannot install
     <ref> <version>``, ``cannot rebuild the plugin layer``): pip finding no resolution raises
-    :class:`PluginDependencyConflictError` with pip's report; a build holding a distribution the
-    image also provides, or one whose requirement the layer and the image do not meet, raises
-    the same, naming it.
+    :class:`PluginDependencyConflictError` with pip's report; a github pin of a distribution the
+    image provides (before any fetch or pip call), a build holding one the image also provides, or
+    one whose requirement the layer and the image do not meet, raises the same, naming it.
     """
     environment = layer_dir(plugins_dir)
     created = not environment.root.exists()
@@ -171,11 +173,36 @@ async def build_layer(plugins_dir: Path, pins: Sequence[PluginPin], *, pip_runne
     )
 
 
+def _image_overlap(subject: str, overlap: Overlap) -> PluginDependencyConflictError:
+    return PluginDependencyConflictError(
+        f"{subject}: it would add {overlap.name} {overlap.layer_version} beside the image's "
+        f"{overlap.name} {overlap.image_version}; this image provides {overlap.name} {overlap.image_version} "
+        "and a plugin cannot replace it"
+    )
+
+
+def _refuse_archives_over_the_image(pins: Sequence[PluginPin], image: Mapping[str, Distribution], subject: str) -> None:
+    """Refuse a github pin of a distribution the image provides, whatever its version.
+
+    pip installs an archive even over an installed distribution of its version, uninstalling
+    that one first: the image's own copy.
+    """
+    for pin in pins:
+        provided = image.get(canonicalize_name(pin.input.package)) if pin.input.source == "github" else None
+        if provided is not None:
+            version = reported_version(
+                provided, "image distribution", "cannot check the plugin layer against the image"
+            )
+            raise _image_overlap(subject, Overlap(provided.metadata["Name"], pin.input.version, version))
+
+
 async def _install_layer(
     plugins_dir: Path, build: Path, pins: Sequence[PluginPin], *, pip_runner: PipRunner, subject: str
 ) -> str:
     """Run the layer's one pip call into ``build``, check the result against the image, return pip's output."""
     layer_root = layer_dir(plugins_dir).root
+    image = image_distributions(layer_root)
+    _refuse_archives_over_the_image(pins, image, subject)
     requirements = [await requirement_for(plugins_dir, pin) for pin in pins]
     with tempfile.TemporaryDirectory() as tmp:
         constraints = Path(tmp) / "image-constraints.txt"
@@ -190,15 +217,9 @@ async def _install_layer(
                 f"{_resolution_failure(exc.output)}"
             ) from exc
     layer = distributions_by_name([str(site_dir) for site_dir in layer_site_dirs(build)])
-    image = image_distributions(layer_root)
     shared = overlaps(layer, image)
     if shared:
-        overlap = shared[0]
-        raise PluginDependencyConflictError(
-            f"{subject}: it would add {overlap.name} {overlap.layer_version} beside the image's "
-            f"{overlap.name} {overlap.image_version}; this image provides {overlap.name} {overlap.image_version} "
-            "and a plugin cannot replace it"
-        )
+        raise _image_overlap(subject, shared[0])
     unmet = unmet_requirements(layer, image)
     if unmet:
         raise PluginDependencyConflictError(f"{subject}: {unmet[0].describe()}")

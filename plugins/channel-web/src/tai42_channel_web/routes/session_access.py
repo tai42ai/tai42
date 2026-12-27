@@ -123,4 +123,4 @@ def _client_bucket(request: Request) -> str:
     a resettable visitor id. It is what the turn cap and the entry-gate throttle hold
     accountable.
     """
-    return client_bucket(request.client.host if request.client else None, request.headers.get(XFF_HEADER, ""))
+    return client_bucket(request.client.host if request.client else None, request.headers.getlist(XFF_HEADER))
