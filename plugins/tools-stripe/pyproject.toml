@@ -27,10 +27,10 @@ dependencies = [
     # The pure interface contract these tools register through — the tai42_app
     # handle and the tool facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.1,<41",
+    "tai42-contract>=41.0,<42",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the Stripe REST module wires to.
-    "tai42-kit[curl]>=37.2,<38",
+    "tai42-kit[curl]>=38.0,<39",
     # Imported directly in the settings class: field/secret modelling.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
