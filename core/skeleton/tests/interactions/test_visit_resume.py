@@ -654,6 +654,22 @@ async def test_form_resume_records_and_delivers_the_effective_answer(store, fake
     assert delivered.answered_by == "system:caller"
 
 
+async def test_form_resume_reads_a_clock_time_in_the_questions_zone(store, fake_redis):
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "date-time"}}}
+    park = _caller_park(store, "i1", fmt=AnswerFormat.FORM, format_payload={"schema": schema})
+    request = park.model_copy(update={"time_zone": "Europe/Paris"})
+    await store.add(fake_redis, request, idle_ttl=86400, to="caller")
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t",
+            cancel=[],
+            resume=[ResumeItem(id="i1", payload={"at": "2026-07-15T09:30"})],
+            start=None,
+            extras={},
+        )
+    assert outcome.result["answer_received"] == {"at": "2026-07-15T09:30:00+02:00"}
+
+
 # --- the resumed-interaction record note -----------------------------------------------
 
 

@@ -227,6 +227,16 @@ take a `sync_task` or `async_task` branch. Schedules carry no queue: beat sends
 every fire to `CELERY_QUEUE_NAME`, so recurring schedules need a worker without
 a label.
 
+On a Redis broker, a job whose `eta` or `countdown` is as far away as the
+broker's visibility timeout (kombu's `visibility_timeout`, 3600 seconds) or
+farther needs a running beat, as a schedule does. A worker would hold it
+unacknowledged for so long that the broker would deliver it again, and it would
+run more than once; so it waits in the schedule store and the beat sends it at
+its time. Such a job needs the store's address set (`CELERY_REDBEAT_REDIS_URL`
+or `TAI_DEFAULT_REDIS_URL`); without one the call raises `ValueError`.
+`backend_scheduled_tasks` lists it, and `backend_cancel_task` takes it back. A
+nearer job, and any job on another broker, waits at a worker and needs no beat.
+
 A job does not wait for another job: it chains the next one with
 `callback_kwargs`. `sync_task` and `backend_task_result` (given a `timeout`) are
 for callers outside a job and raise `RuntimeError` inside one, before anything

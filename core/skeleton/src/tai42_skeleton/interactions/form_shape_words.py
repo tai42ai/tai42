@@ -38,6 +38,8 @@ _FORMAT_SENTENCES = {
     "date": "Enter a date as YYYY-MM-DD",
     "time": "Enter a time as HH:MM",
     "date-time": "Enter a date and time with its time zone",
+    # A control that takes a day and a clock time, with no place for a zone.
+    "datetime-local": "Enter a date and a time",
 }
 
 _PATTERN_SENTENCE = "This value is not in the expected form"

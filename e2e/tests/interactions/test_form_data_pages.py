@@ -103,8 +103,8 @@ async def test_form_data_pages_render_prefilled_stepped_and_the_post_carries_eve
         # A ``format: date`` property renders the native date control, prefilled ISO value.
         assert 'data-field="when" data-kind="string" type="date" value="2024-01-15"' in body
         # The pages render as ordered steps: the first visible, the rest hidden, with nav.
-        assert '<section class="step" data-step="0" data-page-title="Who">' in body
-        assert '<section class="step" data-step="1" data-page-title="How many" hidden>' in body
+        assert '<section class="step" dir="auto" data-step="0" data-page-title="Who">' in body
+        assert '<section class="step" dir="auto" data-step="1" data-page-title="How many" hidden>' in body
         assert '<h2 tabindex="-1">Who</h2>' in body
         assert '<h2 tabindex="-1">How many</h2>' in body
         assert 'data-nav="back"' in body

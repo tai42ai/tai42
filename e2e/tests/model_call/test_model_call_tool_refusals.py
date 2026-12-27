@@ -126,7 +126,7 @@ async def test_a_reach_tool_called_with_arguments_its_schema_refuses_is_the_tool
         model_call_stack.api(),
         llm_stub,
         [("e2e_echo", {"unexpected": 1})],
-        {"input": text_input(uniq("call it unloaded")), "tools": ["e2e_echo"]},
+        {"input": text_input(uniq("call it with a wrong field")), "tools": ["e2e_echo"]},
     )
 
     assert "Error calling tool 'e2e_echo': invalid arguments: " in answered, answered

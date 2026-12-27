@@ -6,6 +6,8 @@ publish key leaves the values out, so forms differing only in them share one pub
 
 from __future__ import annotations
 
+import datetime
+
 import pytest
 from tai42_contract.channels import ChannelInputError
 
@@ -156,6 +158,45 @@ def test_only_excluded_dates_keep_all_seven_days():
     data = build_flow_data(_schema({"unavailableDates": ["2026-07-04", "2026-12-25"]}), {}, {})
     assert data["when__unavailable"] == ["2026-07-04", "2026-12-25"]
     assert data["when__days"] == _WEEKDAYS
+
+
+def _june_to_september() -> list[str]:
+    first = datetime.date(2026, 6, 1)
+    return [(first + datetime.timedelta(days=day)).isoformat() for day in range(122)]
+
+
+@pytest.mark.parametrize(
+    ("bounds", "first", "last", "count"),
+    [
+        ({"minDate": "2026-07-10", "maxDate": "2026-08-09"}, "2026-07-10", "2026-08-09", 31),
+        ({"minDate": "2026-07-10"}, "2026-07-10", "2026-09-30", 83),
+        ({"maxDate": "2026-08-09"}, "2026-06-01", "2026-08-09", 70),
+        ({}, "2026-06-01", "2026-09-30", 122),
+    ],
+)
+def test_the_send_carries_only_the_excluded_dates_within_the_bounds(bounds, first, last, count):
+    schema = _schema({**bounds, "unavailableDates": [*_june_to_september(), "sunday"]})
+    data = build_flow_data(schema, {}, {})
+    sent = data["when__unavailable"]
+    assert (sent[0], sent[-1], len(sent)) == (first, last, count)
+    assert data["when__days"] == _WEEKDAYS[:6]
+
+
+def test_excluded_dates_all_outside_the_bounds_send_none():
+    schema = _schema(
+        {"minDate": "2026-07-10", "maxDate": "2026-08-09", "unavailableDates": ["2026-07-09", "2026-08-10"]}
+    )
+    data = build_flow_data(schema, {}, {})
+    assert data["when__unavailable"] == []
+    assert data["when__days"] == _WEEKDAYS
+
+
+def test_a_merged_start_carries_only_the_excluded_dates_within_the_merged_bounds():
+    schema = _pair_schema(
+        {"minDate": "2026-01-01", "maxDate": "2026-06-30", "unavailableDates": ["2026-01-15", "2026-02-02"]},
+        {"minDate": "2026-02-01", "maxDate": "2026-12-31", "unavailableDates": ["2026-06-30", "2026-07-01"]},
+    )
+    assert build_flow_data(schema, {}, {})["start__unavailable"] == ["2026-02-02", "2026-06-30"]
 
 
 def test_a_merged_start_carries_bounds_never_looser_than_either_end():

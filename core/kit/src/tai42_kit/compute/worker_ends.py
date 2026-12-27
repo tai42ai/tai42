@@ -84,7 +84,7 @@ class _JobEndingPoolManager(PoolManager):
 class JobEndingProcessPool(ProcessPool):
     """The library's process pool; a job's end by its timeout or its cancel ends the worker running it alone."""
 
-    def __init__(self, *, max_workers: int, max_tasks: int, initializer: Any, context: Any) -> None:
+    def __init__(self, *, max_workers: int, initializer: Any, context: Any) -> None:
         """The library's own parameters."""
-        super().__init__(max_workers=max_workers, max_tasks=max_tasks, initializer=initializer, context=context)
+        super().__init__(max_workers=max_workers, initializer=initializer, context=context)
         self._pool_manager = _JobEndingPoolManager(self._context, context)

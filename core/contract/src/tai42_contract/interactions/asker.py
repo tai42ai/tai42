@@ -62,6 +62,7 @@ class Ask(Protocol):
         reaction_tool: str | None = None,
         reactions: FormReactions | dict[str, Any] | None = None,
         wording: Wording | dict[str, Any] | None = None,
+        time_zone: str | None = None,
         group_id: str | None = None,
         timeout: float | None = None,
         link: str | Callable[[str], Awaitable[str]] | None = None,
@@ -162,6 +163,11 @@ class Ask(Protocol):
         sentence ``wording.answer.rejected`` fills an OPTIONAL ``{reason}`` token
         with the door's reason by a plain substitution. ``None`` (the default) draws
         every surface's own word.
+
+        ``time_zone`` is the IANA time zone of the people asked (``Europe/Paris``), read
+        where a surface knows no better: a form's moving dates (``today+7``) are counted
+        from its day, and a date and time answered without an offset is read in it.
+        ``None`` (the default) counts the days in UTC.
 
         ``sensitive`` marks the answer body as not-to-be-persisted AND wraps the
         returned ``answer`` in a ``SecretValue``: the caller reaches the real answer

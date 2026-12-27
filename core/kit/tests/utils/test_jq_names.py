@@ -5,8 +5,8 @@ import pytest
 from tai42_kit.utils.data import jq_names
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
 from tai42_kit.utils.data.jq_library import build_library, pinned
-from tai42_kit.utils.data.jq_names import read_names
-from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads
+from tai42_kit.utils.data.jq_names import read_names, read_names_job
+from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, tokens
 from tai42_kit.utils.data.jq_util import run_with_library, undefined_calls
 
 _WHOLE = SourceReads(frozenset(), whole=True)
@@ -107,3 +107,26 @@ async def test_reading_past_the_timeout_raises() -> None:
     text = ", ".join(f".k{i} | [.[] | select(.x == {i})]" for i in range(3000))
     with pytest.raises(JqBudgetExceededError, match=r"read_names_job exceeded 0\.05s"):
         await read_names([text], fields=None, variables=(), timeout=0.05)
+
+
+def test_a_library_def_many_programs_reach_is_read_once_and_held_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    scanned: list[str] = []
+    scan = tokens._scan
+
+    def counted(text: str, i: int, *, in_interpolation: bool):
+        scanned.append(text)
+        return scan(text, i, in_interpolation=in_interpolation)
+
+    programs = 10
+    library = build_library(
+        {"one.jq": "def shared: .s; " + " ".join(f"def f{n}: shared | .k{n};" for n in range(programs))}
+    )
+    monkeypatch.setattr(tokens, "_scan", counted)
+    reads = read_names_job(library, [f".x | f{n}" for n in range(programs)], None)
+
+    assert [one.document for one in reads] == [
+        SourceReads.of({"x": SourceReads.of({"s": SourceReads.of({f"k{n}": _WHOLE})})}) for n in range(programs)
+    ]
+    assert sum("def shared" in text for text in scanned) == 1
+    (shared,) = library.by_name["shared"]
+    assert all(library.compose(f"f{n}", "").defs[0].read is shared.read for n in range(programs))

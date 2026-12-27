@@ -47,6 +47,7 @@ def link_frame(frame: ChannelDelivery, card_url: str) -> ChannelDelivery:
         on_mismatch=frame.on_mismatch,
         callback_url=card_url,
         timeout_at=frame.timeout_at,
+        time_zone=frame.time_zone,
         sensitive=frame.sensitive,
     )
 
@@ -55,7 +56,12 @@ def _renders_form(channel: str, channel_obj: Channel, frame: ChannelDelivery) ->
     """Whether ``channel_obj`` renders the form ``frame`` by the machinery's one check of a channel form."""
     try:
         refuse_unrenderable_channel_form(
-            channel, channel_obj, frame.schema, frame.question, reacting=frame.reactions is not None
+            channel,
+            channel_obj,
+            frame.schema,
+            frame.question,
+            reacting=frame.reactions is not None,
+            time_zone=frame.time_zone,
         )
     except ValueError as exc:
         # The link frame answers the same ask on the question card: the ask is delivered either way.

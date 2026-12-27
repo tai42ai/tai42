@@ -1278,10 +1278,10 @@ async def test_timed_range_with_a_review_page_draws_and_reads_back_each_time_aft
             if isinstance(child.get("text"), str) and "__val}" in child["text"]
         ]
         assert readback == [
-            "From: ${data.start__val}",
-            "From time: ${data.start_time__val}",
-            "To: ${data.end__val}",
-            "To time: ${data.end_time__val}",
+            "`'From: ' ${data.start__val}`",
+            "`'From time: ' ${data.start_time__val}`",
+            "`'To: ' ${data.end__val}`",
+            "`'To time: ' ${data.end_time__val}`",
         ]
     finally:
         await cancel_and_wait(ask_task)
@@ -1671,6 +1671,55 @@ async def test_shape_checked_step_refuses_its_own_bad_email_and_advances_on_a_go
     assert resolved == {"label": label, "email": "alice@example.org", "note": note}
 
 
+# A required field shown for one value of ``owner``, an apostrophe in that value.
+_HIDDEN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "owner": {"type": "string", "enum": ["Alice's", "Bob"], "title": "Owner"},
+        "reason": {"type": "string", "title": "Reason", "visibleWhen": {"field": "owner", "equals": "Alice's"}},
+    },
+    "required": ["owner", "reason"],
+}
+
+
+@pytest.mark.needs(
+    "kind:channels:whatsapp",
+    "helper:whatsapp",
+    "setting:seeded-access-control",
+    "setting:tool:ask",
+    "topology:replicas",
+)
+async def test_an_answer_typed_before_its_field_was_hidden_is_left_out(
+    bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
+    question = uniq("l7-hidden-q")
+    wa_id = _fresh_wa_id()
+    ask_task = await _ask_whatsapp_form(bridge, {"question": question, "recipient": wa_id, "schema": _HIDDEN_SCHEMA})
+    try:
+        send = await wait_one_send(bridge.fake_whatsapp, question)
+        parameters = send["payload"]["interactive"]["action"]["parameters"]
+        published = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"])
+        flow_json = json.loads(published["flow_json"])
+        assert "data_api_version" not in flow_json
+        assert _if_conditions_of(flow_json["screens"][0]["layout"]["children"], "reason") == (
+            "${form.owner} == ${data.reason__when_0}",
+        )
+        assert parameters["flow_action_payload"]["data"]["reason__when_0"] == "Alice's"
+        # The phone still sends what was typed while the field was shown.
+        reply = bridge.whatsapp_nfm_reply(
+            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID,
+            wa_id=wa_id,
+            response={"flow_token": parameters["flow_token"], "Owner": "Bob", "Reason": "typed before"},
+        )
+        resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
+        assert resp.status_code == 200, resp.text
+        resolved = await asyncio.wait_for(ask_task, timeout=15.0)
+    finally:
+        await cancel_and_wait(ask_task)
+
+    assert resolved == {"owner": "Bob"}
+
+
 # A required Dropdown and a required date, each shown for several values of ``kind`` and so drawn
 # as one control per case, which alone makes the form endpoint-driven.
 _MULTI_VALUE_TARGETS = ["t1", "t2", "t3", "t4", "t5", "t6"]
@@ -1749,12 +1798,14 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
         # Each field is one control per case, each under its own ``If`` on one value.
         assert flow_json["data_api_version"] == "3.0"
         for name, condition in (
-            ("target__a", "${form.kind} == 'a'"),
-            ("target__b", "${form.kind} == 'b'"),
-            ("day__a", "${form.kind} == 'a'"),
-            ("day__c", "${form.kind} == 'c'"),
+            ("target__a", "${form.kind} == ${data.target__when_0}"),
+            ("target__b", "${form.kind} == ${data.target__when_1}"),
+            ("day__a", "${form.kind} == ${data.day__when_0}"),
+            ("day__c", "${form.kind} == ${data.day__when_1}"),
         ):
             assert _if_conditions_of(children, name) == (condition,), name
+        compared = ("target__when_0", "target__when_1", "day__when_0", "day__when_1")
+        assert [screen_data[key] for key in compared] == ["a", "b", "a", "c"]
         for case in ("target__a", "target__b"):
             assert _component_by_name(flow_json, "Dropdown", case)["required"] is True
         for case in ("day__a", "day__c"):

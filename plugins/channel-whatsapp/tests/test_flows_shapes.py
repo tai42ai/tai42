@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelInputError
 from tai42_contract.interactions import FormShapeKind
-from tai42_kit.interactions import FORMAT_PATTERNS
+from tai42_kit.interactions import FORMAT_PATTERNS, TYPED_TIME_PATTERN
 
 from tai42_channel_whatsapp.flows import build_form_flow, form_needs_endpoint
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
@@ -125,18 +125,18 @@ def test_a_number_draws_no_pattern():
 @pytest.mark.parametrize(
     ("fmt", "pattern"),
     [
-        ("time", "^[0-9]{2}:[0-9]{2}(:[0-9]{2})?$"),
+        ("time", "^[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?$"),
         (
             "date-time",
             "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$",
         ),
     ],
 )
-def test_time_and_date_time_draw_the_platform_regex(fmt: str, pattern: str):
+def test_a_typed_time_and_a_date_time_draw_the_platform_regex(fmt: str, pattern: str):
     control = _control(build_form_flow(_schema({"at": {"type": "string", "format": fmt}}, ["at"]))[0], "at")
     assert control["type"] == "TextInput"
     assert control["pattern"] == pattern
-    assert pattern == FORMAT_PATTERNS[fmt]
+    assert pattern == (TYPED_TIME_PATTERN if fmt == "time" else FORMAT_PATTERNS[fmt])
 
 
 @pytest.mark.parametrize(

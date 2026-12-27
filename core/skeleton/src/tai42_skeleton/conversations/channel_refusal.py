@@ -143,7 +143,13 @@ async def admit_channel_send(
         if part.template is None and part.schema is None:
             continue
         try:
-            check_channel_part(channel, message=final_chunks[part_index], template=part.template, schema=part.schema)
+            check_channel_part(
+                channel,
+                message=final_chunks[part_index],
+                template=part.template,
+                schema=part.schema,
+                time_zone=part.time_zone,
+            )
         except ValueError as exc:
             return await _refuse_undrawable_part(store, record, channel, part_index, exc, attempts, token)
     # The cap counts the chunks of EVERY part (each part is chunked independently — its

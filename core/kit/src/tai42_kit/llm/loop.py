@@ -2,14 +2,13 @@
 
 The stack, in order: the caller's middlewares; the step bound, which raises
 ``ModelCallLimitExceededError`` before a model request past ``max_steps``; the history shaping for
-the provider; the context overflow, whose summary the loop's own model writes; tools on demand, where
-the caller gives it, whose wire names no shaping of the history then reads; the tool error handler;
+the provider; the context overflow, whose summary the loop's own model writes; the tool error handler;
 the structured rail; the watch on the loop's requests, innermost. The system prompt is the
-instructions, then tools on demand's block, each run's and never entering the thread; the context
-overflow counts the instructions alone, not the block. On a thread, each tool call of the thread's
-last model answer that has no tool message is answered as interrupted before messages are written,
-and a run given no messages goes on from the thread as it stands. A run with no thread stores
-nothing, neither of its own nor in the thread of a run whose tool made it.
+instructions, each run's and never entering the thread, and every request carries every tool with its
+description and arguments. On a thread, each tool call of the thread's last model answer that has no
+tool message is answered as interrupted before messages are written, and a run given no messages goes
+on from the thread as it stands. A run with no thread stores nothing, neither of its own nor in the
+thread of a run whose tool made it.
 """
 
 from __future__ import annotations
@@ -42,7 +41,6 @@ from tai42_kit.llm.runtime import build_system_message
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent, project_loop_stream
 from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware
 from tai42_kit.llm.thread_write import write_thread_messages
-from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import RunUsageCallbackHandler
 
 __all__ = ["INTERRUPTED_TOOL_RESULT", "LoopThread", "ModelLoop", "build_model_loop"]
@@ -203,34 +201,25 @@ async def build_model_loop(
     rail: StructuredOutputRailMiddleware | None = None,
     thread: LoopThread | None = None,
     middlewares: Sequence[AgentMiddleware[Any, Any, Any]] = (),
-    tools_on_demand: ToolsOnDemandMiddleware | None = None,
     trace: TraceContext | None = None,
     requests_made: int = 0,
 ) -> ModelLoop:
     """The loop of ``llm`` of ``provider`` over ``tools``, bounded at ``max_steps`` model requests.
 
     ``rail`` serves this loop's one run. ``middlewares`` run before every other of the stack.
-    ``tools_on_demand`` defers the tools of its reach, which ``tools`` binds as handles; with none,
-    every request carries ``tools`` as bound. A tool of its reach that ``tools`` does not bind raises
-    :class:`ValueError`. ``trace`` is the lineage the run is recorded under; with none, nothing records it.
+    ``trace`` is the lineage the run is recorded under; with none, nothing records it.
     ``requests_made`` are the model requests that count against ``max_steps`` from before this run.
     """
-    if tools_on_demand is not None:
-        tools_on_demand.check_handles(tools)
-    block = tools_on_demand.prompt_block if tools_on_demand is not None else None
-    system_text = "\n\n".join(part for part in (instructions, block) if part)
     system_prompt = build_system_message(
-        system_text, system_prompt_content_kwargs(provider, system_text, system_content_kwargs)
+        instructions, system_prompt_content_kwargs(provider, instructions, system_content_kwargs)
     )
     bound = StepBound(max_steps, requests_made)
-    # The rail feeds a cut-off answer back to the model itself.
-    requests = ModelRequestsMiddleware(judge_cut_off=rail is None)
+    requests = ModelRequestsMiddleware(answer_tools=rail.tool_names if rail is not None else ())
     stack: list[AgentMiddleware[Any, Any, Any]] = [
         *middlewares,
         bound,
         *history_middlewares(provider),
         *await context_overflow_middlewares(llm, system_prompt=instructions),
-        *([tools_on_demand] if tools_on_demand is not None else []),
         ToolErrorMiddleware(on_error),
         *([rail] if rail is not None else []),
         requests,

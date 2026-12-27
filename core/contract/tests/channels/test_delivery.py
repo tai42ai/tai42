@@ -227,6 +227,7 @@ def test_channel_delivery_shape():
         "pages",
         "reactions",
         "wording",
+        "time_zone",
         "options",
         "media",
         "on_mismatch",

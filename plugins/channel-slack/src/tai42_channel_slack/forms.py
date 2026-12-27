@@ -18,14 +18,15 @@ a modal answer validates there): ``string`` → ``plain_text_input``, except a
 while ``numeric``/``decimal``/``tel`` have no Slack keyboard hint and degrade to a
 ``plain_text_input`` (the value always arrives exactly as typed); ``string``
 with an ``enum`` (or per-send ``options``) → ``radio_buttons`` at or below
-:data:`~tai42_kit.interactions.RADIO_OPTION_THRESHOLD` choices, else ``static_select``; ``string``+
+:data:`~tai42_kit.interactions.RADIO_OPTION_THRESHOLD` choices (or under
+``control: radio``), else (or under ``control: dropdown``) ``static_select``; ``string``+
 ``format: date`` → ``datepicker`` (Slack's picker draws NO min/max/disabled dates
 and has NO range control, so a declared date bound or range is enforced on SUBMIT,
 never drawn — the documented Slack degrade); ``string``+``format: time`` →
 ``timepicker`` ("HH:mm", 24-hour, no seconds); ``string``+``format: date-time`` →
-``plain_text_input`` (Slack's ``datetimepicker`` returns a Unix timestamp, not an
-RFC 3339 string, so ``date-time`` stays text); an ``array`` of strings → a
-``checkboxes`` group at or below the threshold, else a ``multi_static_select``,
+``datetimepicker`` (it returns Unix seconds, written as the instant in the question's zone); an ``array`` of strings → a
+``checkboxes`` group at or below the threshold, else (or under ``control: dropdown``) a
+``multi_static_select``,
 over the items' ``enum`` or per-send ``options`` (a free array with no choices is a
 multiline ``plain_text_input``, one entry per line); ``boolean`` → ``radio_buttons``
 (Yes/No → ``true``/``false``); ``integer``/``number`` → ``number_input`` (its inclusive
@@ -64,13 +65,23 @@ import json
 from typing import Any, NamedTuple
 
 from tai42_contract.interactions import FORM_REACTION_REASON_MAX_CHARS
-from tai42_kit.interactions import display_slot_text, drawing_order, element_drawing_order, hidden_fields
+from tai42_contract.interactions.models import declared_choices, has_choice_control
+from tai42_kit.interactions import (
+    choice_name,
+    display_slot_text,
+    drawing_order,
+    element_drawing_order,
+    field_choices,
+    hidden_fields,
+)
 
 from tai42_channel_slack.form_blocks import (
     FormSchemaError,
     apply_initial,
     field_boolean_words,
     field_element,
+    field_instant,
+    slack_instant,
 )
 from tai42_channel_slack.image_source import is_loadable_image_url
 
@@ -238,22 +249,34 @@ def _trigger_fields(properties: dict[str, Any], reactions: dict[str, Any] | None
     return triggers
 
 
-def _readback_value(value: Any, words: tuple[str, str]) -> str:
-    # One review-line rendering of a submitted value: the field's true/false word for a bool,
-    # comma-joined for a list, the string otherwise.
+def _readback_value(
+    name: str,
+    spec: Any,
+    value: Any,
+    choices: list[dict[str, Any]],
+    words: tuple[str, str],
+    time_zone: str | None,
+) -> str:
+    # One review-line rendering of a submitted value: the field's true/false word for a bool, a
+    # date and time as the moment in the reader's own zone, a pick by its choice's name (a list's
+    # comma-joined), any other value as its text.
     if isinstance(value, bool):
         return words[0] if value else words[1]
     if isinstance(value, list):
-        return ", ".join(str(item) for item in value)
-    return str(value)
+        return ", ".join(choice_name(choices, item) for item in value)
+    if isinstance(spec, dict) and spec.get("format") == "date-time":
+        return slack_instant(field_instant(name, value), time_zone)
+    return choice_name(choices, value)
 
 
 def _readback_section(
     properties: dict[str, Any],
     values: dict[str, Any],
+    options: dict[str, list[dict[str, Any]]],
     hidden: set[str],
-    review_empty: str | None = None,
-    field_wording: dict[str, Any] | None = None,
+    review_empty: str | None,
+    field_wording: dict[str, Any],
+    time_zone: str | None,
 ) -> dict[str, Any]:
     # A review page's generic readback of the values entered so far: one ``*label*: value``
     # line per visible, filled field. A field hidden by its predicate is omitted (it is not
@@ -261,7 +284,6 @@ def _readback_section(
     # ``review_empty`` when set, else the platform default. A boolean reads in its field entry's
     # ``true_label`` / ``false_label``, else "Yes" / "No". The lines come in drawing order, each
     # ``timeOf`` time right after its date.
-    field_wording = field_wording or {}
     lines: list[str] = []
     for name in drawing_order(list(properties), properties):
         spec = properties[name]
@@ -269,7 +291,8 @@ def _readback_section(
             continue
         label = str((spec.get("title") if isinstance(spec, dict) else None) or name)
         words = field_boolean_words(field_wording.get(name))
-        lines.append(f"*{label}*: {_readback_value(values[name], words)}")
+        choices = (field_choices(spec, options.get(name)) if isinstance(spec, dict) else None) or []
+        lines.append(f"*{label}*: {_readback_value(name, spec, values[name], choices, words, time_zone)}")
     text = "\n".join(lines) if lines else (review_empty or _REVIEW_EMPTY_TEXT)
     if len(text) > _MAX_SECTION_TEXT_LEN:
         raise FormSchemaError(f"form review readback exceeds {_MAX_SECTION_TEXT_LEN} characters")
@@ -379,6 +402,7 @@ def _page_blocks(
     display_values: dict[str, Any],
     review_empty: str | None,
     field_wording: dict[str, Any],
+    time_zone: str | None,
 ) -> list[dict[str, Any]]:
     # One page: its title header, then its elements in drawing order (each ``timeOf`` time right
     # after its date, every other element in its place) — a display element as its block, a field
@@ -404,7 +428,9 @@ def _page_blocks(
         if rendered is not None:
             blocks.append(rendered)
     if page.get("kind") == "review":
-        blocks.append(_readback_section(properties, values or {}, hidden, review_empty, field_wording))
+        blocks.append(
+            _readback_section(properties, values or {}, options, hidden, review_empty, field_wording, time_zone)
+        )
     return blocks
 
 
@@ -419,6 +445,7 @@ def build_modal_blocks(
     field_errors: dict[str, Any] | None = None,
     review_empty: str | None = None,
     field_wording: dict[str, Any] | None = None,
+    time_zone: str | None = None,
 ) -> list[dict[str, Any]]:
     """The input/display blocks of a form modal.
 
@@ -435,7 +462,8 @@ def build_modal_blocks(
     lines. ``review_empty`` is the caller's line a review page shows before anything is filled;
     ``field_wording`` carries per-field words (``{name: {"choice_label": ..., "true_label": ...,
     "false_label": ...}}``): the select placeholder of each named field and a boolean's two words
-    on its radio options and its review line. Raises :class:`FormSchemaError` on any property this mapping
+    on its radio options and its review line; ``time_zone`` is the zone the fallback text of a review
+    line's date and time is written in. Raises :class:`FormSchemaError` on any property this mapping
     cannot express or any per-send extra it cannot map.
     """
     options = options or {}
@@ -464,6 +492,7 @@ def build_modal_blocks(
                     display_values,
                     review_empty,
                     field_wording,
+                    time_zone,
                 )
             )
         return blocks
@@ -480,6 +509,7 @@ def _encode_private_metadata(
     metadata_options: dict[str, list[dict[str, Any]]] | None = None,
     metadata_display: dict[str, Any] | None = None,
     unavailable: str | None = None,
+    time_zone: str | None = None,
 ) -> str:
     """The view's ``private_metadata`` string: the interaction id plus the accumulated reaction state.
 
@@ -488,6 +518,7 @@ def _encode_private_metadata(
     so they survive a re-render (Slack echoes only entered VALUES in the view state).
     ``unavailable`` is the caller's ``status.unavailable`` line, written as an ``unavailable`` key
     only when set, so a submit that finds the form record gone still draws the caller's words.
+    ``time_zone`` is the zone the person's dates and times are written in, absent for UTC.
     Raises :class:`FormSchemaError` when the encoded state exceeds Slack's ``private_metadata``
     cap — never a silent truncation.
     """
@@ -498,6 +529,8 @@ def _encode_private_metadata(
         payload["display"] = metadata_display
     if unavailable is not None:
         payload["unavailable"] = unavailable
+    if time_zone is not None:
+        payload["time_zone"] = time_zone
     encoded = json.dumps(payload, separators=(",", ":"))
     if len(encoded) > _MAX_PRIVATE_METADATA_LEN:
         raise FormSchemaError(f"form modal private_metadata exceeds {_MAX_PRIVATE_METADATA_LEN} characters")
@@ -508,20 +541,22 @@ class ModalMetadata(NamedTuple):
     """What a view's ``private_metadata`` carries back on the next interaction.
 
     ``interaction_id`` is the correlation key; ``options`` / ``display`` are the accumulated
-    reaction state; ``unavailable`` is the caller's ``status.unavailable`` line, or ``None``.
+    reaction state; ``unavailable`` is the caller's ``status.unavailable`` line, or ``None``;
+    ``time_zone`` the zone the person's dates and times are written in, ``None`` for UTC.
     """
 
     interaction_id: str
     options: dict[str, Any]
     display: dict[str, Any]
     unavailable: str | None
+    time_zone: str | None
 
 
 def decode_private_metadata(raw: Any) -> ModalMetadata:
     """The :class:`ModalMetadata` a view's ``private_metadata`` carries.
 
     Raises :class:`ValueError` when the metadata is missing or malformed (a present
-    ``unavailable`` that is not a non-blank string included) — a view the plugin did not stamp is
+    ``unavailable`` or ``time_zone`` that is not a non-blank string included) — a view the plugin did not stamp is
     a loud bug, never a silent default.
     """
     if not isinstance(raw, str) or not raw:
@@ -542,7 +577,10 @@ def decode_private_metadata(raw: Any) -> ModalMetadata:
     unavailable = data.get("unavailable")
     if unavailable is not None and (not isinstance(unavailable, str) or not unavailable.strip()):
         raise ValueError("form view private_metadata unavailable must be a non-blank string")
-    return ModalMetadata(interaction_id, options, display, unavailable)
+    time_zone = data.get("time_zone")
+    if time_zone is not None and (not isinstance(time_zone, str) or not time_zone):
+        raise ValueError("form view private_metadata time_zone must be a non-empty string")
+    return ModalMetadata(interaction_id, options, display, unavailable, time_zone)
 
 
 def _modal_text(role: str, label: str | None, default: str) -> dict[str, Any]:
@@ -587,6 +625,7 @@ def build_modal_view(
     metadata_display: dict[str, Any] | None = None,
     form_wording: dict[str, Any] | None = None,
     status_unavailable: str | None = None,
+    time_zone: str | None = None,
 ) -> dict[str, Any]:
     """The ``views.open``/``views.update`` modal: the question as a section, then the blocks.
 
@@ -602,7 +641,8 @@ def build_modal_view(
     and ``form_wording["fields"]`` the per-field words (the select placeholders and a boolean's
     ``true_label`` / ``false_label``), threaded into the blocks. ``status_unavailable`` (the
     caller's ``status.unavailable``) rides ``private_metadata``, so the submit door draws it even
-    when the form record is gone.
+    when the form record is gone. ``time_zone`` is the zone the person's dates and times are
+    written in, UTC when ``None``; it rides ``private_metadata`` to the submission.
     """
     form_wording = form_wording or {}
     blocks = [
@@ -617,6 +657,7 @@ def build_modal_view(
             field_errors=field_errors,
             review_empty=form_wording.get("review_empty"),
             field_wording=form_wording.get("fields") or {},
+            time_zone=time_zone,
         ),
     ]
     if len(blocks) > _MAX_MODAL_BLOCKS:
@@ -625,7 +666,7 @@ def build_modal_view(
         "type": "modal",
         "callback_id": FORM_SUBMIT_CALLBACK_ID,
         "private_metadata": _encode_private_metadata(
-            interaction_id, metadata_options, metadata_display, status_unavailable
+            interaction_id, metadata_options, metadata_display, status_unavailable, time_zone
         ),
         "title": _modal_text("title", form_wording.get("title"), _MODAL_TITLE),
         "submit": _modal_text("submit", _submit_label(pages) or form_wording.get("submit"), _SUBMIT_LABEL),
@@ -663,14 +704,21 @@ def validate_form_schema(schema: dict[str, Any], question: str) -> None:
     Covers every limit knowable before delivery: the question-text section cap, the supported
     property subset, the per-label cap, the field hint cap (the property schema's
     ``description`` second line), the option count and per-option text caps, and the modal's
-    100-block cap. The per-send layout (pages/display), the per-send option descriptions and
+    100-block cap. The per-send layout (pages/display), the per-send option lists and
     the button-value cap depend on the per-send interaction, not the schema or question, so
     they stay at delivery. Every field is counted shown (``values`` left unset), the modal's
     upper bound.
     """
     if len(question) > _MAX_SECTION_TEXT_LEN:
         raise FormSchemaError(f"form question exceeds {_MAX_SECTION_TEXT_LEN} characters")
-    blocks = build_modal_blocks(schema)
+    # A list that comes with the send is not known here: one stand-in choice gives its field the
+    # blocks it will take.
+    sent_later = {
+        name: [{"value": name}]
+        for name, prop in form_properties(schema).items()
+        if isinstance(prop, dict) and has_choice_control(prop) and declared_choices(prop) is None
+    }
+    blocks = build_modal_blocks(schema, options=sent_later)
     # +1 for the question section the modal view prepends before the input blocks.
     if len(blocks) + 1 > _MAX_MODAL_BLOCKS:
         raise FormSchemaError(f"form modal exceeds {_MAX_MODAL_BLOCKS} blocks")

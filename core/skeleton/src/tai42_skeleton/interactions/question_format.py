@@ -12,12 +12,19 @@ from __future__ import annotations
 from typing import Any, TypedDict
 
 from pydantic import TypeAdapter
-from tai42_contract.interactions import QuestionFormat, check_format_payload
+from tai42_contract.interactions import InteractionRequest, QuestionFormat, check_format_payload
 
 from tai42_skeleton.interactions.ask.format_args import check_format_arguments, parse_answer_format
 from tai42_skeleton.interactions.ask.payload import answer_payload
 
-__all__ = ["question_format"]
+__all__ = ["question_format", "stored_question"]
+
+
+def stored_question(request: InteractionRequest) -> QuestionFormat:
+    """What an answer to the stored ``request`` is checked against."""
+    return QuestionFormat(
+        answer_format=request.answer_format, format_payload=request.format_payload, time_zone=request.time_zone
+    )
 
 
 class QuestionArguments(TypedDict):
@@ -41,6 +48,7 @@ def question_format(
     data: dict[str, Any] | None = None,
     pages: list[dict[str, Any]] | None = None,
     reactions: dict[str, Any] | None = None,
+    time_zone: str | None = None,
 ) -> QuestionFormat:
     """The :class:`QuestionFormat` an ask with these arguments checks its answer against.
 
@@ -68,4 +76,4 @@ def question_format(
         reactions=arguments["reactions"],
     )
     check_format_payload(fmt, payload, durable=False)
-    return QuestionFormat(answer_format=fmt, format_payload=payload)
+    return QuestionFormat(answer_format=fmt, format_payload=payload, time_zone=time_zone)

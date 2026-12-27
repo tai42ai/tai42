@@ -13,7 +13,7 @@ from tai42_kit.compute.testing import one_compute_worker
 @pytest.fixture
 def pool() -> Iterator[ComputePool]:
     """A started one-worker pool, stopped once the test ends."""
-    pool = ComputePool(1, max_tasks=10_000)
+    pool = ComputePool(1)
     pool.start()
     yield pool
     pool.stop()

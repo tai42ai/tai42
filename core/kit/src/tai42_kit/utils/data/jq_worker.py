@@ -30,7 +30,8 @@ import re
 import sys
 from collections.abc import Callable, Sequence, Set
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Final
 
 from cachetools import LRUCache
 from tai42_contract.jq_library import FunctionText
@@ -350,13 +351,25 @@ def _compile_bare(source: JqSource) -> tuple[str, str]:
 class _CompiledProgram:
     program: Any
     weight: int
-    """The UTF-8 length of the text the program was compiled from."""
+    """Its memory in bytes, as :func:`_weight` puts it."""
     files: frozenset[str]
     """The ids of the library files whose defs the program carries."""
 
 
-# This worker's compiled programs, keyed by the caller's digest of their source; it holds at most
-# ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of compiled text, the least recently used program dropped first.
+# Measured with jq 1.13.0: a program of one short expression takes about 14 KB; the others take about 15 to 35 bytes for
+# each byte of their text, and those whose defs come from a library about 22. A call of a builtin adds up to about
+# 45 KB whatever the text's length, the regex ones the most.
+_PROGRAM_BYTES: Final = 4096
+_BYTES_PER_TEXT_BYTE: Final = 28
+
+
+def _weight(bounded: str) -> int:
+    """The memory in bytes the compiled ``bounded`` text is taken to hold."""
+    return _PROGRAM_BYTES + _BYTES_PER_TEXT_BYTE * len(bounded.encode("utf-8"))
+
+
+# This worker's compiled programs, keyed by the caller's digest of their source; their weights come to at most
+# ``JQ_COMPILED_CACHE_BYTES``, the least recently used program dropped first.
 # Made on first use and dropped on a settings reset.
 _compiled: LRUCache[str, _CompiledProgram] | None = None
 
@@ -371,7 +384,7 @@ def _compiled_cache() -> LRUCache[str, _CompiledProgram]:
     global _compiled
     cache = _compiled
     if cache is None:
-        bound = jq_settings().compiled_cache_source_bytes
+        bound = jq_settings().compiled_cache_bytes
         cache = _compiled = LRUCache(maxsize=bound, getsizeof=lambda entry: entry.weight)
     return cache
 
@@ -389,25 +402,32 @@ def library_job[T](library: str | JqLibrary, job: Callable[..., T], *args: Any) 
     global _library
     if not isinstance(library, str):
         _library = library
+        _with_functions.cache_clear()
     elif _library is None or _library.digest != library:
         raise LibraryNeeded(library)
     return job(_library, *args)
+
+
+@lru_cache(maxsize=1)
+def _with_functions(library: JqLibrary, functions: tuple[FunctionText, ...]) -> JqLibrary:
+    """``library`` with the ``functions`` a program carries, held for the next programs that carry the same."""
+    return library.with_functions(functions)
 
 
 def _compile_into_cache(library: JqLibrary, key: str, program: JqProgram) -> _CompiledProgram:
     """Compose ``program`` with ``library``, compile it and cache it under ``key``.
 
     Raises :class:`JqCacheBoundError`, before the bounded compile and with the cache unchanged, when the program is
-    larger than the cache's bound.
+    heavier than the cache's bound.
     """
     cache = _compiled_cache()
     bound = int(cache.maxsize)
     source, files = composed_source(library, program)
     bounded = _bounded_text(source)
     # The bare compile accepted the text, so it encodes.
-    weight = len(bounded.encode("utf-8"))
+    weight = _weight(bounded)
     if weight > bound:
-        raise JqCacheBoundError.over_bound("program source", weight, bound)
+        raise JqCacheBoundError.over_bound(weight, bound)
     compiled = _CompiledProgram(_compile_bounded(bounded), weight, files)
     cache[key] = compiled
     return compiled
@@ -448,7 +468,9 @@ def _parse_fraction(text: str) -> int | float:
 
 def composed_source(library: JqLibrary, program: JqProgram) -> tuple[JqSource, frozenset[str]]:
     """What ``program`` compiles from with the ``library`` defs it calls, and the ids of the files those come from."""
-    composition = library.with_functions(program.functions).compose(program.expression, program.prelude)
+    if program.functions:
+        library = _with_functions(library, program.functions)
+    composition = library.compose(program.expression, program.prelude)
     source = JqSource(program.expression, composition.prelude, program.variables, composition.library, composition.own)
     return source, composition.files
 
@@ -456,8 +478,8 @@ def composed_source(library: JqLibrary, program: JqProgram) -> tuple[JqSource, f
 def compile_job(library: JqLibrary, key: str, program: JqProgram) -> frozenset[str]:
     """Compose and compile ``program`` into this worker's cache under ``key``; the library files it carries defs of.
 
-    Raises the compile's :class:`JqCompileError`, or :class:`JqCacheBoundError` for a program larger than
-    ``JQ_COMPILED_CACHE_SOURCE_BYTES``.
+    Raises the compile's :class:`JqCompileError`, or :class:`JqCacheBoundError` for a program heavier than
+    ``JQ_COMPILED_CACHE_BYTES``.
     """
     compiled = _compiled_cache().get(key) or _compile_into_cache(library, key, program)
     return compiled.files

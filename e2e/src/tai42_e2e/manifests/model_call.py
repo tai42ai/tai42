@@ -25,7 +25,7 @@ _MODEL_CALL_ROUTERS = [
     "tai42_skeleton.routers.checkpoints",
 ]
 
-#: The tools entry of the hundred-tool reach and the tool named as a loop's own search.
+#: The tools entry of the hundred-tool reach and the tool named ``tool_search``.
 _REACH_TOOLS_ENTRY = {"title": "e2e-reach", "module": "tai42_e2e_fixtures.reach_tools"}
 
 

@@ -49,6 +49,11 @@ class CeleryRedbeatRedisSettings(RedisConnectionSettingsBase):
         json_schema_extra={"reload": "recycle"},
     )
 
+    @property
+    def address_given(self) -> bool:
+        """Whether the store's address was set, by its own setting or the shared default, not left to this class's."""
+        return "redis_url" in self.model_fields_set
+
 
 class CeleryResultBackendRedisOptions(RedisConnectionOptions):
     """Connection behaviour of a Redis result backend (``CELERY_RESULT_BACKEND_*``).

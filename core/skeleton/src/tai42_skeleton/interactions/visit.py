@@ -251,7 +251,9 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
         steps.add((entry.get("group_id"), asked_by))
         answer = check_answer(
             QuestionFormat(
-                answer_format=AnswerFormat(entry["answer_format"]), format_payload=entry.get("format_payload")
+                answer_format=AnswerFormat(entry["answer_format"]),
+                format_payload=entry.get("format_payload"),
+                time_zone=entry.get("time_zone"),
             ),
             item.payload,
         )

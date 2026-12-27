@@ -124,6 +124,15 @@ def test_interaction_external_requires_url():
         _interaction(answer_format=AnswerFormat.EXTERNAL, format_payload=None)
 
 
+@pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
+def test_a_form_whose_choice_field_has_no_list_is_no_question(control: str):
+    schema = {"type": "object", "properties": {"where": {"type": "string", "control": control}}}
+    with pytest.raises(ValueError, match=f"'where' has control '{control}' and no choice list"):
+        _interaction(answer_format=AnswerFormat.FORM, format_payload={"schema": schema})
+    sent = {"schema": schema, "data": {"options": {"where": [{"value": "a"}]}}}
+    assert _interaction(answer_format=AnswerFormat.FORM, format_payload=sent).format_payload == sent
+
+
 def test_interaction_select_accepts_a_wording_choice_label():
     req = _interaction(
         answer_format=AnswerFormat.SELECT,

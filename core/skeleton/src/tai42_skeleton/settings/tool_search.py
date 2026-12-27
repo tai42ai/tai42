@@ -1,4 +1,4 @@
-"""``TAI_TOOLS_*`` config of the tool search a model finds the tools of its reach with."""
+"""``TAI_TOOLS_*`` config of the tool search a session finds the tools of its reach with."""
 
 from __future__ import annotations
 
@@ -8,17 +8,14 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class ToolSearchSettings(TaiBaseSettings):
-    """The bound of a tool search, a session's and a model call's alike."""
+    """The bound of a session's tool search."""
 
     model_config = SettingsConfigDict(env_prefix="TAI_TOOLS_")
 
     search_max_results: int = Field(
         default=10,
         gt=0,
-        description=(
-            "The tools a tool search answers when it names no number, in a session and in a model call; in a model "
-            "call also the most it may ask for."
-        ),
+        description="The tools a session's tool search answers when it names no number.",
     )
 
 

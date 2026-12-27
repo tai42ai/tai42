@@ -1,15 +1,15 @@
-"""The five toolbox tools on the core stack.
+"""The toolbox tools on the core stack.
 
 The core profile carries ``request`` / ``generate_embeddings`` / ``pad_embeddings`` /
-``current_time_info`` / ``classify``; each is driven over the server's own MCP surface:
+``current_time_info`` / ``zone_time_info`` / ``classify``; each is driven over the server's own MCP surface:
 
 * ``request`` against the harness recording target server (``recording_proxy.TargetServer``),
   reached over loopback (the core stack opts the loopback CIDRs into the SSRF guard).
 * ``generate_embeddings`` against the LLM stub's ``/v1/embeddings`` via the tool's per-call
   ``base_url`` (``embedding_kwargs``), so no real embedding provider is contacted — the
   real-provider boundary is a separate leg.
-* ``pad_embeddings`` widening the returned vectors, and ``current_time_info`` returning its
-  structured clock — both pure, no backing service.
+* ``pad_embeddings`` widening the returned vectors, and ``current_time_info`` and
+  ``zone_time_info`` returning their structured clocks — all pure, no backing service.
 * ``classify`` against the LLM stub's deterministic ``/v1/systemone`` via the tool's per-call
   ``base_url`` (``classifier_kwargs``, the stub's ROOT url — the vendor appends
   ``/v1/systemone`` itself), so no real classifier provider is contacted — the real-provider
@@ -84,6 +84,14 @@ async def test_current_time_info(core_stack: TaiStack) -> None:
     assert set(info) >= {"utc", "local", "system"}, info
     assert info["utc"]["year"] >= 2024, info["utc"]
     assert isinstance(info["system"]["epoch_seconds"], (int, float)), info["system"]
+
+
+@pytest.mark.needs("setting:tool:toolbox.zone_time_info")
+async def test_zone_time_info(core_stack: TaiStack) -> None:
+    async with core_stack.mcp(port=core_stack.port_a) as mcp:
+        info = (await mcp.call_tool("zone_time_info", {"time_zone": "Europe/Paris", "at": "2026-07-15T09:00"})).data
+    assert info["utc"]["iso"] == "2026-07-15T07:00:00+00:00", info
+    assert info["local"]["utc_offset"] == "+0200", info
 
 
 # One question of each kind against a small generic state object; the stub's /v1/systemone is

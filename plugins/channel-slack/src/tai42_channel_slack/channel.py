@@ -58,7 +58,7 @@ from tai42_channel_slack.correlation import (
     store_correlation,
     store_form_record,
 )
-from tai42_channel_slack.form_blocks import FormSchemaError
+from tai42_channel_slack.form_blocks import FormSchemaError, slack_instant
 from tai42_channel_slack.forms import (
     build_message_blocks,
     build_modal_view,
@@ -69,7 +69,7 @@ from tai42_channel_slack.settings import SlackSettings, slack_settings
 
 # The default message lines, each the platform's word a caller's ``wording.lines`` member
 # overrides. ``{url}``/``{deadline}``/``{options}`` are filled by a plain substitution with the
-# channel's own value (the callback URL, the ISO deadline, the joined option list); the caller
+# channel's own value (the callback URL, the deadline, the joined option list); the caller
 # sets the sentence, the channel the value.
 _ANSWER_LINK_LINE = "Answer here: {url}"
 _DEADLINE_LINE = "Deadline: {deadline}"
@@ -77,8 +77,8 @@ _REPLY_LINE = "Reply in this thread."
 _OPTIONS_LINE = "Options: {options}"
 
 
-def _render_text(delivery: ChannelDelivery) -> str:
-    """The question as Slack message text.
+def _render_text(delivery: ChannelDelivery, *, plain: bool = False) -> str:
+    """The question as Slack message text, for a ``plain`` text object or a message's own text.
 
     Tier-2 (``text``/``select``) carries the reply-in-thread instruction (the
     thread is the correlation key); Tier-1 (``confirm``/``external``) carries the
@@ -87,14 +87,17 @@ def _render_text(delivery: ChannelDelivery) -> str:
 
     Each line carries the caller's ``wording.lines`` member when set, the platform's word
     otherwise, with the channel's own value substituted in (plainly, never ``str.format``):
-    the link line's ``{url}`` is the callback URL, the deadline line's ``{deadline}`` the ISO
-    instant, the options line's ``{options}`` the joined option list.
+    the link line's ``{url}`` is the callback URL, the deadline line's ``{deadline}`` the
+    instant (:func:`~tai42_channel_slack.form_blocks.slack_instant`), the options line's ``{options}``
+    the joined option list.
     """
     lines_wording = delivery.wording.lines if delivery.wording is not None else None
     deadline_template = (
         lines_wording.deadline if lines_wording is not None and lines_wording.deadline else _DEADLINE_LINE
     )
-    deadline_line = deadline_template.replace("{deadline}", delivery.timeout_at.isoformat())
+    deadline_line = deadline_template.replace(
+        "{deadline}", slack_instant(delivery.timeout_at, delivery.time_zone, plain=plain)
+    )
     lines = [delivery.question]
     if delivery.answer_format in CALLBACK_LINK_FORMATS:
         link_template = (
@@ -379,6 +382,7 @@ async def _deliver_form(token: str, target: str, delivery: ChannelDelivery) -> d
         pages,
         reactions=reactions,
         form_wording=form_wording,
+        time_zone=delivery.time_zone,
         status_unavailable=status.get("unavailable") if isinstance(status, dict) else None,
     )
     check_update_failed_line(form_wording.get("update_failed"))
@@ -400,6 +404,7 @@ async def _deliver_form(token: str, target: str, delivery: ChannelDelivery) -> d
         reactions=reactions,
         wording=delivery.wording,
         on_mismatch=delivery.on_mismatch,
+        time_zone=delivery.time_zone,
     )
     try:
         return await post_message(token, target, delivery.question, blocks=message_blocks)
@@ -433,6 +438,8 @@ class SlackChannel:
     supports_interactive_notifications: ClassVar[bool] = True
     supports_location_notifications: ClassVar[bool] = True
     supports_form_delivery: ClassVar[bool] = True
+    # Slack's date and time picker reports the instant.
+    supports_form_date_time: ClassVar[bool] = True
     # A reacting form routes its triggers back through the interactivity door: a
     # ``dispatch_action`` field change reaches the reaction chokepoint and the modal is
     # re-rendered via ``views.update``; the submitted check runs on ``view_submission``. So
@@ -512,7 +519,7 @@ class SlackChannel:
         # answer is the plain callback link, so its block body keeps the full rendered
         # text (link included) and only display media rides beneath it.
         is_tier1 = delivery.answer_format in CALLBACK_LINK_FORMATS
-        section_text = _render_text(delivery) if is_tier1 else delivery.question
+        section_text = _render_text(delivery, plain=True) if is_tier1 else delivery.question
         block_options = None if is_tier1 else delivery.options
         blocks = _display_blocks(section_text, delivery.media, block_options)
         body = await post_message(token, target, _render_text(delivery), blocks=blocks)

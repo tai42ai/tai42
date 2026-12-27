@@ -125,6 +125,7 @@ def _capture_operator_send(monkeypatch) -> list[dict]:
         header=None,
         footer=None,
         schema=None,
+        time_zone=None,
     ):
         calls.append(
             {
@@ -141,6 +142,7 @@ def _capture_operator_send(monkeypatch) -> list[dict]:
                 "header": header,
                 "footer": footer,
                 "schema": schema,
+                "time_zone": time_zone,
             }
         )
         return "msg-1"
@@ -173,6 +175,7 @@ async def test_send_route_keyed_resolves_the_embedded_address(wired, monkeypatch
             "header": None,
             "footer": None,
             "schema": None,
+            "time_zone": None,
         }
     ]
 
@@ -238,11 +241,21 @@ async def test_send_schema_threads_through_to_operator_send(wired, monkeypatch):
     calls = _capture_operator_send(monkeypatch)
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
 
-    result = await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "fill this in", schema=schema)
+    result = await ops.send_conversation_thread_message(
+        "chat", _ROUTE_THREAD, "fill this in", schema=schema, time_zone="Europe/Paris"
+    )
 
     assert result == {"message_id": "msg-1", "thread_id": _ROUTE_THREAD}
     assert calls[0]["schema"] == schema
+    assert calls[0]["time_zone"] == "Europe/Paris"
     assert calls[0]["template"] is None
+
+
+async def test_send_time_zone_without_a_form_is_refused(wired, monkeypatch):
+    calls = _capture_operator_send(monkeypatch)
+    with pytest.raises(BadRequestError, match="time_zone rides a form part"):
+        await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "hello", time_zone="Europe/Paris")
+    assert calls == []
 
 
 async def test_send_full_vocabulary_threads_through_to_operator_send(wired, monkeypatch):

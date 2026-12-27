@@ -18,9 +18,7 @@ from tai42_kit.compute.worker_ends import JobEndingProcessPool
 def test_the_error_of_a_send_a_closed_pipe_cuts_off_holds_no_view_of_the_jobs_bytes(
     monkeypatch: pytest.MonkeyPatch, closed_end: str, error: type[Exception]
 ) -> None:
-    pool = JobEndingProcessPool(
-        max_workers=1, max_tasks=1, initializer=None, context=multiprocessing.get_context("spawn")
-    )
+    pool = JobEndingProcessPool(max_workers=1, initializer=None, context=multiprocessing.get_context("spawn"))
     workers = pool._pool_manager.worker_manager
     workers.create_channels()
     assert workers.pool_channel is not None

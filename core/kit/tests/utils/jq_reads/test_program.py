@@ -6,6 +6,8 @@ from collections.abc import Callable
 import pytest
 
 from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, evaluator, parse
+from tai42_kit.utils.data.jq_reads.prelude_defs import read_defs
+from tai42_kit.utils.data.jq_reads.program import parse_with_defs
 
 from ._paths import FIELDS, paths
 
@@ -195,3 +197,15 @@ def test_the_source_of_a_binding_is_read_as_jq_groups_it(text: str, twin: str) -
     reads = parse(text).analyse(FIELDS)
     assert reads.fallback_reason is None
     assert reads == parse(twin).analyse(FIELDS)
+
+
+@pytest.mark.parametrize(
+    ("text", "prelude"),
+    [
+        pytest.param("tail(.x)", "def last_of: .end; def tail(f): f | last_of | $v;", id="defs-that-call-each-other"),
+        pytest.param(".a", "def f: 1; 1", id="a-text-past-its-defs"),
+        pytest.param(".a | `", "def f: 1;", id="a-program-that-cannot-be-read"),
+    ],
+)
+def test_a_program_with_its_defs_read_before_reads_as_with_their_text(text: str, prelude: str) -> None:
+    assert parse_with_defs(text, [read_defs(prelude)]).analyse() == parse(text, prelude).analyse()

@@ -31,6 +31,7 @@ from tai42_contract.interactions.models.media import MediaItem, check_media_list
 from tai42_contract.interactions.models.wording import Wording, check_wording_for_ask
 from tai42_contract.preset_stages import PresetParkStages
 from tai42_contract.states import StateContext
+from tai42_contract.time_zone import normalize_optional_time_zone
 
 # Cap on the question text stored verbatim into the interaction state hash and the
 # per-group stream — a prompt authored by a server tool, so a few KB is generous.
@@ -65,13 +66,12 @@ def _check_form_payload(payload: dict[str, Any], wording: Wording | None) -> Non
     if (data is not None or pages is not None or reactions is not None) and not isinstance(schema, dict):
         raise ValueError("form data/pages/reactions require an object schema")
     schema_obj = cast("dict[str, Any]", schema)
+    data_model = FormData.model_validate(data) if data is not None else None
     if isinstance(schema, dict):
         check_form_property_names(schema_obj)
         check_form_date_rules(schema_obj)
-    data_model = FormData.model_validate(data) if data is not None else None
-    page_models = [FormPage.model_validate(page) for page in cast("list[Any]", pages)] if pages is not None else None
-    if data_model is not None:
         check_form_data(schema_obj, data_model)
+    page_models = [FormPage.model_validate(page) for page in cast("list[Any]", pages)] if pages is not None else None
     if page_models is not None:
         check_form_pages(schema_obj, page_models)
     if reactions is not None:
@@ -251,6 +251,9 @@ class InteractionRequest(BaseModel):
     # on a send that draws it (the admission table), cross-checked against ``answer_format`` by the
     # model validator. None -> every surface shows its own word.
     wording: Wording | None = None
+    # The IANA time zone of the people asked, read where a surface knows no better: a date and time
+    # answered without an offset is read in it. None -> not given.
+    time_zone: str | None = None
     reply_to: str
     created_at: datetime
     timeout_at: datetime
@@ -383,6 +386,11 @@ class InteractionRequest(BaseModel):
         if len(value) > QUESTION_MAX_CHARS:
             raise ValueError(f"question must be at most {QUESTION_MAX_CHARS} characters, got {len(value)}")
         return value
+
+    @field_validator("time_zone")
+    @classmethod
+    def _check_time_zone(cls, value: str | None) -> str | None:
+        return normalize_optional_time_zone(value)
 
     @field_validator("media")
     @classmethod

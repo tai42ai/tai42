@@ -2,10 +2,10 @@
 
 Each field's prefilled ``init`` value (shaped for its control) and each choice
 field's per-send ``data-source`` option list, keyed by the identifier-safe
-component name the published Flow uses, and each date field's bound values. A merged
-``rangeStart`` pair carries one object ``init`` and the pair's bounds under its START; a
-date prefill that is not a ``YYYY-MM-DD`` string, or a per-send option list on a
-non-choice property, is refused loudly before any network work.
+component name the published Flow uses, each date field's bound values, and the values each
+field's condition compares with. A merged ``rangeStart`` pair carries one object ``init`` and the
+pair's bounds under its START; a date prefill that is not a ``YYYY-MM-DD`` string, or a per-send
+option list on a non-choice property, is refused loudly before any network work.
 """
 
 from __future__ import annotations
@@ -14,14 +14,21 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.channels import ChannelInputError
+from tai42_contract.interactions.models import missing_choice_list
+from tai42_kit.interactions import field_choices
 
 from tai42_channel_whatsapp.flows_choices import (
     chips_single_pick,
-    choice_options_enum,
+    draws_boolean_radio,
     is_array_of_strings,
     is_choice_field,
 )
-from tai42_channel_whatsapp.flows_components import component_names
+from tai42_channel_whatsapp.flows_components import (
+    compared_as_held,
+    component_names,
+    number_compared_fields,
+    number_keypads,
+)
 from tai42_channel_whatsapp.flows_dates import (
     date_bound_values,
     floor_carriers,
@@ -37,11 +44,13 @@ from tai42_channel_whatsapp.flows_endpoint import (
     error_fields,
     form_endpoint_driven,
     form_line_carrier,
+    reaction_sets,
     required_fields,
     shaped_fields,
 )
 from tai42_channel_whatsapp.flows_resolve import form_range_merges, resolve_pages, slot_datanames, slot_start_data
-from tai42_channel_whatsapp.flows_second_line import data_source_rows
+from tai42_channel_whatsapp.flows_second_line import data_source_item, data_source_rows
+from tai42_channel_whatsapp.flows_visibility import compared_values
 
 
 def build_flow_data(
@@ -53,6 +62,7 @@ def build_flow_data(
     askless: bool = False,
     field_required: dict[str, str] | None = None,
     form_lines: dict[str, str] | None = None,
+    reactions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``flow_action_payload.data`` a per-send form carries.
 
@@ -83,7 +93,11 @@ def build_flow_data(
     (:func:`~tai42_channel_whatsapp.flows_dates.date_bound_values`; a merged range START the pair's,
     never looser than either end's, refused when they leave no date to pick); a date-range END whose
     picker draws its START's floor carries that floor from the prefilled ``values``
-    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`). Every display slot
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`). Every value a drawn field's
+    ``visibleWhen`` names (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`) is carried as written,
+    spelled as its controlling field's control holds it
+    (:func:`~tai42_channel_whatsapp.flows_components.compared_as_held`; ``reactions``, those the Flow was built
+    with, takes part in that). Every display slot
     of the form (the entry screen declares them all, as it does every field's carriers) carries
     its start value (:func:`slot_start_data`).
     Raises ``ChannelInputError``.
@@ -113,11 +127,12 @@ def build_flow_data(
     required = {str(name) for name in required_raw} if isinstance(required_raw, list) else set()
     # An ask-less endpoint-driven form's data endpoint reads the caller's words and every date
     # field's bound carriers from the request, as the Flow declares them. An ask's send data carries
-    # neither, so only an ask-less form asks whether the form is endpoint-driven. An ask-less form reacts
-    # to nothing (``build_form_flow`` refuses reactions with ``askless``), so its Flow draws the same decision.
-    askless_endpoint = askless and form_endpoint_driven(
-        properties, required, option_fields, names, range_merges, reacting=False, fields_by_screen=fields_by_screen
+    # neither.
+    reacting = reaction_sets(reactions, properties, option_fields, names)[3]
+    endpoint = form_endpoint_driven(
+        properties, required, option_fields, names, range_merges, reacting, fields_by_screen
     )
+    askless_endpoint = askless and endpoint
     floored = floor_ends(properties, option_fields, range_merges)
     data: dict[str, Any] = {}
     for name, prop in properties.items():
@@ -145,6 +160,16 @@ def build_flow_data(
         )
     )
     data.update(floor_carriers(properties, names, option_fields, range_merges, list(properties), values))
+    number_compared = number_compared_fields(
+        fields_by_screen, properties, number_keypads(properties, option_fields), endpoint=endpoint
+    )
+    compared = compared_values((name for name in properties if name not in merged_ends), properties, names)
+    data.update(
+        {
+            key: compared_as_held(named.value, properties[named.controller], named.field in number_compared)
+            for key, named in compared.items()
+        }
+    )
     data.update(slot_start_data(resolved_pages, slot_datanames(resolved_pages)))
     return data
 
@@ -185,10 +210,9 @@ class _CallerWords:
 def field_init_value(name: str, prop: dict[str, Any], values: dict[str, Any]) -> Any:
     """A non-range field's ``init`` value for the per-send data model.
 
-    The prefilled value shaped for its control (:func:`_init_value`; a single-pick ``chips`` string
-    is wrapped in a one-element list), or — the field absent from ``values`` or ``None`` there (a
-    cleared field) — the control's empty default (``[]`` for an array or a single-pick chips,
-    ``False`` for a boolean, ``""`` otherwise). A ``format: date`` prefill that is not a
+    The prefilled value shaped for its control (:func:`_control_value`), or — the field absent from
+    ``values`` or ``None`` there (a cleared field) — the control's empty default (``[]`` for an array
+    or a single-pick chips, ``False`` for an opt-in, ``""`` otherwise). A ``format: date`` prefill that is not a
     ``YYYY-MM-DD`` string is refused loudly — the only shape Meta's date picker accepts.
     """
     prop_type = prop.get("type") if isinstance(prop, dict) else None
@@ -199,11 +223,11 @@ def field_init_value(name: str, prop: dict[str, Any], values: dict[str, Any]) ->
                 f"form property {name!r}: a date field prefill must be a 'YYYY-MM-DD' string "
                 f"(the shape Meta's date picker sets and returns), got {raw!r}"
             )
-        if chips_single_pick(prop):
-            return [raw if isinstance(raw, str) else str(raw)]
-        return _init_value(prop_type, raw)
+        return _control_value(prop, raw)
     if chips_single_pick(prop):
         return []
+    if draws_boolean_radio(prop):
+        return ""
     return [] if prop_type == "array" else False if prop_type == "boolean" else ""
 
 
@@ -229,11 +253,17 @@ def range_init_value(start: str, end: str, values: dict[str, Any]) -> dict[str, 
     return {"start-date": _date_member(start), "end-date": _date_member(end)}
 
 
-def _init_value(prop_type: Any, raw: Any) -> Any:
-    """A prefilled value shaped for its control's ``init-value``.
+def _control_value(prop: dict[str, Any], raw: Any) -> Any:
+    """A field's value as its control holds it.
 
-    A list for an array (CheckboxGroup), a bool for an OptIn, else a string.
+    A list for an array (CheckboxGroup), a one-element list for a single-pick ``chips`` string, a bool
+    for an OptIn, the text ``true`` or ``false`` for a boolean drawn as two radio buttons, else a string.
     """
+    if chips_single_pick(prop):
+        return [raw if isinstance(raw, str) else str(raw)]
+    if draws_boolean_radio(prop):
+        return str(bool(raw)).lower()
+    prop_type = prop.get("type")
     if prop_type == "boolean":
         return bool(raw)
     if prop_type == "array":
@@ -244,15 +274,13 @@ def _init_value(prop_type: Any, raw: Any) -> Any:
 def _choice_data_source(
     name: str, prop: dict[str, Any], options: dict[str, list[dict[str, Any]]]
 ) -> list[dict[str, str]]:
-    """A choice field's per-send ``data-source`` — the explicit per-send option list, else the schema enum.
+    """A choice field's per-send ``data-source`` — the explicit per-send option list, else the declared one.
 
     Raises ``ChannelInputError`` when neither is available (a choice control with no options to show).
     """
     if name in options:
         return data_source_rows(name, prop, options[name])
-    enum = choice_options_enum(prop)
-    if enum is None:
-        raise ChannelInputError(
-            f"form property {name!r}: a choice control needs an enum or per-send options to populate its data-source"
-        )
-    return [{"id": str(item), "title": str(item)} for item in enum]
+    declared = field_choices(prop, None)
+    if declared is None:
+        raise ChannelInputError(missing_choice_list(name, prop))
+    return [data_source_item(name, prop, choice) for choice in declared]

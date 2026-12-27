@@ -3846,10 +3846,10 @@ def test_save_version_refuses_a_map_that_does_not_compile(versioning_pg, emit):
 
 
 def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(versioning_pg, emit, monkeypatch):
-    # A pool whose worker starts with a 1 KiB compiled cache stands in for the process's own.
-    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "1024")
+    # A pool whose worker starts with a 64 KiB compiled cache stands in for the process's own.
+    monkeypatch.setenv("JQ_COMPILED_CACHE_BYTES", "65536")
     reset_all_settings()
-    pool = ComputePool(1, max_tasks=1_000)
+    pool = ComputePool(1)
     pool.start()
     monkeypatch.setattr(jq_util, "compute_pool", lambda: pool)
 
@@ -3858,8 +3858,8 @@ def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(v
             await _create_mapped("m")
             resp = await _save("m", {"output_map": '"' + "x" * 4096 + '"'})
             assert resp.status_code == 400
-            assert response_error(resp).startswith("output_map is refused: jq program source is ")
-            assert "over JQ_COMPILED_CACHE_SOURCE_BYTES=1024" in response_error(resp)
+            assert response_error(resp).startswith("output_map is refused: jq program takes about ")
+            assert "over JQ_COMPILED_CACHE_BYTES=65536" in response_error(resp)
             assert (await instance.app.presets.store.get_preset("m")).active_version == 1
 
     try:

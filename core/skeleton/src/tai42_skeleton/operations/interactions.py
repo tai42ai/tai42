@@ -35,7 +35,6 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
     InteractionState,
-    QuestionFormat,
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -47,6 +46,7 @@ from tai42_skeleton.interactions.answer_check import check_answer, read_reply_te
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
 from tai42_skeleton.interactions.kill import kill_park
+from tai42_skeleton.interactions.question_format import stored_question
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     enforce_submitted_check,
@@ -308,7 +308,7 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
     """Check ``answer`` against the ask ``state`` holds, claim it for the caller, and wake what waits on it."""
     interaction_id = state.request.interaction_id
     answered_by = _authorize_actor(AskAddress.of_request(state.request))
-    question = QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload)
+    question = stored_question(state.request)
     try:
         if isinstance(answer, PersonReply):
             answer = read_reply_text(question, answer.text)
@@ -555,6 +555,9 @@ def pending_frame(request: InteractionRequest) -> dict:
         data["server_verified"] = True
     if request.channel is not None:
         data["channel"] = request.channel
+    # The zone an answer's clock time without an offset is read in.
+    if request.time_zone is not None:
+        data["time_zone"] = request.time_zone
     # Attribution, additive and absent-when-None (the channel/media idiom). The
     # feed is the channel operator's own authed surface already scoped by the
     # audience read-gate, so ``recipient`` (a delivery address) rides as-is,

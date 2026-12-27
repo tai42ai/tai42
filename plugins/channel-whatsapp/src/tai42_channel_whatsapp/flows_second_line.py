@@ -15,7 +15,12 @@ from typing import Any
 
 from tai42_contract.channels import ChannelInputError
 
-from tai42_channel_whatsapp.flows_choices import CHIPS_MAX_CHOICES, CHIPS_MIN_CHOICES, draws_chips
+from tai42_channel_whatsapp.flows_choices import (
+    CHIPS_MAX_CHOICES,
+    CHIPS_MIN_CHOICES,
+    check_radio_count,
+    draws_chips,
+)
 
 # Meta's cap on a dropdown / radio group / checkbox group data-source item ``description``.
 _DS_ITEM_DESCRIPTION_MAX_CHARS = 300
@@ -39,7 +44,7 @@ def _field_second_line(prop: dict[str, Any]) -> str | None:
     """A field's optional second line — its schema ``description`` when a non-blank string, else None.
 
     A blank/whitespace-only description counts as absent (nothing to draw), the same rule
-    :func:`_field_label` applies to a blank ``title``.
+    :func:`field_label` applies to a blank ``title``.
     """
     description = prop.get("description")
     return description if isinstance(description, str) and description.strip() else None
@@ -148,6 +153,7 @@ def data_source_rows(name: str, prop: dict[str, Any], option_list: list[dict[str
     A field drawn as a ChipsSelector (:func:`draws_chips`, decided by its schema enum) can show only
     Meta's 2..20 choices, so a per-send list of another length is refused with ``ChannelInputError``
     naming the property, the count and the bound — never a chip grid fed rows past Meta's limit.
+    A ``control: radio`` list past Meta's cap is refused the same way.
     Each row is built by :func:`data_source_item`.
     """
     if draws_chips(prop) and not CHIPS_MIN_CHOICES <= len(option_list) <= CHIPS_MAX_CHOICES:
@@ -155,4 +161,5 @@ def data_source_rows(name: str, prop: dict[str, Any], option_list: list[dict[str
             f"form property {name!r} draws a chip grid but carries {len(option_list)} per-send options; "
             f"WhatsApp draws {CHIPS_MIN_CHOICES}..{CHIPS_MAX_CHOICES} chips"
         )
+    check_radio_count(name, prop, len(option_list))
     return [data_source_item(name, prop, choice) for choice in option_list]

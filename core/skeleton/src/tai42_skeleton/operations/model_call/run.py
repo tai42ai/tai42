@@ -27,7 +27,6 @@ from tai42_kit.llm.platform_tools import UncarriedMediaResultError
 from tai42_kit.llm.runtime import validate_structured_output
 from tai42_kit.llm.stream_projection import LoopEvent
 from tai42_kit.llm.structured_rail import StructuredOutputRetriesSpentError
-from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.run_trace import open_run_trace
 
@@ -48,10 +47,8 @@ from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
 from tai42_skeleton.operations.model_call.pause.takedown import ThreadLeft, end_left, thread_left
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
-from tai42_skeleton.operations.model_call.tools import CallReach
 from tai42_skeleton.presets.secret_refs import take_out_secrets
 from tai42_skeleton.runs.recorded_values import error_text
-from tai42_skeleton.settings.tool_search import tool_search_settings
 
 #: Receives each event of a streamed drive, as the kit's projection names it.
 EventSink = Callable[[LoopEvent], Awaitable[None]]
@@ -127,13 +124,6 @@ async def _built_loop(
     parts: LoopParts, thread: CallThread | None, can_pause: bool, trace: Any, requests_made: int
 ) -> ModelLoop:
     fields = parts.fields
-    tools_on_demand = (
-        await ToolsOnDemandMiddleware.start(
-            CallReach(parts.tools.entries), search_max_results=tool_search_settings().search_max_results
-        )
-        if parts.tools.entries
-        else None
-    )
     loop_thread = (
         LoopThread(await thread_saver(thread.provider), thread.stored_name, thread.checkpoint)
         if thread is not None
@@ -149,7 +139,6 @@ async def _built_loop(
         rail=parts.rail,
         thread=loop_thread,
         middlewares=[PauseMiddleware()] if can_pause else [],
-        tools_on_demand=tools_on_demand,
         trace=trace,
         requests_made=requests_made,
     )

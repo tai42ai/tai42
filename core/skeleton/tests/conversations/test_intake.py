@@ -671,6 +671,7 @@ async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_p
     assert kwargs.pop("turn") == {
         "id": message_id,
         "inbound": {"id": "PID1", "kind": "message", "source": "twilio"},
+        "address": "+15550002222",
         "subject": {
             "target_kind": "tool",
             "target_name": "echo-tool",

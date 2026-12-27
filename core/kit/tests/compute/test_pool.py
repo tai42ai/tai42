@@ -49,7 +49,7 @@ _FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 def two_worker_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[ComputePool]:
     """A pool whose workers, like the caller, import the job modules in ``worker_modules`` by name."""
     monkeypatch.syspath_prepend(str(_WORKER_MODULES))  # a spawned worker starts with the caller's path
-    pool = ComputePool(2, max_tasks=10_000)
+    pool = ComputePool(2)
     pool.start()
     yield pool
     pool.stop()
@@ -256,7 +256,7 @@ async def test_an_unpicklable_result_raises_in_the_caller(pool: ComputePool) -> 
 
 async def test_a_pool_that_is_not_started_raises() -> None:
     with pytest.raises(ComputePoolUnavailableError, match="is not started"):
-        await ComputePool(1, max_tasks=10_000).run(operator.add, 1, 1)
+        await ComputePool(1).run(operator.add, 1, 1)
 
 
 async def test_a_stopped_pool_raises(pool: ComputePool) -> None:
@@ -328,7 +328,7 @@ async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to
 
 @pytest.mark.filterwarnings(_FORK_WARNING)
 async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_from_its_process_lives() -> None:
-    pool = ComputePool(1, max_tasks=10_000)
+    pool = ComputePool(1)
     pool.start()
     gate_read, gate_write = os.pipe()
     try:
@@ -409,7 +409,7 @@ async def test_a_broken_pool_does_not_start_again(pool: ComputePool) -> None:
 
 
 def test_a_pool_not_started_running_or_stopped_is_not_broken(pool: ComputePool) -> None:
-    assert not ComputePool(1, max_tasks=10_000).broken
+    assert not ComputePool(1).broken
     assert not pool.broken
 
     pool.stop()
@@ -433,11 +433,11 @@ def test_a_pool_whose_workers_do_not_start_raises(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(ProcessPool, "active", property(lambda _: False))
 
     with pytest.raises(ComputePoolUnavailableError, match="did not start"):
-        ComputePool(1, max_tasks=10_000).start()
+        ComputePool(1).start()
 
 
 def test_stopping_a_pool_that_never_started_marks_it_stopped() -> None:
-    pool = ComputePool(3, max_tasks=10_000)
+    pool = ComputePool(3)
     pool.stop()
 
     assert pool.workers == 3
@@ -447,24 +447,4 @@ def test_stopping_a_pool_that_never_started_marks_it_stopped() -> None:
 
 def test_fewer_than_one_worker_is_refused() -> None:
     with pytest.raises(ValueError, match="at least one worker"):
-        ComputePool(0, max_tasks=10_000)
-
-
-def test_fewer_than_one_max_task_is_refused() -> None:
-    with pytest.raises(ValueError, match="at least one job"):
-        ComputePool(1, max_tasks=0)
-
-
-async def test_a_worker_is_replaced_after_its_max_tasks() -> None:
-    pool = ComputePool(1, max_tasks=3)
-    pool.start()
-    try:
-        pids = [await pool.run(os.getpid) for _ in range(6)]
-
-        assert len(set(pids)) == 2
-        assert pids[:3] == [pids[0]] * 3
-        assert pids[3:] == [pids[3]] * 3
-        assert not pool.broken
-        assert await pool.run(operator.add, 1, 1) == 2
-    finally:
-        pool.stop()
+        ComputePool(0)

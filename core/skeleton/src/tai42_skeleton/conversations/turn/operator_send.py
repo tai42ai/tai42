@@ -32,6 +32,7 @@ async def operator_send(
     header: MediaItem | None = None,
     footer: str | None = None,
     schema: dict[str, Any] | None = None,
+    time_zone: str | None = None,
 ) -> str:
     """Send an operator's message ``text`` into ``thread_id`` on ``route``, returning its ``message_id``.
 
@@ -43,7 +44,8 @@ async def operator_send(
     ``media``, ``template``, ``options``, ``location``, ``sections``, ``header``, ``footer``
     and ``schema`` (an ask-less form's answer schema —
     the participant's submission enters the conversation as an ordinary inbound message) are
-    OPTIONAL richer-send forms — FULL parity with the turn answer path's :class:`AnswerPart`
+    OPTIONAL richer-send forms (``time_zone`` rides a ``schema``: the zone of the people the form is
+    sent to) — FULL parity with the turn answer path's :class:`AnswerPart`
     vocabulary: when any is set
     the reply is stored as a single rich :class:`AnswerPart` (``message=text`` carrying the
     rich fields), so the delivery machine sends the operator's message with
@@ -90,6 +92,7 @@ async def operator_send(
         and header is None
         and footer is None
         and schema is None
+        and time_zone is None
     ):
         answer: str = text
         answer_parts: list[AnswerPart] | None = None
@@ -106,6 +109,7 @@ async def operator_send(
                     header=header,
                     footer=footer,
                     schema=schema,
+                    time_zone=time_zone,
                 )
             ]
         )

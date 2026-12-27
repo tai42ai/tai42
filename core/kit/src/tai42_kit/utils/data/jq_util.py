@@ -7,7 +7,7 @@ keeps serving while a program runs and a runaway program is stopped. The program
 per-worker compiled cache live in :mod:`~tai42_kit.utils.data.jq_worker`.
 
 The author's program's failure — it does not compile, it raised while it ran, it ran past
-``JQ_TIMEOUT_SECONDS``, it is larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``, or it emitted nothing where a value is
+``JQ_TIMEOUT_SECONDS``, it is heavier than ``JQ_COMPILED_CACHE_BYTES``, or it emitted nothing where a value is
 required — raises a :class:`~tai42_kit.utils.data.jq_errors.JqProgramError` (``JqCompileError``,
 ``JqEvaluationError``, ``JqBudgetExceededError``, ``JqCacheBoundError``, ``JqNoOutputError``): bad input, never a
 transport failure. A failure of the pool to run it raises the pool's own error and is never reworded here. A caller
@@ -241,7 +241,7 @@ async def compile_check(
     the run acts as or null, is declared for every program; ``variables`` naming it raises a plain ``ValueError``.
     The compile runs in a compute worker under
     ``JQ_TIMEOUT_SECONDS`` (:class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` past it)
-    and leaves the program in that worker's cache. A program larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``
+    and leaves the program in that worker's cache. A program heavier than ``JQ_COMPILED_CACHE_BYTES``
     raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
     library = await current_library()
@@ -268,8 +268,8 @@ async def _evaluate(
 
     The worker is sent the program's digest and the envelope text; only when it holds no program under that
     digest is the program sent, composed there as :func:`compile_check` says, compiled and cached. Past
-    ``JQ_TIMEOUT_SECONDS`` raises :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError`; a program larger
-    than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
+    ``JQ_TIMEOUT_SECONDS`` raises :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError`; a program heavier
+    than ``JQ_COMPILED_CACHE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`.
     """
     library = await current_library()
     program = JqProgram(expression, prelude, _bound_names(variables), tuple(functions))
@@ -303,8 +303,8 @@ async def run_jq_first(
     """Compile (cached per worker) and evaluate ``expression`` over ``payload`` in a compute worker.
 
     Bounded by ``JQ_TIMEOUT_SECONDS`` (the worker is killed past it and
-    :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` raises); a program larger than
-    ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`; returns
+    :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` raises); a program heavier than
+    ``JQ_COMPILED_CACHE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`; returns
     the first emitted value.
 
     ``variables`` predeclares named jq variables: each key ``k`` is readable as ``$k`` in

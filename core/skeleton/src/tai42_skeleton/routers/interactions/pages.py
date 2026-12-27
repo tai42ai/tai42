@@ -80,12 +80,12 @@ def _render_confirm_page(wording: Wording | None) -> str:
     label = html.escape(confirm) if confirm else "Confirm"
     return (
         "<!doctype html>\n"
-        f'<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'
+        f'<html><head><meta charset="utf-8"><title>{title}</title>\n'
         f"{_PAGE_STYLE}"
         "button{font-size:1rem;padding:.6rem 1.4rem}</style></head><body>\n"
-        f"<h1>{title}</h1>\n"
-        f"<p>{sentence}</p>\n"
-        f'<form method="post"><button type="submit">{label}</button></form>\n'
+        f'<h1 dir="auto">{title}</h1>\n'
+        f'<p dir="auto">{sentence}</p>\n'
+        f'<form method="post"><button type="submit" dir="auto">{label}</button></form>\n'
         "</body></html>\n"
     )
 
@@ -101,10 +101,10 @@ def _render_done_page(wording: Wording | None) -> str:
     sentence = html.escape(body) if body else ALREADY_ANSWERED_TEXT
     return (
         "<!doctype html>\n"
-        f'<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'
+        f'<html><head><meta charset="utf-8"><title>{title}</title>\n'
         f"{_PAGE_STYLE}</style></head><body>\n"
-        f"<h1>{title}</h1>\n"
-        f"<p>{sentence}</p>\n"
+        f'<h1 dir="auto">{title}</h1>\n'
+        f'<p dir="auto">{sentence}</p>\n'
         "</body></html>\n"
     )
 
@@ -124,9 +124,9 @@ def _render_awaiting_page(wording: Wording | None) -> str:
     sentence = html.escape(body) if body else "Answer this question by replying on the channel where you received it."
     return (
         "<!doctype html>\n"
-        f'<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'
+        f'<html><head><meta charset="utf-8"><title>{title}</title>\n'
         f"{_PAGE_STYLE}</style></head><body>\n"
-        f"<h1>{h1}</h1>\n"
-        f"<p>{sentence}</p>\n"
+        f'<h1 dir="auto">{h1}</h1>\n'
+        f'<p dir="auto">{sentence}</p>\n'
         "</body></html>\n"
     )

@@ -2,8 +2,8 @@
 
 Each program error is the author's input failing, never the platform's transport: they are stamped
 ``BAD_INPUT`` and carry no transport marker. A failure of the compute pool that runs the
-program is the pool's own error and never one of these. A program larger than
-``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`JqCacheBoundError`: the program is over a configured deployment
+program is the pool's own error and never one of these. A program heavier than
+``JQ_COMPILED_CACHE_BYTES`` raises :class:`JqCacheBoundError`: the program is over a configured deployment
 limit, as with the budget.
 """
 
@@ -56,17 +56,17 @@ class JqNoOutputError(JqProgramError):
 
 
 class JqCacheBoundError(JqProgramError):
-    """A program is larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``, the most program source a compiled cache holds.
+    """A program is heavier than ``JQ_COMPILED_CACHE_BYTES``, the most memory a compiled cache holds.
 
-    The program is over a configured deployment limit, as with the budget. The message names the program's size
+    The program is over a configured deployment limit, as with the budget. The message names the program's weight
     and the bound.
     """
 
     @classmethod
-    def over_bound(cls, what: str, size: int, bound: int) -> "JqCacheBoundError":
-        """The error for ``what`` (the jq text a cache would hold) of ``size`` bytes over ``bound``."""
+    def over_bound(cls, weight: int, bound: int) -> "JqCacheBoundError":
+        """The error for a program of ``weight`` bytes over ``bound``."""
         return cls(
-            f"jq {what} is {size} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES={bound}; "
+            f"jq program takes about {weight} bytes of memory compiled, over JQ_COMPILED_CACHE_BYTES={bound}; "
             "raise the bound or shrink the program"
         )
 

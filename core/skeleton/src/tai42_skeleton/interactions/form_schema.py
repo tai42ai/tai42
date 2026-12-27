@@ -8,7 +8,8 @@ the human fills and submits. Only a schema that renders into such a form is
 allowed: root ``{"type": "object"}`` with a non-empty ``properties`` map; every
 property a scalar (``string``/``boolean``/``integer``/``number``) OR an array whose
 ``items`` are strings (a multiple-choice field); ``enum`` only on a ``string``
-property (or on an array's string ``items``), a non-empty list of strings;
+property (or on an array's string ``items``), a non-empty list of strings, or in its place a
+``oneOf`` that names each choice (``{"const": <value>, "title": <name>, "description": <second line>}``);
 ``format`` only on a ``string`` property, one of ``date``/``time``/``date-time``/``email``
 (any other ``format`` value, or a ``format`` on a non-string property, is refused
 naming the property); a ``required`` list, when present, naming only declared
@@ -20,9 +21,9 @@ be rendered into a control and is refused, naming the offending property.
 
 A date property (a ``string`` with ``format`` ``date``/``date-time``) MAY carry
 platform date-constraint keys: ``minDate``/``maxDate`` (``YYYY-MM-DD`` bounds,
-inclusive) and ``unavailableDates`` (a list of ``YYYY-MM-DD`` strings and/or
-lowercase weekday names that are excluded). A date RANGE is TWO ordinary date
-fields: the END field names its start field in ``rangeStart`` and carries the
+inclusive) and ``unavailableDates`` (a list of ``YYYY-MM-DD`` strings,
+lowercase weekday names and/or ``{"from": ..., "to": ...}`` periods that are excluded). A date
+RANGE is TWO ordinary date fields: the END field names its start field in ``rangeStart`` and carries the
 span bounds ``minDays``/``maxDays`` (inclusive day counts). Each field's answer
 stays the plain date string its type declares; the END's ordering + span is
 enforced at the single answer facet from the two submitted values. The build-time
@@ -62,23 +63,25 @@ kind a channel draws for it (``text``/``numeric``/``decimal``/``tel``/``email``/
 keeps ``"007"``) and the answer is still validated against ``type``/``pattern``/
 ``format`` alone. Each channel draws the kind's control where it has one and degrades
 to a plain text field by its documented rule where it does not. ``inputMode`` on a
-non-string property, an unknown value, or ``inputMode`` alongside an ``enum`` or a
-``format`` (which already select the control) — or on an array's ``items`` — is
+non-string property, an unknown value, or ``inputMode`` alongside an ``enum``, a choice
+``control`` or a ``format`` (which already select the control) — or on an array's ``items`` — is
 refused naming the property.
 
-A ``string`` or array-of-strings property MAY carry a ``control`` keyword naming the
-CONTROL a surface draws in place of its shape's default: ``chips`` draws a choice (a
-string ``enum``, or an array whose string ``items`` declare an ``enum``) as a chip
-grid; ``textarea`` draws a ``string`` as a multi-line text control. It changes what
-is DRAWN, never what is accepted — the value and its validation stay the property's.
-Each channel draws the control where it has one and degrades to the shape's default
-control by its documented rule where it does not. ``control`` outside the set
-(``chips``/``textarea``), ``chips`` on a non-choice or a choice with no declared
-list, ``textarea`` on a non-string or alongside an ``enum``/``format``/``inputMode``
-(which already select the control), or ``control`` on an array's ``items`` — is
-refused naming the property. ``maxLength``/``minLength`` are drawn where the control
-can show them and enforced at the answer door; a ``minLength`` above ``maxLength`` is
-a constraint no answer could meet and is refused.
+A ``string`` or array-of-strings property MAY carry a ``control`` keyword naming the CONTROL a
+surface draws in place of its shape's default: ``chips`` draws a choice (a string, or an array of
+strings) as a chip grid; ``dropdown`` draws such a choice as a dropdown and ``radio`` the one choice
+of a string as round buttons, whatever the length of its list; ``textarea`` draws a ``string`` as a
+multi-line text control. It changes what is DRAWN, never what is accepted — the value and its
+validation stay the property's. Each channel draws the control where it has one and degrades to the
+shape's default control by its documented rule where it does not. A choice control on a property
+that declares no list says that the list comes with the send; the send that brings none is
+refused (``check_form_data``). ``control`` outside the set
+(``chips``/``textarea``/``dropdown``/``radio``), ``chips`` or ``dropdown`` on a property that is
+neither a string nor an array of strings, ``radio`` on a non-string, ``textarea`` on a non-string or
+alongside a choice list, a ``format`` or an ``inputMode`` (which already select the control), or ``control`` on
+an array's ``items`` — is refused naming the property. ``maxLength``/``minLength`` are drawn where
+the control can show them and enforced at the answer door; a ``minLength`` above ``maxLength`` is a
+constraint no answer could meet and is refused.
 
 The ask-time guard (``ask``) and the callback form renderer share this ONE
 walk, so the shared subset is judged by a single rule set. Channel-SPECIFIC limits
@@ -91,7 +94,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Mapping
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, assert_never
 
 import jsonschema
 from jsonschema.protocols import Validator
@@ -101,6 +104,11 @@ from tai42_contract.interactions.models import (
     FormInputMode,
     check_form_date_rules,
     check_form_property_names,
+    check_named_choices,
+    choice_schema,
+    declared_choices,
+    has_choice_control,
+    named_choices,
 )
 from tai42_kit.interactions.form_vocabulary import TIME_OF_KEY, VISIBLE_WHEN_OPS, drawn_number_bounds
 from tai42_kit.utils.data.json_schema_util import check_plain_json, check_schema_rules, schema_validator_class
@@ -118,14 +126,20 @@ _FORM_CONTROLS = tuple(control.value for control in FormControl)
 _STRING_FORMATS = ("date", "time", "date-time", "email")
 
 
+def _draws_choice(prop: dict[str, Any]) -> bool:
+    # Whether the property draws a choice control: it declares a list, or asks for a control that takes one.
+    return prop.get("enum") is not None or declared_choices(prop) is not None or has_choice_control(prop)
+
+
 def _validate_array_items(name: str, prop: dict[str, Any]) -> None:
     # An array property renders a multiple-choice control only when its ``items`` are
     # strings (optionally an ``enum`` of strings); any other item schema carries no
-    # control and is refused naming the property, as is an ``enum`` on the array itself, whose
+    # control and is refused naming the property, as is a choice list on the array itself, whose
     # choices would each be a whole list.
-    if prop.get("enum") is not None:
+    own = "an enum" if prop.get("enum") is not None else "a oneOf" if named_choices(prop) is not None else None
+    if own is not None:
         raise ValueError(
-            f"form schema property {name!r} is an array with an enum of its own; its choices belong on its 'items'"
+            f"form schema property {name!r} is an array with {own} of its own; its choices belong on its 'items'"
         )
     items = prop.get("items")
     if not isinstance(items, dict):
@@ -147,6 +161,7 @@ def _validate_array_items(name: str, prop: dict[str, Any]) -> None:
             raise ValueError(f"form schema property {name!r} items enum must be a non-empty list")
         if not all(isinstance(choice, str) for choice in enum):
             raise ValueError(f"form schema property {name!r} items enum must contain only strings")
+    check_named_choices(f"form schema property {name!r} items", items)
 
 
 def _validate_scalar_string(name: str, prop: dict[str, Any], ptype: Any) -> None:
@@ -161,6 +176,8 @@ def _validate_scalar_string(name: str, prop: dict[str, Any], ptype: Any) -> None
                 f"form schema property {name!r} has unsupported format {fmt!r}; a channel form allows "
                 f"only {', '.join(_STRING_FORMATS)}"
             )
+    if ptype == "string":
+        check_named_choices(f"form schema property {name!r}", prop)
     enum = prop.get("enum")
     if enum is None:
         return
@@ -176,8 +193,8 @@ def _validate_input_mode(name: str, prop: dict[str, Any], ptype: Any) -> None:
     # The optional ``inputMode`` keyword names the keyboard/input kind a channel draws for a
     # ``string`` field (one of ``_INPUT_MODES``). It is a rendering hint, never a validator —
     # refused loudly where no control could draw it: on a non-string property, for a value
-    # outside the set (including a non-string value), or alongside an ``enum`` or a ``format``
-    # that already selects the control. Absent means a plain text field.
+    # outside the set (including a non-string value), or alongside an ``enum``, a choice control or a
+    # ``format`` that already selects the control. Absent means a plain text field.
     mode = prop.get("inputMode")
     if mode is None:
         return
@@ -188,9 +205,9 @@ def _validate_input_mode(name: str, prop: dict[str, Any], ptype: Any) -> None:
             f"form schema property {name!r} has unsupported inputMode {mode!r}; a channel form allows "
             f"only {', '.join(_INPUT_MODES)}"
         )
-    if prop.get("enum") is not None:
+    if _draws_choice(prop):
         raise ValueError(
-            f"form schema property {name!r} carries inputMode alongside an enum; a choice control draws no keyboard"
+            f"form schema property {name!r} carries inputMode alongside a choice; a choice control draws no keyboard"
         )
     if prop.get("format") is not None:
         raise ValueError(
@@ -199,24 +216,20 @@ def _validate_input_mode(name: str, prop: dict[str, Any], ptype: Any) -> None:
         )
 
 
-def _validate_chips_control(name: str, prop: dict[str, Any], ptype: Any) -> None:
-    # ``control: chips`` draws a choice as a chip grid, so it needs a choice to draw: a
-    # ``string`` (or an array of string ``items``) that declares an ``enum`` (a per-send
-    # option list may replace it). Any other shape, or a choice with no declared list, is
-    # refused naming the property.
-    items = prop.get("items")
-    is_string = ptype == "string"
-    is_string_array = ptype == "array" and isinstance(items, dict) and items.get("type") == "string"
-    if not (is_string or is_string_array):
+def _validate_choice_control(name: str, prop: dict[str, Any], control: FormControl) -> None:
+    # A control that draws a choice sits on a property that can hold a choice list. One that
+    # declares no list is admitted: its list comes with the send, whose own check asks for it.
+    if choice_schema(prop) is None:
         raise ValueError(
-            f"form schema property {name!r} has control 'chips' but is not a string or an array of strings"
+            f"form schema property {name!r} has control '{control}' but is not a string or an array of strings"
         )
-    # The choice list lives on the property itself for a string, on its ``items`` for an array.
-    enum_source = prop if is_string else (items if isinstance(items, dict) else {})
-    if enum_source.get("enum") is None:
+
+
+def _validate_radio_control(name: str, ptype: Any) -> None:
+    if ptype not in ("string", "boolean"):
         raise ValueError(
-            f"form schema property {name!r} has control 'chips' but declares no enum; a chip grid needs a "
-            f"declared choice list (a per-send option list may replace it)"
+            f"form schema property {name!r} has control 'radio' but is not a string or a boolean; an array of strings "
+            f"draws its checkbox group, or control 'dropdown'"
         )
 
 
@@ -227,9 +240,9 @@ def _validate_textarea_control(name: str, prop: dict[str, Any], ptype: Any) -> N
     # the plain keyboard). Each is refused naming the property.
     if ptype != "string":
         raise ValueError(f"form schema property {name!r} has control 'textarea' but is not a 'string' property")
-    if prop.get("enum") is not None:
+    if _draws_choice(prop):
         raise ValueError(
-            f"form schema property {name!r} carries control 'textarea' alongside an enum; a choice control "
+            f"form schema property {name!r} carries control 'textarea' alongside a choice list; a choice control "
             f"draws no text area"
         )
     if prop.get("format") is not None:
@@ -246,8 +259,8 @@ def _validate_textarea_control(name: str, prop: dict[str, Any], ptype: Any) -> N
 
 def _validate_control(name: str, prop: dict[str, Any], ptype: Any) -> None:
     # The optional ``control`` keyword overrides the default control a surface draws for a
-    # property's shape (``chips`` for a choice, ``textarea`` for multi-line text). It changes
-    # what is DRAWN, never what is accepted. A value outside the set is refused naming the
+    # property's shape (``chips``, ``dropdown`` or ``radio`` for a choice, ``textarea`` for multi-line text).
+    # It changes what is DRAWN, never what is accepted. A value outside the set is refused naming the
     # property; the per-control shape rules are checked below.
     control = prop.get("control")
     if control is None:
@@ -257,10 +270,15 @@ def _validate_control(name: str, prop: dict[str, Any], ptype: Any) -> None:
             f"form schema property {name!r} has unsupported control {control!r}; a channel form allows "
             f"only {', '.join(_FORM_CONTROLS)}"
         )
-    if control == FormControl.CHIPS:
-        _validate_chips_control(name, prop, ptype)
-    else:
-        _validate_textarea_control(name, prop, ptype)
+    match FormControl(control):
+        case FormControl.CHIPS | FormControl.DROPDOWN as choice_control:
+            _validate_choice_control(name, prop, choice_control)
+        case FormControl.RADIO:
+            _validate_radio_control(name, ptype)
+        case FormControl.TEXTAREA:
+            _validate_textarea_control(name, prop, ptype)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _validate_length_bounds(name: str, prop: dict[str, Any]) -> None:
@@ -532,19 +550,59 @@ def validate_channel_form_schema(schema: dict) -> None:
     channel_form_fields(schema)
 
 
-def check_channel_form(channel_obj: Channel, schema: dict[str, Any], question: str) -> None:
+def check_channel_form(
+    channel_obj: Channel, schema: dict[str, Any], question: str, time_zone: str | None = None
+) -> None:
     """Refuse a form ``schema`` the channel ``channel_obj`` cannot draw with ``question``.
 
     The one channel form check every door that draws a form on a channel runs: the shared
     subset walk (:func:`validate_channel_form_schema`), then the channel's OPTIONAL
     ``validate_form_schema(schema, question)`` hook, which enforces the medium's own limits
-    (reserved names, per-medium caps, question-text caps). The hook is not called when the walk
-    refuses. Raises the walk's or the hook's ``ValueError`` unchanged.
+    (reserved names, per-medium caps, question-text caps), then :func:`_check_clock_conditions` in the
+    form's ``time_zone``. The hook is not called when the walk refuses. Raises the ``ValueError`` of
+    the one that refuses unchanged.
     """
     validate_channel_form_schema(schema)
     validate_form_schema = getattr(channel_obj, "validate_form_schema", None)
     if validate_form_schema is not None:
         validate_form_schema(schema, question)
+    if time_zone is not None and not getattr(channel_obj, "supports_form_date_time", False):
+        _check_clock_conditions(schema)
+
+
+def _check_clock_conditions(schema: dict[str, Any]) -> None:
+    # A form that reads its date and time as a clock time holds no instant to compare with a value; a
+    # date and time picked from a list is the list's own value.
+    properties = schema.get("properties")
+    props = properties if isinstance(properties, dict) else {}
+    for name, prop in props.items():
+        predicate = prop.get("visibleWhen") if isinstance(prop, dict) else None
+        if not isinstance(predicate, dict) or "notEmpty" in predicate:
+            continue
+        compared = props.get(predicate.get("field"))
+        if not isinstance(compared, dict) or compared.get("format") != "date-time":
+            continue
+        if compared.get("control") is None and declared_choices(compared) is None:
+            raise ValueError(
+                f"form property {name!r}: visibleWhen compares the date-time {predicate['field']!r} with a value; "
+                "this channel reads it as a clock time and can only show a field once it is filled (notEmpty)"
+            )
+
+
+def check_form_time_zone(channel: str, channel_obj: Channel, schema: dict[str, Any], time_zone: str | None) -> None:
+    """Refuse a date and time on a channel that reads a clock time, asked without a ``time_zone`` to read it in.
+
+    A channel that declares no ``supports_form_date_time`` hands back what the person's clock shows,
+    which names no instant by itself.
+    """
+    if time_zone is not None or getattr(channel_obj, "supports_form_date_time", False):
+        return
+    properties = schema.get("properties")
+    props = properties.values() if isinstance(properties, dict) else ()
+    if any(isinstance(prop, dict) and prop.get("format") == "date-time" for prop in props):
+        raise ValueError(
+            f"channel {channel!r} reads a date-time as a clock time without a zone; set time_zone on the ask"
+        )
 
 
 def paired_time(date_name: str, properties: Mapping[str, Any]) -> str | None:

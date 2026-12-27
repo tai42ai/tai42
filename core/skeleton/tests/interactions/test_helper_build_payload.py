@@ -158,8 +158,10 @@ def test_delivery_frame_carries_reactions():
         on_mismatch=AnswerMismatchPolicy.RETRY,
         callback_url="https://cb.example/x",
         timeout_at=datetime.now(UTC) + timedelta(seconds=60),
+        time_zone="Asia/Jerusalem",
     )
     assert frame.reactions == FormReactions(field_changed=["c"])
+    assert frame.time_zone == "Asia/Jerusalem"
 
 
 @pytest.mark.parametrize(("options", "carried"), [([], None), (["yes please"], ["yes please"])])
@@ -354,7 +356,10 @@ async def test_ask_refuses_a_nested_pattern_properties_key_naming_its_property(e
     ("prop", "message"),
     [
         ({"type": "string", "format": "date", "rangeStart": "ghost"}, "rangeStart names undeclared property 'ghost'"),
-        ({"type": "string", "format": "date", "minDate": "soon"}, "minDate must be a YYYY-MM-DD date, got 'soon'"),
+        (
+            {"type": "string", "format": "date", "minDate": "soon"},
+            "minDate must be a YYYY-MM-DD date or today, today+N or today-N (N whole days), got 'soon'",
+        ),
         ({"type": "string", "timeOf": "end"}, "carries timeOf but is not a time property"),
     ],
 )

@@ -14,9 +14,10 @@ from functools import lru_cache
 from typing import Final
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
+from tai42_kit.utils.data.jq_reads.free_calls import free_calls
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize, walk_tokens
 
-__all__ = ["PreludeDef", "prelude_definitions", "reach", "reached_prelude_defs"]
+__all__ = ["PreludeDef", "ReadDefs", "prelude_definitions", "reach", "reached_prelude_defs", "read_defs"]
 
 _OPENERS: Final = frozenset({"(", "[", "{"})
 _CLOSERS: Final = frozenset({")", "]", "}"})
@@ -53,6 +54,32 @@ class _PreludeDefs:
     by_name: Mapping[str, tuple[PreludeDef, ...]]
     unreadable: str | None
     """Why the prelude cannot be split into its defs, when it cannot."""
+
+
+@dataclass(frozen=True)
+class ReadDefs:
+    """A text of defs, read: what a program that carries it is analysed with."""
+
+    tokens: tuple[Token, ...]
+    """Its tokens, without the ``eof`` that ends them."""
+    calls: frozenset[str]
+    """The ``name/arity`` it calls free."""
+    refusal: str | None
+    """Why it is not a run of top-level defs, when it is not."""
+
+
+def read_defs(text: str) -> ReadDefs:
+    """The defs of ``text``, read.
+
+    Raises :class:`UnboundedProgramError` for a text that cannot be tokenized or read for its calls.
+    """
+    tokens = tokenize(text)
+    calls = free_calls(tokens[:-1])
+    try:
+        prelude_definitions(tokens)
+    except UnboundedProgramError as exc:
+        return ReadDefs(tuple(tokens[:-1]), calls, f"{exc.reason} in the prelude")
+    return ReadDefs(tuple(tokens[:-1]), calls, None)
 
 
 @lru_cache(maxsize=1024)

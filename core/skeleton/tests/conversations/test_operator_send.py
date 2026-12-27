@@ -264,6 +264,7 @@ async def test_operator_send_with_schema_stores_a_rich_part_and_delivers_it(env,
         text="fill this in",
         operator_principal="op-1",
         schema=schema,
+        time_zone="Europe/Paris",
     )
     await _settle()
 
@@ -275,6 +276,7 @@ async def test_operator_send_with_schema_stores_a_rich_part_and_delivers_it(env,
     # The delivered notification carries the operator's schema (final chunk of the part).
     assert channel.sends[0].message == "fill this in"
     assert channel.sends[0].schema == schema
+    assert record.answer_parts[0].time_zone == channel.sends[0].time_zone == "Europe/Paris"
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 

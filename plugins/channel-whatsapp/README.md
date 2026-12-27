@@ -129,13 +129,23 @@ renders as an in-chat **WhatsApp Flow** — one screen of typed fields the human
 fills and submits: a `string` becomes a text field, a `string` with a short
 `enum` a **radio group** (a longer enum, or a per-send option list, a dropdown),
 an **array of strings** a **checkbox group** (multiple choice), a `boolean` an
-opt-in toggle, and an `integer`/`number` a numeric text field. A `control: chips`
+opt-in toggle (under `control: radio`, two radio buttons that stay unanswered until one is
+picked), and an `integer`/`number` a numeric text field. A `control: chips`
 choice draws a **chip grid** (`ChipsSelector`) — single-pick for a string `enum`,
 multi-pick for an array — for Meta's 2–20 choices, else it **degrades** to the
 default control (the radio/dropdown or checkbox group) for that shape. Whether a field
 draws chips is decided by its schema `enum`, so a send (or a reaction update) whose
 per-send option list for a chip grid has fewer than 2 or more than 20 entries is
-refused, naming the property and the count. A
+refused, naming the property and the count. A `control: dropdown` choice draws a
+**dropdown** for a string `enum` of any length; WhatsApp has no dropdown that takes
+several choices, so an array of strings keeps its **checkbox group**. A
+`control: radio` string draws a **radio group** of up to 20 choices, the most
+WhatsApp draws; a longer list is refused, naming the property and the count. Choices
+declared with names (a `oneOf` of `const` and `title` in place of `enum`) show the name
+and submit the value. A
+property with one of these controls may declare no choices: its list then comes with
+each send (`data.options`), a send that brings none is refused, and a `chips` one draws
+the default control. A
 `control: textarea` string draws a **multi-line text area**, and a declared
 `maxLength`/`minLength` is drawn as the field's character limit (`max-chars`/
 `min-chars` on a single-line field, `max-length` on the text area) as well as
@@ -148,7 +158,10 @@ field. `inputMode` only chooses the keyboard — the value is always submitted a
 the typed string, never coerced. A `string` with
 `format: date` renders a **CalendarPicker**, bounded by the platform date
 constraints it carries (`minDate`/`maxDate`, `unavailableDates`); a `format: date-time`
-field's same constraints are checked by the data endpoint, as are those of a
+field is drawn as that calendar and a **time** under it when the ask names its `time_zone` (the
+answer is one instant in that zone; a field shown for one exact date and time is refused there),
+else as one text field that takes the instant with its offset. Such a text field's same
+constraints are checked by the data endpoint, as are those of a
 `format: date` field drawn as a choice (one with an `enum` or per-send options). For both, the published
 Flow holds only which of those bounds a field has; their values ride each send's
 form data, so forms that differ only in a date bound's value share one Flow. A declared
@@ -186,8 +199,11 @@ no second-line slot, so on a chip grid it is folded onto the chip's title after 
 (`Gold — 2-3 days`), which Meta leaves uncapped.
 A page's **display blocks** (heading/body/
 image, each static or a reaction-filled slot) render ahead of its inputs, a
-**review** page shows a generic readback of the entered values (a boolean reads back
-as the sender's `true_label` / `false_label`, else *Yes* / *No*, baked into the Flow),
+**review** page shows a generic readback of the values entered on the pages before it (a choice
+field is drawn as its own control again, disabled, showing the picks by name; a review of more than Meta's 50 components on a
+screen is refused before anything is sent; every other field is a line of text, and a boolean reads back
+as the sender's `true_label` / `false_label`, else *Yes* / *No*, baked into the Flow; one
+drawn as radio buttons and left unpicked reads back empty),
 and a field with
 a `visibleWhen` predicate is shown/hidden by client-side `If`s — one per value
 when it is shown for several of a controlling field's values (a single `If`
@@ -497,7 +513,7 @@ status is acknowledged, never retried.
 | One pending question per `(phone_number_id, wa_id)` pair | A second concurrent `ask` over this channel fails loudly with `PendingReplyExistsError` while the first is unanswered/unexpired. The pair is released at once when the platform withdraws the first question (a cancel, a route's `cancel_expr`, or an erase of its thread, route or person); nothing is sent to the participant |
 | Freeform sends need the 24h window | A freeform send (question, reply, media) outside the human's 24-hour session window is rejected by Meta (error 131047), synchronously as a delivery error or asynchronously as a `failed` status. A template is the only send Meta accepts outside the window. The reported `turn.reply_window` is read once per tool turn, so a turn that runs past `closes_at` may still see `open`; a client message whose `timestamp` is missing or unreadable opens no window and logs a warning |
 | Single send attempt per part | A transient Cloud API outage fails the send instead of retrying (no idempotency key → a blind retry risks double-messaging). A multi-part media send that fails on the Nth part raises naming the wamids already delivered |
-| Form schema is a flat object subset | A `form` ask's answer schema is a top-level `object` whose properties are `string`, `string`+`enum`, an **array of strings** (a multiple-choice field), `boolean`, `integer`, or `number`. The platform enforces this subset at ask-time, so nested objects, arrays of non-strings, and `oneOf`/`anyOf` are refused before the question is stored; the Flow mapping refuses them defensively too, and additionally rejects a property named `flow_token` — Meta reserves that key on the Flow response, so a field of that name is unanswerable on this channel. An **endpoint-driven** form additionally reserves the property names `tai42_event`, `tai42_field`, and `tai42_page` (its data-exchange event markers) any name spelled like another field's screen-data carrier (`<field>__init`, `__ds`, `__err`, `__invalid`, `__required`, `__val`, `__min`, `__max`, `__unavailable`, `__days`) or like a form-line carrier (`tai42_error_line`, `tai42_update_failed`), and any name spelled like a display slot's screen-data key (`slot_<slot>`), and refuses a form where a per-case control's name (`<field>__<value>`) is spelled like a property, another field's control, a marker, a carrier or a slot key, or is drawn by two fields |
+| Form schema is a flat object subset | A `form` ask's answer schema is a top-level `object` whose properties are `string`, `string`+`enum`, an **array of strings** (a multiple-choice field), `boolean`, `integer`, or `number`. The platform enforces this subset at ask-time, so nested objects, arrays of non-strings, and `oneOf`/`anyOf` are refused before the question is stored; the Flow mapping refuses them defensively too, and additionally rejects a property named `flow_token` — Meta reserves that key on the Flow response, so a field of that name is unanswerable on this channel. An **endpoint-driven** form additionally reserves the property names `tai42_event`, `tai42_field`, and `tai42_page` (its data-exchange event markers) any name spelled like another field's screen-data carrier (`<field>__init`, `__ds`, `__err`, `__invalid`, `__required`, `__val`, `__min`, `__max`, `__unavailable`, `__days`, `__when_<n>`) or like a form-line carrier (`tai42_error_line`, `tai42_update_failed`), and any name spelled like a display slot's screen-data key (`slot_<slot>`), and refuses a form where a per-case control's name (`<field>__<value>`) is spelled like a property, another field's control, a marker, a carrier or a slot key, or is drawn by two fields |
 | Template audio header unsupported | A `ChannelTemplate` maps `header_media` (image/video/document), `body_parameters`, and quick-reply/url `buttons` onto the template-message components. An **audio** `header_media` has no Cloud API template representation and is refused loudly (`ChannelInputError`); an audio interactive **header** on a notification is instead sent as its own message ahead of the interactive |
 | No timestamp in Meta's signature scheme | Replay of a captured request validates forever for that body; `wamid` dedupe (48h default window) + HTTPS are the guards (a Meta protocol property) |
 

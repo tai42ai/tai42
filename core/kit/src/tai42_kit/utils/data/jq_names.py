@@ -14,7 +14,8 @@ from cachetools import LRUCache
 
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import JqLibrary, current_library, pinned
-from tai42_kit.utils.data.jq_reads import ReadSet, parse
+from tai42_kit.utils.data.jq_reads import ReadSet
+from tai42_kit.utils.data.jq_reads.program import parse_with_defs
 from tai42_kit.utils.data.jq_util import run_with_library
 from tai42_kit.utils.data.jq_worker import calls_nothing_defines
 
@@ -70,10 +71,10 @@ def _read(library: JqLibrary, text: str, fields: Sequence[str] | None) -> ReadSe
         named = ", ".join(sorted(undefined))
         return ReadSet.whole(f"calls {named}, which no library or template defines", fields=fields)
     try:
-        prelude = library.compose(text, "").prelude
+        composition = library.compose(text, "")
     except JqLibraryError as exc:
         return ReadSet.whole(str(exc), fields=fields)
-    return parse(text, prelude).analyse(fields)
+    return parse_with_defs(text, [definition.read for definition in composition.defs]).analyse(fields)
 
 
 def _digest(text: str) -> str:

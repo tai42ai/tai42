@@ -3,7 +3,13 @@
 import pytest
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
-from tai42_kit.utils.data.jq_reads.prelude_defs import prelude_definitions, reach, reached_prelude_defs
+from tai42_kit.utils.data.jq_reads.prelude_defs import (
+    ReadDefs,
+    prelude_definitions,
+    reach,
+    reached_prelude_defs,
+    read_defs,
+)
 from tai42_kit.utils.data.jq_reads.tokens import tokenize
 
 _PRELUDE = (
@@ -99,3 +105,21 @@ def test_reach_follows_onward_names_once_each() -> None:
     edges = {"a": [("a", "b")], "b": [("b", "c"), ("b", "a")], "c": [("c", "")], "d": [("d", "")]}
     reached = reach(["a", "unknown"], edges, lambda item: [item[1]] if item[1] else [])
     assert reached == [("a", "b"), ("b", "c"), ("b", "a"), ("c", "")]
+
+
+def test_a_text_of_defs_is_read_for_its_tokens_and_the_calls_it_makes() -> None:
+    read = read_defs("def f($p): def g: h(1); g | $p | base;")
+    assert (read.calls, read.refusal) == (frozenset({"h/1", "base/0"}), None)
+    assert list(read.tokens) == tokenize("def f($p): def g: h(1); g | $p | base;")[:-1]
+
+
+def test_an_empty_text_is_read_as_no_defs() -> None:
+    assert read_defs("  \n") == ReadDefs((), frozenset(), None)
+
+
+def test_a_text_that_goes_on_past_its_defs_is_read_with_the_refusal() -> None:
+    read = read_defs("def f: g; h")
+    assert (read.calls, read.refusal) == (
+        frozenset({"g/0", "h/0"}),
+        "an unexpected 'h' (expected 'def') in the prelude",
+    )

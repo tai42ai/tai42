@@ -17,6 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     AnswerFormat,
     AnswerMismatchError,
+    InteractionRequest,
     QuestionFormat,
     SuspendedInteraction,
     reset_resume_continuation_tool,
@@ -32,7 +33,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.answer_check import check_answer
-from tai42_skeleton.interactions.question_format import QuestionArguments, question_format
+from tai42_skeleton.interactions.question_format import QuestionArguments, question_format, stored_question
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
 from .._deployment_settings import set_public_base_url
@@ -80,8 +81,10 @@ def settings(monkeypatch, fake_redis, fake_client_ctx) -> InteractionsSettings:
     return settings
 
 
-async def _stored_payload(fake_redis, settings: InteractionsSettings, answer_format: str, **arguments: Any) -> Any:
-    """The ``format_payload`` the live ask door stores for these arguments."""
+async def _stored(
+    fake_redis, settings: InteractionsSettings, answer_format: str, **arguments: Any
+) -> InteractionRequest:
+    """The question the live ask door stores for these arguments."""
     link = "https://sign.example/{callback_url}" if answer_format == "external" else None
     # A free ask is answered by the run's caller, so it parks under a caller-addressed ask.
     to = "caller" if answer_format == "free" else "user"
@@ -104,16 +107,16 @@ async def _stored_payload(fake_redis, settings: InteractionsSettings, answer_for
     assert isinstance(parked, SuspendedInteraction)
     state = await InteractionStore(settings.key_prefix).get_state(fake_redis, parked.interaction_id)
     assert state is not None
-    return state.request.format_payload
+    return state.request
 
 
 @pytest.mark.parametrize(("answer_format", "arguments"), _CASES)
 async def test_the_answer_check_view_equals_what_the_live_door_stores(
     fake_redis, settings: InteractionsSettings, answer_format: str, arguments: dict[str, Any]
 ) -> None:
-    stored = await _stored_payload(fake_redis, settings, answer_format, **arguments)
+    stored = (await _stored(fake_redis, settings, answer_format, **arguments)).format_payload
     if answer_format == "external":
-        stored = {key: value for key, value in stored.items() if key not in {"url", "verifier"}} or None
+        stored = {key: value for key, value in (stored or {}).items() if key not in {"url", "verifier"}} or None
 
     assert question_format(answer_format, **arguments) == QuestionFormat(
         answer_format=AnswerFormat(answer_format), format_payload=stored
@@ -198,3 +201,31 @@ def test_a_neutral_consumer_checks_an_answer_through_the_facet_alone() -> None:
         assert tai42_app.interactions.check_answer(view, 42) == 42
         with pytest.raises(AnswerMismatchError, match="is not of type 'integer'"):
             tai42_app.interactions.check_answer(view, "not an integer")
+
+
+async def test_an_ask_keeps_the_time_zone_of_the_people_asked(fake_redis, settings: InteractionsSettings) -> None:
+    request = await _stored(fake_redis, settings, "form", schema=_FORM_SCHEMA, time_zone="Asia/Jerusalem")
+    assert request.time_zone == "Asia/Jerusalem"
+    assert stored_question(request) == question_format("form", schema=_FORM_SCHEMA, time_zone="Asia/Jerusalem")
+
+
+async def test_an_ask_stores_a_prefilled_time_in_the_spelling_its_answer_comes_in(
+    fake_redis, settings: InteractionsSettings
+) -> None:
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time"}}}
+    request = await _stored(fake_redis, settings, "form", schema=schema, data={"values": {"at": "9:30"}})
+    assert (request.format_payload or {})["data"]["values"] == {"at": "09:30"}
+
+
+async def test_an_ask_stores_a_prefilled_clock_time_as_its_zones_instant(
+    fake_redis, settings: InteractionsSettings
+) -> None:
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "date-time"}}}
+    data = {"values": {"at": "2026-07-15T09:30"}}
+    request = await _stored(fake_redis, settings, "form", schema=schema, data=data, time_zone="Asia/Jerusalem")
+    assert (request.format_payload or {})["data"]["values"] == {"at": "2026-07-15T09:30:00+03:00"}
+
+
+async def test_an_ask_naming_no_known_time_zone_is_refused(fake_redis, settings: InteractionsSettings) -> None:
+    with pytest.raises(ValueError, match="'Asia/Nowhere' is not an IANA time zone"):
+        await _stored(fake_redis, settings, "form", schema=_FORM_SCHEMA, time_zone="Asia/Nowhere")

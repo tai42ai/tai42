@@ -2552,3 +2552,37 @@ async def test_an_endpoint_driven_notify_form_without_picture_slots_over_the_ech
     with pytest.raises(ChannelInputError, match=_REFUSED_ENDPOINT_SIZE):
         await WhatsAppChannel().notify(_form_notification(schema=schema, data=_large_option_data()))
     assert fake_httpx.calls == []
+
+
+# --- a date and time is sent as a date and a time ---------------------------------------
+
+
+_AT_SCHEMA = {
+    "type": "object",
+    "properties": {"at": {"type": "string", "format": "date-time", "title": "When"}},
+    "required": ["at"],
+}
+
+
+async def test_a_zoned_ask_sends_its_date_and_time_as_two_fields(
+    reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    import json
+
+    fake_httpx.get_responses.append(flow_list_page())
+    fake_httpx.responses.extend([_flow_created("flow-at"), _published(), _accepted("wamid.AT")])
+    await WhatsAppChannel().deliver(
+        make_delivery(
+            answer_format="form",
+            schema=_AT_SCHEMA,
+            question="When?",
+            time_zone="Asia/Jerusalem",
+            data={"values": {"at": "2026-07-01T06:30:00Z"}, "options": {}},
+        )
+    )
+    flow_json = fake_httpx.calls[0]["json"]["flow_json"]
+    assert "CalendarPicker" in flow_json
+    sent = fake_httpx.calls[2]["json"]["interactive"]["action"]["parameters"]["flow_action_payload"]["data"]
+    assert (sent["at__date__init"], sent["at__time__init"]) == ("2026-07-01", "09:30")
+    pending = json.loads(fake_redis.store[_pending_key()])
+    assert list(pending["schema"]["properties"]) == ["at__date", "at__time"]

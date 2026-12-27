@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from tai42_channel_whatsapp.channel.forms import FLOW_BODY_MAX_CHARS
 from tai42_channel_whatsapp.correlation import reserve_pending
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_components import payload_labels
+from tai42_channel_whatsapp.flows_date_time import split_schema
 from tai42_channel_whatsapp.inbound.forms import (
     _CALLBACK_REJECTION_OPAQUE,
     _FORM_REJECTION_LEAD,
@@ -73,6 +75,11 @@ def test_date_value_passes_the_decode_unchanged():
     prop = {"type": "string", "format": "date"}
     assert coerce_value("2026-09-27", prop) == "2026-09-27"
     assert isinstance(coerce_value("2026-09-27", prop), str)
+
+
+@pytest.mark.parametrize(("picked", "answer"), [("true", True), ("false", False)])
+def test_a_boolean_drawn_as_radio_buttons_is_read_back_from_its_text(picked, answer):
+    assert coerce_value(picked, {"type": "boolean", "control": "radio"}) is answer
 
 
 def test_checkbox_array_value_decodes_as_a_list():
@@ -1336,3 +1343,94 @@ async def test_a_correction_re_send_reuses_the_embedded_stored_picture_without_r
     assert resend["flow_id"] == first["flow_id"] == "flow-stored"
     assert resend["flow_action_payload"] == first["flow_action_payload"]
     assert len(stub_app.media.read_calls) == 1
+
+
+# --- a date and time comes back as one instant --------------------------------------------
+
+
+_SPLIT_SCHEMA = split_schema(
+    {"type": "object", "properties": {"at": {"type": "string", "format": "date-time", "title": "When"}}},
+    (),
+    "Asia/Jerusalem",
+)
+
+
+def _split_reply(**values: str) -> dict[str, Any]:
+    labels = payload_labels(_SPLIT_SCHEMA["properties"])
+    return {labels[name]: value for name, value in values.items()}
+
+
+async def test_an_asks_date_and_time_is_answered_as_the_instant_in_its_zone(handler, channels, fake_redis: FakeRedis):
+    await reserve_pending(
+        PHONE_NUMBER_ID,
+        WA_ID,
+        "https://app.example/api/interactions/callback/ticket-1",
+        datetime.now(UTC) + timedelta(minutes=5),
+        interaction_id="int-1",
+        schema=_SPLIT_SCHEMA,
+        form_names={label: key for key, label in payload_labels(_SPLIT_SCHEMA["properties"]).items()},
+    )
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+
+    reply = {"flow_token": "int-1", **_split_reply(at__date="2026-07-01", at__time="9:30")}
+    await handler(signed_request(form_reply_payload(reply)))
+
+    (call,) = channels.inbound_calls
+    assert call.answer == {"at": "2026-07-01T09:30:00+03:00"}
+
+
+@pytest.mark.parametrize(
+    ("until", "answer"),
+    [
+        ({"until__date": "", "until__time": ""}, {"at": "2026-07-01T09:30:00+03:00"}),
+        ({"until__date": "2026-07-02", "until__time": ""}, {"at": "2026-07-01T09:30:00+03:00", "until": "2026-07-02"}),
+    ],
+)
+async def test_an_asks_date_and_time_left_empty_is_not_answered_and_a_half_one_is_left_to_the_door(
+    handler, channels, fake_redis: FakeRedis, until: dict[str, str], answer: dict[str, str]
+):
+    fields = {name: {"type": "string", "format": "date-time"} for name in ("at", "until")}
+    note = {"type": "string"}
+    schema = split_schema({"type": "object", "properties": {**fields, "note": note}}, (), "Asia/Jerusalem")
+    labels = payload_labels(schema["properties"])
+    await reserve_pending(
+        PHONE_NUMBER_ID,
+        WA_ID,
+        "https://app.example/api/interactions/callback/ticket-1",
+        datetime.now(UTC) + timedelta(minutes=5),
+        interaction_id="int-1",
+        schema=schema,
+        form_names={label: key for key, label in labels.items()},
+    )
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+
+    filled = {"at__date": "2026-07-01", "at__time": "9:30", "note": "", **until}
+    reply = {"flow_token": "int-1", **{labels[name]: value for name, value in filled.items()}}
+    await handler(signed_request(form_reply_payload(reply)))
+
+    (call,) = channels.inbound_calls
+    assert call.answer == answer
+
+
+async def test_a_notify_forms_date_and_time_is_accepted_as_the_instant_in_its_zone(
+    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
+):
+    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, _SPLIT_SCHEMA)}:cafef00d"
+    reply = {"flow_token": token, **_split_reply(at__date="2026-07-01", at__time="09:30")}
+    await handler(signed_request(form_reply_payload(reply)))
+
+    (call,) = stub_app.conversations.accept_calls
+    assert call["form"] == {"at": "2026-07-01T09:30:00+03:00"}
+    assert call["text"] == "When: 2026-07-01T09:30:00+03:00"
+
+
+async def test_a_notify_forms_typed_time_is_accepted_with_two_hour_digits(
+    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
+):
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time", "title": "At"}}}
+    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    await handler(signed_request(form_reply_payload({"flow_token": token, "At": "9:30"})))
+
+    (call,) = stub_app.conversations.accept_calls
+    assert call["form"] == {"at": "09:30"}
+    assert call["text"] == "At: 09:30"

@@ -1,26 +1,31 @@
 """Per-send form models and their against-schema validation.
 
-``FormOption``/``FormData``/``FormPage`` are the per-send data layered over a form's
-published schema. A page is one ordered list of elements: a ``FieldElement`` (an input field)
-or a ``DisplayBlock`` (heading/body/image); a page draws its elements in list order.
-``check_form_data``/``check_form_pages``/``check_form_reactions`` cross-check that data
-against the schema (prefilled values, per-send option lists, one-page-per-property
-coverage with unique display slots, and reaction triggers that name real fields/pages).
-The reaction triggers and their events live in
-:mod:`tai42_contract.interactions.models.form_reactions`; the vocabulary of a field whose value
-breaks its declared shape lives in :mod:`tai42_contract.interactions.models.form_shape_errors`.
-``__proto__`` is the one name a form refuses for a top-level property or a display slot:
-JavaScript reads it as an object's prototype, so a form drawn in a browser cannot keep it.
+``FormData``/``FormPage`` are the per-send data layered over a form's published schema. A page is
+one ordered list of elements: a ``FieldElement`` (an input field) or a ``DisplayBlock``
+(heading/body/image); a page draws its elements in list order.
+``check_form_data``/``check_form_pages``/``check_form_reactions`` cross-check that data against the
+schema (prefilled values, per-send option lists, one-page-per-property coverage with unique display
+slots, and reaction triggers that name real fields/pages). The reaction triggers and their events
+live in :mod:`tai42_contract.interactions.models.form_reactions`; the vocabulary of a field whose
+value breaks its declared shape lives in
+:mod:`tai42_contract.interactions.models.form_shape_errors`. ``__proto__`` is the one name a form
+refuses for a top-level property or a display slot: JavaScript reads it as an object's prototype, so
+a form drawn in a browser cannot keep it.
 """
 
 from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from tai42_contract.interactions.models.form_choices import (
+    FormOption,
+    choice_schema,
+    declared_choices,
+)
 from tai42_contract.interactions.models.form_dates import check_time_pages
 from tai42_contract.interactions.models.form_reactions import FormReactions
 from tai42_contract.interactions.models.form_shape_errors import SHAPE_KEYWORDS
@@ -83,47 +88,38 @@ class FormControl(StrEnum):
 
     CHIPS = "chips"
     TEXTAREA = "textarea"
+    DROPDOWN = "dropdown"
+    RADIO = "radio"
 
 
-class FormOption(BaseModel):
-    """One per-send choice for a form field. Frozen.
+#: The controls that draw a list of choices. One of them on a field that declares no list says that
+#: the list comes with the send.
+CHOICE_CONTROLS: Final = (FormControl.CHIPS, FormControl.DROPDOWN, FormControl.RADIO)
 
-    ``value`` is the string submitted as the answer, ``label`` (when set) is shown
-    to the human in its place, and ``description`` (when set) is an OPTIONAL secondary
-    line shown under ``label`` — a surface keeps a short label and moves the rest (a
-    time, a price) onto the second line. A per-send option list REPLACES a property's
-    schema ``enum`` for ONE send — the published form is unchanged, so a variant needs
-    no re-publish. The ``description`` carries content, so a surface whose control has
-    no native second-line affordance draws it by that surface's own documented rule —
-    never silently drops it; a per-medium length cap is each channel's own.
+
+def has_choice_control(prop: dict[str, Any]) -> bool:
+    """Whether a property that can hold a choice list asks for a control that draws one."""
+    return choice_schema(prop) is not None and prop.get("control") in CHOICE_CONTROLS
+
+
+def missing_choice_list(name: str, prop: dict[str, Any]) -> str:
+    """The refusal of a field that draws a choice and has no list, declared or sent."""
+    control = prop.get("control")
+    drawn = "draws a choice and has" if control is None else f"has control {str(control)!r} and"
+    return (
+        f"form schema property {name!r} {drawn} no choice list: "
+        f"declare an enum or a oneOf of consts, or send data.options for it"
+    )
+
+
+def takes_choice_list(prop: dict[str, Any]) -> bool:
+    """Whether a reaction may give the property its choice list.
+
+    A string that declares a list or asks for a choice control, or any array of strings.
     """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    value: str
-    label: str | None = None
-    description: str | None = None
-
-    @field_validator("value")
-    @classmethod
-    def _value_non_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("form option value must be non-blank")
-        return value
-
-    @field_validator("label")
-    @classmethod
-    def _label_non_blank(cls, value: str | None) -> str | None:
-        if value is not None and not value.strip():
-            raise ValueError("form option label must be non-blank when present")
-        return value
-
-    @field_validator("description")
-    @classmethod
-    def _description_non_blank(cls, value: str | None) -> str | None:
-        if value is not None and not value.strip():
-            raise ValueError("form option description must be non-blank when present")
-        return value
+    if prop.get("type") == "string":
+        return declared_choices(prop) is not None or has_choice_control(prop)
+    return choice_schema(prop) is not None
 
 
 class FormData(BaseModel):
@@ -310,41 +306,10 @@ def check_form_property_names(schema: dict[str, Any]) -> None:
 
 def _form_option_values(prop: dict[str, Any], options: list[FormOption] | None) -> list[str] | None:
     # The allowed string set for a prefilled value: the per-send option values when a
-    # per-send list is given (it replaces the enum for this send), else the property's
-    # own ``enum`` — or None when the property constrains nothing.
-    if options is not None:
-        return [option.value for option in options]
-    enum = prop.get("enum")
-    if isinstance(enum, list):
-        return [str(choice) for choice in cast("list[Any]", enum)]
-    return None
-
-
-def _form_property_is_stringish(prop: dict[str, Any]) -> bool:
-    # A property a per-send option list may target: a string, or an array whose items
-    # are strings. Any other property carries choices no single control can render.
-    if prop.get("type") == "string":
-        return True
-    items = prop.get("items")
-    return (
-        prop.get("type") == "array"
-        and isinstance(items, dict)
-        and cast("dict[str, Any]", items).get("type") == "string"
-    )
-
-
-def _form_property_is_option_bearing(prop: dict[str, Any]) -> bool:
-    # A property whose CHOICE LIST a reaction may supply/replace: a string that declares an
-    # ``enum``, or an array whose items are strings. Any other property carries no choice
-    # list a reaction could feed.
-    if prop.get("type") == "string":
-        return isinstance(prop.get("enum"), list)
-    items = prop.get("items")
-    return (
-        prop.get("type") == "array"
-        and isinstance(items, dict)
-        and cast("dict[str, Any]", items).get("type") == "string"
-    )
+    # per-send list is given (it replaces the declared list for this send), else the property's
+    # own list — or None when the property constrains nothing.
+    choices = options if options is not None else declared_choices(prop)
+    return None if choices is None else [choice.value for choice in choices]
 
 
 def _check_scalar_form_value(
@@ -381,7 +346,7 @@ def _check_array_form_value(name: str, prop: dict[str, Any], value: Any, options
     value_list = cast("list[Any]", value)
     if not all(isinstance(item, str) for item in value_list):
         raise ValueError(f"form data value for {name!r} must be a list of strings")
-    allowed = _form_option_values(items, options)
+    allowed = _form_option_values(prop, options)
     if allowed is not None:
         bad = [item for item in value_list if item not in allowed]
         if bad:
@@ -404,20 +369,34 @@ def _check_form_value(name: str, prop: dict[str, Any], value: Any, options: list
         )
 
 
-def check_form_data(schema: dict[str, Any], data: FormData) -> None:
-    """Validate a form's per-send :class:`FormData` against its schema.
+def _check_choice_lists(props: dict[str, dict[str, Any]], data: FormData | None) -> None:
+    # A choice control on a field with no declared list says that the list comes with the send, so a
+    # send that brings none leaves nothing to draw.
+    for name, prop in props.items():
+        if not has_choice_control(prop) or declared_choices(prop) is not None:
+            continue
+        if data is None or name not in data.options:
+            raise ValueError(missing_choice_list(name, prop))
+
+
+def check_form_data(schema: dict[str, Any], data: FormData | None) -> None:
+    """Validate a form's per-send :class:`FormData` (``None``: the send brings none) against its schema.
 
     Every ``values`` / ``options`` key must be a declared top-level property, each
     prefilled value must fit its property's schema, and a per-send option list must
-    target only a string (or array-of-strings) property and be non-empty. Raises
+    target only a string (or array-of-strings) property and be non-empty. A field with a choice
+    control and no declared list must have its list in ``options``. Raises
     ``ValueError`` naming the offending field.
     """
     props = _schema_properties(schema)
+    _check_choice_lists(props, data)
+    if data is None:
+        return
     for name, option_list in data.options.items():
         prop = props.get(name)
         if prop is None:
             raise ValueError(f"form data options names unknown property {name!r}")
-        if not _form_property_is_stringish(prop):
+        if choice_schema(prop) is None:
             raise ValueError(f"form data options for {name!r} require a string (or array-of-strings) property")
         if not option_list:
             raise ValueError(f"form data options for {name!r} must be a non-empty list")
@@ -430,26 +409,15 @@ def check_form_data(schema: dict[str, Any], data: FormData) -> None:
 
 def _form_property_draws_choice(prop: dict[str, Any], named_in_options: bool) -> bool:
     # Whether a form property draws a choice list a per-field word could label: a property named in
-    # the per-send ``data.options`` (its list replaces the enum for this send), a string with an
-    # ``enum``, or an array whose items are strings with an ``enum``. Any other property draws a
-    # free input or a shape no single picker renders.
-    if named_in_options:
-        return True
-    if prop.get("type") == "string":
-        return isinstance(prop.get("enum"), list)
-    items = prop.get("items")
-    return (
-        prop.get("type") == "array"
-        and isinstance(items, dict)
-        and cast("dict[str, Any]", items).get("type") == "string"
-        and isinstance(cast("dict[str, Any]", items).get("enum"), list)
-    )
+    # the per-send ``data.options`` (its list replaces the declared one for this send), or one that
+    # declares a list. Any other property draws a free input or a shape no single picker renders.
+    return named_in_options or declared_choices(prop) is not None
 
 
 def _form_property_has_shape(prop: dict[str, Any], named_in_options: bool) -> bool:
     # Whether a form property declares a shape its value can break: a type other than text, a fixed
     # set of choices, or any of :data:`SHAPE_KEYWORDS` on the property itself or on an array's ``items``.
-    if named_in_options or "enum" in prop or prop.get("type", "string") != "string":
+    if named_in_options or "enum" in prop or "oneOf" in prop or prop.get("type", "string") != "string":
         return True
     items = prop.get("items")
     item_keys: set[str] = set(cast("dict[str, Any]", items)) if isinstance(items, dict) else set()
@@ -488,10 +456,10 @@ def check_form_wording_fields(schema: dict[str, Any], data: FormData | None, fie
 
     Every key of ``wording.form.fields`` must name a declared top-level property, and each set
     member must have something to word on it: ``choice_label`` labels the field's picker, so the
-    property must DRAW a choice list — a string with an ``enum`` or named in the per-send
-    ``data.options``, or an array of strings with an ``items.enum`` or named in ``data.options``;
+    property must DRAW a choice list — one it declares, or one named in the per-send
+    ``data.options``;
     ``invalid`` words a value that breaks the field's declared shape, so the property must declare
-    one: a type other than text, a list of choices (``enum`` or the per-send ``data.options``), or at
+    one: a type other than text, a list of choices (declared or the per-send ``data.options``), or at
     least one of :data:`SHAPE_KEYWORDS`; ``required`` words a missing required value, so the field
     must be named in the schema's ``required`` or carry a ``required`` list inside it;
     ``true_label`` / ``false_label`` word a boolean's two values, so the property must be a
@@ -583,8 +551,8 @@ def check_form_reactions(schema: dict[str, Any], pages: list[FormPage] | None, r
     ``page_advanced`` must be the title of a declared page (a form with no ``pages`` has no
     page to advance from) AND that title must be UNIQUE among the pages — a ``page_advanced``
     trigger keys a page by its title, so a title shared by two pages names an ambiguous
-    advance that would fire on both. Every name in ``choices`` must be a declared string-enum
-    or array-of-strings property (the only properties whose choice list a reaction can feed).
+    advance that would fire on both. Every name in ``choices`` must be a declared property
+    whose choice list a reaction can feed (:func:`takes_choice_list`).
     The event kinds themselves are validated by :class:`FormReactions`. Raises ``ValueError``
     naming the unknown/ambiguous page, the unknown field, or the non-option-bearing choice
     property.
@@ -606,5 +574,8 @@ def check_form_reactions(schema: dict[str, Any], pages: list[FormPage] | None, r
         prop = declared.get(field)
         if prop is None:
             raise ValueError(f"form reaction choices names unknown property {field!r}")
-        if not _form_property_is_option_bearing(prop):
-            raise ValueError(f"form reaction choices for {field!r} require a string-enum or array-of-strings property")
+        if not takes_choice_list(prop):
+            raise ValueError(
+                f"form reaction choices for {field!r} require a choice field: a string with a "
+                f"declared list or a choice control, or an array of strings"
+            )

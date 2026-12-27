@@ -582,6 +582,22 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
     raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
+def native_binding_makes_tools_strict(provider: str, llm: BaseChatModel) -> bool:
+    """Whether ``provider``'s native structured output, bound to ``llm``, makes every tool bound beside it strict.
+
+    A strict tool has every field of its arguments made required, and a schema the strict form does not
+    take is refused by the provider. ``openai``/``xai`` are bound so on the chat-completions call, not on
+    the responses call. The ``match`` names every provider :func:`_build_llm` builds; an unknown one is
+    refused loudly.
+    """
+    match provider:
+        case "openai" | "xai":
+            return not getattr(llm, "use_responses_api", False)
+        case "anthropic" | "google" | "mistral" | "ollama" | "huggingface":
+            return False
+    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+
+
 # What may stand beside an ``anyOf``: annotations, and the definitions a ``$ref`` names.
 _BESIDE_ANY_OF = frozenset(
     {

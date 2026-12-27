@@ -15,22 +15,24 @@ import datetime
 import re
 from decimal import Decimal
 from typing import Any, assert_never
+from zoneinfo import ZoneInfo
 
 from tai42_contract.channels import ChannelInputError
 from tai42_contract.interactions import FormControl, FormInputMode
-from tai42_kit.interactions import RADIO_OPTION_THRESHOLD, drawn_number_bounds, find_option
+from tai42_contract.interactions.models import BOOLEAN_WORDS, choice_schema, missing_choice_list
+from tai42_kit.interactions import RADIO_OPTION_THRESHOLD, drawn_number_bounds, field_choices, find_option
 
 # One fixed action_id per input block: block_id is the field name, so the pair
 # ``state.values[<field name>][FIELD_ACTION_ID]`` reads a field's value directly, and
 # a field's ``block_actions`` dispatch is recognised by this action_id.
 FIELD_ACTION_ID = "tai42_form_field"
 # A ``boolean`` property's two words when the caller's field entry sets none.
-_TRUE_WORD = "Yes"
-_FALSE_WORD = "No"
+_TRUE_WORD, _FALSE_WORD = BOOLEAN_WORDS
 
 # Slack Block Kit caps on a choice control: exceeding one is a loud error, never a truncation.
 _MAX_OPTION_TEXT_LEN = 75
 _MAX_STATIC_SELECT_OPTIONS = 100
+_MAX_RADIO_BUTTONS = 10
 # A select menu's ``placeholder`` is a ``plain_text`` object Slack caps at 150 characters
 # (see ``cites.md``). A longer caller label cannot be drawn and is refused, never truncated.
 _MAX_SELECT_PLACEHOLDER_LEN = 150
@@ -64,8 +66,8 @@ def _options_from_spec(
 
     A per-send list wins (it replaces the schema choices for this send) and rides a string
     or array-of-strings property only — on any other type it is refused naming the property.
-    Otherwise the choices come from a string property's ``enum`` or an array's string-items
-    ``enum``. A malformed ``enum`` is refused naming the property.
+    Otherwise the choices are the ones the property declares; an ``enum`` that is no list is
+    refused naming the property.
     """
     ptype = spec.get("type")
     if per_send_options is not None:
@@ -75,19 +77,10 @@ def _options_from_spec(
             f"form schema property {name!r} carries per-send options but its type is {ptype!r}, "
             f"not string or array-of-strings"
         )
-    if ptype == "string" and "enum" in spec:
-        enum = spec["enum"]
-        if not isinstance(enum, list) or not enum:
-            raise FormSchemaError(f"form schema property {name!r} enum must be a non-empty list")
-        return [{"value": str(choice)} for choice in enum]
-    if ptype == "array" and _array_items_string(spec):
-        items = spec["items"]
-        if "enum" in items:
-            enum = items["enum"]
-            if not isinstance(enum, list) or not enum:
-                raise FormSchemaError(f"form schema property {name!r} items enum must be a non-empty list")
-            return [{"value": str(choice)} for choice in enum]
-    return None
+    choices = field_choices(spec, None)
+    if choices is None and "enum" in (choice_schema(spec) or {}):
+        raise FormSchemaError(f"form schema property {name!r} enum must be a non-empty list")
+    return choices
 
 
 def _option_block(name: str, label: str, value: str, description: str | None = None) -> dict[str, Any]:
@@ -148,28 +141,38 @@ def _apply_choice_placeholder(name: str, element: dict[str, Any], choice_label: 
     element["placeholder"] = {"type": "plain_text", "text": choice_label}
 
 
-def _single_choice_element(name: str, options: list[dict[str, Any]], choice_label: str | None = None) -> dict[str, Any]:
-    """A ``radio_buttons`` (short list) or ``static_select`` (long list) for a string choice.
+def _single_choice_element(
+    name: str, options: list[dict[str, Any]], choice_label: str | None = None, control: FormControl | None = None
+) -> dict[str, Any]:
+    """A ``radio_buttons`` (short list, or ``radio``) or ``static_select`` (long list, or ``dropdown``) string choice.
 
     A ``static_select`` carries the caller's ``choice_label`` as its ``placeholder`` when set; a
-    ``radio_buttons`` group has no placeholder slot, so a choice label draws none there.
+    ``radio_buttons`` group has no placeholder slot, so a choice label draws none there. A ``radio``
+    list past :data:`_MAX_RADIO_BUTTONS` is refused naming the property.
     """
     blocks = _option_blocks(name, options)
-    if len(blocks) <= RADIO_OPTION_THRESHOLD:
+    if control is FormControl.RADIO and len(blocks) > _MAX_RADIO_BUTTONS:
+        raise FormSchemaError(
+            f"form schema property {name!r} has control 'radio' with {len(blocks)} options; Slack draws at most "
+            f"{_MAX_RADIO_BUTTONS} radio buttons"
+        )
+    if control is FormControl.RADIO or (control is not FormControl.DROPDOWN and len(blocks) <= RADIO_OPTION_THRESHOLD):
         return {"type": "radio_buttons", "action_id": FIELD_ACTION_ID, "options": blocks}
     element = {"type": "static_select", "action_id": FIELD_ACTION_ID, "options": blocks}
     _apply_choice_placeholder(name, element, choice_label)
     return element
 
 
-def _multi_choice_element(name: str, options: list[dict[str, Any]], choice_label: str | None = None) -> dict[str, Any]:
-    """A ``checkboxes`` (short list) or ``multi_static_select`` (long list) for an array choice.
+def _multi_choice_element(
+    name: str, options: list[dict[str, Any]], choice_label: str | None = None, control: FormControl | None = None
+) -> dict[str, Any]:
+    """A ``checkboxes`` (short list) or ``multi_static_select`` (long list, or ``dropdown``) for an array choice.
 
     A ``multi_static_select`` carries the caller's ``choice_label`` as its ``placeholder`` when
     set; a ``checkboxes`` group has no placeholder slot, so a choice label draws none there.
     """
     blocks = _option_blocks(name, options)
-    if len(blocks) <= RADIO_OPTION_THRESHOLD:
+    if len(blocks) <= RADIO_OPTION_THRESHOLD and control is not FormControl.DROPDOWN:
         return {"type": "checkboxes", "action_id": FIELD_ACTION_ID, "options": blocks}
     element = {"type": "multi_static_select", "action_id": FIELD_ACTION_ID, "options": blocks}
     _apply_choice_placeholder(name, element, choice_label)
@@ -240,6 +243,31 @@ def _slack_time(name: str, value: Any) -> str:
     return value
 
 
+def slack_instant(instant: datetime.datetime, time_zone: str | None, *, plain: bool = False) -> str:
+    """``instant`` as Slack's date token, which each reader sees in their own device's zone.
+
+    A ``plain`` text object renders no token, so it reads the token's own fallback: the clock time
+    in ``time_zone``, UTC when it is ``None``.
+    """
+    zone = datetime.UTC if time_zone is None else ZoneInfo(time_zone)
+    clock = instant.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+    return clock if plain else f"<!date^{int(instant.timestamp())}^{{date_short}} {{time}}|{clock}>"
+
+
+def field_instant(name: str, value: Any) -> datetime.datetime:
+    """The instant a ``format: date-time`` field's value names.
+
+    Refuses (naming the field) anything that names no instant.
+    """
+    try:
+        instant = datetime.datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise FormSchemaError(f"form field {name!r} is not a date and time with its offset: {value!r}") from exc
+    if instant.tzinfo is None:
+        raise FormSchemaError(f"form field {name!r} is not a date and time with its offset: {value!r}")
+    return instant
+
+
 def _apply_single_initial(name: str, element: dict[str, Any], value: Any) -> None:
     # Prefill a static_select / radio_buttons: a bool picks the Yes/No option, any other value
     # the option whose value matches (a value not among the options is a caller bug, refused).
@@ -275,7 +303,7 @@ def apply_initial(name: str, element: dict[str, Any], value: Any) -> None:
     """Prefill one control from a per-send value.
 
     ``initial_value`` for a text/number/email/url input (a list joins one entry per line for a
-    free multiple-choice text area), ``initial_date``/``initial_time`` for a date/time picker,
+    free multiple-choice text area), ``initial_date``/``initial_time``/``initial_date_time`` for a date/time picker,
     ``initial_option`` for a single choice (select / radio / the Yes/No boolean),
     ``initial_options`` for a multiple-choice control. A value Slack cannot display, or one
     not among a choice control's options, is a caller bug refused naming the field.
@@ -292,6 +320,9 @@ def apply_initial(name: str, element: dict[str, Any], value: Any) -> None:
         return
     if etype == "timepicker":
         element["initial_time"] = _slack_time(name, value)
+        return
+    if etype == "datetimepicker":
+        element["initial_date_time"] = int(field_instant(name, value).timestamp())
         return
     if etype in ("multi_static_select", "checkboxes"):
         _apply_multi_initial(name, element, value)
@@ -389,15 +420,17 @@ def _control_element(
 ) -> dict[str, Any]:
     """The Slack element a declared ``control`` draws — exhaustive over :class:`FormControl`.
 
-    ``chips`` is a NAMED degrade: Slack has no chip input (its ``Tag`` element is display-only),
-    so a chip choice draws the shape's default choice control — ``radio_buttons``/
-    ``static_select`` for a single string, ``checkboxes``/``multi_static_select`` for an array
-    of strings. ``textarea`` draws a multi-line ``plain_text_input`` and its length bounds; a
-    per-send choice list on a textarea string wins for that send (the precedence a choice list
-    already has over a format), so the field draws the default choice control instead. The map
-    is exhaustive (``assert_never``), so a control added to the platform later is a type error
-    here until this channel decides its rendering; a value outside the set is refused naming the
-    property (the render-door backstop for a record that bypassed the ask-time validator).
+    ``chips`` is a NAMED degrade: Slack has no chip input (its ``Tag`` element is display-only), so
+    a chip choice draws the shape's default choice control — ``radio_buttons``/ ``static_select``
+    for a single string, ``checkboxes``/``multi_static_select`` for an array of strings.
+    ``dropdown`` draws the select (``static_select``/``multi_static_select``) at any list length,
+    and ``radio`` the ``radio_buttons`` up to Slack's own cap. ``textarea`` draws a multi-line
+    ``plain_text_input`` and its length bounds; a per-send choice list on a textarea string wins for
+    that send (the precedence a choice list already has over a format), so the field draws the
+    default choice control instead. The map is exhaustive (``assert_never``), so a control added to
+    the platform later is a type error here until this channel decides its rendering; a value
+    outside the set is refused naming the property (the render-door backstop for a record that
+    bypassed the ask-time validator).
     """
     raw = spec["control"]
     try:
@@ -405,12 +438,11 @@ def _control_element(
     except ValueError as exc:
         raise FormSchemaError(f"form schema property {name!r} has unsupported control {raw!r}") from exc
     match control:
-        case FormControl.CHIPS:
+        case FormControl.CHIPS | FormControl.DROPDOWN | FormControl.RADIO:
             if options is None:
-                raise FormSchemaError(f"form schema property {name!r} has control 'chips' but declares no choice list")
-            if ptype == "array":
-                return _multi_choice_element(name, options, choice_label)
-            return _single_choice_element(name, options, choice_label)
+                raise FormSchemaError(missing_choice_list(name, spec))
+            choice_element = _multi_choice_element if ptype == "array" else _single_choice_element
+            return choice_element(name, options, choice_label, control)
         case FormControl.TEXTAREA:
             if options is not None:
                 return _single_choice_element(name, options, choice_label)
@@ -426,9 +458,9 @@ def _string_element(
     A choice list (per-send ``options`` or a schema ``enum``) draws the single-choice control; a
     ``format: date``/``time`` draws the native date/time picker (Slack's picker draws no
     min/max/disabled dates and has no range control, so a declared bound/range is enforced on
-    submit — the documented Slack degrade); a ``date-time`` stays text (Slack's datetimepicker
-    returns a Unix timestamp, not an RFC 3339 string). Any other string draws the text element
-    its ``inputMode`` selects (absent ``inputMode`` is a plain text input).
+    submit — the documented Slack degrade) and a ``date-time`` its date
+    and time picker. Any other string draws the text element its ``inputMode`` selects
+    (absent ``inputMode`` is a plain text input).
     """
     if options is not None:
         return _single_choice_element(name, options, choice_label)
@@ -437,6 +469,8 @@ def _string_element(
         return {"type": "datepicker", "action_id": FIELD_ACTION_ID}
     if fmt == "time":
         return {"type": "timepicker", "action_id": FIELD_ACTION_ID}
+    if fmt == "date-time":
+        return {"type": "datetimepicker", "action_id": FIELD_ACTION_ID}
     return _string_input_element(name, spec)
 
 
@@ -457,8 +491,10 @@ def field_element(
     """
     ptype = spec.get("type")
     options = _options_from_spec(name, spec, per_send_options)
+    if ptype == "boolean":
+        return _radio_buttons(name, boolean_words)
     if spec.get("control") is not None:
-        # A declared control (chips/textarea) chooses the element, respecting the choice-list
+        # A declared control chooses the element, respecting the choice-list
         # precedence; its per-control shape rules were enforced at the ask door.
         return _control_element(name, spec, ptype, options, choice_label)
     if ptype == "array":
@@ -474,8 +510,6 @@ def field_element(
         return {"type": "plain_text_input", "action_id": FIELD_ACTION_ID, "multiline": True}
     if ptype == "string":
         return _string_element(name, spec, options, choice_label)
-    if ptype == "boolean":
-        return _radio_buttons(name, boolean_words)
     if ptype in ("integer", "number"):
         return _number_input(spec, decimal=ptype == "number")
     raise FormSchemaError(f"form schema property {name!r} has unsupported type {ptype!r}")

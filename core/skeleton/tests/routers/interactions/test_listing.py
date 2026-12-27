@@ -227,6 +227,12 @@ def test_pending_frame_media_is_conditional(wired):
     assert "media" not in pending_frame(without_media)
 
 
+def test_pending_frame_names_the_zone_its_clock_times_are_read_in(wired):
+    request = _media_request(wired.store)
+    assert "time_zone" not in pending_frame(request)
+    assert pending_frame(request.model_copy(update={"time_zone": "Europe/Paris"}))["time_zone"] == "Europe/Paris"
+
+
 async def test_ask_invalid_media_raises_before_persist(wired):
     # An invalid media item fails at the InteractionRequest build, before any state
     # is written: the request never persists and the open index stays empty.

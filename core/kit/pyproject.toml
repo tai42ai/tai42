@@ -107,7 +107,7 @@ llm = [
 ]
 
 # jq expression compilation (the jq helpers) — a C extension, opt-in.
-jq = ["jq>=1.10"]
+jq = ["jq>=1.13"]
 
 # uvicorn CLI-arg parsing (the uvicorn helpers) — opt-in for
 # consumers that run their own server.
@@ -158,7 +158,7 @@ monitoring = [
 # Pooled-client backends — each client submodule (tai42_kit.clients.*) imports its
 # driver at module top, so install the matching extra to use that client.
 redis = ["redis>=5"]
-curl = ["curl-cffi>=0.16.3"]
+curl = ["curl-cffi>=0.17.1"]
 # orjson: the Postgres client imports it directly (the pools' json loader).
 postgres = ["psycopg[binary,pool]>=3.3.7", "orjson>=3.11.8,<4"]
 

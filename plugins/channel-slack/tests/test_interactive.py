@@ -5,6 +5,7 @@ so the flow always crosses real verification first."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
-from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
+from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, InboundAnswerOutcome
 from tai42_contract.interactions import (
     FieldChangedEvent,
     FormReactionError,
@@ -64,8 +65,15 @@ _SCHEMA: dict[str, Any] = {
 }
 
 
-async def _seed_form(fake_redis) -> None:
-    await store_form_record(_INTERACTION_ID, _CALLBACK, _SCHEMA, _QUESTION, datetime.now(UTC) + timedelta(minutes=10))
+async def _seed_form(fake_redis, schema: dict[str, Any] | None = None, time_zone: str | None = None) -> None:
+    await store_form_record(
+        _INTERACTION_ID,
+        _CALLBACK,
+        schema or _SCHEMA,
+        _QUESTION,
+        datetime.now(UTC) + timedelta(minutes=10),
+        time_zone=time_zone,
+    )
 
 
 def _block_actions(action_id: str = FORM_OPEN_ACTION_ID, value: Any = _INTERACTION_ID, **extra: Any) -> dict[str, Any]:
@@ -451,8 +459,6 @@ async def test_block_actions_without_trigger_id_raises(fake_redis):
 
 
 async def test_failed_views_open_surfaces_loudly(fake_redis, http_script):
-    from tai42_contract.channels import ChannelDeliveryError
-
     await _seed_form(fake_redis)
     http_script.results.append(httpx.Response(200, json={"ok": False, "error": "expired_trigger_id"}))
 
@@ -463,8 +469,6 @@ async def test_failed_views_open_surfaces_loudly(fake_redis, http_script):
 async def test_failed_views_open_surfaces_every_documented_field(fake_redis, http_script):
     # views.open routes its ok:false body through the SAME _error_detail helper as
     # chat.postMessage: every documented field kept in Slack's fixed order.
-    from tai42_contract.channels import ChannelDeliveryError
-
     await _seed_form(fake_redis)
     body = {
         "ok": False,
@@ -905,8 +909,6 @@ async def test_field_change_re_render_reads_cancel_and_title_off_the_record(fake
 
 
 async def test_field_change_failed_views_update_surfaces_loudly(fake_redis, http_script, interactions):
-    from tai42_contract.channels import ChannelDeliveryError
-
     await store_form_record(_INTERACTION_ID, _CALLBACK, _COND_SCHEMA, _QUESTION, _future())
     http_script.results.append(httpx.Response(200, json={"ok": False, "error": "not_found"}))
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
@@ -1569,3 +1571,166 @@ async def test_view_submission_reaction_without_values_or_lists_runs_no_second_s
     assert interactions.shape_calls == []
     (forwarded,) = channels.inbound_calls
     assert forwarded.answer == {"qty": 1, "plan": "basic", "extras": ["a", "b"]}
+
+
+_MOMENT_SCHEMA = {"type": "object", "properties": {"at": {"type": "string", "format": "date-time"}}}
+
+
+def _person(**user: Any) -> httpx.Response:
+    return httpx.Response(200, json={"ok": True, "user": {"id": "U1", **user}})
+
+
+async def _opened_zone(fake_redis, http_script, person: Any, asked: str | None) -> str | None:
+    """The zone the modal carries once it opened with the scripted ``users.info`` answer."""
+    await _seed_form(fake_redis, schema=_MOMENT_SCHEMA, time_zone=asked)
+    http_script.results += [person, httpx.Response(200, json={"ok": True})]
+    response = await slack_interactive(signed_interactive_request(_block_actions(user={"id": "U1"})))
+    assert body_json(response) == {"status": "opened"}
+    info, opened = http_script.requests
+    assert info.method == "GET"
+    assert str(info.url) == "https://slack.com/api/users.info?user=U1"
+    assert info.headers["Authorization"] == f"Bearer {TEST_BOT_TOKEN}"
+    assert str(opened.url) == "https://slack.com/api/views.open"
+    return decode_private_metadata(json.loads(opened.content)["view"]["private_metadata"]).time_zone
+
+
+@pytest.mark.parametrize(
+    ("user", "asked", "zone"),
+    [
+        ({"tz": "Asia/Tokyo"}, "Asia/Jerusalem", "Asia/Tokyo"),
+        ({"tz": "Asia/Tokyo"}, None, "Asia/Tokyo"),
+        ({}, "Asia/Jerusalem", "Asia/Jerusalem"),
+        ({"tz": None}, "Asia/Jerusalem", "Asia/Jerusalem"),
+        ({"tz": ""}, None, None),
+    ],
+)
+async def test_a_form_with_a_date_and_time_opens_in_the_persons_own_zone(
+    fake_redis, http_script, user: dict[str, Any], asked: str | None, zone: str | None
+):
+    assert await _opened_zone(fake_redis, http_script, _person(**user), asked) == zone
+
+
+async def test_an_app_without_the_users_scope_opens_the_form_and_logs_the_scope_to_approve(
+    fake_redis, http_script, caplog
+):
+    refused = httpx.Response(200, json={"ok": False, "error": "missing_scope", "needed": "users:read"})
+    assert await _opened_zone(fake_redis, http_script, refused, "Asia/Jerusalem") == "Asia/Jerusalem"
+    assert "'users:read'" in caplog.text
+
+
+async def _never(*_args: Any, **_kwargs: Any) -> httpx.Response:
+    await asyncio.sleep(30)
+    raise AssertionError
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (
+            httpx.Response(200, json={"ok": False, "error": "user_not_found"}),
+            "users.info failed: error='user_not_found'",
+        ),
+        (httpx.Response(503), "users.info returned HTTP 503"),
+        (httpx.Response(200, text="<html>"), "users.info returned a non-JSON body"),
+        (httpx.ConnectError("no route"), "users.info transport failure: no route"),
+    ],
+)
+async def test_any_other_failure_to_read_the_zone_fails_the_opening(fake_redis, http_script, answer, message: str):
+    await _seed_form(fake_redis, schema=_MOMENT_SCHEMA, time_zone="Asia/Jerusalem")
+    http_script.results.append(answer)
+    with pytest.raises(ChannelDeliveryError, match=re.escape(message)):
+        await slack_interactive(signed_interactive_request(_block_actions(user={"id": "U1"})))
+    assert len(http_script.requests) == 1
+
+
+async def test_a_zone_that_does_not_come_in_time_fails_the_opening(fake_redis, http_script, monkeypatch):
+    monkeypatch.setattr("tai42_channel_slack.client._USER_TIME_ZONE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(httpx.AsyncClient, "get", _never)
+    await _seed_form(fake_redis, schema=_MOMENT_SCHEMA)
+    with pytest.raises(ChannelDeliveryError, match=r"users\.info gave no answer within 0\.01 seconds"):
+        await slack_interactive(signed_interactive_request(_block_actions(user={"id": "U1"})))
+
+
+@pytest.mark.parametrize(
+    ("zone", "at"), [("Asia/Tokyo", "2026-01-31T16:05:00+09:00"), (None, "2026-01-31T07:05:00+00:00")]
+)
+async def test_view_submission_forwards_a_picked_date_and_time_in_the_modals_zone(
+    fake_redis, channels, zone: str | None, at: str
+):
+    await _seed_form(fake_redis, schema=_MOMENT_SCHEMA, time_zone="Asia/Jerusalem")
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    state = {"at": {FIELD_ACTION_ID: {"type": "datetimepicker", "selected_date_time": 1769843100}}}
+    metadata = {"id": _INTERACTION_ID, **({"time_zone": zone} if zone else {})}
+
+    response = await slack_interactive(
+        signed_interactive_request(_view_submission(state=state, private_metadata=json.dumps(metadata)))
+    )
+
+    assert response.status_code == 200
+    (call,) = channels.inbound_calls
+    assert call.answer == {"at": at}
+
+
+async def test_view_submission_forwards_no_date_and_time_left_unpicked(fake_redis, channels):
+    fields = {name: {"type": "string", "format": "date-time"} for name in ("at", "until")}
+    schema = {"type": "object", "properties": {**fields, "note": {"type": "string"}}}
+    await _seed_form(fake_redis, schema=schema, time_zone="Asia/Jerusalem")
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    entries = {
+        "at": {"type": "datetimepicker", "selected_date_time": 1769843100},
+        "until": {"type": "datetimepicker", "selected_date_time": None},
+        "note": {"type": "plain_text_input", "value": None},
+    }
+    state = {name: {FIELD_ACTION_ID: entry} for name, entry in entries.items()}
+    metadata = json.dumps({"id": _INTERACTION_ID, "time_zone": "Asia/Tokyo"})
+
+    await slack_interactive(signed_interactive_request(_view_submission(state=state, private_metadata=metadata)))
+
+    (call,) = channels.inbound_calls
+    assert call.answer == {"at": "2026-01-31T16:05:00+09:00"}
+
+
+async def test_a_redrawn_modal_keeps_the_persons_zone(fake_redis, http_script):
+    schema = {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "date-time"},
+            "why": {"type": "string", "visibleWhen": {"field": "at", "notEmpty": True}},
+        },
+    }
+    pages = [
+        {"title": "When", "elements": [{"kind": "field", "name": "at"}, {"kind": "field", "name": "why"}]},
+        {"title": "Look", "kind": "review", "elements": []},
+    ]
+    deadline = datetime.now(UTC) + timedelta(minutes=10)
+    await store_form_record(
+        _INTERACTION_ID, _CALLBACK, schema, _QUESTION, deadline, pages=pages, time_zone="Asia/Jerusalem"
+    )
+    http_script.results.append(httpx.Response(200, json={"ok": True}))
+    view = {
+        "id": "V1",
+        "private_metadata": json.dumps({"id": _INTERACTION_ID, "time_zone": "Asia/Tokyo"}),
+        "state": {"values": {"at": {FIELD_ACTION_ID: {"type": "datetimepicker", "selected_date_time": 1769843100}}}},
+    }
+    changed = {
+        **_block_actions(FIELD_ACTION_ID, view=view),
+        "actions": [{"action_id": FIELD_ACTION_ID, "block_id": "at"}],
+    }
+
+    assert body_json(await slack_interactive(signed_interactive_request(changed))) == {"status": "updated"}
+
+    (request,) = http_script.requests
+    redrawn = json.loads(request.content)["view"]
+    assert decode_private_metadata(redrawn["private_metadata"]).time_zone == "Asia/Tokyo"
+    assert "|2026-01-31 16:05 JST>" in json.dumps(redrawn["blocks"])
+
+
+async def test_view_submission_forwards_no_optional_field_left_empty(fake_redis, channels):
+    await _seed_form(fake_redis)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    state = {**_default_state(), "count": {FIELD_ACTION_ID: {"type": "number_input", "value": None}}}
+
+    await slack_interactive(signed_interactive_request(_view_submission(state=state)))
+
+    (call,) = channels.inbound_calls
+    assert call.answer == {"full_name": "Alice"}

@@ -5,32 +5,36 @@ Over ``model_call_stack`` as the root key, the scripted stub the model: a call w
 with its row (``kind: model-call``, door ``api:model-call``) and its usage; a stored template is a whole
 ``input.text``; a tool of the reach called by the model is recorded under the row's ``calls`` and its result reaches
 the model's next request; a tool's failure and a tool name the loop does not bind each reach the model as a tool
-message and the loop goes on; a preset of ``presets`` is deferred, listed in the prompt's block and found by
-``tool_search``; ``response_format`` answers the validated object, and answers that never match it end the call with
-its ``422`` once the re-prompts are spent; the step bound ends the call with its ``422`` after exactly ``max_steps``
-requests; the provider's refusal is a ``502`` and a response with no usage figures a ``502`` of its own; a saved model
-call, a preset over ``model_call``, answers through ``POST /api/run-tool`` with the preset on its row; one a tool run
-dispatches has no row of its own; and a synchronous call past the turn budget is a ``504``.
+message and the loop goes on; a preset of ``presets`` is called by its name; the provider gets the
+instructions alone and every tool with its definition, in each request alike; ``response_format`` answers the
+validated object, and answers that never match it end the call with its ``422`` once the re-prompts are spent; the
+step bound ends the call with its ``422`` after exactly ``max_steps`` requests; the provider's refusal is a ``502``
+and a response with no usage figures a ``502`` of its own; a saved model call, a preset over ``model_call``, answers
+through ``POST /api/run-tool`` with the preset on its row; one a tool run dispatches has no row of its own; and a
+synchronous call past the turn budget is a ``504``.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from typing import Any
 
 import pytest
-from tai42_kit.llm.tools_on_demand import CALL_TOOL_NAME, TOOL_SEARCH_NAME
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_answer
+from tai42_e2e_fixtures.reach_tool_names import REACH_TOOL_PREFIX, REACH_TOOLS, reach_tool_name
 
 from ._model_call_support import (
     MODEL_CALL_TOOL,
     called,
     ended_row,
     holds,
+    message_text,
     refused,
     sent_messages,
     text_input,
@@ -123,44 +127,89 @@ async def test_a_tool_name_the_loop_does_not_bind_is_answered_by_the_library_and
     assert answered.startswith(f"Error: {unbound} is not a valid tool, try one of ["), answered
 
 
-async def test_a_preset_of_presets_is_deferred_listed_in_the_prompt_s_block_and_found_by_tool_search(
+async def test_a_preset_of_presets_is_called_by_its_name_with_its_fixed_arguments(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     preset = uniq("echo_preset")
     payload = uniq("fixed")
     llm_stub.reset()
-    llm_stub.script(
-        [
-            {"tool_call": {"name": TOOL_SEARCH_NAME, "arguments": {"query": preset}}},
-            {"tool_call": {"name": CALL_TOOL_NAME, "arguments": {"name": preset, "arguments": "{}"}}},
-            {"content": "preset ran"},
-        ]
-    )
+    llm_stub.script([{"tool_call": {"name": preset, "arguments": {}}}, {"content": "preset ran"}])
 
     body = await called(
         model_call_stack.api(),
-        {
-            "input": text_input(uniq("use the preset")),
-            "presets": [
-                {
-                    "name": preset,
-                    "base_tool": "e2e_echo",
-                    "description": "echoes its fixed payload",
-                    "fixed_kwargs": {"payload": payload},
-                }
-            ],
-        },
+        {"input": text_input(uniq("use the preset")), "presets": [_echo_preset(preset, payload)]},
     )
 
     assert body["answer"] == "preset ran"
-    first, second = (
-        [tool["function"]["name"] for tool in request.get("tools") or []] for request in llm_stub.requests[:2]
-    )
-    assert first == second == [TOOL_SEARCH_NAME, CALL_TOOL_NAME]
-    assert holds(sent_messages(llm_stub, 0), f"- {preset}: echoes its fixed payload")
-    searched, answered = tool_messages(sent_messages(llm_stub))
-    assert preset in searched
+    (answered,) = tool_messages(sent_messages(llm_stub))
     assert payload in answered
+
+
+def _echo_preset(name: str, payload: str) -> dict[str, Any]:
+    """A preset of ``e2e_echo`` that echoes ``payload`` and takes no argument of the model's."""
+    return {
+        "name": name,
+        "base_tool": "e2e_echo",
+        "description": "echoes its fixed payload",
+        "fixed_kwargs": {"payload": payload},
+    }
+
+
+async def test_the_provider_gets_the_instructions_alone_and_every_tool_with_its_definition_in_each_request(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    instructions, question, word = f"  {uniq('be brief')}.\n\n- Never guess.", uniq("question"), uniq("word")
+    preset = uniq("echo_preset")
+    llm_stub.reset()
+    llm_stub.script([{"tool_call": {"name": reach_tool_name(42), "arguments": {"word": word}}}, {"content": "called"}])
+
+    await called(
+        model_call_stack.api(),
+        {
+            "input": text_input(question),
+            "instructions": {"content": instructions},
+            "tools": [f"{REACH_TOOL_PREFIX}*", "tool_search"],
+            "presets": [_echo_preset(preset, uniq("fixed"))],
+        },
+    )
+
+    first, second = llm_stub.requests
+    names = [reach_tool_name(index) for index in range(REACH_TOOLS)]
+    assert first["tools"] == [
+        *(
+            _word_tool(name, f"Reach tool number {index}: answers its word.", "word")
+            for index, name in enumerate(names)
+        ),
+        _word_tool("tool_search", "An ordinary tool under a name of its own.", "query"),
+        {
+            "type": "function",
+            "function": {
+                "name": preset,
+                "description": "echoes its fixed payload",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+    ]
+    assert json.dumps(first["tools"]) == json.dumps(second["tools"])
+    assert [(message["role"], message_text(message)) for message in first["messages"]] == [
+        ("system", instructions),
+        ("user", question),
+    ]
+    assert not {"tool_choice", "response_format"} & first.keys()
+    assert [message_text(message) for message in second["messages"][:2]] == [instructions, question]
+    (answered,) = tool_messages(second["messages"])
+    assert word in answered
+
+
+def _word_tool(name: str, description: str, argument: str) -> dict[str, Any]:
+    """A tool of one required text ``argument``, as the chat-completions API is sent it."""
+    parameters = {
+        "additionalProperties": False,
+        "properties": {argument: {"type": "string"}},
+        "required": [argument],
+        "type": "object",
+    }
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
 
 
 #: The schema of a structured answer.

@@ -354,9 +354,8 @@ TAI_E2E_MARKETPLACE_OWNER=<owner> TAI_E2E_MARKETPLACE_REF=<40-hex-sha> TAI_E2E_M
 `tests/memory/` only collects when `TAI_E2E_MEMORY=1`; unset, it is left out at
 collection like `tests/monitoring/`. It boots one stack, `memory_stack`: a
 `tai serve --workers 2` with no backend and no metrics process, the chain tool
-extension over the `e2e_document` probe, the default two compute-pool children per
-worker, and `COMPUTE_WORKER_MAX_TASKS=128`, so every compute-pool child is replaced
-inside the load. Every process of the stack runs on the allocator environment a
+extension over the `e2e_document` probe, and the default two compute-pool children per
+worker. Every process of the stack runs on the allocator environment a
 deployment sets, `LD_PRELOAD=libjemalloc.so.2`, `MALLOC_CONF=background_thread:true`
 and `PYTHONMALLOC=malloc`: CPython serves small objects from arenas it maps outside
 `malloc` and unmaps only when wholly empty, and `PYTHONMALLOC=malloc` sends every
@@ -386,10 +385,9 @@ the end.
 The budget (`tai42_e2e/memory_budget.py`): no compute-pool child in any sample at or
 above 320 MiB; the serve's idle total at the end at most 1.5x its total after the
 first pass; of what the highest total sampled after the baseline rose above it, the end
-still holding less than half (a load that never rose above the baseline fails); at least
-one compute-pool child replaced after the first pass; every program recorded once per
-pass. The test logs the baseline, first-pass, peak and end totals, the largest child and
-the elapsed time.
+still holding less than half (a load that never rose above the baseline fails); every
+program recorded once per pass. The test logs the baseline, first-pass, peak and end
+totals, the largest child and the elapsed time.
 
 ```bash
 docker compose up -d

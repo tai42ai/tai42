@@ -1,7 +1,8 @@
 """The adapter that binds platform tools, and presets over them, to a model loop by name.
 
-A handle is a ``StructuredTool`` of the tool's name whose arguments are an open object: the call
-its caller gives, ``call(name, arguments)``, validates them. The handle returns the call's result.
+A handle is a ``StructuredTool`` of the tool's name that declares the arguments of the schema it is
+given and checks none: the call its caller gives, ``call(name, arguments)``, validates them. The
+handle returns the call's result.
 A result that is MCP content holding a media block (:func:`~tai42_kit.media.holds_media_content`)
 is carried block by block, in its order, each block by what it holds: a text as the library's
 text block; an image's bytes, an ``ImageContent``'s or an embedded ``image/*`` blob's, as its
@@ -60,8 +61,6 @@ __all__ = [
 
 #: The call a handle runs: the tool's name and the model's arguments, answered with the tool's result.
 ToolCall = Callable[[str, dict[str, Any]], Awaitable[Any]]
-
-_OPEN_ARGUMENTS: dict[str, Any] = {"type": "object"}
 
 
 class DuplicateToolNameError(ValueError):
@@ -189,26 +188,30 @@ class _PlatformTool(OpenArgumentsTool):
             _tool_call_id.reset(token)
 
 
-def platform_tool_handle(name: str, description: str, call: ToolCall) -> StructuredTool:
-    """The handle of the platform tool ``name``: its call is ``call(name, <the model's arguments>)``."""
+def platform_tool_handle(name: str, description: str, call: ToolCall, input_schema: dict[str, Any]) -> StructuredTool:
+    """The handle of the platform tool ``name``, which takes the arguments of ``input_schema``.
+
+    Its call is ``call(name, <the model's arguments>)``.
+    """
 
     async def _run(**arguments: Any) -> Any:
         return await _run_call(call, name, arguments)
 
-    return _PlatformTool(name=name, description=description, args_schema=_OPEN_ARGUMENTS, coroutine=_run)
+    return _PlatformTool(name=name, description=description, args_schema=input_schema, coroutine=_run)
 
 
-def preset_tool_handle(preset: PresetSpec, call: ToolCall) -> StructuredTool:
-    """The handle of ``preset``: its call runs the base tool with the fixed kwargs under the model's arguments.
+def preset_tool_handle(preset: PresetSpec, call: ToolCall, input_schema: dict[str, Any]) -> StructuredTool:
+    """The handle of ``preset``, which takes the arguments of ``input_schema``.
 
-    A fixed key the model also gives keeps its fixed value.
+    Its call runs the base tool with the fixed kwargs under the model's arguments. A fixed key the
+    model also gives keeps its fixed value.
     """
 
     async def _run(**arguments: Any) -> Any:
         supplied = {key: value for key, value in arguments.items() if key not in preset.fixed_kwargs}
         return await _run_call(call, preset.base_tool, {**preset.fixed_kwargs, **supplied})
 
-    return _PlatformTool(name=preset.name, description=preset.description, args_schema=_OPEN_ARGUMENTS, coroutine=_run)
+    return _PlatformTool(name=preset.name, description=preset.description, args_schema=input_schema, coroutine=_run)
 
 
 def preset_arguments_schema(preset: PresetSpec, base_schema: dict[str, Any]) -> dict[str, Any]:

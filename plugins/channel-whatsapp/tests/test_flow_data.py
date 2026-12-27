@@ -32,6 +32,7 @@ from tai42_channel_whatsapp.flow_crypto import request_plaintext_max_bytes
 from tai42_channel_whatsapp.flow_form_sidecar import cache_flow_form
 from tai42_channel_whatsapp.flows import build_form_flow, form_date_bounds
 from tai42_channel_whatsapp.flows_components import payload_labels
+from tai42_channel_whatsapp.flows_date_time import split_schema
 from tai42_channel_whatsapp.flows_dates import schema_without_date_bound_values
 from tai42_channel_whatsapp.flows_endpoint import ENDPOINT_BODY_MAX_BYTES, echoed_screen_data_max_bytes
 from tai42_channel_whatsapp.flows_resolve import pages_without_picture_content
@@ -1974,6 +1975,11 @@ async def _seed_multi(
     return build_form_flow(schema, pages)[0]["screens"]
 
 
+def _multi_sent(pages: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The data the multi-value form is sent with, which its first screen holds."""
+    return build_flow_data(_MULTI_SCHEMA, {}, None, pages)
+
+
 @pytest.mark.parametrize("undrawn", ["", "stale"])
 async def test_a_step_hands_the_shown_multi_value_fields_answers_to_the_check(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, undrawn: str
@@ -1981,7 +1987,7 @@ async def test_a_step_hands_the_shown_multi_value_fields_answers_to_the_check(
     # Whatever an undrawn case carries, the shown case's value is the field's answer.
     screens = await _seed_multi(_MULTI_PAGES)
     entered = {"kind": "a", "target__a": "x", "day__a": "2026-01-05", "note__a": "n"}
-    data = phone_footer_payload(screens[0], entered, undrawn=undrawn)
+    data = phone_footer_payload(screens[0], entered, _multi_sent(_MULTI_PAGES), undrawn=undrawn)
     request, aes_key, iv = _request(_shape_exchange(data, token=_MULTI_TOKEN))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert stub_app.interactions.shape_calls[-1]["values"] == {
@@ -2007,7 +2013,9 @@ async def test_a_step_reads_a_chained_split_fields_answer_from_its_controllers_s
     screens = await _seed_multi(_MULTI_PAGES)
     entered = {"kind": "b", "target__b": "x", "note__b": "m", "target__a": "y", "note__a": "old"}
     request, _, _ = _request(
-        _shape_exchange(phone_footer_payload(screens[0], entered, undrawn="stale"), token=_MULTI_TOKEN)
+        _shape_exchange(
+            phone_footer_payload(screens[0], entered, _multi_sent(_MULTI_PAGES), undrawn="stale"), token=_MULTI_TOKEN
+        )
     )
     await flow_handler(request)
     assert stub_app.interactions.shape_calls[-1]["values"] == {"kind": "b", "target": "x", "note": "m"}
@@ -2018,7 +2026,7 @@ async def test_a_step_leaves_a_hidden_multi_value_field_unfilled(
 ):
     screens = await _seed_multi(_MULTI_PAGES)
     entered = {"kind": "c", "target__a": "stale", "day__c": "2026-01-05"}
-    data = phone_footer_payload(screens[0], entered, undrawn="stale")
+    data = phone_footer_payload(screens[0], entered, _multi_sent(_MULTI_PAGES), undrawn="stale")
     request, aes_key, iv = _request(_shape_exchange(data, token=_MULTI_TOKEN))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert stub_app.interactions.shape_calls[-1]["values"] == {"kind": "c", "day": "2026-01-05"}
@@ -2032,7 +2040,7 @@ async def test_a_step_with_a_shown_multi_value_field_left_empty_hands_no_value_t
     # An empty shown field is unfilled: the check receives no value for it (a step's check is partial,
     # so the platform does not demand it until the submit).
     screens = await _seed_multi(_MULTI_PAGES)
-    data = phone_footer_payload(screens[0], {"kind": "b", "target__b": ""}, undrawn="stale")
+    data = phone_footer_payload(screens[0], {"kind": "b", "target__b": ""}, _multi_sent(_MULTI_PAGES), undrawn="stale")
     request, _, _ = _request(_shape_exchange(data, token=_MULTI_TOKEN))
     await flow_handler(request)
     call = stub_app.interactions.shape_calls[-1]
@@ -2044,7 +2052,7 @@ async def test_a_request_from_a_screen_outside_the_form_reads_no_per_case_answer
 ):
     # No screen of the form names the cases the request could carry, so none is read as an answer.
     screens = await _seed_multi(_MULTI_PAGES)
-    data = phone_footer_payload(screens[0], {"kind": "a", "target__a": "x"}, undrawn="stale")
+    data = phone_footer_payload(screens[0], {"kind": "a", "target__a": "x"}, _multi_sent(_MULTI_PAGES), undrawn="stale")
     request, _, _ = _request(_shape_exchange(data, screen="ELSEWHERE", token=_MULTI_TOKEN))
     await flow_handler(request)
     assert stub_app.interactions.shape_calls[-1]["values"] == {"kind": "a"}
@@ -2059,7 +2067,9 @@ async def test_a_refused_step_puts_the_shown_cases_value_back_into_the_shared_in
     stub = stub_app.interactions
     stub.shape_errors = [_shape_error("email", FormShapeKind.FORMAT, "Not an email")]
     entered = {"kind": "a", "target__a": "x", "day__a": "2026-01-05", "email": "nope"}
-    request, aes_key, iv = _request(_shape_exchange(phone_footer_payload(screens[0], entered), token=_MULTI_TOKEN))
+    request, aes_key, iv = _request(
+        _shape_exchange(phone_footer_payload(screens[0], entered, _multi_sent(None)), token=_MULTI_TOKEN)
+    )
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SCREEN_A"
     assert (out["data"]["target__init"], out["data"]["day__init"]) == ("x", "2026-01-05")
@@ -2072,7 +2082,9 @@ async def test_a_submit_hands_the_shown_multi_value_fields_answers_to_the_check_
     screens = await _seed_multi(None)
     entered = {"kind": "a", "target__a": "x", "day__a": "2026-01-05", "email": "alice@example.org"}
     request, aes_key, iv = _request(
-        _shape_exchange(phone_footer_payload(screens[0], entered, undrawn="stale"), token=_MULTI_TOKEN)
+        _shape_exchange(
+            phone_footer_payload(screens[0], entered, _multi_sent(None), undrawn="stale"), token=_MULTI_TOKEN
+        )
     )
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert stub_app.interactions.shape_calls[-1]["values"] == {
@@ -2099,7 +2111,9 @@ async def test_a_submit_with_a_shown_multi_value_date_left_empty_is_refused_as_r
     stub.shape_errors = [_shape_error("day", FormShapeKind.REQUIRED, "This field is required")]
     entered = {"kind": "c", "day__c": "", "email": "alice@example.org"}
     request, aes_key, iv = _request(
-        _shape_exchange(phone_footer_payload(screens[0], entered, undrawn="stale"), token=_MULTI_TOKEN)
+        _shape_exchange(
+            phone_footer_payload(screens[0], entered, _multi_sent(None), undrawn="stale"), token=_MULTI_TOKEN
+        )
     )
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert stub.shape_calls[-1]["values"] == {"kind": "c", "email": "alice@example.org"}
@@ -2126,7 +2140,7 @@ async def test_a_submit_reads_a_later_screens_split_field_from_the_earlier_contr
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     screens = await _seed_multi(_LATER_PAGES, _LATER_SCHEMA)
-    carried = {"kind__val": "b", "later__init": "", "later__err": ""}
+    carried = {"kind__val": "b", "later__init": "", "later__err": "", "later__when_0": "a", "later__when_1": "b"}
     data = phone_footer_payload(screens[1], {"later__b": "y"}, carried, undrawn="stale")
     request, aes_key, iv = _request(_shape_exchange(data, screen="SCREEN_B", token=_MULTI_TOKEN))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
@@ -2136,6 +2150,19 @@ async def test_a_submit_reads_a_later_screens_split_field_from_the_earlier_contr
         "Kind": "b",
         "Later": "y",
     }
+
+
+async def test_a_clean_advance_forwards_a_later_fields_compared_values(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    screens = await _seed_multi(_LATER_PAGES, _LATER_SCHEMA)
+    sent = build_flow_data(_LATER_SCHEMA, {}, None, _LATER_PAGES)
+    data = phone_footer_payload(screens[0], {"kind": "b"}, sent)
+    request, aes_key, iv = _request(_shape_exchange(data, token=_MULTI_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["screen"] == "SCREEN_B"
+    assert set(out["data"]) == set(screens[1]["data"])
+    assert (out["data"]["later__when_0"], out["data"]["later__when_1"]) == ("a", "b")
 
 
 async def test_a_field_change_on_a_split_field_hands_the_shown_cases_value_to_the_reaction(
@@ -2165,7 +2192,9 @@ async def test_a_field_change_on_a_split_field_hands_the_shown_cases_value_to_th
         if node.get("type") == "If" and node["then"][0]["name"] == "size__b"
     )
     payload = case_b["on-select-action"]["payload"]
-    data = phone_payload(screen, payload, {"kind": "b", "size__b": "m"}, undrawn="stale")
+    data = phone_payload(
+        screen, payload, {"kind": "b", "size__b": "m"}, build_flow_data(schema, {}, None), undrawn="stale"
+    )
     request, _, _ = _request(_shape_exchange(data, token=_MULTI_TOKEN))
     await flow_handler(request)
     assert stub_app.interactions.react_calls[-1]["partial_values"] == {"kind": "b", "size": "m"}
@@ -3373,3 +3402,113 @@ async def test_an_ask_less_request_lacking_a_bound_carrier_keeps_the_echoed_floo
     assert out["data"]["error_message"]
     # Without the form's bounds no floor can be drawn: the answer keeps the floor the request echoed.
     assert out["data"]["end__floor"] == "2026-05-10"
+
+
+# --- a date and time drawn as two controls is one field of the platform's ------------------------
+
+_SPLIT_AT_SCHEMA = split_schema(
+    {
+        "type": "object",
+        "properties": {"at": {"type": "string", "format": "date-time", "title": "When"}, "note": {"type": "string"}},
+    },
+    (),
+    "Asia/Jerusalem",
+)
+
+
+async def _at_exchange(flow_handler: Any, data: dict[str, Any]) -> dict[str, Any]:
+    await cache_form(_TOKEN, _reacting_form(_SPLIT_AT_SCHEMA, None))
+    payload = {"action": "data_exchange", "flow_token": _TOKEN, "screen": "SCREEN_A", "data": data}
+    request, aes_key, iv = _request(payload)
+    return _decrypt_response(await flow_handler(request), aes_key, iv)
+
+
+async def test_a_reaction_reads_and_writes_a_date_and_time_as_one_field(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    stub_app.interactions.react_result = {"values": {"at": "2026-07-02T08:00:00Z"}, "errors": {"at": "Taken"}}
+    out = await _at_exchange(
+        flow_handler,
+        {
+            "tai42_event": "field_changed",
+            "tai42_field": "at__time",
+            "at__date": "2026-07-01",
+            "at__time": "9:30",
+        },
+    )
+    (call,) = stub_app.interactions.react_calls
+    assert call["event"] == FieldChangedEvent(field="at")
+    assert call["partial_values"] == {"at": "2026-07-01T09:30:00+03:00"}
+    assert (out["data"]["at__date__init"], out["data"]["at__time__init"]) == ("2026-07-02", "11:00")
+    assert out["data"]["error_message"] == "When: Taken"
+
+
+@pytest.mark.parametrize(
+    ("filled", "missing", "sentence"),
+    [({"at__date": "2026-07-01"}, "at__time", "Use HH:MM"), ({"at__time": "09:30"}, "at__date", "Use YYYY-MM-DD")],
+)
+async def test_a_date_and_time_with_one_part_filled_is_refused_at_the_other(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, filled, missing, sentence
+):
+    out = await _at_exchange(flow_handler, {"tai42_event": "submitted", "at__date": "", "at__time": "", **filled})
+    assert out["data"][f"{missing}__err"] == sentence
+    assert stub_app.interactions.react_calls == []
+
+
+async def test_a_date_and_time_with_no_part_filled_is_left_to_the_forms_own_check(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _at_exchange(flow_handler, {"tai42_event": "submitted", "at__date": "", "at__time": "", "note": "x"})
+    (call,) = stub_app.interactions.react_calls
+    assert call["partial_values"] == {"note": "x"}
+
+
+# --- a review page's choices: the list and the picks reach it through the data endpoint --------------
+
+_REVIEWED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tier": {"type": "string", "oneOf": [{"const": "s", "title": "Small"}, {"const": "l", "title": "Large"}]},
+        "extras": {"type": "array", "items": {"type": "string"}, "control": "dropdown"},
+    },
+}
+_REVIEWED_PAGES = [
+    {
+        "title": "Ask",
+        "elements": [{"kind": "field", "name": "tier"}, {"kind": "field", "name": "extras"}],
+        "kind": "input",
+    },
+    {"title": "Check", "elements": [], "kind": "review"},
+]
+_SENT_EXTRAS = {"extras": [{"value": "x", "label": "Extra"}, {"value": "y", "label": "Yours"}]}
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_an_advance_hands_the_review_page_the_lists_and_the_picks(
+    replaced: bool, flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await cache_form(
+        "int-review-1",
+        EndpointForm(
+            schema=_REVIEWED_SCHEMA,
+            pages=_REVIEWED_PAGES,
+            reactions={"page_advanced": ["Ask"]},
+            option_fields=["extras"],
+            invalid={},
+            required={},
+            lines={},
+        ),
+    )
+    if replaced:
+        stub_app.interactions.react_result = {"options": {"extras": [{"value": "x", "label": "Renamed"}]}}
+    sent = build_flow_data(_REVIEWED_SCHEMA, {}, _SENT_EXTRAS, _REVIEWED_PAGES)
+    advance = {**sent, "tai42_event": "page_advanced", "tai42_page": "Ask", "tier": "l", "extras": ["x"]}
+    request, aes_key, iv = _request(_shape_exchange(advance, token="int-review-1"))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["screen"] == "SCREEN_B"
+    assert out["data"]["tier__val"] == "l"
+    assert out["data"]["extras__val"] == ["x"]
+    assert out["data"]["tier__ds"] == sent["tier__ds"]
+    assert out["data"]["extras__ds"] == ([{"id": "x", "title": "Renamed"}] if replaced else sent["extras__ds"])
+    flow_json, _ = build_form_flow(_REVIEWED_SCHEMA, _REVIEWED_PAGES, {"extras"}, {"page_advanced": ["Ask"]})
+    assert set(out["data"]) <= set(flow_json["screens"][1]["data"])

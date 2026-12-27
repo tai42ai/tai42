@@ -19,7 +19,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import AnswerForwardError, SendOutcome
 from tai42_contract.conversations import AnswerPart, InboundRejectionReason
 from tai42_kit.conversations.entry_params import put_entry_param
-from tai42_kit.utils.data.form_text import render_form_text
+from tai42_kit.interactions import entered_form
 
 from tai42_channel_whatsapp.channel import send_form_ask_flow
 from tai42_channel_whatsapp.channel.forms import (
@@ -40,6 +40,7 @@ from tai42_channel_whatsapp.correlation import (
 from tai42_channel_whatsapp.flow_form_sidecar import get_cached_flow_form
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
 from tai42_channel_whatsapp.flows_components import split_range_values
+from tai42_channel_whatsapp.flows_date_time import joined_schema, joined_values, split_parts
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
 from tai42_channel_whatsapp.inbound.params import merged_params
 from tai42_channel_whatsapp.inbound.rejection import notify_rejected
@@ -167,6 +168,10 @@ def _coerce_form_answer(
     end-date}`` object under the START's key; :func:`split_range_values` splits it back onto the
     two schema date keys, so the forwarded answer is always the two scalar date strings.
 
+    A date and time drawn as two controls comes back as the one field's instant in the form's zone
+    (:func:`~tai42_channel_whatsapp.flows_date_time.joined_values`); with one of the two filled the
+    door refuses it.
+
     A field left empty (:func:`left_empty`, a range end included) is not answered: its key is
     absent from the answer, as for an optional property JSON Schema leaves unset, so a required
     one is refused as missing.
@@ -180,7 +185,8 @@ def _coerce_form_answer(
             logger.warning("whatsapp nfm_reply carried unknown payload label %r; forwarding under its own key", key)
             schema_key = key
         coerced[schema_key] = coerce_value(value, props.get(schema_key))
-    return {key: value for key, value in split_range_values(props, coerced).items() if not left_empty(value)}
+    answer = {key: value for key, value in split_range_values(props, coerced).items() if not left_empty(value)}
+    return joined_values(schema, answer, half=True)
 
 
 async def handle_form_reply(
@@ -240,15 +246,15 @@ async def handle_form_reply(
 
     pending = await peek_pending(phone_number_id, wa_id)
     if pending is None or not isinstance(flow_token, str) or flow_token != pending.correlation.interaction_id:
-        values = _submitted_values(response)
+        entered = entered_form(_submitted_values(response), None, None)
         form_params: dict[str, str] = {}
         put_entry_param(form_params, "flow_token", flow_token, door=CHANNEL_DOOR_NAME)
         await bridge_inbound(
             phone_number_id,
             wa_id,
-            render_form_text(values, None),
+            entered.text,
             wamid,
-            form=values,
+            form=entered.form,
             params=merged_params(params, form_params),
             reply_to_medium_message_id=reply_to_medium_message_id,
         )
@@ -314,12 +320,14 @@ async def _handle_notify_form_reply(
     else:
         schema = cached.schema
         form = _coerce_form_answer(response, schema, cached.names)
+    # Each date and time was joined in the zone its schema carries; no clock time is left to read.
+    entered = entered_form(form, joined_schema(schema), None)
     await bridge_inbound(
         phone_number_id,
         wa_id,
-        render_form_text(form, schema),
+        entered.text,
         wamid,
-        form=form,
+        form=entered.form,
         params=params or None,
         reply_to_medium_message_id=reply_to_medium_message_id,
         form_tag=form_tag,
@@ -353,7 +361,8 @@ def _door_error_line(retry_reason: str | None, retry_field: str | None, pending:
     if not retry_reason:
         return None
     labels = {key: label for label, key in (pending.form_names or {}).items()}
-    label = labels.get(retry_field) if retry_field is not None else None
+    drawn = split_parts(pending.schema).get(retry_field, (retry_field,))[0] if retry_field is not None else None
+    label = labels.get(drawn) if drawn is not None else None
     if label is not None:
         line = f"{label}: {retry_reason}"
         if len(line) <= DOOR_REJECTION_MAX_CHARS:

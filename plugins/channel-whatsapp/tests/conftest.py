@@ -945,17 +945,19 @@ def _read(match: re.Match[str], entered: Mapping[str, Any], data: Mapping[str, A
 
 
 def _drawn_names(node: object, entered: Mapping[str, Any], data: Mapping[str, Any], out: set[str]) -> None:
-    # The control names the phone draws: an ``If`` branch only when its one ``<reference> == '<v>'``
+    # The control names the phone draws: an ``If`` branch only when its one ``<reference> == <reference>``
     # (or ``!= ''``) comparison holds for the entered values and the screen's data.
     if isinstance(node, list):
         for item in node:
             _drawn_names(item, entered, data, out)
     elif isinstance(node, dict):
         if node.get("type") == "If":
-            match = re.fullmatch(r"(\$\{(?:form|data)\.\w+\}) (==|!=) '(.*)'", node["condition"])
-            assert match is not None, f"unmodelled If condition {node['condition']!r}"
-            value = _read(_REFERENCE.fullmatch(match.group(1)), entered, data)  # type: ignore[arg-type]
-            if (value == match.group(3)) == (match.group(2) == "=="):
+            controller, operator, compared = node["condition"].split(" ", 2)
+            sides = [
+                "" if side == "''" else _read(_REFERENCE.fullmatch(side), entered, data)  # type: ignore[arg-type]
+                for side in (controller, compared)
+            ]
+            if (sides[0] == sides[1]) == (operator == "=="):
                 _drawn_names(node["then"], entered, data, out)
             return
         if isinstance(node.get("name"), str):

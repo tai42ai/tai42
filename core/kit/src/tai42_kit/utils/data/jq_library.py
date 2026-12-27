@@ -17,7 +17,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Final, Protocol
 
 from tai42_contract.jq_library import FunctionText
@@ -25,7 +25,7 @@ from tai42_contract.jq_library import FunctionText
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.free_calls import SYNTAX_CALLED_NAMES, free_calls
-from tai42_kit.utils.data.jq_reads.prelude_defs import PreludeDef, prelude_definitions, reach
+from tai42_kit.utils.data.jq_reads.prelude_defs import PreludeDef, ReadDefs, prelude_definitions, reach, read_defs
 from tai42_kit.utils.data.jq_reads.tokens import Token, spell, tokenize
 from tai42_kit.utils.data.jq_worker import ComposedDef, PlacedDef, library_lines
 
@@ -68,6 +68,14 @@ class LibraryDef:
         """Its ``name/arity``."""
         return f"{self.name}/{self.arity}"
 
+    @cached_property
+    def read(self) -> ReadDefs:
+        """Its text, read once and held as long as the def is.
+
+        Raises one of ``_UNREADABLE`` for a text that cannot be read.
+        """
+        return read_defs(self.text)
+
 
 @dataclass(frozen=True)
 class Composition:
@@ -81,6 +89,8 @@ class Composition:
 
     files: frozenset[str] = frozenset()
     """The ids of the library files whose defs it carries."""
+    defs: tuple[LibraryDef, ...] = ()
+    """The defs of ``library``, as the jq library holds them."""
 
     @property
     def library_lines(self) -> int:
@@ -169,7 +179,7 @@ class JqLibrary:
         """Why the text of the library's def ``name`` of ``arity`` cannot be read; ``None`` for one that is read."""
         definition = next(one for one in self.by_name[name] if one.arity == arity)
         try:
-            _free_calls(definition.text)
+            _ = definition.read
         except _UNREADABLE as exc:
             return str(exc)
         return None
@@ -204,7 +214,7 @@ class JqLibrary:
                 continue
             added.add(name)
             for one in self.by_name[name]:
-                pending.extend(_names(_readable_calls(one.text)))
+                pending.extend(_names(_readable_calls(one)))
         return added
 
     def _composed_by_names(self, text: str, prelude: str) -> Composition:
@@ -254,12 +264,13 @@ class JqLibrary:
                 ComposedDef(first_line, lines, self._place(definition), definition.key)
                 for definition, (first_line, lines) in zip(defs, spans, strict=True)
             ),
+            defs=tuple(defs),
             files=frozenset(definition.source for definition in defs).intersection(self.files),
         )
 
     def _calls(self, definition: LibraryDef) -> frozenset[str]:
         try:
-            return _free_calls(definition.text)
+            return definition.read.calls
         except _UNREADABLE as exc:
             raise JqLibraryError(
                 f"calls {definition.key} of {self._place(definition)}, which cannot be read: {exc}"
@@ -273,16 +284,10 @@ class JqLibrary:
         return f"jq library file {owner}" if definition.source in self.files else owner
 
 
-@lru_cache(maxsize=16384)
-def _free_calls(definition: str) -> frozenset[str]:
-    """The ``name/arity`` the text of a library def calls free, read once per process while it is held."""
-    return free_calls(tokenize(definition)[:-1])
-
-
-def _readable_calls(definition: str) -> frozenset[str]:
-    """As :func:`_free_calls`; none for a text that cannot be read, which no program that calls it compiles with."""
+def _readable_calls(definition: LibraryDef) -> frozenset[str]:
+    """The calls of ``definition``; none for one that cannot be read, which no program that calls it compiles with."""
     try:
-        return _free_calls(definition)
+        return definition.read.calls
     except _UNREADABLE:
         return frozenset()
 

@@ -19,7 +19,12 @@ from langchain_core.utils.json_schema import dereference_refs
 from pydantic import BaseModel
 
 from tai42_kit.llm import structured
-from tai42_kit.llm.models import native_structured_output_kwargs, supports_native_structured_output
+from tai42_kit.llm.models import (
+    get_llm,
+    native_binding_makes_tools_strict,
+    native_structured_output_kwargs,
+    supports_native_structured_output,
+)
 from tai42_kit.llm.structured import (
     InvalidResponseFormatError,
     StructuredOutputPlan,
@@ -77,7 +82,7 @@ def test_tool_tier_carries_a_mixed_type_less_enum_schema_unchanged() -> None:
     # openai declared, bindable, forced choice allowed; but the mixed type-less enum is not
     # representable by its generic native grammar (no value-preserving minimal adaptation gives it a
     # type), so the plan is the tool tier and the schema it validates against is the authored one.
-    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _MIXED_ENUM_SCHEMA)
+    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _MIXED_ENUM_SCHEMA, binds_tools=False)
     assert plan.mode == "tool"
     assert plan.validation_schema is _MIXED_ENUM_SCHEMA
 
@@ -86,7 +91,9 @@ def test_loud_error_when_mixed_enum_and_forced_choice_refused() -> None:
     # Not carried by the generic native grammar and the model refuses forced tool choice: refused
     # loudly before any request, naming the provider and the construct neither tier can carry.
     with pytest.raises(StructuredOutputUnsupportedError) as excinfo:
-        plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "openai", _MIXED_ENUM_SCHEMA)
+        plan_structured_output(
+            _llm({"structured_output": True, "tool_choice": False}), "openai", _MIXED_ENUM_SCHEMA, binds_tools=False
+        )
     message = str(excinfo.value)
     assert "openai" in message
     assert "enum" in message.lower()
@@ -106,7 +113,7 @@ def test_native_minimally_adapts_without_wrapping_an_enum() -> None:
         },
         "required": ["status"],
     }
-    plan = plan_structured_output(_llm({"structured_output": True}), "openai", schema)
+    plan = plan_structured_output(_llm({"structured_output": True}), "openai", schema, binds_tools=False)
     assert plan.mode == "native"
     assert plan.provider_schema is not None
     status = plan.provider_schema["properties"]["status"]
@@ -121,7 +128,7 @@ def test_anthropic_native_carries_the_authored_schema_verbatim() -> None:
     # closed objects) is within anthropic's documented contract and is bound directly: the plan is
     # native and provider_schema is a by-value copy of the AUTHORED schema, byte-identical and NOT
     # rewritten (a distinct object, so content equality — not identity).
-    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _MIXED_ENUM_SCHEMA)
+    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _MIXED_ENUM_SCHEMA, binds_tools=False)
     assert plan.mode == "native"
     assert plan.provider_schema == _MIXED_ENUM_SCHEMA
     assert plan.provider_schema is not _MIXED_ENUM_SCHEMA
@@ -220,7 +227,9 @@ def test_anthropic_unsupported_construct_names_its_reason_when_refused(schema: d
     # Native declared but the construct is outside anthropic's contract, and forced tool choice is
     # refused: refused loudly, naming the provider and the exact construct with its JSON path.
     with pytest.raises(StructuredOutputUnsupportedError) as excinfo:
-        plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", schema)
+        plan_structured_output(
+            _llm({"structured_output": True, "tool_choice": False}), "anthropic", schema, binds_tools=False
+        )
     assert reason in str(excinfo.value)
     assert excinfo.value.provider == "anthropic"
 
@@ -285,7 +294,7 @@ def test_a_dict_that_breaks_the_json_schema_rules_is_the_checks_refusal_on_every
     provider: str, profile: dict[str, Any], schema: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(InvalidResponseFormatError) as raised:
-        plan_structured_output(_llm(profile), provider, schema)
+        plan_structured_output(_llm(profile), provider, schema, binds_tools=False)
 
     assert raised.value.args == (message,)
 
@@ -312,7 +321,7 @@ def test_refs_the_resolver_cannot_inline_are_the_kits_one_refusal_on_every_tier(
     provider: str, profile: dict[str, Any], schema: dict[str, Any]
 ) -> None:
     with pytest.raises(InvalidResponseFormatError) as raised:
-        plan_structured_output(_llm(profile), provider, schema)
+        plan_structured_output(_llm(profile), provider, schema, binds_tools=False)
 
     assert raised.value.args == (_UNINLINABLE,)
 
@@ -337,7 +346,7 @@ def test_a_dict_schema_is_resolved_once_per_plan(
         "$defs": {"X": {"type": "string"}},
     }
 
-    plan_structured_output(_llm(profile), provider, schema)
+    plan_structured_output(_llm(profile), provider, schema, binds_tools=False)
 
     assert calls == [schema]
 
@@ -347,7 +356,7 @@ def test_anthropic_unsupported_construct_routes_to_tool_when_capable(key: str) -
     # The same construct, with forced tool choice allowed: not natively representable for anthropic,
     # so it falls to the tool tier with the authored schema.
     schema, _ = _ANTHROPIC_UNSUPPORTED_CONSTRUCTS[key]
-    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", schema)
+    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", schema, binds_tools=False)
     assert plan.mode == "tool"
     assert plan.validation_schema is schema
 
@@ -364,9 +373,11 @@ def test_anthropic_recursive_schema_named_reason_and_tool_tier() -> None:
     # carried by the tool tier (a pydantic model expressing the cycle through forward references)
     # when forced choice is allowed.
     with pytest.raises(StructuredOutputUnsupportedError) as excinfo:
-        plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", _RecNode)
+        plan_structured_output(
+            _llm({"structured_output": True, "tool_choice": False}), "anthropic", _RecNode, binds_tools=False
+        )
     assert "recursive schema" in str(excinfo.value)
-    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _RecNode)
+    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _RecNode, binds_tools=False)
     assert plan.mode == "tool"
     # A pydantic-authored schema binds its own class, whatever its JSON schema holds.
     assert plan.tool_schema is _RecNode
@@ -379,7 +390,7 @@ def test_a_recursive_dict_schema_stays_tool_tier_dereferenced() -> None:
         "properties": {"node": {"$ref": "#/$defs/Node"}},
         "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
     }
-    plan = plan_structured_output(_llm({}), "anthropic", schema)
+    plan = plan_structured_output(_llm({}), "anthropic", schema, binds_tools=False)
     assert plan.mode == "tool"
     assert isinstance(plan.tool_schema, dict)
     assert "$ref" not in plan.tool_schema["properties"]["node"]
@@ -391,7 +402,7 @@ def test_a_recursive_dict_schema_with_a_root_ref_stays_tool_tier() -> None:
     schema = _RecNode.model_json_schema()
     assert "$ref" in schema
     assert "type" not in schema
-    plan = plan_structured_output(_llm({}), "anthropic", schema)
+    plan = plan_structured_output(_llm({}), "anthropic", schema, binds_tools=False)
     assert plan.mode == "tool"
     assert plan.validation_schema is schema
     assert isinstance(plan.tool_schema, dict)
@@ -413,7 +424,7 @@ def test_a_root_ref_to_an_any_of_fans_out_like_an_authored_any_of() -> None:
             }
         },
     }
-    plan = plan_structured_output(_llm({}), "anthropic", schema)
+    plan = plan_structured_output(_llm({}), "anthropic", schema, binds_tools=False)
     assert plan.mode == "tool"
     assert isinstance(plan.tool_schema, dict)
     assert [variant["title"] for variant in plan.tool_schema["oneOf"]] == ["Either_any0", "Either_any1"]
@@ -426,7 +437,7 @@ def test_a_root_ref_to_an_array_is_refused_naming_the_array() -> None:
         "$defs": {"Rows": {"type": "array", "items": {"type": "string"}}},
     }
     with pytest.raises(InvalidResponseFormatError, match=r"got a top-level array$"):
-        plan_structured_output(_llm({}), "anthropic", schema)
+        plan_structured_output(_llm({}), "anthropic", schema, binds_tools=False)
 
 
 _SIXTEEN_UNION = {
@@ -465,7 +476,7 @@ _TWENTYFIVE_OPTIONAL = {
 def test_anthropic_union_count_at_the_limit_is_representable() -> None:
     # Exactly 16 parameters using a type array: within the documented counted limit, so native and
     # carried verbatim (a by-value copy — content equality).
-    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _SIXTEEN_UNION)
+    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _SIXTEEN_UNION, binds_tools=False)
     assert plan.mode == "native"
     assert plan.provider_schema == _SIXTEEN_UNION
     assert plan.provider_schema is not _SIXTEEN_UNION
@@ -474,14 +485,18 @@ def test_anthropic_union_count_at_the_limit_is_representable() -> None:
 def test_anthropic_union_count_over_the_limit_names_its_reason() -> None:
     # 17 parameters using anyOf or type arrays, counting a nested one: over the documented limit.
     with pytest.raises(StructuredOutputUnsupportedError) as excinfo:
-        plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", _SEVENTEEN_UNION)
+        plan_structured_output(
+            _llm({"structured_output": True, "tool_choice": False}), "anthropic", _SEVENTEEN_UNION, binds_tools=False
+        )
     assert "more than 16 parameters using anyOf or type arrays" in str(excinfo.value)
 
 
 def test_anthropic_optional_count_at_the_limit_is_representable() -> None:
     # Exactly 24 optional parameters: within the documented counted limit, so native (a by-value
     # copy — content equality).
-    plan = plan_structured_output(_llm({"structured_output": True}), "anthropic", _TWENTYFOUR_OPTIONAL)
+    plan = plan_structured_output(
+        _llm({"structured_output": True}), "anthropic", _TWENTYFOUR_OPTIONAL, binds_tools=False
+    )
     assert plan.mode == "native"
     assert plan.provider_schema == _TWENTYFOUR_OPTIONAL
     assert plan.provider_schema is not _TWENTYFOUR_OPTIONAL
@@ -491,13 +506,16 @@ def test_anthropic_optional_count_over_the_limit_names_its_reason() -> None:
     # 25 optional parameters: over the documented limit.
     with pytest.raises(StructuredOutputUnsupportedError) as excinfo:
         plan_structured_output(
-            _llm({"structured_output": True, "tool_choice": False}), "anthropic", _TWENTYFIVE_OPTIONAL
+            _llm({"structured_output": True, "tool_choice": False}),
+            "anthropic",
+            _TWENTYFIVE_OPTIONAL,
+            binds_tools=False,
         )
     assert "more than 24 optional parameters" in str(excinfo.value)
 
 
 def test_native_when_declared_bindable_and_representable() -> None:
-    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _SCHEMA)
+    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _SCHEMA, binds_tools=False)
     assert plan.mode == "native"
     assert plan.name == "Answer"
     assert plan.provider == "openai"
@@ -508,7 +526,7 @@ def test_native_when_declared_bindable_and_representable() -> None:
 
 
 def test_tool_when_native_not_declared_and_forced_choice_allowed() -> None:
-    plan = plan_structured_output(_llm({}), "openai", _SCHEMA)
+    plan = plan_structured_output(_llm({}), "openai", _SCHEMA, binds_tools=False)
     assert plan.mode == "tool"
     assert plan.tool_schema == _SCHEMA
 
@@ -529,7 +547,7 @@ _AUTHORED = {
 
 
 def test_tool_schema_is_the_dereferenced_authored_dict() -> None:
-    plan = plan_structured_output(_llm({}), "openai", _AUTHORED)
+    plan = plan_structured_output(_llm({}), "openai", _AUTHORED, binds_tools=False)
     assert plan.mode == "tool"
     schema = plan.tool_schema
     assert isinstance(schema, dict)
@@ -551,7 +569,7 @@ class _Authored(BaseModel):
 
 
 def test_tool_schema_is_the_authored_pydantic_class() -> None:
-    plan = plan_structured_output(_llm({}), "openai", _Authored)
+    plan = plan_structured_output(_llm({}), "openai", _Authored, binds_tools=False)
     assert plan.tool_schema is _Authored
 
 
@@ -563,7 +581,7 @@ def test_a_top_level_oneof_of_titled_objects_binds_as_authored() -> None:
             {"title": "Right", "type": "object", "properties": {"r": {"type": "integer"}}},
         ],
     }
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
     assert plan.tool_schema == schema
 
 
@@ -575,7 +593,7 @@ def test_a_top_level_anyof_is_presented_as_a_oneof_fan_out_with_variant_names() 
             {"type": "object", "properties": {"r": {"type": "integer"}}},
         ],
     }
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
     assert plan.tool_schema == {
         "title": "Either",
         "oneOf": [
@@ -597,7 +615,7 @@ def test_a_top_level_anyof_is_presented_as_a_oneof_fan_out_with_variant_names() 
 )
 def test_a_non_object_top_level_is_refused_at_plan_time(schema: dict[str, Any], kind: str) -> None:
     with pytest.raises(InvalidResponseFormatError) as raised:
-        plan_structured_output(_llm({}), "openai", schema)
+        plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert raised.value.args == (
         f"response_format {schema['title']!r}: the tool tier binds an object schema or a oneOf/anyOf of object "
@@ -641,7 +659,7 @@ def test_a_union_with_a_variant_that_is_no_object_schema_is_refused_on_the_tool_
     schema: dict[str, Any], kind: str
 ) -> None:
     with pytest.raises(InvalidResponseFormatError) as raised:
-        plan_structured_output(_llm({}), "openai", schema)
+        plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert raised.value.args == (
         "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
@@ -656,7 +674,7 @@ _NATIVE_TIER_IDS = _PLANNED_TIER_IDS[1:]
 @pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
 def test_an_anyof_with_a_non_object_variant_stays_on_the_provider_tier(provider: str, profile: dict[str, Any]) -> None:
     schema = {"title": "Scalar", "anyOf": [{"type": "string"}, {"type": "integer"}]}
-    assert plan_structured_output(_llm(profile), provider, schema).mode == "native"
+    assert plan_structured_output(_llm(profile), provider, schema, binds_tools=False).mode == "native"
 
 
 def _closed(**schema: Any) -> dict[str, Any]:
@@ -674,7 +692,7 @@ _OBJECTS_CARRYING_A_ONE_OF_IDS = ["exclusive fields", "oneOf of objects"]
 @pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
 def test_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier(schema: dict[str, Any]) -> None:
     with pytest.raises(InvalidResponseFormatError) as raised:
-        plan_structured_output(_llm({}), "openai", schema)
+        plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert raised.value.args == (
         "response_format 'Pick': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
@@ -685,14 +703,16 @@ def test_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier(schema: 
 @pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
 def test_an_object_schema_carrying_a_one_of_that_no_tier_takes_is_refused_naming_it(schema: dict[str, Any]) -> None:
     with pytest.raises(StructuredOutputUnsupportedError, match=r"not natively representable: a oneOf at \$;"):
-        plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", schema)
+        plan_structured_output(
+            _llm({"structured_output": True, "tool_choice": False}), "anthropic", schema, binds_tools=False
+        )
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai", "xai"])
 def test_a_one_of_of_objects_takes_the_tool_tier_on_a_native_model(provider: str) -> None:
     schema = {"title": "Either", "oneOf": [_closed(**_OBJECT_A), _closed(**_OBJECT_B)]}
 
-    plan = plan_structured_output(_llm({"structured_output": True}), provider, schema)
+    plan = plan_structured_output(_llm({"structured_output": True}), provider, schema, binds_tools=False)
 
     assert (plan.mode, plan.tool_schema) == ("tool", schema)
 
@@ -702,7 +722,7 @@ def test_a_one_of_leaf_that_is_an_object_schema_carrying_a_one_of_is_refused_on_
     schema = {"title": "Loose", "oneOf": [_OBJECT_A, carrier]}
 
     with pytest.raises(InvalidResponseFormatError) as raised:
-        plan_structured_output(_llm({}), "openai", schema)
+        plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert raised.value.args == (
         "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
@@ -715,7 +735,7 @@ def test_an_anyof_variant_holding_a_one_of_fans_out_its_leaves_named_by_their_pl
     untitled_b = {"type": "object", "properties": {"b": {"type": "integer"}}}
     schema = {"title": "P", "anyOf": [{"oneOf": [untitled_a, untitled_b]}, _OBJECT_A]}
 
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert plan.tool_schema == {
         "title": "P",
@@ -728,7 +748,7 @@ def test_an_anyof_leaf_with_a_blank_title_is_named_by_its_place() -> None:
     blank = {"title": "   ", "type": "object", "properties": {"a": {"type": "string"}}}
     schema = {"title": "P", "anyOf": [blank, _OBJECT_B]}
 
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert plan.tool_schema == {"title": "P", "oneOf": [{**blank, "title": "P_any0"}, _OBJECT_B]}
 
@@ -736,7 +756,7 @@ def test_an_anyof_leaf_with_a_blank_title_is_named_by_its_place() -> None:
 def test_an_object_schema_carrying_an_anyof_binds_as_authored() -> None:
     schema = {"title": "P", "type": "object", "properties": {"a": {"type": "string"}}, "anyOf": [{"required": ["a"]}]}
 
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert (plan.mode, plan.tool_schema) == ("tool", schema)
 
@@ -763,8 +783,8 @@ def _sent_tools(plan: StructuredOutputPlan) -> list[str]:
 @pytest.mark.parametrize("provider", ["openai", "xai"])
 def test_the_name_sent_is_the_title_as_a_provider_takes_one_in_both_forms(provider: str, title: str, sent: str) -> None:
     schema = {**_REPORT, "title": title}
-    native = plan_structured_output(_llm({"structured_output": True}), provider, schema)
-    tool = plan_structured_output(_llm({}), provider, schema)
+    native = plan_structured_output(_llm({"structured_output": True}), provider, schema, binds_tools=False)
+    tool = plan_structured_output(_llm({}), provider, schema, binds_tools=False)
 
     assert (native.mode, tool.mode) == ("native", "tool")
     assert native.provider_schema is not None
@@ -780,7 +800,7 @@ def test_the_name_sent_is_the_title_as_a_provider_takes_one_in_both_forms(provid
 def test_two_titles_that_give_one_name_give_two_tools(union: str) -> None:
     variants = [{**_REPORT, "title": title} for title in ("Weather Report", "Weather_Report", "Weather.Report")]
 
-    plan = plan_structured_output(_llm({}), "openai", {"title": "Either", union: variants})
+    plan = plan_structured_output(_llm({}), "openai", {"title": "Either", union: variants}, binds_tools=False)
 
     assert _sent_tools(plan) == ["Weather_Report_0", "Weather_Report", "Weather_Report_2"]
 
@@ -788,7 +808,7 @@ def test_two_titles_that_give_one_name_give_two_tools(union: str) -> None:
 def test_two_long_titles_that_give_one_name_stay_within_the_bound() -> None:
     variants = [{**_REPORT, "title": "x" * 64 + tail} for tail in ("a", "b")]
 
-    plan = plan_structured_output(_llm({}), "openai", {"title": "Either", "oneOf": variants})
+    plan = plan_structured_output(_llm({}), "openai", {"title": "Either", "oneOf": variants}, binds_tools=False)
 
     assert _sent_tools(plan) == ["x" * 64, "x" * 62 + "_1"]
 
@@ -804,7 +824,7 @@ def test_two_long_titles_that_give_one_name_stay_within_the_bound() -> None:
 def test_a_name_made_for_a_variant_is_no_other_variants(titles: list[str], sent: list[str]) -> None:
     variants = [{**_REPORT, "title": title} for title in titles]
 
-    plan = plan_structured_output(_llm({}), "openai", {"title": "U", "oneOf": variants})
+    plan = plan_structured_output(_llm({}), "openai", {"title": "U", "oneOf": variants}, binds_tools=False)
 
     assert _sent_tools(plan) == sent
 
@@ -812,7 +832,9 @@ def test_a_name_made_for_a_variant_is_no_other_variants(titles: list[str], sent:
 def test_an_untitled_variant_of_a_title_with_a_space_is_named_by_its_place() -> None:
     untitled = {"type": "object", "properties": {"a": {"type": "string"}}}
 
-    plan = plan_structured_output(_llm({}), "openai", {"title": "Weather Report", "anyOf": [untitled, untitled]})
+    plan = plan_structured_output(
+        _llm({}), "openai", {"title": "Weather Report", "anyOf": [untitled, untitled]}, binds_tools=False
+    )
 
     assert _sent_tools(plan) == ["Weather_Report_any0", "Weather_Report_any1"]
 
@@ -824,7 +846,7 @@ class _Page[T](BaseModel):
 
 
 def test_a_class_whose_name_no_provider_takes_is_sent_under_one_it_does() -> None:
-    plan = plan_structured_output(_llm({}), "openai", _Page[int])
+    plan = plan_structured_output(_llm({}), "openai", _Page[int], binds_tools=False)
 
     assert _sent_tools(plan) == ["_Page_int_"]
     assert plan.validation_schema is _Page[int]
@@ -845,7 +867,7 @@ _OBJECT_HOLDING_A_NON_OBJECT = {
 def test_a_union_of_objects_binds_whatever_its_variants_nest(union: str) -> None:
     schema = {"title": "Either", union: [_OBJECT_A, _OBJECT_HOLDING_A_NON_OBJECT]}
 
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
 
     assert plan.mode == "tool"
     assert plan.tool_schema == {"title": "Either", "oneOf": [_OBJECT_A, _OBJECT_HOLDING_A_NON_OBJECT]}
@@ -862,7 +884,7 @@ _NESTED_OPTIONAL_SCHEMA = {
 @pytest.mark.parametrize("schema", [_OPTIONAL_SCHEMA, _NESTED_OPTIONAL_SCHEMA])
 def test_tool_tier_binds_a_dict_convertible_to_an_openai_tool(schema: dict[str, Any]) -> None:
     # A schema whose properties are all optional (no ``required``) converts and binds cleanly.
-    plan = plan_structured_output(_llm({}), "openai", schema)
+    plan = plan_structured_output(_llm({}), "openai", schema, binds_tools=False)
     assert plan.mode == "tool"
     assert plan.tool_schema == schema
     convert_to_openai_tool(schema)
@@ -870,19 +892,21 @@ def test_tool_tier_binds_a_dict_convertible_to_an_openai_tool(schema: dict[str, 
 
 def test_tool_when_provider_has_no_native_binding() -> None:
     # The model declares native output, but the kit has no binding for the provider.
-    plan = plan_structured_output(_llm({"structured_output": True}), "mistral", _SCHEMA)
+    plan = plan_structured_output(_llm({"structured_output": True}), "mistral", _SCHEMA, binds_tools=False)
     assert plan.mode == "tool"
 
 
 def test_tool_when_schema_not_natively_representable() -> None:
     # Native declared and bindable, but a map object is not representable natively.
-    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _MAP_SCHEMA)
+    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _MAP_SCHEMA, binds_tools=False)
     assert plan.mode == "tool"
 
 
 def test_refused_when_neither_capability() -> None:
     with pytest.raises(StructuredOutputUnsupportedError) as excinfo:
-        plan_structured_output(_llm({"structured_output": False, "tool_choice": False}), "openai", _SCHEMA)
+        plan_structured_output(
+            _llm({"structured_output": False, "tool_choice": False}), "openai", _SCHEMA, binds_tools=False
+        )
     message = str(excinfo.value)
     assert "fake-model" in message
     assert "openai" in message
@@ -893,7 +917,7 @@ def test_refused_when_neither_capability() -> None:
 
 
 def test_plan_is_frozen() -> None:
-    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _SCHEMA)
+    plan = plan_structured_output(_llm({"structured_output": True}), "openai", _SCHEMA, binds_tools=False)
     assert isinstance(plan, StructuredOutputPlan)
     with pytest.raises(Exception):  # noqa: B017,PT011 frozen dataclass refuses reassignment
         plan.mode = "tool"  # type: ignore[misc]
@@ -933,3 +957,46 @@ def test_unknown_provider_raises() -> None:
         supports_native_structured_output("nope")
     with pytest.raises(ValueError, match="no native structured-output binding"):
         native_structured_output_kwargs("mistral", "Answer", _SCHEMA)
+
+
+def _chat_model(provider: str, **kwargs: Any) -> BaseChatModel:
+    """``provider``'s own chat model, declaring native structured output; it is asked nothing."""
+    llm = get_llm(provider, model="a-model", api_key="k", **kwargs)
+    return llm.model_copy(update={"profile": {"structured_output": True}})
+
+
+@pytest.mark.parametrize(
+    ("provider", "kwargs", "mode"),
+    [
+        ("openai", {}, "tool"),
+        ("xai", {}, "tool"),
+        ("openai", {"use_responses_api": True}, "native"),
+        ("anthropic", {}, "native"),
+        ("google", {}, "native"),
+    ],
+    ids=["openai", "xai", "openai-responses", "anthropic", "google"],
+)
+def test_a_run_with_tools_takes_the_tool_tier_only_where_the_native_binding_makes_them_strict(
+    provider: str, kwargs: dict[str, Any], mode: str
+) -> None:
+    llm = _chat_model(provider, **kwargs)
+    schema = {**_SCHEMA, "additionalProperties": False}
+
+    assert plan_structured_output(llm, provider, schema, binds_tools=True).mode == mode
+    assert plan_structured_output(llm, provider, schema, binds_tools=False).mode == "native"
+
+
+def test_a_run_whose_tools_would_be_strict_is_refused_where_the_model_refuses_forced_choice() -> None:
+    llm = _llm({"structured_output": True, "tool_choice": False})
+
+    with pytest.raises(
+        StructuredOutputUnsupportedError, match="its native binding would make the call's tools strict; and it"
+    ):
+        plan_structured_output(llm, "openai", _SCHEMA, binds_tools=True)
+
+
+def test_a_provider_without_a_native_binding_makes_no_tool_strict_and_an_unknown_one_is_refused() -> None:
+    for provider in ("mistral", "ollama", "huggingface"):
+        assert native_binding_makes_tools_strict(provider, _llm({})) is False
+    with pytest.raises(ValueError, match="Unsupported chat model provider"):
+        native_binding_makes_tools_strict("nope", _llm({}))

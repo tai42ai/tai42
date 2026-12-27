@@ -372,10 +372,10 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_whe
         ended = await event(api, session_id, "turn.ended")
         (final,) = await events_named(api, session_id, "message.final")
         reply_path = f"/api/conversations/{route}/messages/session-{session_id}-{final['seq']}"
-        # The writes are read first and the reply's status last: a status still pending at the last read was pending
+        # The held save is read first and the reply's status last: a status still pending at the last read was pending
         # at every read before it. The worker's own sweep may re-drive the reply once its claim lapses, so a status
-        # that landed meanwhile proves nothing of the moment before the landing.
-        writes = await _writes_of(api, state_name)
+        # that landed meanwhile proves nothing of the moment before the landing. The records' own doors wait for that
+        # landing, so none is read before it.
         held = await _held_saves(ownership_stack, state_name)
         noticed = len(channel_acts(ownership_stack, sender, "notify"))
         status = (await api.get(reply_path))["delivery_status"]
@@ -390,7 +390,8 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_whe
         if status == "pending_delivery":
             # A re-drive's notice is recorded before its status lands: the first notice went out by then at least.
             assert noticed >= 1
-            assert (len(held), writes) == (1, 0)
+            # A save's writes and its row's removal are one transaction: a save still held has written nothing.
+            assert len(held) == 1
             assert set(held) <= {"awaiting_outcome", "parked"}
         else:
             assert status == "provisional"

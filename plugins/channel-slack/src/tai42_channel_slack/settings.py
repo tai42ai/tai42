@@ -27,7 +27,11 @@ class SlackSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="CHANNEL_SLACK_")
 
     bot_token: SecretStr | None = Field(
-        default=None, description="Slack bot token (xoxb-…) with the chat:write scope, used to send messages."
+        default=None,
+        description=(
+            "Slack bot token (xoxb-…) with the chat:write scope, used to send messages, and the users:read scope, "
+            "used to read a person's time zone."
+        ),
     )
     signing_secret: SecretStr | None = Field(
         default=None, description="Slack signing secret that verifies incoming Events API requests."

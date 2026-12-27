@@ -70,11 +70,26 @@ def test_a_halt_error_raises_and_keeps_no_input(jobs: ModuleType) -> None:
     assert jobs.resident_kib() - before < _KEPT_INPUT_BOUND_KIB
 
 
+def test_an_error_message_as_long_as_the_input_is_not_kept(jobs: ModuleType) -> None:
+    text = _envelope_text(20_000, 1)
+    program = JqProgram("error(tojson)", "", ())
+
+    def fail() -> None:
+        with pytest.raises(JqEvaluationError, match="items"):
+            compile_and_evaluate_job(NO_LIBRARY, "quotes", program, text)
+
+    fail()
+    before = jobs.resident_kib()
+    for _ in range(2 * _PROGRAMS):
+        fail()
+    assert jobs.resident_kib() - before < _KEPT_INPUT_BOUND_KIB
+
+
 async def test_a_worker_running_new_programs_round_after_round_stays_flat(jobs: ModuleType) -> None:
-    # One worker that is never replaced runs three rounds of a hundred programs it has not seen,
+    # One worker runs three rounds of a hundred programs it has not seen,
     # each over a ~200 KB envelope; the second and third rounds add no kept input.
     text = _envelope_text(3_000, 1)
-    pool = ComputePool(1, max_tasks=1_000_000)
+    pool = ComputePool(1)
     pool.start()
     try:
         resident = [

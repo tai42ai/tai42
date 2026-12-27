@@ -751,6 +751,18 @@ def evaluated_subschemas(schema: Any, validator: type[Validator], *, subject: st
         raise ValueError(f"{subject} nests too deeply to check") from exc
 
 
+def referenced_schema(schema: dict[str, Any], ref: Any, validator: type[Validator], *, subject: str) -> Any:
+    """What the ``$ref`` ``ref`` of ``schema`` names, as an instance check by ``validator`` resolves it.
+
+    Raises ``ValueError`` opened by ``subject`` when it names nothing, as :func:`check_schema_rules` does.
+    """
+    resolver = _REFERENCE_REGISTRY.resolver_with_root(_specification(validator).create_resource(schema))
+    try:
+        return _resolve(resolver, "$ref", ref, None).contents
+    except jsonschema.SchemaError as exc:
+        raise ValueError(_rules_message(exc, subject)) from exc
+
+
 def schema_validator_class(schema: Any, default: type[Validator], *, subject: str) -> type[Validator]:
     """The validator class an instance check judges ``schema`` with.
 

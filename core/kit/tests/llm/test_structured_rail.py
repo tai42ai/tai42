@@ -64,7 +64,7 @@ def _run(
 
 
 def _rail(model: ScriptedChatModel, response_format: Any, provider: str = "openai") -> StructuredOutputRailMiddleware:
-    return structured_output_rail(model, provider, response_format)
+    return structured_output_rail(model, provider, response_format, binds_tools=False)
 
 
 def _is_feedback(message: BaseMessage) -> bool:

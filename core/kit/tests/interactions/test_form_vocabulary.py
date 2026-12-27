@@ -6,6 +6,7 @@ import datetime
 import re
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
@@ -15,6 +16,7 @@ from tai42_kit.interactions import (
     FORMAT_PATTERNS,
     RADIO_OPTION_THRESHOLD,
     TIME_OF_KEY,
+    TYPED_TIME_PATTERN,
     VISIBLE_WHEN_OPS,
     display_blocks_of,
     display_slot_text,
@@ -25,6 +27,7 @@ from tai42_kit.interactions import (
     field_names_of,
     hidden_fields,
     range_end_floors,
+    resolve_moving_dates,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -49,6 +52,20 @@ def test_hidden_fields():
     properties = _properties({"field": "mode", "equals": "a"})
     assert hidden_fields(properties, {"mode": "a"}) == set()
     assert hidden_fields(properties, {"mode": "b"}) == {"detail"}
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        {},
+        {"equals": "a"},
+        {"field": "mode"},
+        {"field": "mode", "equals": "a", "notEmpty": True},
+        {"field": "mode", "in": 5},
+    ],
+)
+def test_a_condition_that_does_not_read_hides_nothing(predicate):
+    assert hidden_fields({"detail": {"visibleWhen": predicate}}, {"mode": "b"}) == set()
 
 
 @pytest.mark.parametrize(
@@ -113,6 +130,12 @@ def test_format_patterns_are_one_regex_per_string_format(form_format, good, bad)
     assert FORMAT_PATTERNS[form_format].startswith("^")
     assert FORMAT_PATTERNS[form_format].endswith("$")
     assert "\\d" not in FORMAT_PATTERNS[form_format]
+
+
+def test_a_typed_time_may_have_one_hour_digit():
+    typed = re.compile(TYPED_TIME_PATTERN)
+    assert all(typed.fullmatch(value) for value in ("09:30", "9:30", "9:30:15"))
+    assert not any(typed.fullmatch(value) for value in ("009:30", ":30", "9:3", "930"))
 
 
 def test_the_email_pattern_judges_a_long_hostile_text_at_once():
@@ -360,3 +383,60 @@ def test_only_a_date_end_is_floored_by_a_date_start() -> None:
 def test_an_end_naming_no_declared_start_gives_no_floor() -> None:
     properties = {"end": {"type": "string", "format": "date", "rangeStart": "start"}}
     assert range_end_floors(properties, {"start": "2026-05-04"}) == {}
+
+
+def test_moving_dates_are_written_from_the_day_given() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "on": {"type": "string", "format": "date", "minDate": "today", "maxDate": "today+30"},
+            "at": {"type": "string", "format": "date-time", "minDate": "today-7", "maxDate": "2026-12-31"},
+            "note": {"type": "string"},
+        },
+    }
+    written = resolve_moving_dates(schema, datetime.date(2026, 2, 1))
+    assert written["properties"] == {
+        "on": {"type": "string", "format": "date", "minDate": "2026-02-01", "maxDate": "2026-03-03"},
+        "at": {"type": "string", "format": "date-time", "minDate": "2026-01-25", "maxDate": "2026-12-31"},
+        "note": {"type": "string"},
+    }
+    assert schema["properties"]["on"]["minDate"] == "today"
+
+
+def test_a_closed_period_is_written_as_its_days_in_its_place() -> None:
+    closed = ["sunday", {"from": "2026-02-27", "to": "2026-03-02"}, "2026-07-04"]
+    schema = {"type": "object", "properties": {"on": {"type": "string", "format": "date", "unavailableDates": closed}}}
+    written = resolve_moving_dates(schema, datetime.date(2026, 2, 1))
+    assert written["properties"]["on"] == {
+        "type": "string",
+        "format": "date",
+        "unavailableDates": ["sunday", "2026-02-27", "2026-02-28", "2026-03-01", "2026-03-02", "2026-07-04"],
+    }
+    assert schema["properties"]["on"]["unavailableDates"] is closed
+
+
+def test_a_closed_period_reaches_the_last_day_of_the_calendar() -> None:
+    schema = {"properties": {"on": {"unavailableDates": [{"from": "9999-12-31", "to": "9999-12-31"}]}}}
+    written = resolve_moving_dates(schema, datetime.date(2026, 2, 1))
+    assert written == {"properties": {"on": {"unavailableDates": ["9999-12-31"]}}}
+
+
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        ["2026-07-04", "sunday"],
+        "monday",
+        [{"from": "2026-07-15", "to": "2026-07-01"}],
+        [{"from": "2026-07-01", "to": "today"}],
+    ],
+)
+def test_closed_days_with_no_period_to_write_are_left_to_the_check(unavailable: Any) -> None:
+    schema = {"properties": {"on": {"unavailableDates": unavailable}}}
+    assert resolve_moving_dates(schema, datetime.date(2026, 2, 1)) is schema
+
+
+@pytest.mark.parametrize(
+    "schema", [{"properties": {"on": {"minDate": "2026-01-01"}, "flag": True}}, {"type": "object"}, {"properties": []}]
+)
+def test_a_schema_with_no_moving_date_is_returned_as_it_is(schema: dict[str, Any]) -> None:
+    assert resolve_moving_dates(schema, datetime.date(2026, 2, 1)) is schema

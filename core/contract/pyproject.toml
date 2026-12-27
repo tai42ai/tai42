@@ -24,11 +24,12 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.12",
+    "tzdata>=2025.2",
 ]
 
 [project.scripts]
 # Emits or freshness-checks the served-document JSON-schema bundle. Pure and
-# offline (pydantic only), so it runs in the contract's own test job.
+# offline, so it runs in the contract's own test job.
 tai42-contract-schemas = "tai42_contract.schema_export.cli:main"
 
 [project.urls]

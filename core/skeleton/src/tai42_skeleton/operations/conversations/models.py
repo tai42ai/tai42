@@ -138,6 +138,10 @@ class ThreadMessageSend(BaseModel):
         default=None, description="A media header composing an interactive message."
     )
     footer: str | None = Field(default=None, description="A trailing line composing an interactive message.")
+    time_zone: str | None = Field(
+        default=None,
+        description="The time zone of the people a ``schema`` form is sent to, an IANA key.",
+    )
 
 
 class ThreadModeSet(BaseModel):

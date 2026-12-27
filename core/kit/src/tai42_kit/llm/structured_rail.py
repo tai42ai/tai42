@@ -200,13 +200,15 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
             current = current.override(messages=[*current.messages, *_feedback(answer, failure)])
 
 
-def structured_output_rail(llm: BaseChatModel, provider: str, response_format: Any) -> StructuredOutputRailMiddleware:
-    """The rail for ``response_format`` on ``llm`` of ``provider``.
+def structured_output_rail(
+    llm: BaseChatModel, provider: str, response_format: Any, *, binds_tools: bool
+) -> StructuredOutputRailMiddleware:
+    """The rail for ``response_format`` on ``llm`` of ``provider``, in a loop that binds tools of its own or none.
 
     It re-prompts up to ``LLM_LOOP_STRUCTURED_OUTPUT_RETRIES`` times over the run.
 
     ``response_format`` is a JSON-Schema dict or a pydantic class. What the plan refuses raises
     as :func:`~tai42_kit.llm.structured.plan_structured_output` raises it.
     """
-    plan = plan_structured_output(llm, provider, response_format)
+    plan = plan_structured_output(llm, provider, response_format, binds_tools=binds_tools)
     return StructuredOutputRailMiddleware(plan, llm_loop_settings().structured_output_retries)

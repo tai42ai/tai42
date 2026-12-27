@@ -97,9 +97,9 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
         "tools": [
             probe_tools,
             _toolbox_tools_entry(),
-            # The five toolbox tools not otherwise exercised (request / generate_embeddings /
-            # pad_embeddings / current_time_info / classify) load on the core profile — its tests
-            # drive ``request`` against the harness target server, the embeddings tools against the
+            # The toolbox tools not otherwise exercised (request / generate_embeddings /
+            # pad_embeddings / current_time_info / zone_time_info / classify) load on the core profile —
+            # its tests drive ``request`` against the harness target server, the embeddings tools against the
             # LLM stub's ``/v1/embeddings``, and ``classify`` against the stub's ``/v1/systemone``,
             # each via the tool's per-call ``base_url``.
             *_TOOLBOX_EXTRA_TOOL_ENTRIES,

@@ -213,6 +213,14 @@ with warnings.catch_warnings():
                 "surface is a 400. Recorded on the in-app feed (display content, feed parity)."
             ),
         )
+        time_zone: str | None = Field(
+            default=None,
+            description=(
+                "Optional time zone of the people the form is sent to, an IANA key such as Europe/Paris: what "
+                "its dates and times are read in where a surface does not know the person's own zone. Rides "
+                "ONLY a form send — present without schema is a 400, as is a key that names no zone."
+            ),
+        )
 
         # The new rich fields reuse AnswerPart's/ChannelNotification's SAME field validators, so
         # the operator send surface bounds each shape identically to the turn answer path — never
@@ -292,6 +300,7 @@ async def notify_user(
     pages: list[FormPage] | None = None,
     form_tag: str | None = None,
     wording: Wording | None = None,
+    time_zone: str | None = None,
 ) -> str:
     """Send a human a one-way notification, fire-and-forget.
 
@@ -362,6 +371,10 @@ async def notify_user(
     member on a notification with no such surface is a 400. It is display content, so an
     ``audience``-addressed send records it on the in-app feed.
 
+    ``time_zone`` is the time zone of the people an ask-less form is sent to, an IANA key: what its
+    dates and times are read in where a surface does not know the person's own zone. It rides ONLY a
+    form send: present without ``schema``, or naming no zone, is a 400.
+
     ``audience`` addresses the in-app record to a principal; it is honored even when a
     channel also delivers the message (channel push AND in-app record). An ``audience`` naming
     no principal is a 400 ``audience <id> names no principal``.
@@ -398,6 +411,7 @@ async def notify_user(
                 "pages": pages,
                 "form_tag": form_tag,
                 "wording": wording,
+                "time_zone": time_zone,
             },
             "notification",
         )

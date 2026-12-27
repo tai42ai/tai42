@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from tai42_contract.interactions.models.formats import AnswerFormat
+from tai42_contract.time_zone import normalize_optional_time_zone
 
 
 class QuestionFormat(BaseModel):
@@ -22,12 +23,19 @@ class QuestionFormat(BaseModel):
     ``format_payload`` is the same per-format payload the durable question carries (a
     SELECT's ``options``, a FORM's ``schema``/``data``/``pages``/``reactions``, an
     EXTERNAL's or FREE's optional ``schema``); ``None`` when the format carries none.
-    Deliberately NOT the whole
+    ``time_zone`` is the zone of the people asked,
+    an IANA key, which a date or time answered without one is read in. Deliberately NOT the whole
     stored request — a caller with only a declared format can build one directly.
     """
 
     answer_format: AnswerFormat
     format_payload: dict[str, Any] | None = None
+    time_zone: str | None = None
+
+    @field_validator("time_zone")
+    @classmethod
+    def _time_zone_known(cls, value: str | None) -> str | None:
+        return normalize_optional_time_zone(value)
 
 
 class AnswerMismatchError(Exception):

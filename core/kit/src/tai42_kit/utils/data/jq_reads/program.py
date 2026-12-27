@@ -5,18 +5,18 @@ analysis takes too many steps) reads every source whole and names why (:attr:`Re
 cut short silently.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.evaluator import TOO_DEEP, evaluate
 from tai42_kit.utils.data.jq_reads.facts import ReadSet
-from tai42_kit.utils.data.jq_reads.prelude_defs import reached_prelude_defs
+from tai42_kit.utils.data.jq_reads.prelude_defs import ReadDefs, reached_prelude_defs
 from tai42_kit.utils.data.jq_reads.syntax import JqParser
 from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
-from tai42_kit.utils.data.jq_reads.tokens import tokenize
+from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 
-__all__ = ["Program", "parse"]
+__all__ = ["Program", "parse", "parse_with_defs"]
 
 
 @dataclass(frozen=True)
@@ -45,11 +45,24 @@ def parse(text: str, prelude: str | None = None) -> Program:
     The reached defs come first, in prelude order, so a call of one is followed as a call of a def of the program and
     a def's own parameters are read in the def's scope.
     """
+    return _parsed(
+        text,
+        lambda: (token for one in reached_prelude_defs(text, prelude or "") for token in one.definition),
+    )
+
+
+def parse_with_defs(text: str, defs: Sequence[ReadDefs]) -> Program:
+    """As :func:`parse`, with ``defs``, already read, all of them in front in the order given."""
+    refusal = next((one.refusal for one in defs if one.refusal is not None), None)
+    if refusal is not None:
+        return Program(UnboundedProgramError(refusal))
+    return _parsed(text, lambda: (token for one in defs for token in one.tokens))
+
+
+def _parsed(text: str, front: Callable[[], Iterable[Token]]) -> Program:
+    """The program ``text`` behind the tokens of the defs ``front`` gives; what either cannot be read for is kept."""
     try:
-        definitions = reached_prelude_defs(text, prelude or "")
-        tokens = [token for definition in definitions for token in definition.definition]
-        tokens.extend(tokenize(text))
-        return Program(JqParser(tokens).parse_program())
+        return Program(JqParser([*front(), *tokenize(text)]).parse_program())
     except UnboundedProgramError as exc:
         return Program(exc)
     except RecursionError:

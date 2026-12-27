@@ -28,6 +28,8 @@ from tai42_kit.llm.platform_tools import (
     preset_tool_handle,
 )
 
+_OPEN = {"type": "object"}
+
 
 class _RecordingCall:
     """A caller-given call answering every call with ``result``, keeping each ``(name, arguments)``."""
@@ -51,14 +53,15 @@ def _b64(data: bytes) -> str:
 
 async def test_a_handle_calls_the_callers_call_with_its_name_and_the_models_arguments() -> None:
     call = _RecordingCall(result="the result")
-    handle = platform_tool_handle("lookup", "Look a thing up.", call)
+    schema = {"type": "object", "properties": {"q": {"type": "string"}, "n": {"type": "integer"}}, "required": ["n"]}
+    handle = platform_tool_handle("lookup", "Look a thing up.", call, schema)
 
     message = await handle.ainvoke(_tool_call("lookup", {"q": "x", "n": 2}))
 
     assert call.calls == [("lookup", {"q": "x", "n": 2})]
     assert isinstance(message, ToolMessage)
     assert message.content == "the result"
-    assert (handle.name, handle.description, handle.args_schema) == ("lookup", "Look a thing up.", {"type": "object"})
+    assert (handle.name, handle.description, handle.args_schema) == ("lookup", "Look a thing up.", schema)
 
 
 @pytest.mark.parametrize("by_preset", [False, True])
@@ -66,7 +69,7 @@ async def test_a_handle_calls_the_callers_call_with_its_name_and_the_models_argu
 async def test_an_argument_of_any_name_reaches_the_call(by_preset: bool, argument: str) -> None:
     call = _RecordingCall()
     preset = PresetSpec(name="lookup", base_tool="lookup")
-    handle = preset_tool_handle(preset, call) if by_preset else platform_tool_handle("lookup", "", call)
+    handle = preset_tool_handle(preset, call, _OPEN) if by_preset else platform_tool_handle("lookup", "", call, _OPEN)
 
     await handle.ainvoke(_tool_call("lookup", {argument: {"a": 1}, "q": "x"}))
 
@@ -82,7 +85,7 @@ async def test_a_running_handle_reads_the_id_of_the_models_call_and_nothing_outs
         return "ok"
 
     preset = PresetSpec(name="lookup", base_tool="base")
-    handle = preset_tool_handle(preset, call) if by_preset else platform_tool_handle("lookup", "", call)
+    handle = preset_tool_handle(preset, call, _OPEN) if by_preset else platform_tool_handle("lookup", "", call, _OPEN)
 
     await handle.ainvoke(_tool_call("lookup", {}))
     await handle.ainvoke({"q": "x"})
@@ -92,7 +95,7 @@ async def test_a_running_handle_reads_the_id_of_the_models_call_and_nothing_outs
 
 
 async def test_a_result_that_is_no_text_reaches_the_model_as_its_json_text() -> None:
-    handle = platform_tool_handle("lookup", "", _RecordingCall(result={"a": [1, "é"]}))
+    handle = platform_tool_handle("lookup", "", _RecordingCall(result={"a": [1, "é"]}), _OPEN)
 
     message = await handle.ainvoke(_tool_call("lookup", {}))
 
@@ -119,7 +122,7 @@ async def test_a_result_that_is_no_text_reaches_the_model_as_its_json_text() -> 
     ids=["text-and-image", "two-images", "file", "text", "other-type", "strings", "empty"],
 )
 async def test_a_list_holding_more_than_texts_reaches_the_model_as_its_json_text(value: Any, content: Any) -> None:
-    handle = platform_tool_handle("lookup", "", _RecordingCall(result=value))
+    handle = platform_tool_handle("lookup", "", _RecordingCall(result=value), _OPEN)
 
     message = await handle.ainvoke(_tool_call("lookup", {}))
 
@@ -130,7 +133,7 @@ async def test_a_refused_call_raises_a_tool_exception_with_the_seams_text() -> N
     async def refuse(name: str, arguments: dict[str, Any]) -> Any:
         raise ClientToolError(name, "tool lookup refused: q is required")
 
-    handle = platform_tool_handle("lookup", "", refuse)
+    handle = platform_tool_handle("lookup", "", refuse, _OPEN)
 
     with pytest.raises(ToolException, match=r"^tool lookup refused: q is required$"):
         await handle.ainvoke(_tool_call("lookup", {}))
@@ -140,7 +143,7 @@ async def test_any_other_failure_of_the_call_leaves_the_handle_as_it_is() -> Non
     async def fail(name: str, arguments: dict[str, Any]) -> Any:
         raise RuntimeError("the platform failed")
 
-    handle = platform_tool_handle("lookup", "", fail)
+    handle = platform_tool_handle("lookup", "", fail, _OPEN)
 
     with pytest.raises(RuntimeError, match=r"^the platform failed$"):
         await handle.ainvoke(_tool_call("lookup", {}))
@@ -180,7 +183,7 @@ async def test_media_content_is_carried_block_by_block_in_its_order() -> None:
         _blob(None, b"raw", "file:///c"),
         TextContent(type="text", text="the end"),
     ]
-    handle = platform_tool_handle("render", "", _RecordingCall(result=content))
+    handle = platform_tool_handle("render", "", _RecordingCall(result=content), _OPEN)
 
     message = await handle.ainvoke(_tool_call("render", {}))
 
@@ -200,7 +203,7 @@ async def test_media_content_is_carried_block_by_block_in_its_order() -> None:
 async def test_an_annotated_image_is_led_by_its_json_without_its_data() -> None:
     annotated = Image(data=b"png-bytes", format="png").to_image_content()
     annotated.annotations = Annotations(priority=0.5)
-    handle = platform_tool_handle("render", "", _RecordingCall(result=[annotated]))
+    handle = platform_tool_handle("render", "", _RecordingCall(result=[annotated]), _OPEN)
 
     message = await handle.ainvoke(_tool_call("render", {}))
 
@@ -222,7 +225,7 @@ async def test_plaintext_and_links_are_carried_as_text_blocks_of_their_json() ->
         _blob("text/csv", b"a,b", "file:///t.csv"),
         Image(data=b"png-bytes", format="png").to_image_content(),
     ]
-    handle = platform_tool_handle("read", "", _RecordingCall(result=content))
+    handle = platform_tool_handle("read", "", _RecordingCall(result=content), _OPEN)
 
     message = await handle.ainvoke(_tool_call("read", {}))
 
@@ -249,9 +252,9 @@ async def test_plaintext_and_links_are_carried_as_text_blocks_of_their_json() ->
 
 async def test_a_resource_link_reads_as_the_json_text_of_the_same_link_in_a_result_holding_no_media() -> None:
     linked = platform_tool_handle(
-        "link", "", _RecordingCall(result=[_LINK, File(data=b"x", format="pdf").to_resource_content()])
+        "link", "", _RecordingCall(result=[_LINK, File(data=b"x", format="pdf").to_resource_content()]), _OPEN
     )
-    plain = platform_tool_handle("link", "", _RecordingCall(result=to_jsonable_python(_LINK)))
+    plain = platform_tool_handle("link", "", _RecordingCall(result=to_jsonable_python(_LINK)), _OPEN)
 
     with_media = await linked.ainvoke(_tool_call("link", {}))
     without_media = await plain.ainvoke(_tool_call("link", {}))
@@ -270,7 +273,7 @@ _BESIDE = [TextContent(type="text", text="a recording"), Image(data=b"png-bytes"
     ids=["audio alone", "audio among others", "audio blob alone", "audio blob among others"],
 )
 async def test_content_holding_an_audio_raises_the_refusal_that_ends_the_call(content: Any) -> None:
-    handle = platform_tool_handle("listen", "", _RecordingCall(result=content))
+    handle = platform_tool_handle("listen", "", _RecordingCall(result=content), _OPEN)
 
     with pytest.raises(UncarriedMediaResultError) as raised:
         await handle.ainvoke(_tool_call("listen", {}))
@@ -282,7 +285,7 @@ async def test_content_holding_an_audio_raises_the_refusal_that_ends_the_call(co
 
 async def test_a_presets_audio_refusal_names_its_base_tool() -> None:
     preset = PresetSpec(name="clip", base_tool="listen", description="", fixed_kwargs={})
-    handle = preset_tool_handle(preset, _RecordingCall(result=[_AUDIO]))
+    handle = preset_tool_handle(preset, _RecordingCall(result=[_AUDIO]), _OPEN)
 
     with pytest.raises(UncarriedMediaResultError, match=r"^tool listen answered audio, "):
         await handle.ainvoke(_tool_call("clip", {}))
@@ -290,7 +293,7 @@ async def test_a_presets_audio_refusal_names_its_base_tool() -> None:
 
 async def test_mcp_content_holding_no_media_passes_as_any_other_result() -> None:
     content = [TextContent(type="text", text="hi")]
-    handle = platform_tool_handle("say", "", _RecordingCall(result=content))
+    handle = platform_tool_handle("say", "", _RecordingCall(result=content), _OPEN)
 
     message = await handle.ainvoke(_tool_call("say", {}))
 
@@ -302,7 +305,8 @@ async def test_a_preset_runs_its_base_tool_with_the_fixed_kwargs_under_the_model
         name="eu_lookup", description="Look up in the EU.", base_tool="lookup", fixed_kwargs={"region": "eu"}
     )
     call = _RecordingCall(result="found")
-    handle = preset_tool_handle(preset, call)
+    schema = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}
+    handle = preset_tool_handle(preset, call, schema)
 
     message = await handle.ainvoke(_tool_call("eu_lookup", {"q": "x", "region": "us"}))
 
@@ -311,7 +315,7 @@ async def test_a_preset_runs_its_base_tool_with_the_fixed_kwargs_under_the_model
     assert (handle.name, handle.description, handle.args_schema) == (
         "eu_lookup",
         "Look up in the EU.",
-        {"type": "object"},
+        schema,
     )
 
 
@@ -319,7 +323,7 @@ async def test_a_refused_preset_call_raises_a_tool_exception_with_the_seams_text
     async def refuse(name: str, arguments: dict[str, Any]) -> Any:
         raise ClientToolError(name, "unknown tool lookup")
 
-    handle = preset_tool_handle(PresetSpec(name="eu_lookup", base_tool="lookup"), refuse)
+    handle = preset_tool_handle(PresetSpec(name="eu_lookup", base_tool="lookup"), refuse, _OPEN)
 
     with pytest.raises(ToolException, match=r"^unknown tool lookup$"):
         await handle.ainvoke(_tool_call("eu_lookup", {}))

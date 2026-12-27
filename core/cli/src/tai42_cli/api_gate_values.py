@@ -13,7 +13,7 @@ closed — any doubt keeps the change breaking:
   * the change is confined to the documentation keywords of a known
     decorator/constructor call (a pydantic ``Field``, a ``typer``
     ``Typer``/``Option``/``Argument``), with ``json_schema_extra`` forgiven
-    key by key.
+    key by key; such a call may stand in an ``Annotated[...]`` alias's metadata.
 
 ``griffe`` (the ``api-gate`` extra) is imported lazily inside the walk, so the pure
 expression helpers import and unit-test in an environment that does not carry it.
@@ -48,6 +48,8 @@ _DOC_KEYWORDS: dict[str, frozenset[str]] = {
 _SCHEMA_EXTRA_KEYWORD = "json_schema_extra"
 _SCHEMA_EXTRA_CALLEES = frozenset({"Field"})
 _SCHEMA_EXTRA_DOC_KEYS = frozenset({"x-tai42-expression", "description", "title", "examples", "deprecated"})
+# A constant that stands for a key in the mapping -> the key it is bound to.
+_SCHEMA_EXTRA_KEY_NAMES = {"EXPRESSION_ANNOTATION_KEY": "x-tai42-expression"}
 # The breakage kind text of the gate's own attribute-value rule.
 _VALUE_CHANGED = "Attribute value was changed"
 
@@ -79,36 +81,44 @@ def _pop_kwarg(node: ast.Call, name: str) -> ast.expr | None:
     return None
 
 
-def _literal_str_key_dict(node: ast.expr) -> dict[str, str] | None:
-    """Map each literal-string key to ``ast.dump`` of its value, else ``None``.
+def _schema_extra_key(node: ast.expr | None) -> str | None:
+    """The key ``node`` writes: a literal string, or a name of :data:`_SCHEMA_EXTRA_KEY_NAMES`; else ``None``."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return _SCHEMA_EXTRA_KEY_NAMES.get(node.id)
+    return None
 
-    Returns the mapping only when ``node`` is an ``ast.Dict`` whose keys are ALL literal
-    strings; a ``**expansion`` (a ``None`` key node) or a non-string/duplicate key makes the
-    mapping non-literal and returns ``None`` so the caller fails closed.
+
+def _str_key_dict(node: ast.expr) -> dict[str, str] | None:
+    """Map each key to ``ast.dump`` of its value, else ``None``.
+
+    Returns the mapping only when ``node`` is an ``ast.Dict`` whose keys :func:`_schema_extra_key`
+    ALL reads; a ``**expansion`` (a ``None`` key node), any other key or a duplicate one makes the
+    mapping unreadable and returns ``None`` so the caller fails closed.
     """
     if not isinstance(node, ast.Dict):
         return None
     result: dict[str, str] = {}
     for key, value in zip(node.keys, node.values, strict=True):
-        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+        name = _schema_extra_key(key)
+        if name is None or name in result:
             return None
-        if key.value in result:
-            return None
-        result[key.value] = ast.dump(value)
+        result[name] = ast.dump(value)
     return result
 
 
 def _schema_extra_delta_is_doc_only(old_value: ast.expr | None, new_value: ast.expr | None) -> bool:
     """True when a ``json_schema_extra`` change is confined to documentation keys.
 
-    Both values must be literal string-keyed dicts (an absent side, ``None``, counts
+    Both values must be dicts :func:`_str_key_dict` reads (an absent side, ``None``, counts
     as the empty dict); the change is forgiven only when every key whose dumped value
     differs between the two — added, removed or edited — is in
-    :data:`_SCHEMA_EXTRA_DOC_KEYS`. A non-dict/callable value, a non-literal key, or
+    :data:`_SCHEMA_EXTRA_DOC_KEYS`. A non-dict/callable value, an unread key, or
     any delta touching a behavioural or unknown key returns ``False`` (fail closed).
     """
-    old_map = {} if old_value is None else _literal_str_key_dict(old_value)
-    new_map = {} if new_value is None else _literal_str_key_dict(new_value)
+    old_map = {} if old_value is None else _str_key_dict(old_value)
+    new_map = {} if new_value is None else _str_key_dict(new_value)
     if old_map is None or new_map is None:
         return False
     for key in old_map.keys() | new_map.keys():
@@ -149,39 +159,17 @@ def _is_wrapped_in_doc_field(old_node: ast.expr | None, new_node: ast.Call) -> b
     return default_matches
 
 
-def _is_doc_only_call_change(old_expr: str | None, new_expr: str | None) -> bool:
-    """True only when a value change is confined to a known decorator/constructor callee's documentation metadata.
+def _same_callee_delta_is_doc_only(old_node: ast.Call, new_node: ast.Call) -> bool:
+    """True when two calls to one known callee (a key of ``_DOC_KEYWORDS``) differ in documentation alone.
 
-    Two shapes qualify:
-
-    * call -> call to the SAME known callee (a key of ``_DOC_KEYWORDS``) that is
-      structurally equal after dropping that callee's documentation-only keywords.
-      For an owning callee, ``json_schema_extra`` is compared separately, key by
-      key: the change is forgiven only when its delta touches documentation keys
-      alone (see :func:`_schema_extra_delta_is_doc_only`), so flipping a behavioural
-      key — and any change that also touches a non-doc keyword — stays breaking.
-    * any other old value -> a ``Field`` call that merely wraps it as ``default=`` with
-      only documentation keywords besides it; an old attribute that was only annotated
-      (``old_expr`` ``None``, a required field) -> a ``Field`` call with no default and
-      only documentation keywords (see :func:`_is_wrapped_in_doc_field`).
-
-    ``None`` stands for an attribute with no bound value. A parse failure, a non-call
-    new expression, an unknown callee or a callee mismatch returns ``False`` — the
-    classification stays breaking — and any other surprise propagates to the caller as
-    a loud crash.
+    They are structurally equal after dropping that callee's documentation-only keywords.
+    For an owning callee, ``json_schema_extra`` is compared separately, key by key: the
+    change is forgiven only when its delta touches documentation keys alone (see
+    :func:`_schema_extra_delta_is_doc_only`), so flipping a behavioural key — and any
+    change that also touches a non-doc keyword — stays breaking. Mutates both nodes'
+    ``keywords``.
     """
-    if new_expr is None:
-        return False
-    try:
-        old_node = None if old_expr is None else ast.parse(old_expr, mode="eval").body
-        new_node = ast.parse(new_expr, mode="eval").body
-    except (SyntaxError, ValueError):
-        return False
-    if not isinstance(new_node, ast.Call):
-        return False
     callee = _call_callee_name(new_node.func)
-    if not isinstance(old_node, ast.Call) or callee != _call_callee_name(old_node.func):
-        return _is_wrapped_in_doc_field(old_node, new_node)
     doc_keywords = None if callee is None else _DOC_KEYWORDS.get(callee)
     if doc_keywords is None:
         return False
@@ -195,6 +183,61 @@ def _is_doc_only_call_change(old_expr: str | None, new_expr: str | None) -> bool
     old_node.keywords = [kw for kw in old_node.keywords if kw.arg not in doc_keywords]
     new_node.keywords = [kw for kw in new_node.keywords if kw.arg not in doc_keywords]
     return ast.dump(old_node) == ast.dump(new_node)
+
+
+def _is_doc_only_annotated_change(old_node: ast.Subscript, new_node: ast.Subscript) -> bool:
+    """True when two ``Annotated[...]`` aliases differ only in the documentation of the calls in their metadata.
+
+    The type and the metadata's count and order are the same, and every element that differs is a call to
+    the callee it was (see :func:`_same_callee_delta_is_doc_only`).
+    """
+    if ast.dump(old_node.value) != ast.dump(new_node.value) or _call_callee_name(new_node.value) != "Annotated":
+        return False
+    if not isinstance(old_node.slice, ast.Tuple) or not isinstance(new_node.slice, ast.Tuple):
+        return False
+    old_elements, new_elements = old_node.slice.elts, new_node.slice.elts
+    if len(old_elements) != len(new_elements) or ast.dump(old_elements[0]) != ast.dump(new_elements[0]):
+        return False
+    return all(
+        ast.dump(old) == ast.dump(new)
+        or (isinstance(old, ast.Call) and isinstance(new, ast.Call) and _same_callee_delta_is_doc_only(old, new))
+        for old, new in zip(old_elements[1:], new_elements[1:], strict=True)
+    )
+
+
+def _is_doc_only_call_change(old_expr: str | None, new_expr: str | None) -> bool:
+    """True only when a value change is confined to a known decorator/constructor callee's documentation metadata.
+
+    Three shapes qualify:
+
+    * call -> call to the SAME known callee whose delta is documentation (see
+      :func:`_same_callee_delta_is_doc_only`).
+    * an ``Annotated[...]`` alias -> the same alias whose metadata calls changed so (see
+      :func:`_is_doc_only_annotated_change`).
+    * any other old value -> a ``Field`` call that merely wraps it as ``default=`` with
+      only documentation keywords besides it; an old attribute that was only annotated
+      (``old_expr`` ``None``, a required field) -> a ``Field`` call with no default and
+      only documentation keywords (see :func:`_is_wrapped_in_doc_field`).
+
+    ``None`` stands for an attribute with no bound value. A parse failure, a new
+    expression of another shape, an unknown callee or a callee mismatch returns ``False`` — the
+    classification stays breaking — and any other surprise propagates to the caller as
+    a loud crash.
+    """
+    if new_expr is None:
+        return False
+    try:
+        old_node = None if old_expr is None else ast.parse(old_expr, mode="eval").body
+        new_node = ast.parse(new_expr, mode="eval").body
+    except (SyntaxError, ValueError):
+        return False
+    if isinstance(old_node, ast.Subscript) and isinstance(new_node, ast.Subscript):
+        return _is_doc_only_annotated_change(old_node, new_node)
+    if not isinstance(new_node, ast.Call):
+        return False
+    if not isinstance(old_node, ast.Call) or _call_callee_name(new_node.func) != _call_callee_name(old_node.func):
+        return _is_wrapped_in_doc_field(old_node, new_node)
+    return _same_callee_delta_is_doc_only(old_node, new_node)
 
 
 # Collection wrappers whose single positional argument holds the underlying

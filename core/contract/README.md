@@ -4,7 +4,7 @@
 
 Pure interface contracts for the TAI ecosystem: the protocols, ABCs, pydantic
 models, and enums every other package builds against. At runtime this package
-imports nothing but `pydantic`, and its behaviour is limited to a narrow
+imports nothing but `pydantic` and the time zone names of `tzdata`, and its behaviour is limited to a narrow
 whitelisted surface — the `tai42_app` forwarding handle, model-level
 validators/normalizers, the bind/read/reset accessors of the ambient run context
 variables, and the storage path guard;
@@ -66,7 +66,7 @@ From `core/contract` of a source checkout, install the package with its dev tool
 repository's one environment, `.venv` at its root, and run the gates:
 
 ```bash
-uv sync --locked --extra dev   # pydantic + tooling + vendor libs (for pyright)
+uv sync --locked --extra dev   # runtime + tooling + vendor libs (for pyright)
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

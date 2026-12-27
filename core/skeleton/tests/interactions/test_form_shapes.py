@@ -14,6 +14,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.form_shapes import form_shape_errors, scan_form_shapes
 
@@ -59,7 +60,7 @@ _EVERY_BAD_VALUE = {
     "ratio": "lots",
     "code": "12a4",
     "email": "dhdhdh",
-    "at": "9:30",
+    "at": "25:30",
     "stamp": "2026-01-02T03:04:05",
     "day": "2026-02-30",
     "nick": "ab",
@@ -108,6 +109,13 @@ def test_one_error_per_field_with_its_kind_bound_and_sentence():
         ),
         "even": (FormShapeKind.OTHER, {"keyword": "multipleOf"}, "Not an accepted value"),
     }
+
+
+def test_a_time_of_a_one_digit_hour_is_a_time():
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time"}, "note": {"type": "string"}}}
+    assert form_shape_errors(_form(schema), {"at": "9:30"}) == []
+    assert check_answer(_form(schema), {"at": "9:30", "note": "9:30"}) == {"at": "09:30", "note": "9:30"}
+    assert check_answer(_form(schema), {"at": "9:30:15"}) == {"at": "09:30:15"}
 
 
 def test_a_conforming_answer_has_no_error():
@@ -203,6 +211,40 @@ def test_partial_demands_nothing_and_checks_only_what_is_present():
     errors = form_shape_errors(_form(_EVERY_KIND), {"email": "dhdhdh"}, partial=True)
     assert _kinds(errors) == {"email": (FormShapeKind.FORMAT, {"format": "email"}, "Enter a valid email address")}
     assert form_shape_errors(_form(_EVERY_KIND), {}, partial=True) == []
+
+
+_EMPTIED = {
+    "type": "object",
+    "properties": {
+        "email": {"type": "string", "format": "email"},
+        "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "agree": {"type": "boolean"},
+        "count": {"type": "integer"},
+        "note": {"type": "string"},
+        "more": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["email", "tags", "agree", "count", "extra"],
+}
+
+
+def test_an_empty_text_or_list_leaves_a_required_field_unanswered():
+    values = {"email": "", "tags": [], "agree": False, "count": 0, "note": "", "more": [], "extra": ""}
+    missing = (FormShapeKind.REQUIRED, {}, shape_sentence(FormShapeKind.REQUIRED, {}))
+    assert _kinds(form_shape_errors(_form(_EMPTIED), values)) == {"email": missing, "tags": missing}
+    assert _kinds(form_shape_errors(_form(_EMPTIED), values, fields=["tags", "note"])) == {"tags": missing}
+
+
+def test_a_typed_list_of_blank_lines_alone_is_no_answer():
+    prop = {"type": "array", "items": {"type": "string"}, "minItems": 2}
+    question = _form({"type": "object", "properties": {"names": prop}, "required": ["names"]})
+    assert [error.kind for error in form_shape_errors(question, {"names": ["", " "]})] == [FormShapeKind.REQUIRED]
+    assert form_shape_errors(question, {"names": ["Ann", ""]}) == []
+
+
+def test_a_blank_pick_of_a_choice_list_stays_an_answer():
+    items = {"type": "string", "enum": [" ", "a"]}
+    question = _form({"type": "object", "properties": {"v": {"type": "array", "items": items}}, "required": ["v"]})
+    assert form_shape_errors(question, {"v": [" "]}) == []
 
 
 def test_fields_restrict_the_check_to_one_step():
@@ -368,6 +410,21 @@ def test_a_part_of_a_form_does_not_ask_for_an_undeclared_required_name():
 _DRAFT = "http://json-schema.org/{}/schema#".format
 
 
+def test_a_draft_03_field_required_through_a_root_extends_is_demanded():
+    text = {"type": "string"}
+    schema = {
+        "$schema": _DRAFT("draft-03"),
+        "type": "object",
+        "properties": {"a": text},
+        "extends": {"properties": {"a": {**text, "required": True}}},
+    }
+    assert _kinds(form_shape_errors(_form(schema), {})) == {
+        "a": (FormShapeKind.REQUIRED, {}, shape_sentence(FormShapeKind.REQUIRED, {}))
+    }
+    assert form_shape_errors(_form(schema), {}, partial=True) == []
+    assert form_shape_errors(_form(schema), {"a": "x"}) == []
+
+
 def test_an_answer_is_judged_by_the_version_the_form_names():
     schema = {
         "type": "object",
@@ -395,6 +452,9 @@ def test_a_draft_03_field_required_on_its_own_property_is_demanded_when_shown():
     assert form_shape_errors(_form(schema), {}, partial=True) == []
     assert form_shape_errors(_form(schema), {"mode": "none"}) == []
     assert _kinds(form_shape_errors(_form(schema), {"mode": "mail"})).keys() == {"email"}
+    assert [(error.field, error.kind) for error in form_shape_errors(_form(schema), {"mode": ""})] == [
+        ("mode", FormShapeKind.REQUIRED)
+    ]
 
 
 @pytest.mark.parametrize("offset", ["+02:00", "-02:00"])
@@ -429,3 +489,56 @@ def test_a_decimal_step_is_judged_by_the_number_as_written(dialect: dict[str, st
     schema = {**dialect, "type": "object", "properties": {"amount": {"type": "number", step: 0.01}}}
     assert form_shape_errors(_form(schema), {"amount": 19.99}) == []
     assert _kinds(form_shape_errors(_form(schema), {"amount": 19.995})).keys() == {"amount"}
+
+
+_NAMED = [{"const": "IL", "title": "Israel"}, {"const": "FR", "title": "France"}]
+_NAMED_FORMS = {
+    "own": {"type": "object", "properties": {"pick": {"type": "string", "oneOf": _NAMED}}},
+    "draft-04": {
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "properties": {"pick": {"type": "string", "oneOf": _NAMED}},
+    },
+    "by reference": {
+        "type": "object",
+        "$defs": {"country": {"type": "string", "oneOf": _NAMED}},
+        "properties": {"pick": {"$ref": "#/$defs/country"}},
+    },
+}
+
+
+@pytest.mark.parametrize("form", list(_NAMED_FORMS))
+def test_named_choices_are_judged_by_their_values(form: str):
+    question = _form(_NAMED_FORMS[form])
+    assert form_shape_errors(question, {"pick": "IL"}) == []
+    assert _kinds(form_shape_errors(question, {"pick": "Israel"})) == {
+        "pick": (FormShapeKind.ENUM, {}, shape_sentence(FormShapeKind.ENUM, {}))
+    }
+
+
+@pytest.mark.parametrize("form", list(_NAMED_FORMS))
+def test_a_sent_list_and_a_reactions_list_replace_the_named_choices(form: str):
+    sent = _form(_NAMED_FORMS[form], data={"values": {}, "options": {"pick": [{"value": "DE", "label": "Germany"}]}})
+    assert form_shape_errors(sent, {"pick": "DE"}) == []
+    assert list(_kinds(form_shape_errors(sent, {"pick": "IL"}))) == ["pick"]
+    fed = _form(_NAMED_FORMS[form], reactions={"choices": ["pick"], "submitted": True})
+    assert form_shape_errors(fed, {"pick": "DE"}) == []
+
+
+def test_named_choices_of_a_list_are_judged_by_their_values():
+    schema = {
+        "type": "object",
+        "properties": {"picks": {"type": "array", "items": {"type": "string", "oneOf": _NAMED}}},
+    }
+    assert form_shape_errors(_form(schema), {"picks": ["IL", "FR"]}) == []
+    kind, params, _ = _kinds(form_shape_errors(_form(schema), {"picks": ["IL", "Israel"]}))["picks"]
+    assert (kind, params) == (FormShapeKind.ENUM, {})
+
+
+def test_a_one_of_that_is_a_rule_keeps_its_own_kind():
+    schema = {
+        "type": "object",
+        "properties": {"code": {"type": "string", "oneOf": [{"pattern": "^a"}, {"pattern": "z$"}]}},
+    }
+    kind, params, _ = _kinds(form_shape_errors(_form(schema), {"code": "az"}))["code"]
+    assert (kind, params) == (FormShapeKind.OTHER, {"keyword": "oneOf"})

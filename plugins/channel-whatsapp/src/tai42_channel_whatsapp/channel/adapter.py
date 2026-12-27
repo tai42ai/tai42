@@ -37,6 +37,7 @@ from tai42_channel_whatsapp.correlation import (
 from tai42_channel_whatsapp.correlation import reply_window as pair_reply_window
 from tai42_channel_whatsapp.endpoint_form_sidecar import drop_endpoint_form
 from tai42_channel_whatsapp.flows import build_form_flow
+from tai42_channel_whatsapp.flows_date_time import with_split_date_times
 from tai42_channel_whatsapp.settings import require_delivery_setting, whatsapp_settings
 
 logger = logging.getLogger(__name__)
@@ -163,7 +164,7 @@ class WhatsAppChannel:
             return send_outcome(phone_number_id, sent)
 
         if delivery.answer_format == "form":
-            sent.append(await deliver_form(settings, phone_number_id, target, delivery))
+            sent.append(await deliver_form(settings, phone_number_id, target, with_split_date_times(delivery)))
             return send_outcome(phone_number_id, sent)
 
         # A select ask's list-opening button carries the caller's ``wording.choice.label``; refuse
@@ -250,7 +251,7 @@ class WhatsAppChannel:
         if notification.template is not None:
             sent = await send_fenced_template(settings, phone_number_id, target, notification.template)
         elif notification.schema is not None:
-            sent = await send_form_notification(settings, phone_number_id, target, notification)
+            sent = await send_form_notification(settings, phone_number_id, target, with_split_date_times(notification))
         else:
             sent = await send_notification(phone_number_id, target, notification)
         return send_outcome(phone_number_id, sent)

@@ -54,6 +54,7 @@ from tai42_channel_whatsapp.flow_pictures import embed_display_pictures
 from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN, SUCCESS_SCREEN, page_screen_id
 from tai42_channel_whatsapp.flows_components import component_names, payload_labels
 from tai42_channel_whatsapp.flows_data_budget import require_screen_data_fits
+from tai42_channel_whatsapp.flows_date_time import field_of, joined_values, split_parts, split_values
 from tai42_channel_whatsapp.flows_dates import (
     floor_carriers,
     forwarded_bound_carriers,
@@ -77,9 +78,11 @@ from tai42_channel_whatsapp.flows_resolve import (
     slot_keys,
     slot_start_data,
 )
+from tai42_channel_whatsapp.flows_screen_data import review_choices
 from tai42_channel_whatsapp.flows_second_line import data_source_rows
 from tai42_channel_whatsapp.flows_send_data import field_init_value, range_init_value
 from tai42_channel_whatsapp.flows_shapes import channel_word
+from tai42_channel_whatsapp.flows_visibility import compared_values
 from tai42_channel_whatsapp.inbound.form_geometry import form_geometry, screen_fields
 from tai42_channel_whatsapp.inbound.forms import coerce_value, parse_notify_form_token
 from tai42_channel_whatsapp.inbound.step_values import (
@@ -272,8 +275,22 @@ async def _react(
     (:func:`_with_dropped_picks`), so every answer built from it — the same screen, the next one, or
     a submit's completion — reads the same fold.
     """
-    update = await tai42_app.interactions.react(flow_token, event, partial) or {}
+    if isinstance(event, FieldChangedEvent):
+        event = FieldChangedEvent(field=field_of(form.schema, event.field))
+    values = joined_values(form.schema, partial, half=False)
+    update = _drawn_update(await tai42_app.interactions.react(flow_token, event, values) or {}, form)
     return _with_dropped_picks(update, form, data)
+
+
+def _drawn_update(update: dict[str, Any], form: EndpointForm) -> dict[str, Any]:
+    """A reaction's ``update`` over the fields the Flow draws: a date and time's value split, its error on its date."""
+    parts = split_parts(form.schema)
+    out = dict(update)
+    if update.get("values"):
+        out["values"] = split_values(form.schema, update["values"])
+    if update.get("errors"):
+        out["errors"] = {parts.get(name, (name,))[0]: message for name, message in update["errors"].items()}
+    return out
 
 
 def _with_dropped_picks(update: dict[str, Any], form: EndpointForm, data: dict[str, Any]) -> dict[str, Any]:
@@ -457,8 +474,25 @@ def _shape_errors(
         this_fields = fields_by_screen[current] if current is not None else []
         errors = tai42_app.interactions.form_shape_errors(question, answer, fields=this_fields, partial=not folded)
     else:
+        this_fields = list(form.schema["properties"])
         errors = tai42_app.interactions.form_shape_errors(question, answer)
+    errors = [*errors, *_half_filled(form, answer, this_fields, {error.field for error in errors})]
     return [error for error in errors if not (error.kind is FormShapeKind.ENUM and error.field in form.option_fields)]
+
+
+def _half_filled(
+    form: EndpointForm, answer: dict[str, Any], fields: list[str], failing: set[str]
+) -> list[FormShapeError]:
+    """The missing part of each date and time among ``fields`` of which ``answer`` fills only one, none ``failing``."""
+    errors: list[FormShapeError] = []
+    for parts in split_parts(form.schema).values():
+        missing = [name for name in parts if name not in answer and name in fields]
+        if len(missing) != 1 or failing & set(parts):
+            continue
+        params = {"format": form.schema["properties"][missing[0]]["format"]}
+        sentence = channel_word(FormShapeKind.FORMAT, params)
+        errors.append(FormShapeError(field=missing[0], kind=FormShapeKind.FORMAT, params=params, message=sentence))
+    return errors
 
 
 def _refusal(
@@ -623,19 +657,24 @@ def _completion(
 
 def _forwarded_carriers(
     data: dict[str, Any],
+    properties: dict[str, Any],
     names: dict[str, str],
     later_fields: list[str],
+    review_lists: list[str],
     later_slots: list[str],
     bound_carriers: list[str],
 ) -> dict[str, Any]:
     # The carriers the next screen declares that the request carried — each later field's
-    # ``__init``/``__ds``/``__err``, every ``__invalid`` and ``__required``, the form-line carriers,
-    # the later pages' display slots and the date ``bound_carriers`` it declares — passed on
-    # verbatim. The rest of the screen's data (its own fields' carriers, the ``__val`` carriers
-    # rebuilt here, its own page's slots) is not the next screen's.
+    # ``__init``/``__ds``/``__err`` and the values its condition compares with, every ``__invalid`` and
+    # ``__required``, the form-line carriers, the ``__ds`` of each field a later review page draws, the
+    # later pages' display slots and the date ``bound_carriers`` it declares — passed on verbatim. The rest
+    # of the screen's data (its own fields' carriers, the ``__val`` carriers rebuilt here, its own page's
+    # slots) is not the next screen's.
     keys = {f"{names[name]}{suffix}" for name in later_fields for suffix in ("__init", "__ds", "__err")}
+    keys |= set(compared_values(later_fields, properties, names))
     keys |= {f"{cname}{suffix}" for cname in names.values() for suffix in ("__invalid", "__required")}
     keys |= {form_line_carrier(member) for member in FORM_LINE_MEMBERS}
+    keys |= {f"{names[name]}__ds" for name in review_lists}
     keys |= set(later_slots)
     keys |= set(bound_carriers)
     return {key: value for key, value in data.items() if key in keys}
@@ -652,9 +691,10 @@ async def _advance_screen(
     """The next-screen response for a clean page advance, or ``None`` when there is no next screen.
 
     Stateless: the next screen's whole data is the carriers the step footer carried for it (each
-    later field's ``__init``/``__ds``/``__err`` and the bound carriers its ``CalendarPicker`` binds —
-    every date field's bound carriers when ``every_screen`` — every ``__invalid`` and
-    ``__required``, the form-line carriers, and the later pages' display slots — each as the send
+    later field's ``__init``/``__ds``/``__err``, the values its condition compares with and the bound
+    carriers its ``CalendarPicker`` binds — every date field's bound carriers when ``every_screen`` —
+    every ``__invalid`` and ``__required``, the form-line carriers, the lists a later review page draws, and the later
+    pages' display slots — each as the send
     started it or a reaction since set it), a ``__val`` carrier for each field collected so far —
     the control-shaped value the request carried (a merged range START its pair's object), or the
     reaction's value shaped for the control (a merged pair the reaction touched re-shaped over the
@@ -675,10 +715,17 @@ async def _advance_screen(
     bound_carriers = forwarded_bound_carriers(
         properties, names, set(form.option_fields), range_merges, later, every_screen=every_screen
     )
-    data_out = _forwarded_carriers(
-        data, names, later, slot_keys(resolved[current + 1 :], slot_datanames(resolved)), bound_carriers
-    )
     collected = [field for group in fields_by_screen[: current + 1] for field in group]
+    later_pages = resolved[current + 1 :]
+    data_out = _forwarded_carriers(
+        data,
+        properties,
+        names,
+        later,
+        review_choices(collected, later_pages, properties, set(form.option_fields)),
+        slot_keys(later_pages, slot_datanames(resolved)),
+        bound_carriers,
+    )
     for name in collected:
         if name in merged_ends:
             # A merged END carries no value of its own — its START holds the pair's object ``__val``.

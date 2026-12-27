@@ -240,6 +240,8 @@ class TelegramChannel:
     # A ``form`` ticket is delivered as a web_app button opening the
     # schema-rendered callback page in an in-chat webview (see ``deliver``).
     supports_form_delivery: ClassVar[bool] = True
+    # The webview knows the visitor's zone, so its date and time comes back with the offset.
+    supports_form_date_time: ClassVar[bool] = True
     # A reacting form is honored because that server-rendered callback page posts its
     # on-change reaction round-trip to the ticket react door (the ticket in the page's
     # address IS the capability). The ask helper reads this (on top of

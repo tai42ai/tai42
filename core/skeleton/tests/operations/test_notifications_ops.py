@@ -221,18 +221,24 @@ async def test_notify_user_forwards_media_and_template(monkeypatch: pytest.Monke
     ]
 
 
-async def test_notify_user_forwards_schema_and_form_tag(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A form send's schema and its caller-set opaque per-send tag are forwarded verbatim to the
+async def test_notify_user_forwards_schema_form_tag_and_time_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A form send's schema and its per-send extras are forwarded verbatim to the
     # channels helper.
     helper = _RecordingHelper()
     monkeypatch.setattr(notifications_ops, "_notify_user", helper)
     schema = {"type": "object", "properties": {"size": {"type": "string"}}}
 
-    await notifications_ops.notify_user("fill this in", channel="whatsapp", schema=schema, form_tag="ref-42")
+    await notifications_ops.notify_user(
+        "fill this in", channel="whatsapp", schema=schema, form_tag="ref-42", time_zone="Asia/Jerusalem"
+    )
 
     assert helper.calls == [
         (
-            (ChannelNotification(message="fill this in", schema=schema, form_tag="ref-42"),),
+            (
+                ChannelNotification(
+                    message="fill this in", schema=schema, form_tag="ref-42", time_zone="Asia/Jerusalem"
+                ),
+            ),
             {"channel": "whatsapp", "audience": None},
         )
     ]
@@ -514,6 +520,8 @@ async def test_a_notification_the_contract_refuses_is_a_400_naming_the_rule_and_
             "no schema carries no form pages",
         ),
         ({"form_tag": "ref-42"}, "no schema carries no form tag"),
+        ({"time_zone": "Asia/Jerusalem"}, "no schema carries no time zone"),
+        ({"schema": _FORM_SCHEMA, "time_zone": "Asia/Nowhere"}, "'Asia/Nowhere' is not an IANA time zone"),
         ({"schema": _FORM_SCHEMA, "form_tag": "has:colon"}, "form_tag: Value error, form_tag must be 1 to"),
         (
             {"schema": {"type": "object", "properties": {"__proto__": {"type": "string"}}}},

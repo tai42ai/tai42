@@ -82,7 +82,7 @@ async def test_each_model_call_of_nested_loops_is_recorded_once(
         if level == levels:
             loop = await _loop(_model(answer("deep", usage=(100, level))), thread=thread)
         else:
-            tool = platform_tool_handle(f"tool_{level}", "n", nested)
+            tool = platform_tool_handle(f"tool_{level}", "n", nested, {"type": "object"})
             script = [_calls(f"tool_{level}"), answer("done", usage=(100, level))]
             loop = await _loop(_model(*script), [tool], thread)
         return (await loop.run([HumanMessage("go")]))["messages"][-1].text
@@ -105,7 +105,7 @@ async def test_a_tools_own_model_call_beside_its_loop_stays_recorded_under_the_t
         return (await _model(answer("own", usage=(100, 2))).ainvoke("hi")).text
 
     with open_run_trace(input_="x"):
-        tools = [platform_tool_handle(n, "n", nested) for n in ("tool_a", "tool_b")]
+        tools = [platform_tool_handle(n, "n", nested, {"type": "object"}) for n in ("tool_a", "tool_b")]
         await (await _loop(_model(_calls("tool_a", "tool_b"), answer("done")), tools)).run([HumanMessage("go")])
 
     records = _records(writer, exporter)
@@ -129,14 +129,16 @@ async def test_a_nested_run_that_pauses_and_resumes_is_recorded_once(
         return interrupt("which?")
 
     async def nested(name: str, arguments: dict[str, Any]) -> str:
-        inner = await _loop(inner_model, [platform_tool_handle("ask", "n", ask)], LoopThread(saver, "inner"))
+        inner = await _loop(
+            inner_model, [platform_tool_handle("ask", "n", ask, {"type": "object"})], LoopThread(saver, "inner")
+        )
         if not await inner.history():
             assert (await inner.run([HumanMessage("private")]))["__interrupt__"]
         return (await inner.run(resume=interrupt("which?")))["messages"][-1].text
 
     async def drive(*messages: HumanMessage, resume: Any = None) -> dict[str, Any]:
         with open_run_trace(input_="x"):
-            tools = [platform_tool_handle("tool_a", "n", nested)]
+            tools = [platform_tool_handle("tool_a", "n", nested, {"type": "object"})]
             return await (await _loop(outer_model, tools, LoopThread(saver, "outer"))).run(messages, resume=resume)
 
     assert (await drive(HumanMessage("go")))["__interrupt__"]

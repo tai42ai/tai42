@@ -165,6 +165,8 @@ def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str,
             data[name] = format_payload[name]
     if draft.shape.payload is not None:
         data["payload"] = draft.shape.payload
+    if draft.shape.time_zone is not None:
+        data["time_zone"] = draft.shape.time_zone
     if site.on_expiry is not None:
         data["on_expiry"] = site.on_expiry
     if site.call_id is not None:

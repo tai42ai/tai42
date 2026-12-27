@@ -32,7 +32,6 @@ from tai42_kit.llm.structured import (
     response_format_title,
 )
 from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware, structured_output_rail
-from tai42_kit.llm.tools_on_demand import CALL_TOOL_NAME, TOOL_SEARCH_NAME
 from tai42_kit.utils.render import SchemaBodyError, render_templated_text, resolve_schema_body
 
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
@@ -95,14 +94,12 @@ async def build_loop_parts(fields: LoopFields) -> LoopParts:
     """The model, the tools and the rail of ``fields``; two names the loop would bind as one raise."""
     provider, llm = await chat_model_for_call(fields.llm_provider, fields.llm_kwargs)
     tools = await model_tools(fields.tools, fields.presets)
-    rail = structured_output_rail(llm, provider, fields.response_format) if fields.response_format is not None else None
-    check_unique_tool_names(
-        [
-            *tools.names,
-            *([TOOL_SEARCH_NAME, CALL_TOOL_NAME] if tools.entries else []),
-            *(rail.tool_names if rail is not None else []),
-        ]
+    rail = (
+        structured_output_rail(llm, provider, fields.response_format, binds_tools=bool(tools.handles))
+        if fields.response_format is not None
+        else None
     )
+    check_unique_tool_names([*tools.names, *(rail.tool_names if rail is not None else [])])
     return LoopParts(fields=fields, provider=provider, llm=llm, tools=tools, rail=rail)
 
 

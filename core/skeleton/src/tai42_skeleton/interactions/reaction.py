@@ -55,10 +55,11 @@ from tai42_contract.interactions import (
     PageAdvancedEvent,
     SubmittedEvent,
 )
+from tai42_contract.interactions.models import takes_choice_list
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions import display_blocks_of, display_slot_text
+from tai42_kit.interactions import display_blocks_of, display_slot_text, with_times_written
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.run_bound import RunBound, bounded_run
 
@@ -107,15 +108,6 @@ def _types_only_schema(schema: dict[str, Any]) -> dict[str, Any]:
             props[str(name)] = typed
     version = {"$schema": schema["$schema"]} if "$schema" in schema else {}
     return {**version, "type": "object", "properties": props, "additionalProperties": False}
-
-
-def _is_option_bearing(prop: dict[str, Any]) -> bool:
-    # A field whose choice list a reaction may replace: a string with an enum, or an
-    # array of strings.
-    if prop.get("type") == "string":
-        return isinstance(prop.get("enum"), list)
-    items = prop.get("items")
-    return prop.get("type") == "array" and isinstance(items, dict) and items.get("type") == "string"
 
 
 def _declared_slots(payload: dict[str, Any]) -> dict[str, str]:
@@ -173,9 +165,10 @@ def _validate_update_options(options: Any, properties: dict[str, Any]) -> None:
         raise FormReactionHandlerError("reaction update 'options' must be an object")
     for name, option_list in options.items():
         prop = properties.get(name)
-        if not isinstance(prop, dict) or not _is_option_bearing(prop):
+        if not isinstance(prop, dict) or not takes_choice_list(prop):
             raise FormReactionHandlerError(
-                f"reaction update options for {name!r} require a string-enum or array-of-strings field"
+                f"reaction update options for {name!r} require a choice field: a string "
+                f"with a declared list or a choice control, or an array of strings"
             )
         if not isinstance(option_list, list) or not option_list:
             raise FormReactionHandlerError(f"reaction update options for {name!r} must be a non-empty list")
@@ -227,12 +220,14 @@ def _validate_update_display(display: Any, payload: dict[str, Any]) -> None:
                 ) from exc
 
 
-def _validate_update(update: Any, schema: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+def _validate_update(
+    update: Any, schema: dict[str, Any], payload: dict[str, Any], time_zone: str | None = None
+) -> dict[str, Any]:
     # Validate a handler's returned FORM UPDATE against the form's own schema: only the four
     # known keys; values/errors only for declared fields (values additionally type-fit the
     # schema, a ``None`` value clearing its field); options only for option-bearing fields, each a
     # non-empty list of FormOption; display only for declared display slots. A violation is a
-    # handler bug, surfaced loudly.
+    # handler bug, surfaced loudly. The times are returned in the one spelling a control takes.
     if not isinstance(update, dict):
         raise FormReactionHandlerError("reaction handler must return a form update object")
     extra = set(update) - {"values", "options", "errors", "display"}
@@ -243,6 +238,7 @@ def _validate_update(update: Any, schema: dict[str, Any], payload: dict[str, Any
     declared = set(properties)
     if update.get("values") is not None:
         _validate_update_values(update["values"], schema, declared)
+        update = {**update, "values": with_times_written(schema, update["values"], time_zone)}
     if update.get("options") is not None:
         _validate_update_options(update["options"], properties)
     if update.get("errors") is not None:
@@ -368,6 +364,7 @@ async def _react(interaction_id: str, event: Any, partial_values: Any, *, extra_
         state_ctx = request.continuation_state_context
         reaction_tool = request.reaction_tool
         asked_by = list(request.asked_by)
+        time_zone = request.time_zone
     # The handler runs OUTSIDE the store connection: a reaction touches no durable state.
     update = await _run_reaction(
         reaction_tool=reaction_tool,
@@ -377,7 +374,7 @@ async def _react(interaction_id: str, event: Any, partial_values: Any, *, extra_
         asked_by=asked_by,
         interaction_id=interaction_id,
         event=normalized_event,
-        values=partial_values,
+        values=with_times_written(schema, partial_values, time_zone),
         deadline=interactions_settings().reaction_deadline_seconds,
     )
-    return _validate_update(update, schema, payload)
+    return _validate_update(update, schema, payload, time_zone)

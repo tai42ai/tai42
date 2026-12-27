@@ -678,6 +678,27 @@ async def test_schema_channel_hook_refusal_is_rejected(register_channel, sink_re
     assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
+async def test_a_form_shown_for_one_date_and_time_is_refused_in_a_zone_and_sent_without_one(
+    register_channel, sink_redis
+):
+    channel = register_channel("rich", RichChannel())
+    form = {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "date-time"},
+            "why": {"type": "string", "visibleWhen": {"field": "at", "equals": "2026-07-01T09:30:00Z"}},
+        },
+    }
+    notification = ChannelNotification(message="when?", schema=form)
+
+    with pytest.raises(ValueError, match="'why': visibleWhen compares the date-time 'at' with a value"):
+        await notify_user(notification.model_copy(update={"time_zone": "Europe/Paris"}), channel="rich")
+    assert channel.notifications == []
+
+    await notify_user(notification, channel="rich")
+    assert channel.notifications == [notification]
+
+
 async def test_schema_channel_hook_receives_the_message_as_the_question(register_channel, sink_redis):
     # The notify door reuses the ask-time hook with the notification's MESSAGE as the
     # question (the form's prompt), so one declared method covers both surfaces.

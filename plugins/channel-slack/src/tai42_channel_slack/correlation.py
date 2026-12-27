@@ -135,6 +135,7 @@ async def store_form_record(
     reactions: dict[str, Any] | None = None,
     wording: Wording | None = None,
     on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY,
+    time_zone: str | None = None,
 ) -> None:
     """Reserve the form's rich state before its message is sent, TTL = budget.
 
@@ -146,7 +147,8 @@ async def store_form_record(
     click-time open and every re-render read off the record — the modal's ``title``, ``submit``,
     ``close``, review line and per-field placeholders — and the refusal sentence the rejected
     modal submission draws; ``on_mismatch`` is the ask's digression policy the shared answer ladder
-    reads through the form store's :meth:`SlackFormCorrelationStore.get_correlation`. A spent budget
+    reads through the form store's :meth:`SlackFormCorrelationStore.get_correlation`;
+    ``time_zone`` is the zone a picked instant is written in. A spent budget
     raises ``ChannelDeliveryError`` — never a non-positive-TTL write; a record already held for the
     interaction raises :class:`~tai42_kit.conversations.pending_reply.PendingReplyExistsError`.
     """
@@ -164,6 +166,8 @@ async def store_form_record(
         extras["pages"] = pages
     if reactions is not None:
         extras["reactions"] = reactions
+    if time_zone is not None:
+        extras["time_zone"] = time_zone
     async with _open_redis() as redis:
         await reserve_pending_reply(redis, _FORM_KEY.format(key=interaction_id), entry, extras=extras)
 
@@ -172,8 +176,8 @@ async def get_form_record(interaction_id: str) -> dict[str, Any] | None:
     """The pending form's record, or ``None`` when unknown/expired (the button outlived its question).
 
     The record is the shared correlation record's fields with ``schema``, ``question`` and any
-    ``data``/``pages``/``reactions`` beside them. The adapter-private rich read the modal open, re-render and
-    submission decode use, distinct from the port's projection.
+    ``data``/``pages``/``reactions``/``time_zone`` beside them. The
+    adapter-private rich read the modal open, re-render and submission decode use, distinct from the port's projection.
     """
     async with _open_redis() as redis:
         raw = cast("str | None", await redis.get(_FORM_KEY.format(key=interaction_id)))

@@ -24,7 +24,7 @@ from tai42_kit.utils.data.jq_reads.prelude_defs import reach
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
-from tai42_kit.utils.data.jq_worker import ComposedDef, PlacedDef
+from tai42_kit.utils.data.jq_worker import ComposedDef, PlacedDef, _weight
 
 from .jq_library_of_size import def_name, sized_library
 
@@ -327,13 +327,13 @@ def test_a_large_librarys_programs_compose_the_defs_they_call_and_nothing_of_the
     library = build_library(sized.files)
     assert len(library.defs) == 3500
     assert 900 < len(sized.deepest.reached) <= 1000
-    called_bytes = 0
+    weight = 0
     for program in (*sized.programs, sized.deepest):
         names = {def_name(number) for number in program.reached}
         expected = "".join(f"{definition.text}\n" for definition in library.defs if definition.name in names)
         assert library.compose(program.text, "").prelude == expected
-        called_bytes += len(program.text) + len(expected)
-    assert called_bytes < jq_settings().compiled_cache_source_bytes
+        weight += _weight(expected + program.text)
+    assert weight < jq_settings().compiled_cache_bytes
 
 
 def test_the_digest_is_of_the_file_ids_and_texts() -> None:

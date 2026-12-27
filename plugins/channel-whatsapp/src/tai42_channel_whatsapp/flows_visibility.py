@@ -3,7 +3,8 @@
 A field carrying a ``visibleWhen`` predicate renders under Meta's client-side
 ``If`` components. This module turns a screen's fields into their render VARIANTS
 — the component-name suffix and the ordered ``If`` conditions each needs — wraps a
-control in those ``If`` nodes, and builds the plain ``${form.…}`` references that carry
+control in those ``If`` nodes, names the screen-``data`` entry each condition compares with
+(:func:`compared_values`), and builds the plain ``${form.…}`` references that carry
 each control's answer. A field shown for several values of a controller is drawn as one
 control per case; its cases ride the ``data_exchange`` payload one reference each, and the
 data endpoint keeps the shown case's value under the field's own name
@@ -15,23 +16,12 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, NamedTuple
 
 from tai42_contract.channels import ChannelInputError
 
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
-
-
-def _cond_literal(value: Any) -> str:
-    """One ``visibleWhen`` comparison value as a Flow ``If`` expression literal."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{escaped}'"
-
 
 # Meta's ``If`` components nest at most three deep, so a ``visibleWhen`` dependency chain
 # (a field gated on a field that is itself gated, …) renders at most this many nested ``If``.
@@ -48,26 +38,81 @@ _Variant = tuple[str, list[str]]
 _Condition = tuple[str, dict[str, Any]]
 
 
+class ComparedValue(NamedTuple):
+    """A value ``field``'s ``visibleWhen`` compares its ``controller`` with."""
+
+    field: str
+    controller: str
+    value: Any
+
+
+def _compared_key(cname: str, index: int) -> str:
+    """The screen-``data`` key of the ``index``-th value the ``visibleWhen`` of the field drawn as ``cname`` names."""
+    return f"{cname}__when_{index}"
+
+
+def _named_values(predicate: dict[str, Any]) -> list[Any]:
+    # The values a ``visibleWhen`` compares its controller with, none for a ``notEmpty``.
+    if "in" in predicate:
+        return list(predicate["in"])
+    return [predicate["equals"]] if "equals" in predicate else []
+
+
+def compared_values(
+    fields: Iterable[str], properties: dict[str, Any], names: dict[str, str]
+) -> dict[str, ComparedValue]:
+    """Each value the ``visibleWhen`` of ``fields`` names, by the screen-``data`` key its ``If`` condition reads.
+
+    Meta refuses or never matches some characters in a text written into a condition, so a condition holds
+    a reference to the value instead. A controlling field the form lacks draws no condition, so its values are
+    left out.
+    """
+    out: dict[str, ComparedValue] = {}
+    for name in fields:
+        predicate = properties[name].get("visibleWhen")
+        if not isinstance(predicate, dict):
+            continue
+        controller = str(predicate.get("field"))
+        if controller in properties:
+            for index, value in enumerate(_named_values(predicate)):
+                out[_compared_key(names[name], index)] = ComparedValue(name, controller, value)
+    return out
+
+
+def earlier_ref(name: str, names: dict[str, str], number_refs: Mapping[str, str]) -> str:
+    """The reference an earlier screen's value is read by: its own among ``number_refs``, else its carrier."""
+    return number_refs.get(name) or f"${{data.{names[name]}__val}}"
+
+
 def _controller_ref(
-    field: str, suffix: str, this_fields: list[str], earlier_fields: list[str], names: dict[str, str]
+    field: str,
+    suffix: str,
+    this_fields: list[str],
+    earlier_fields: list[str],
+    names: dict[str, str],
+    number_refs: Mapping[str, str],
 ) -> str | None:
     """The ``${…}`` reference to a controlling field's value, or ``None`` when it is unreadable here.
 
     A controller rendered on this screen is read live as ``${form.<name><suffix>}`` (the suffix
-    names the controller's own matching variant); one collected on an earlier screen is read from
-    its carrier ``${data.<name>__val}`` (a single value, so no suffix). ``None`` means the
+    names the controller's own matching variant); one collected on an earlier screen is read by
+    :func:`earlier_ref` (a single value, so no suffix). ``None`` means the
     controller is on neither — the dependent cannot be gated here and renders unconditionally (the
     answer facet still enforces its visibility).
     """
     if field in this_fields:
         return f"${{form.{names[field]}{suffix}}}"
     if field in earlier_fields:
-        return f"${{data.{names[field]}__val}}"
+        return earlier_ref(field, names, number_refs)
     return None
 
 
 def _screen_cases(
-    this_fields: list[str], earlier_fields: list[str], properties: dict[str, Any], names: dict[str, str]
+    this_fields: list[str],
+    earlier_fields: list[str],
+    properties: dict[str, Any],
+    names: dict[str, str],
+    number_refs: Mapping[str, str],
 ) -> dict[str, list[tuple[str, list[_Condition]]]]:
     """Every field's render variants on a screen, each condition with the predicate it checks.
 
@@ -85,27 +130,31 @@ def _screen_cases(
             memo[name] = [("", [])]
             return memo[name]
         controller_variants = resolve(controller) if controller in this_fields else [("", [])]
-        if "in" in predicate:
-            values = list(predicate["in"])
-            if not values:
-                raise ChannelInputError(f"form property {name!r}: visibleWhen 'in' names no value")
-            split = len(values) > 1
-            tests = [(f"== {_cond_literal(choice)}", {"field": controller, "equals": choice}) for choice in values]
-            suffixes = [f"__{_slug_value(choice)}" if split else "" for choice in values]
-        elif "equals" in predicate:
-            tests = [(f"== {_cond_literal(predicate['equals'])}", {"field": controller, "equals": predicate["equals"]})]
-            suffixes = [""]
+        values = _named_values(predicate)
+        if values:
+            tests = [
+                (
+                    f"{{ref}} == ${{{{data.{_compared_key(names[name], index)}}}}}",
+                    {"field": controller, "equals": value},
+                )
+                for index, value in enumerate(values)
+            ]
+            suffixes = [f"__{_slug_value(value)}" for value in values] if len(values) > 1 else [""]
+        elif "in" in predicate:
+            raise ChannelInputError(f"form property {name!r}: visibleWhen 'in' names no value")
         else:
-            tests = [("!= ''", {"field": controller, "notEmpty": True})]
+            filled = "({ref} >= 0) || ({ref} < 0)" if controller in number_refs else "{ref} != ''"
+            tests = [(filled, {"field": controller, "notEmpty": True})]
             suffixes = [""]
         variants: list[tuple[str, list[_Condition]]] = []
         for controller_suffix, controller_conditions in controller_variants:
-            ref = _controller_ref(controller, controller_suffix, this_fields, earlier_fields, names)
+            ref = _controller_ref(controller, controller_suffix, this_fields, earlier_fields, names, number_refs)
             if ref is None:
                 variants.append((controller_suffix, controller_conditions))
                 continue
             for suffix, (comparison, test) in zip(suffixes, tests, strict=True):
-                variants.append((controller_suffix + suffix, [*controller_conditions, (f"{ref} {comparison}", test)]))
+                condition = (comparison.format(ref=ref), test)
+                variants.append((controller_suffix + suffix, [*controller_conditions, condition]))
         drawn = [(suffix, [expression for expression, _ in conditions]) for suffix, conditions in variants]
         _guard_variants(name, drawn)
         _guard_split_value_type(name, properties[name], drawn)
@@ -116,21 +165,28 @@ def _screen_cases(
 
 
 def screen_field_variants(
-    this_fields: list[str], earlier_fields: list[str], properties: dict[str, Any], names: dict[str, str]
+    this_fields: list[str],
+    earlier_fields: list[str],
+    properties: dict[str, Any],
+    names: dict[str, str],
+    number_refs: Mapping[str, str] | None = None,
 ) -> dict[str, list[_Variant]]:
     """The render variants of every field on a screen, keyed by schema property name.
+
+    ``number_refs`` holds the reference of each field the screen reads from a number keypad itself, none when absent;
+    Meta refuses such a number beside the empty text, so ``notEmpty`` asks for any number at all.
 
     A field with no ``visibleWhen``, or one whose controller is unreadable here, has the single
     unconditional variant ``("", [])``. A field shown when a controller equals ONE value (``equals``,
     a single-entry ``in``) or is non-empty (``notEmpty``) keeps one variant with an empty suffix and
     one ``If`` condition. A field shown for SEVERAL values (a multi-entry ``in``) splits into one
-    variant per value, each with a distinct ``__<value>`` suffix and its own ``== <value>``
+    variant per value, each with a distinct ``__<value>`` suffix and its own equality
     condition — Meta's ``||`` refuses a disjunction of equality comparisons, so the disjunction is
     expressed as sibling ``If`` branches instead. When the controller is itself split, the dependent
     inherits each of the controller's variants (its conditions prepended), so a dependency chain
     renders as nested ``If`` under the matching case.
     """
-    cases = _screen_cases(this_fields, earlier_fields, properties, names)
+    cases = _screen_cases(this_fields, earlier_fields, properties, names, number_refs or {})
     return {
         name: [(suffix, [expression for expression, _ in conditions]) for suffix, conditions in variants]
         for name, variants in cases.items()
@@ -146,7 +202,7 @@ def split_answer_cases(
     must all hold for it to show — the same conditions its ``If`` nodes draw, outermost first. A
     field drawn as one control (no suffix) is absent.
     """
-    cases = _screen_cases(this_fields, earlier_fields, properties, names)
+    cases = _screen_cases(this_fields, earlier_fields, properties, names, {})
     return {
         name: [(names[name] + suffix, [test for _, test in conditions]) for suffix, conditions in variants]
         for name, variants in cases.items()

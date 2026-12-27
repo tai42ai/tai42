@@ -158,6 +158,7 @@ async def ask(
     reaction_tool: str | None = None,
     reactions: FormReactions | dict[str, Any] | None = None,
     wording: Wording | dict[str, Any] | None = None,
+    time_zone: str | None = None,
     group_id: str | None = None,
     timeout: float | None = None,
     link: str | Callable[[str], Awaitable[str]] | None = None,
@@ -323,6 +324,9 @@ async def ask(
     loudly, never silently dropped); absent, every surface shows its own word. It rides a
     ``channel`` delivery so the channel draws the caller's text.
 
+    ``time_zone`` is the IANA time zone of the people asked: a form's moving dates are counted from
+    its day (absent, from UTC's), and a date and time answered without an offset is read in it.
+
     ``mode`` selects the wait discipline. ``"sync"`` (the default) blocks and
     returns the typed answer as described above. ``"async"`` PARKS the caller: it
     persists (and optionally delivers) the question exactly as sync does but
@@ -361,6 +365,7 @@ async def ask(
         reaction_tool=reaction_tool,
         reactions=reactions,
         wording=wording,
+        time_zone=time_zone,
         link=link,
         group_id=group_id,
         on_mismatch=on_mismatch,
@@ -395,6 +400,7 @@ async def ask(
         payload=payload,
         reaction_tool=reaction_tool,
         reactions=reactions,
+        time_zone=time_zone,
     )
 
     # Async resolves its resume continuation up front, before any state is written: an

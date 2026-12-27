@@ -28,12 +28,11 @@ from tai42_contract.interactions import (
     QuestionFormat,
     SubmittedEvent,
 )
-from tai42_kit.interactions import offered_picks
-from tai42_kit.utils.data.form_text import render_form_text
+from tai42_kit.interactions import entered_form, offered_picks
 
 from tai42_channel_slack.blocks import decode_reply_value, is_option_tap, is_reply_action
 from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
-from tai42_channel_slack.client import open_modal_view, update_modal_view
+from tai42_channel_slack.client import open_modal_view, update_modal_view, user_time_zone
 from tai42_channel_slack.correlation import get_form_record, slack_form_correlation_store
 from tai42_channel_slack.form_answer import extract_answer
 from tai42_channel_slack.form_blocks import FIELD_ACTION_ID, FormSchemaError
@@ -44,6 +43,7 @@ from tai42_channel_slack.forms import (
     build_modal_view,
     decode_private_metadata,
     first_field_name,
+    form_properties,
     is_declared_field,
 )
 from tai42_channel_slack.inbound.routing import bridge_message, recipient_channels, resolve_answer
@@ -292,12 +292,26 @@ async def _resolve_option_tap(payload: dict[str, Any], action: dict[str, Any]) -
     )
 
 
+async def _modal_time_zone(payload: dict[str, Any], record: dict[str, Any]) -> str | None:
+    """The zone the opened modal writes dates and times in: the person's own, else the question's.
+
+    Slack names no zone with an answer, so the person's is read from their account, and only for a
+    form that asks for a moment.
+    """
+    asked = record.get("time_zone")
+    specs = form_properties(record["schema"]).values()
+    if not any(isinstance(spec, dict) and spec.get("format") == "date-time" for spec in specs):
+        return asked
+    return await user_time_zone(payload["user"]["id"]) or asked
+
+
 async def _open_form_modal(payload: dict[str, Any], action: dict[str, Any]) -> Response:
     """Open the form modal for a ``tai42_form_open`` click.
 
     A missing/expired form record (the button outlived its question) is acked-ignored
     — there is nothing to open. A live record opens the modal inline with the payload's
-    short-lived ``trigger_id``; a failed ``views.open`` surfaces as a loud 500.
+    short-lived ``trigger_id``, its dates and times in the zone :func:`_modal_time_zone` gives; a
+    failed ``views.open`` surfaces as a loud 500.
     """
     interaction_id = action.get("value")
     if not isinstance(interaction_id, str) or not interaction_id:
@@ -325,6 +339,7 @@ async def _open_form_modal(payload: dict[str, Any], action: dict[str, Any]) -> R
         reactions=record.get("reactions"),
         form_wording=_form_wording(record),
         status_unavailable=_status_wording(record).get("unavailable"),
+        time_zone=await _modal_time_zone(payload, record),
     )
     await open_modal_view(trigger_id, view)
     return JSONResponse({"status": "opened"})
@@ -385,10 +400,12 @@ def _form_modal(
     merged_display: dict[str, Any],
     meta_display: dict[str, Any],
     field_errors: dict[str, Any],
+    time_zone: str | None,
 ) -> dict[str, Any]:
     """The open form modal redrawn from its record and its accumulated reaction state.
 
-    ``values`` are the entries to draw, ``field_errors`` the per-field lines under them. Raises
+    ``values`` are the entries to draw, ``field_errors`` the per-field lines under them,
+    ``time_zone`` the zone their dates and times are written in. Raises
     :class:`FormSchemaError` for a state Slack cannot draw.
     """
     return build_modal_view(
@@ -405,6 +422,7 @@ def _form_modal(
         metadata_display=meta_display or None,
         form_wording=_form_wording(record),
         status_unavailable=_status_wording(record).get("unavailable"),
+        time_zone=time_zone,
     )
 
 
@@ -417,6 +435,7 @@ def _answer_question(record: dict[str, Any]) -> QuestionFormat:
         data=data or None,
         pages=record.get("pages"),
         reactions=record.get("reactions"),
+        time_zone=record.get("time_zone"),
     )
 
 
@@ -498,7 +517,7 @@ async def _handle_form_field_action(payload: dict[str, Any], action: dict[str, A
         raise ValueError("block_actions view carried no id")
     view_hash = view.get("hash")
     schema = record["schema"]
-    entered = extract_answer(schema, _state_values(view))
+    entered = extract_answer(schema, _state_values(view), metadata.time_zone)
     base_options = (record.get("data") or {}).get("options") or {}
     reactions = record.get("reactions")
     merged_options: dict[str, Any] = {**base_options, **meta_options}
@@ -526,7 +545,15 @@ async def _handle_form_field_action(payload: dict[str, Any], action: dict[str, A
     def render() -> dict[str, Any]:
         values = _with_update_values(offered_picks(entered, merged_options), values_update)
         return _form_modal(
-            interaction_id, record, values, merged_options, meta_options, merged_display, meta_display, field_errors
+            interaction_id,
+            record,
+            values,
+            merged_options,
+            meta_options,
+            merged_display,
+            meta_display,
+            field_errors,
+            metadata.time_zone,
         )
 
     try:
@@ -615,7 +642,15 @@ async def _run_submitted_reaction(
         field_errors = {error.field: _shape_sentence(record, error) for error in shape_errors}
         try:
             view = _form_modal(
-                interaction_id, record, folded, merged_options, meta_options, merged_display, meta_display, field_errors
+                interaction_id,
+                record,
+                folded,
+                merged_options,
+                meta_options,
+                merged_display,
+                meta_display,
+                field_errors,
+                metadata.time_zone,
             )
         except FormSchemaError:
             logger.exception(
@@ -660,7 +695,7 @@ async def _handle_view_submission(payload: dict[str, Any]) -> Response:
         return _errors_response(next(iter(state_values), None), metadata.unavailable or _FORM_EXPIRED_TEXT)
 
     schema = record["schema"]
-    answer = extract_answer(schema, state_values)
+    answer = extract_answer(schema, state_values, metadata.time_zone)
     first_block = first_field_name(schema)
 
     reactions = record.get("reactions")
@@ -694,7 +729,7 @@ async def _handle_view_submission(payload: dict[str, Any]) -> Response:
             # ``view_submission`` names a view, not a message, so it quotes none.
             medium_message_id=None,
             reply_to_medium_message_id=None,
-            bridge_text=render_form_text(answer, schema),
+            bridge_text=entered_form(answer, schema, metadata.time_zone).text,
             owns_retry_notice=True,
         ),
     )

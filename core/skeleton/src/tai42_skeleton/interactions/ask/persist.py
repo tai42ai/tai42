@@ -48,6 +48,7 @@ def build_request(
     payload: dict[str, Any] | None,
     on_expiry: Literal["kill", "resume"],
     session: str | None = None,
+    time_zone: str | None = None,
 ) -> InteractionRequest:
     """Build the durable ``InteractionRequest`` for the question.
 
@@ -85,6 +86,7 @@ def build_request(
         key=acting_key(),
         # The session whose ask this is; None for an ask of a run that is no session.
         session=session,
+        time_zone=time_zone,
         # Origin of the raising run (a background tool-run id), read from the
         # contextvar the run binds; None outside a bound tool run.
         origin=get_interaction_origin(),
@@ -146,6 +148,7 @@ async def persist_question(
     payload: dict[str, Any] | None,
     on_expiry: Literal["kill", "resume"],
     session: str | None = None,
+    time_zone: str | None = None,
 ) -> list[MediaItem] | None:
     """Open the persist connection, substitute media, build the request, reserve the slot, and write it.
 
@@ -202,6 +205,7 @@ async def persist_question(
             payload=payload,
             on_expiry=on_expiry,
             session=session,
+            time_zone=time_zone,
         )
         ticket = callback.ticket if callback is not None else None
         ticket_ttl = callback.ticket_ttl if callback is not None else None

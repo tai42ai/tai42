@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import hashlib
 import html
+from datetime import UTC
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from tai42_contract.channels import (
     ChannelDelivery,
@@ -257,6 +259,12 @@ def _interactive_body(
     return "\n".join(escaped), "HTML"
 
 
+def _deadline(delivery: ChannelDelivery) -> str:
+    """The deadline's clock time in the question's ``time_zone``, UTC when it names none."""
+    zone = UTC if delivery.time_zone is None else ZoneInfo(delivery.time_zone)
+    return delivery.timeout_at.astimezone(zone).strftime(_DEADLINE_FORMAT)
+
+
 def _deadline_line(delivery: ChannelDelivery) -> str:
     """The surfaced deadline line — the caller's ``wording.lines.deadline`` or the platform default.
 
@@ -268,7 +276,7 @@ def _deadline_line(delivery: ChannelDelivery) -> str:
     """
     lines = delivery.wording.lines if delivery.wording is not None else None
     template = lines.deadline if lines is not None else None
-    return (template or _DEADLINE_LINE).replace("{deadline}", delivery.timeout_at.strftime(_DEADLINE_FORMAT))
+    return (template or _DEADLINE_LINE).replace("{deadline}", _deadline(delivery))
 
 
 def _question_text(delivery: ChannelDelivery) -> str:

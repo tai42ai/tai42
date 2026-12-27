@@ -4,11 +4,13 @@ import json
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.jq_library import FunctionText
 
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import jq_worker
 from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
 from tai42_kit.utils.data.jq_library import NO_LIBRARY, build_library
+from tai42_kit.utils.data.jq_reads import prelude_defs
 from tai42_kit.utils.data.jq_worker import (
     ComposedDef,
     JqProgram,
@@ -18,6 +20,7 @@ from tai42_kit.utils.data.jq_worker import (
     compile_jq,
     envelope,
     evaluate_cached_job,
+    library_job,
 )
 
 from .jq_library_of_size import sized_library
@@ -532,9 +535,9 @@ class TestJobs:
         assert str(exc.value) == 'Cannot index number with string ("a")'
 
 
-def _bound_cache_to(monkeypatch, source_bytes: int) -> None:
-    """Start the worker's compiled cache afresh, bounded to ``source_bytes``."""
-    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", str(source_bytes))
+def _bound_cache_to(monkeypatch, weight: int) -> None:
+    """Start the worker's compiled cache afresh, bounded to ``weight``."""
+    monkeypatch.setenv("JQ_COMPILED_CACHE_BYTES", str(weight))
     reset_all_settings()
 
 
@@ -548,13 +551,13 @@ def _weight(source: JqProgram) -> int:
 
 
 class TestCompiledCacheBound:
-    """The worker's compiled cache holds at most ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program source."""
+    """The worker's compiled cache holds programs weighing at most ``JQ_COMPILED_CACHE_BYTES`` together."""
 
-    def test_a_programs_weight_is_the_utf8_length_of_its_bounded_text(self, compiles):
+    def test_a_programs_weight_is_a_fixed_part_and_a_factor_of_its_bounded_texts_utf8_length(self, compiles):
         _compile_job("k", JqProgram('"héllo ✓"', "", ()))
         bounded = compiles[-1]
         assert len(bounded.encode("utf-8")) > len(bounded)
-        assert jq_worker._compiled_cache().currsize == len(bounded.encode("utf-8"))
+        assert jq_worker._compiled_cache().currsize == 4096 + 28 * len(bounded.encode("utf-8"))
 
     def test_the_least_recently_used_program_leaves_a_cache_over_its_bytes(self, monkeypatch, compiles):
         a, b = JqProgram('"a"', "", ()), JqProgram('"b" | ascii_downcase', "", ())
@@ -585,7 +588,7 @@ class TestCompiledCacheBound:
     ):
         small, large = JqProgram('"s"', "", ()), JqProgram('"' + "x" * 4096 + '"', "", ())
         large_weight = _weight(large)
-        bound = _weight(small) + 1024
+        bound = _weight(small) + 28 * 1024
         _bound_cache_to(monkeypatch, bound)
         _compile_job("small", small)
         held = jq_worker._compiled_cache().currsize
@@ -597,7 +600,7 @@ class TestCompiledCacheBound:
         with pytest.raises(JqCacheBoundError) as exc:
             jobs[job]()
         assert str(exc.value) == (
-            f"jq program source is {large_weight} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES={bound}; "
+            f"jq program takes about {large_weight} bytes of memory compiled, over JQ_COMPILED_CACHE_BYTES={bound}; "
             "raise the bound or shrink the program"
         )
         assert len(compiles) == 1
@@ -606,10 +609,10 @@ class TestCompiledCacheBound:
         assert _cached("large", _text(None)) is None
         assert _cached("small", _text(None)) == ["s"]
 
-    def test_a_byte_bound_bounds_the_count_of_small_programs(self, monkeypatch):
+    def test_the_bound_bounds_the_count_of_small_programs(self, monkeypatch):
         sources = [JqProgram(f'"{"p" * 200}" | {n} | tostring', "", ()) for n in range(1000, 1600)]
         weight = _weight(sources[0])
-        bound = 64 * 1024
+        bound = 2 * 1024 * 1024
         _bound_cache_to(monkeypatch, bound)
         cache = None
         for n, source in enumerate(sources):
@@ -622,14 +625,14 @@ class TestCompiledCacheBound:
         assert _cached("k0", _text(None)) is None
         assert _cached(f"k{len(sources) - 1}", _text(None)) == ["1599"]
 
-    def test_the_cache_holds_8_mib_of_program_source_by_default(self):
+    def test_the_cache_holds_384_mib_by_default(self):
         _compile_job("k", JqProgram("1", "", ()))
-        assert jq_worker._compiled_cache().maxsize == 8 * 1024 * 1024
+        assert jq_worker._compiled_cache().maxsize == 384 * 1024 * 1024
 
     @pytest.mark.parametrize("size", ["0", "-1"])
     def test_a_non_positive_cache_bound_refuses_the_job(self, monkeypatch, size):
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", size)
-        with pytest.raises(ValidationError, match="compiled_cache_source_bytes"):
+        monkeypatch.setenv("JQ_COMPILED_CACHE_BYTES", size)
+        with pytest.raises(ValidationError, match="compiled_cache_bytes"):
             _compile_job("k", JqProgram("1", "", ()))
 
 
@@ -652,3 +655,43 @@ class TestALargeLibrary:
         for key, source in sources.items():
             _compile_job(key, source, library)
         assert compiles == []
+
+
+@pytest.fixture
+def texts_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every text of defs read from here on, in a worker that holds no library."""
+    monkeypatch.setattr(jq_worker, "_library", None)
+    read: list[str] = []
+    split = prelude_defs.tokenize
+
+    def counted(text: str):
+        read.append(text)
+        return split(text)
+
+    monkeypatch.setattr(prelude_defs, "tokenize", counted)
+    return read
+
+
+def _functions(value: int) -> tuple[FunctionText, ...]:
+    # New texts at each call, as each job brings its own.
+    return tuple(FunctionText(name, 0, f"def {name}: {value};", "a template") for name in ("one", "two"))
+
+
+def test_the_functions_programs_carry_are_read_once_for_all_the_jobs_that_carry_them(texts_read: list[str]) -> None:
+    library = build_library({})
+    library_job(library, compile_job, "k0", JqProgram("one + 0", "", (), _functions(1)))
+    for n in range(1, 5):
+        library_job(library.digest, compile_job, f"k{n}", JqProgram(f"one + two + {n}", "", (), _functions(1)))
+    assert sorted(texts_read) == ["def one: 1;", "def two: 1;"]
+
+
+def test_other_functions_and_another_library_are_read_for_themselves(texts_read: list[str]) -> None:
+    library = build_library({"a.jq": "def base: 10;"})
+    other = build_library({"a.jq": "def base: 20;"})
+    program = JqProgram("one + base", "", (), _functions(1))
+    text = _text(None)
+    assert library_job(library, compile_and_evaluate_job, "a", program, text)[0] == [11]
+    changed = JqProgram("one + base", "", (), _functions(2))
+    assert library_job(library.digest, compile_and_evaluate_job, "b", changed, text)[0] == [12]
+    assert library_job(other, compile_and_evaluate_job, "c", changed, text)[0] == [22]
+    assert texts_read.count("def one: 1;") == 1

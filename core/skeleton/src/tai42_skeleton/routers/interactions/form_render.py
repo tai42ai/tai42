@@ -205,7 +205,7 @@ def _render_steps_body(
         # The page-less form draws one step whose terminal (submit) button reads the caller's
         # ``wording.form.submit`` when set; the constant script's ``show`` draws it, else "Submit".
         bl_attr = f' data-button-label="{attr_value(submit_label)}"' if submit_label else ""
-        return f'<section class="step" data-step="0"{bl_attr}>\n{rows}\n</section>'
+        return f'<section class="step" dir="auto" data-step="0"{bl_attr}>\n{rows}\n</section>'
     steps_html = []
     for index, page in enumerate(pages):
         raw_title = str(page.get("title") or "")
@@ -217,9 +217,10 @@ def _render_steps_body(
         inner = render_elements(page["elements"])
         if page.get("kind") == "review":
             # A review page's readback is filled by the submit script from the entered values.
-            inner = f"{inner}\n<dl data-readback></dl>"
+            inner = f'{inner}\n<dl data-readback dir="auto"></dl>'
         steps_html.append(
-            f'<section class="step" data-step="{index}" data-page-title="{attr_value(raw_title)}"{bl_attr}{hidden}>\n'
+            f'<section class="step" dir="auto" data-step="{index}" '
+            f'data-page-title="{attr_value(raw_title)}"{bl_attr}{hidden}>\n'
             f'<h2 tabindex="-1">{html.escape(raw_title)}</h2>\n{inner}\n</section>'
         )
     return "\n".join(steps_html)
@@ -292,36 +293,37 @@ def _render_form_page(format_payload: dict[str, Any] | None) -> str:
     form_title = form.get("title")
     heading = html.escape(str(form_title)) if form_title else "Respond"
     back_label = form.get("back")
-    back_text = html.escape(str(back_label)) if back_label else "Back"
+    # The page's own word decides no direction: the row takes it from the form's words.
+    back_button = f">{html.escape(str(back_label))}" if back_label else ' dir="ltr">Back'
     text_attrs = _wording_text_attrs(wording)
     return (
         "<!doctype html>\n"
-        f'<html lang="en"><head><meta charset="utf-8"><title>{heading}</title>\n'
+        f'<html><head><meta charset="utf-8"><title>{heading}</title>\n'
         "<style>body{font-family:system-ui,sans-serif;margin:3rem;max-width:40rem}"
         "label{display:block;margin:1rem 0}label.choice{display:block;margin:.3rem 0}"
         "input,select,textarea{font-size:1rem;margin-top:.3rem}"
         "small.choice-desc{display:block;font-size:.85rem;color:#666}"
         "fieldset{margin:1rem 0;border:1px solid #ccc;padding:.5rem 1rem}"
         "fieldset.chips{border:0;padding:0;margin:1rem 0}"
-        "fieldset.chips label.chip{display:inline-block;margin:.3rem .4rem 0 0;padding:.35rem .8rem;"
+        "fieldset.chips label.chip{display:inline-block;margin-top:.3rem;margin-inline-end:.4rem;padding:.35rem .8rem;"
         "border:1px solid #888;border-radius:1rem;cursor:pointer}"
         "fieldset.chips label.chip input{position:absolute;width:1px;height:1px;opacity:0}"
         "fieldset.chips label.chip:has(:checked){background:#0b57d0;color:#fff;border-color:#0b57d0}"
         "fieldset.chips label.chip:has(:checked) small.choice-desc{color:inherit}"
-        "fieldset.daterange .range-end{display:inline-block;vertical-align:top;margin:0 1rem 0 0}"
+        "fieldset.daterange .range-end{display:inline-block;vertical-align:top;margin:0;margin-inline-end:1rem}"
         "fieldset.daterange .range-end label{margin:.3rem 0}"
         "small.hint{display:block;color:#555;margin-top:.2rem;font-size:.85rem}"
         "h2{font-size:1.1rem;margin-top:1.5rem}h3{font-size:1rem;margin:1rem 0 .3rem}"
         "dl{margin:1rem 0}dt{font-weight:600;margin-top:.6rem}dd{margin:0 0 .3rem}"
         "img{max-width:100%}"
-        "button{font-size:1rem;padding:.6rem 1.4rem;margin-top:1rem;margin-right:.5rem}"
+        "button{font-size:1rem;padding:.6rem 1.4rem;margin-top:1rem;margin-inline-end:.5rem}"
         "#err{color:#b00020;margin-top:1rem}.field-error{color:#b00020;margin:.3rem 0}</style></head><body>\n"
-        f"<h1>{heading}</h1>\n"
+        f'<h1 dir="auto">{heading}</h1>\n'
         f'<form id="askform" novalidate data-labels="{labels_attr}"{reactions_attr}{text_attrs}>\n'
         f"{body}\n"
-        '<div id="err" role="alert"></div>\n'
-        '<div class="nav">\n'
-        f'<button type="button" data-nav="back" hidden>{back_text}</button>\n'
+        '<div id="err" role="alert" dir="auto"></div>\n'
+        '<div class="nav" dir="auto">\n'
+        f'<button type="button" data-nav="back" hidden{back_button}</button>\n'
         '<button type="button" data-nav="next" hidden>Next</button>\n'
         '<button type="submit" data-nav="submit">Submit</button>\n'
         "</div>\n"

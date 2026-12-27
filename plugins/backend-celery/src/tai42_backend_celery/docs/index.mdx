@@ -378,6 +378,14 @@ recycle), and a change of what it was started with is a restart by its superviso
   `gevent` pool cancels the job's work at it; on every in-process pool a job
   still running a tick past the budget stops the worker's liveness reports (see
   [Liveness](#liveness)).
+- On a Redis broker, a job whose `eta` or `countdown` is as far away as the broker's
+  visibility timeout (kombu's `visibility_timeout`, 3600 seconds) or farther needs a
+  running beat, as a schedule does: it waits in the schedule store and the beat sends
+  it at its time, because a worker holding it for so long would be handed it again and
+  run it more than once. Such a job needs the store's address set (`CELERY_REDBEAT_REDIS_URL`
+  or `TAI_DEFAULT_REDIS_URL`); without one the call raises `ValueError`.
+  `backend_scheduled_tasks` lists it, and `backend_cancel_task` takes it back. A nearer
+  job, and any job on another broker, waits at a worker and needs no beat.
 - Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
   `beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
   nor change them, and refuse a new schedule of such a name.

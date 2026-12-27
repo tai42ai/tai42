@@ -11,12 +11,13 @@ a zset member, paused or not: Beat passes over a paused entry's runs and moves i
 The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
 ``ScheduleRowError`` dump, and its ``ownership`` field the schedule's ownership fields, a
 ``ScheduleOwnership`` dump.
-The zset also holds entries the beat keeps for itself, Celery's cleanup of old results and the app's
-``beat_schedule``. They are no schedules here: the first fires a task of its own, and RedBeat keeps the
-names of the others in its set of statics.
+The zset also holds the backend's held jobs (:mod:`~tai42_backend_celery.core.held_jobs`) and the
+entries the beat keeps for itself, Celery's cleanup of old results and the app's
+``beat_schedule``. They are no schedules here: a held job's name starts with ``:``, the cleanup fires a
+task of its own, and RedBeat keeps the names of the others in its set of statics.
 Every read and write goes through the host's pooled Redis client. A name starting with ``:`` would
-take one of RedBeat's own keys beside the entries (its schedule zset, its lock, its statics), so none
-is held.
+take one of RedBeat's own keys beside the entries (its schedule zset, its lock, its statics) or a held
+job's, so no schedule has one.
 """
 
 from __future__ import annotations
@@ -57,7 +58,7 @@ _OWNERSHIP_FIELD = "ownership"
 #: The entry the beat stores by itself where the result backend expires no result.
 _CLEANUP_ENTRY = "celery.backend_cleanup"
 
-#: What the name of each key RedBeat keeps for itself starts with, after its key prefix.
+#: What the name of a key that is no schedule's starts with, after the key prefix: RedBeat's own, a held job's.
 _REDBEAT_OWN = ":"
 
 
@@ -85,9 +86,12 @@ async def _read_entry(
 
     One MULTI/EXEC pipeline reads them, so a concurrent delete and re-create cannot show a
     state the store never passed through. ``None`` when the entry and its member are both
-    gone, and for an entry the beat keeps for itself; a member with no ``definition`` beside it raises ``KeyError``.
+    gone, for a name starting with ``:``, and for an entry the beat keeps for itself; a member with no
+    ``definition`` beside it raises ``KeyError``.
     """
     name = key.removeprefix(settings.redbeat_key_prefix)
+    if name.startswith(_REDBEAT_OWN):
+        return None
     async with r.pipeline(transaction=True) as pipe:
         pipe.hget(key, "definition")
         pipe.zscore(settings.redbeat_schedule_key, key)
@@ -198,9 +202,7 @@ class CeleryScheduleStore:
         return await self.read(name) is not None
 
     async def read(self, name: str) -> StoredSchedule | None:
-        """The entry of ``name``, its next run the zset score; ``None`` for none stored and for a name RedBeat keeps."""
-        if name.startswith(_REDBEAT_OWN):
-            return None
+        """The entry of ``name``, its next run the zset score; ``None`` for none stored or a name with ``:`` first."""
         settings = celery_settings()
         key = settings.redbeat_task_key(name)
         async with _redbeat_redis() as r:

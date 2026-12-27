@@ -67,6 +67,7 @@ from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim
 from tai42_skeleton.conversations.sends import notification_media, notification_part, recorded_send
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.media import substitute_media
+from tai42_skeleton.interactions.moving_dates import message_with_dates_written
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.settings.public_base_url import PUBLIC_BASE_URL_SETTING, public_base_url_settings
@@ -123,13 +124,12 @@ def _validate_channel_form_extras(
 
     The ONE validator the ask door runs (``check_form_data`` / ``check_form_pages`` /
     ``check_form_wording_fields``), never a second rule set: a bad prefill (unknown/ill-typed
-    property, a per-send option list on a non-string property), a page that omits/duplicates a
-    property, or a ``wording.form.fields`` entry naming a property that is not declared or draws
-    no choice list raises ``ValueError`` (→ 400). ``data``/``pages`` with no schema never reach
-    here — the ``ChannelNotification`` presence rule refuses them loudly.
+    property, a per-send option list on a non-string property), a choice control no list came for, a
+    page that omits/duplicates a property, or a ``wording.form.fields`` entry naming a property that
+    is not declared or draws no choice list raises ``ValueError`` (→ 400). ``data``/``pages`` with
+    no schema never reach here — the ``ChannelNotification`` presence rule refuses them loudly.
     """
-    if data is not None:
-        check_form_data(schema, data)
+    check_form_data(schema, data)
     if pages is not None:
         check_form_pages(schema, pages)
     if wording is not None and wording.form is not None and wording.form.fields:
@@ -332,6 +332,9 @@ async def notify_user(
     door, so a schema with ``channel=None`` is refused loudly (a ``ValueError`` → 400) before
     any feed write.
 
+    A form's moving dates (``today+N``) are written as the dates they are at this send, in the
+    notification's ``time_zone``, else UTC.
+
     ``notification.sender_identity`` reaches the channel as set. Unset, a channel notification to
     the participant of the conversation the running work answers goes from that conversation's
     identity, exactly as its reply and an ask to that participant do, and any other from the
@@ -350,6 +353,7 @@ async def notify_user(
     absolute url.
     Every failure propagates loudly — nothing is swallowed.
     """
+    notification = message_with_dates_written(notification)
     if audience is not None and (not isinstance(audience, str) or not audience.strip()):
         raise ValueError("audience must be a non-empty identity")
     # ``audience`` becomes a per-identity Redis feed key and persists into the record,
@@ -392,7 +396,11 @@ async def notify_user(
     # The channel's own template and form checks, the same per-part check a conversation's
     # send admission runs: refused before any feed write or send.
     check_channel_part(
-        channel_obj, message=notification.message, template=notification.template, schema=notification.schema
+        channel_obj,
+        message=notification.message,
+        template=notification.template,
+        schema=notification.schema,
+        time_zone=notification.time_zone,
     )
     if notification.schema is not None:
         _validate_channel_form_extras(notification.schema, notification.data, notification.pages, notification.wording)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -12,14 +13,13 @@ from langchain.agents.middleware import AgentMiddleware, ContextEditingMiddlewar
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.model_profile import ModelProfile
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
-from langchain_core.outputs import ChatResult
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import AnyUrl
-from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition
 from tai42_contract.monitoring import SpanKind, StepRole, TraceContext
 from tai42_contract.tools import ClientToolError
 
@@ -38,7 +38,6 @@ from tai42_kit.llm.settings import (
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
-from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.time_testing import poll_until
@@ -81,7 +80,11 @@ def _model(*script: AIMessage) -> ScriptedChatModel:
 
 
 async def _loop(model: ScriptedChatModel, call: _RecordingCall | None = None, **options: Any) -> ModelLoop:
-    tools = [platform_tool_handle(name, f"The {name} tool.", call) for name in call.results] if call else []
+    tools = (
+        [platform_tool_handle(name, f"The {name} tool.", call, {"type": "object"}) for name in call.results]
+        if call
+        else []
+    )
     options.setdefault("instructions", "Be brief.")
     options.setdefault("max_steps", 5)
     return await build_model_loop(model, _PROVIDER, tools=tools, **options)
@@ -210,7 +213,7 @@ async def test_a_run_with_no_thread_made_by_a_tool_of_another_run_leaves_nothing
     outer = await build_model_loop(
         _model(answer(tool_calls=[_call("nested", {}, "c1")]), answer("done")),
         _PROVIDER,
-        tools=[platform_tool_handle("nested", "The nested tool.", nested)],
+        tools=[platform_tool_handle("nested", "The nested tool.", nested, {"type": "object"})],
         instructions="Be brief.",
         max_steps=5,
         thread=LoopThread(saver, "t-1"),
@@ -330,21 +333,120 @@ async def test_the_requests_a_run_made_before_count_against_the_step_bound() -> 
     assert loop.requests_made == 3
 
 
-async def test_an_answer_that_holds_only_a_cut_off_tool_call_raises_and_stays_out_of_the_thread() -> None:
-    saver = InMemorySaver()
-    model = _model(answer(invalid_tool_calls=[_cut_off_call()]))
-    loop = await _loop(model, _RecordingCall(lookup="found"), thread=LoopThread(saver, "t-1"))
+#: How the providers' adapters tell of an answer its length cut.
+_CUT = [
+    {"finish_reason": "length"},
+    {"finish_reason": "max_tokens", "normalized_finish_reason": "length"},
+    {"incomplete_details": {"reason": "max_output_tokens"}},
+    {"done_reason": "length"},
+]
 
-    with pytest.raises(CutOffToolCallError, match="'lookup'"):
-        await loop.run([HumanMessage("go")])
 
+def _cut_answer(name: str, text: str = "", told: dict[str, Any] = _CUT[0]) -> AIMessage:
+    """An answer its length cut inside a call of ``name``."""
+    cut = answer(text, invalid_tool_calls=[_cut_off_call(name)])
+    cut.response_metadata.update(told)
+    return cut
+
+
+async def _streamed(loop: ModelLoop) -> None:
+    """Read a streamed run to its end."""
+    async for _ in loop.stream([HumanMessage("go")]):
+        pass
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("text", ["", "It is x."])
+@pytest.mark.parametrize("told", _CUT)
+async def test_a_call_in_an_answer_its_length_cut_raises_runs_no_tool_and_stays_out_of_the_thread(
+    told: dict[str, Any], text: str, streamed: bool
+) -> None:
+    saver, call = InMemorySaver(), _RecordingCall(lookup="found")
+    # Streamed, the library completes the arguments that came: the call reads as a whole one.
+    model = StreamingScriptedChatModel(script=[_cut_answer("lookup", text, told), answer("done")])
+    loop = await _loop(model, call, thread=LoopThread(saver, "t-1"))
+
+    with pytest.raises(CutOffToolCallError, match="cut off by its length inside or beside a call of 'lookup'"):
+        await (_streamed(loop) if streamed else loop.run([HumanMessage("go")]))
+
+    assert call.calls == []
     assert _contents(await loop.history()) == [("HumanMessage", "go")]
 
 
-async def test_a_text_beside_a_cut_off_tool_call_is_the_answer() -> None:
-    loop = await _loop(_model(answer("It is x.", invalid_tool_calls=[_cut_off_call()])))
+class _RepeatsItsEnd(StreamingScriptedChatModel):
+    """Streams each answer's end, all its metadata but the model's name, in two chunks."""
 
-    assert (await loop.run([HumanMessage("go")]))["messages"][-1].text == "It is x."
+    def _stream(self, *arguments: Any, **options: Any) -> Iterator[ChatGenerationChunk]:
+        for chunk in super()._stream(*arguments, **options):
+            yield chunk
+            if told := {k: v for k, v in chunk.message.response_metadata.items() if k != "model_name"}:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", response_metadata=told))
+
+
+@pytest.mark.parametrize("told", _CUT[:2])
+async def test_a_cut_that_a_stream_tells_twice_raises_and_runs_no_tool(told: dict[str, Any]) -> None:
+    call = _RecordingCall(lookup="found")
+    loop = await _loop(_RepeatsItsEnd(script=[_cut_answer("lookup", told=told), answer("done")]), call)
+
+    with pytest.raises(CutOffToolCallError, match="'lookup'"):
+        await _streamed(loop)
+
+    assert call.calls == []
+
+
+async def test_a_whole_end_that_a_stream_tells_twice_raises_nothing() -> None:
+    call = _RecordingCall(lookup="found")
+    script = [answer(tool_calls=[_call("lookup", {"q": "x"}, "c1")]), answer("It is x.")]
+    for message, reason in zip(script, ("tool_calls", "stop"), strict=True):
+        message.response_metadata.update({"finish_reason": reason, "normalized_finish_reason": reason})
+    model = _RepeatsItsEnd(script=script)
+
+    await _streamed(await _loop(model, call))
+
+    assert call.calls == [("lookup", {"q": "x"})]
+    assert len(model.sent) == 2
+
+
+async def test_an_answer_its_length_cut_that_calls_no_tool_is_the_answer() -> None:
+    cut = answer("It is")
+    cut.response_metadata.update(_CUT[0])
+
+    assert (await (await _loop(_model(cut))).run([HumanMessage("go")]))["messages"][-1].text == "It is"
+
+
+@pytest.mark.parametrize("name", ["lookup", "Place"])
+async def test_beside_a_structured_answer_only_a_cut_call_of_a_tool_of_the_loop_raises(name: str) -> None:
+    schema = {"title": "Place", "type": "object", "properties": {"q": {"type": "string"}, "n": {"type": "integer"}}}
+    schema["required"] = ["q", "n"]
+    call = _RecordingCall(lookup="found")
+    model = StreamingScriptedChatModel(
+        script=[_cut_answer(name), answer(tool_calls=[_call("Place", {"q": "x", "n": 1}, "c1")])], profile=_TOOL_TIER
+    )
+    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, schema, binds_tools=True))
+
+    if name == "lookup":
+        with pytest.raises(CutOffToolCallError, match="'lookup'"):
+            await _streamed(loop)
+    else:
+        await _streamed(loop)
+        assert "n" in model.sent[1][-1].text
+    assert call.calls == []
+    assert len(model.sent) == (1 if name == "lookup" else 2)
+
+
+@pytest.mark.parametrize("text", ["", "It is x."])
+async def test_a_broken_call_ends_the_run_and_the_next_message_tells_the_model(text: str) -> None:
+    thread = LoopThread(InMemorySaver(), "t-1")
+    first = _model(answer(text, invalid_tool_calls=[_cut_off_call()]))
+    second = _model(answer("went on"))
+
+    ended = await (await _loop(first, _RecordingCall(lookup="found"), thread=thread)).run([HumanMessage("go")])
+    assert ended["messages"][-1].text == text
+
+    ended = await (await _loop(second, _RecordingCall(lookup="found"), thread=thread)).run([HumanMessage("again")])
+    assert ended["messages"][-1].text == "went on"
+    (told,) = [message for message in second.sent[0] if isinstance(message, ToolMessage)]
+    assert (told.tool_call_id, told.status) == ("c9", "error")
 
 
 @pytest.mark.parametrize(("status", "refused"), [(400, True), (413, True), (422, True), (401, False), (503, False)])
@@ -408,30 +510,13 @@ async def test_a_callers_middleware_that_raises_ends_the_run_with_its_error() ->
     assert model.sent == []
 
 
-class _OneToolReach:
-    """A reach of the one tool ``lookup``."""
-
-    async def list(self) -> list[BridgeTool]:
-        return [BridgeTool(name="lookup", description="The lookup tool.")]
-
-    async def describe(self, name: str) -> BridgeToolDefinition:
-        return BridgeToolDefinition(name=name, description="The lookup tool.", schema={"type": "object"})
-
-    async def search(self, query: str, max_results: int | None = None) -> list[BridgeTool]:
-        return (await self.list())[:max_results]
-
-
-async def test_tools_on_demand_runs_after_the_step_bound_the_history_shaping_and_the_context_overflow(
+async def test_the_context_overflow_runs_after_the_step_bound_and_the_history_shaping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", '["context_editing"]')
     context_overflow_settings.cache_clear()
     order: list[str] = []
-    for name, middleware in (
-        ("tools on demand", ToolsOnDemandMiddleware),
-        ("history", RollingCacheMarkMiddleware),
-        ("overflow", ContextEditingMiddleware),
-    ):
+    for name, middleware in (("history", RollingCacheMarkMiddleware), ("overflow", ContextEditingMiddleware)):
         wrapped = middleware.awrap_model_call
 
         async def noting(self: Any, request: Any, handler: Any, _name: str = name, _wrapped: Any = wrapped) -> Any:
@@ -442,9 +527,8 @@ async def test_tools_on_demand_runs_after_the_step_bound_the_history_shaping_and
     caller = _OrderMiddleware()
     call = _RecordingCall(lookup="again")
     model = _model(*(answer(tool_calls=[_call("lookup", {}, f"c{n}")]) for n in range(2)))
-    tools_on_demand = await ToolsOnDemandMiddleware.start(_OneToolReach(), search_max_results=10)
     try:
-        loop = await _loop(model, call, max_steps=1, middlewares=[caller], tools_on_demand=tools_on_demand)
+        loop = await _loop(model, call, max_steps=1, middlewares=[caller])
     finally:
         context_overflow_settings.cache_clear()
 
@@ -452,29 +536,7 @@ async def test_tools_on_demand_runs_after_the_step_bound_the_history_shaping_and
         await loop.run([HumanMessage("loop")])
 
     assert caller.counts == [0, 1]
-    assert order == ["history", "overflow", "tools on demand"]
-
-
-async def test_the_context_overflow_counts_the_instructions_alone_and_the_request_carries_the_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    counted: list[str | None] = []
-
-    async def overflow(_model: BaseChatModel, system_prompt: str | None = None) -> list[AgentMiddleware]:
-        counted.append(system_prompt)
-        return []
-
-    monkeypatch.setattr(loop_module, "context_overflow_middlewares", overflow)
-    tools_on_demand = await ToolsOnDemandMiddleware.start(_OneToolReach(), search_max_results=10)
-    model = _model(answer("hello"))
-    loop = await _loop(model, _RecordingCall(lookup="x"), tools_on_demand=tools_on_demand)
-
-    await loop.run([HumanMessage("hi")])
-
-    assert tools_on_demand.prompt_block is not None
-    assert counted == ["Be brief."]
-    text = f"Be brief.\n\n{tools_on_demand.prompt_block}"
-    assert model.sent[0][0].content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+    assert order == ["history", "overflow"]
 
 
 async def test_the_loop_hands_the_context_overflow_its_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -534,7 +596,7 @@ async def test_instructions_and_a_newest_message_over_the_budget_together_raise(
 
 async def test_the_rail_answers_with_the_validated_structured_value() -> None:
     model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
-    rail = structured_output_rail(model, _PROVIDER, _SCHEMA)
+    rail = structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False)
     loop = await _loop(model, rail=rail)
 
     state = await loop.run([HumanMessage("seven?")])
@@ -666,7 +728,9 @@ async def _cut_off_while_a_tool_ran(saver: InMemorySaver) -> str:
         return "found" if name == "lookup" else await asyncio.Event().wait()
 
     asking = answer(tool_calls=[_call("lookup", {}, "c1"), _call("endless", {}, "c2")])
-    tools = [platform_tool_handle(name, f"The {name} tool.", call) for name in ("lookup", "endless")]
+    tools = [
+        platform_tool_handle(name, f"The {name} tool.", call, {"type": "object"}) for name in ("lookup", "endless")
+    ]
     loop = await build_model_loop(
         _model(asking),
         _PROVIDER,
@@ -757,7 +821,7 @@ async def test_the_stream_is_the_projection_of_the_run() -> None:
 
 async def test_the_stream_leaves_the_rails_call_out() -> None:
     model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
-    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False))
 
     events = [event async for event in loop.stream([HumanMessage("seven?")])]
 
@@ -787,7 +851,7 @@ async def test_a_structured_run_streams_no_text_of_an_answer_the_rail_rejects() 
         ],
         profile=_TOOL_TIER,
     )
-    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False))
 
     events = [event async for event in loop.stream([HumanMessage("seven?")])]
 
@@ -807,7 +871,7 @@ async def test_a_structured_run_streams_a_steps_text_whole_once_the_rail_has_jud
         ],
         profile=_TOOL_TIER,
     )
-    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=True))
 
     events = [event async for event in loop.stream([HumanMessage("seven?")])]
 
@@ -827,7 +891,7 @@ async def test_a_structured_runs_figures_count_every_attempt_the_rail_judged() -
         ],
         profile=_TOOL_TIER,
     )
-    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False))
 
     [event async for event in loop.stream([HumanMessage("seven?")])]
 

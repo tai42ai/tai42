@@ -2,14 +2,17 @@
 
 The task options map onto arq's enqueue API: ``eta`` (a datetime) onto ``_defer_until``,
 ``countdown`` (seconds) onto ``_defer_by``, ``expires`` (seconds) onto ``_expires``, and ``queue``
-(a label) onto ``<ARQ_QUEUE_NAME>.<label>``. A callback rides as the job's ``callback_kwargs``;
-``tool_execution`` chains a ``callback_job`` from it once the tool succeeds.
+(a label) onto ``<ARQ_QUEUE_NAME>.<label>``. A due time that is not ahead (an ``eta`` already past,
+a ``countdown`` not above zero) defers nothing: the job is queued to run at once. A callback rides
+as the job's ``callback_kwargs``; ``tool_execution`` chains a ``callback_job`` from it once the tool
+succeeds.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from arq.jobs import Job
@@ -55,8 +58,9 @@ class ArqTaskDoor:
         queue_name = derived_queue(arq_settings().queue_name, options.get("queue"))
         enqueue_opts: dict[str, Any] = {}
         if (eta := options.get("eta")) is not None:
-            enqueue_opts["_defer_until"] = eta
-        elif countdown := options.get("countdown"):
+            if eta > datetime.now(UTC):
+                enqueue_opts["_defer_until"] = eta
+        elif (countdown := options.get("countdown")) is not None and countdown > 0:
             enqueue_opts["_defer_by"] = countdown
         if (expires := options.get("expires")) is not None:
             enqueue_opts["_expires"] = expires

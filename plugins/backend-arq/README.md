@@ -237,7 +237,8 @@ The `sync_task` / `async_task` extension branches dispatch the wrapped tool to
 the queue via the `tool_execution` job; a `sync_task` wait re-raises a failed
 job's stored failure as `TaskFailedError` (aborted jobs included). Task
 options exposed on every branch:
-`countdown` (defer by seconds), `eta` (ISO datetime; defer until then),
+`countdown` (defer by seconds), `eta` (ISO datetime; defer until then; a time
+already past runs at once),
 `expires` (seconds the queued job stays runnable), `queue` (a worker queue
 label; see below), and `callback_kwargs` — a
 callback schema chained via a `callback_job` that runs over the primary job's

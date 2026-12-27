@@ -64,15 +64,3 @@ def check_idle_return(baseline: ServeMemory, peak: ServeMemory, end: ServeMemory
             f"once idle (end {end.total_kb} kB) out of a growth of {growth_kb} kB "
             f"(peak {peak.total_kb} kB): x{held_kb / growth_kb:.2f} of the growth, not below the x{fraction} bound"
         )
-
-
-def check_turnover(warm: ServeMemory, end: ServeMemory) -> None:
-    """At least one compute-pool child present at the end was not present at warm-up: the pool
-    replaced a child after warm-up."""
-    warm_pids = {child.pid for child in warm.children}
-    end_pids = {child.pid for child in end.children}
-    if end_pids <= warm_pids:
-        raise MemoryBudgetError(
-            f"no compute-pool child was replaced after warm-up: children at warm-up {sorted(warm_pids)}, "
-            f"at the end {sorted(end_pids)}"
-        )

@@ -4,8 +4,8 @@ Every surface that validates, renders or evaluates a channel form reads these na
 orders and hides its fields, places its display elements among them, and writes its display slots'
 values, the same way on every channel. A page's elements are its wire dicts: ``{"kind": "field",
 "name": ...}`` for a field, a display block's dict for every other ``kind``. The
-date-key names are defined once in the contract, beside the build-time date rules, and listed here with
-the rest of the vocabulary.
+date-key names and the radio threshold are defined once in the contract and listed here with the rest
+of the vocabulary.
 """
 
 from __future__ import annotations
@@ -15,9 +15,16 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
-from tai42_contract.interactions.models.form_dates import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, TIME_OF_KEY
+from tai42_contract.interactions.models.form_choices import RADIO_OPTION_THRESHOLD
+from tai42_contract.interactions.models.form_dates import (
+    DATE_CONSTRAINT_KEYS,
+    FORM_WEEKDAYS,
+    TIME_OF_KEY,
+    closed_period,
+    days_from_today,
+)
 
 from tai42_kit.utils.data.number_text import number_text
 
@@ -27,6 +34,7 @@ __all__ = [
     "FORM_WEEKDAYS",
     "RADIO_OPTION_THRESHOLD",
     "TIME_OF_KEY",
+    "TYPED_TIME_PATTERN",
     "VISIBLE_WHEN_OPS",
     "display_blocks_of",
     "display_slot_text",
@@ -37,6 +45,7 @@ __all__ = [
     "field_names_of",
     "hidden_fields",
     "range_end_floors",
+    "resolve_moving_dates",
 ]
 
 #: The ``kind`` of a page element that is an input field; every other kind is a display block.
@@ -44,12 +53,6 @@ _FIELD_KIND: Final = "field"
 
 #: The ``visibleWhen`` operators; exactly one of them rides a predicate.
 VISIBLE_WHEN_OPS: Final = ("equals", "in", "notEmpty")
-
-#: The option-count threshold a renderer uses to choose a radio group over a dropdown/select
-#: for a choice field: an ``enum`` (or per-send option list) with AT MOST this many choices
-#: renders as a radio group, more as a dropdown. One shared, documented constant so every
-#: surface draws the same short list the same way.
-RADIO_OPTION_THRESHOLD: Final = 5
 
 #: The value shape of each typed string ``format`` a form field may declare, one regex each. Every
 #: pattern is anchored (``^``/``$``) and written in the syntax ECMAScript and Python regexes share
@@ -68,6 +71,10 @@ FORMAT_PATTERNS: Final[Mapping[str, str]] = MappingProxyType(
         "email": r"^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$",
     }
 )
+
+
+#: A time as a person may type it: a ``format: time`` value whose hour may have one digit (``9:30``).
+TYPED_TIME_PATTERN: Final = r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?$"
 
 
 def display_slot_text(value: str | int | float | bool) -> str:
@@ -113,6 +120,49 @@ def drawn_number_bounds(prop: Mapping[str, Any]) -> tuple[int | float | None, in
         low = math.ceil(low) if low is not None else None
         high = math.floor(high) if high is not None else None
     return low, high
+
+
+def _with_periods_written(entries: Any) -> list[Any] | None:
+    # An ``unavailableDates`` list with each closed period written as its days, ``None`` when it holds none.
+    # An entry the check of the date keys refuses is left in its place, for that check to name.
+    if not isinstance(entries, list):
+        return None
+    written: list[Any] = []
+    for entry in entries:
+        period = closed_period(entry)
+        if period is None or period[1] < period[0]:
+            written.append(entry)
+        else:
+            days = range(period[0].toordinal(), period[1].toordinal() + 1)
+            written.extend(datetime.date.fromordinal(day).isoformat() for day in days)
+    return None if written == entries else written
+
+
+def _with_dates_written(prop: Any, today: datetime.date) -> Any:
+    if not isinstance(prop, Mapping):
+        return prop
+    moving = {key: days for key in ("minDate", "maxDate") if (days := days_from_today(prop.get(key))) is not None}
+    written: dict[str, Any] = {key: (today + datetime.timedelta(days=days)).isoformat() for key, days in moving.items()}
+    closed = _with_periods_written(prop.get("unavailableDates"))
+    if closed is not None:
+        written["unavailableDates"] = closed
+    return {**prop, **written} if written else prop
+
+
+def resolve_moving_dates(schema: dict[str, Any], today: datetime.date) -> dict[str, Any]:
+    """The form ``schema`` with each moving ``minDate``/``maxDate`` and each closed period written as plain dates.
+
+    A moving date is counted from ``today``; a from-to entry of ``unavailableDates`` becomes its days, both
+    ends included. The schema itself is returned when no property carries either. Two bounds that cross once written are
+    left to the check of the date keys, which a resolved schema passes again.
+    """
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return schema
+    written = {name: _with_dates_written(prop, today) for name, prop in properties.items()}
+    if all(written[name] is prop for name, prop in properties.items()):
+        return schema
+    return {**schema, "properties": written}
 
 
 def _written_date(value: Any) -> str | None:
@@ -169,19 +219,30 @@ def evaluate_visible_when(predicate: Mapping[str, Any], values: Mapping[str, Any
     return controlling not in (None, "", [], {})
 
 
+def _is_visible_when(predicate: Any) -> TypeGuard[Mapping[str, Any]]:
+    # Whether ``predicate`` names a field and carries exactly one test of it.
+    return (
+        isinstance(predicate, Mapping)
+        and isinstance(predicate.get("field"), str)
+        and sum(op in predicate for op in VISIBLE_WHEN_OPS) == 1
+        and isinstance(predicate.get("in", []), list)
+    )
+
+
 def hidden_fields(properties: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
     """The ``properties`` HIDDEN by their ``visibleWhen`` predicate for the submitted ``values``.
 
     A property with no predicate is always visible. The predicate is evaluated on the
     submitted values once (no cascading re-evaluation): the documented meaning of a
-    conditional field.
+    conditional field. A nested predicate reads its own group's values; one that does not name a field
+    and exactly one test hides nothing.
     """
     hidden: set[str] = set()
     for name, prop in properties.items():
         if not isinstance(prop, Mapping):
             continue
         predicate = prop.get("visibleWhen")
-        if isinstance(predicate, Mapping) and not evaluate_visible_when(predicate, values):
+        if _is_visible_when(predicate) and not evaluate_visible_when(predicate, values):
             hidden.add(str(name))
     return hidden
 

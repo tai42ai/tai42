@@ -283,7 +283,8 @@ def date_bound_values(
     :func:`floor_carriers`'. For a merged range START (``range_end`` given) the values are never looser than either end:
     ``__min`` is the later ``minDate``, ``__max`` the earlier ``maxDate`` (ISO dates sort lexically),
     and the exclusions are the union of both ends'. ``__unavailable`` holds the excluded explicit
-    dates (order kept, de-duplicated); ``__days`` the codes of every weekday not excluded, all seven
+    dates from the ``minDate`` to the ``maxDate``, as the vendor asks of the picker's list (order kept,
+    de-duplicated; empty when none is left); ``__days`` the codes of every weekday not excluded, all seven
     when none is.
     """
     keys = date_bound_keys(prop, range_end)
@@ -295,7 +296,10 @@ def date_bound_values(
         values[_MAX.name(cname)] = min(end[_MAX.key] for end in ends if isinstance(end.get(_MAX.key), str))
     if _UNAVAILABLE.key in keys:
         dates, days = _union_exclusions(ends)
-        values[_UNAVAILABLE.name(cname)] = dates
+        earliest, latest = values.get(_MIN.name(cname)), values.get(_MAX.name(cname))
+        values[_UNAVAILABLE.name(cname)] = [
+            date for date in dates if (earliest is None or date >= earliest) and (latest is None or date <= latest)
+        ]
         values[_DAYS.name(cname)] = [_WEEKDAY_CODES[day] for day in FORM_WEEKDAYS if day not in days]
     sent = {
         carrier.name(cname) for carrier in _field_carriers(prop, range_end, floored=floored, every_screen=every_screen)

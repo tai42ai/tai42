@@ -165,6 +165,13 @@ def test_part_notification_form_tag_rides_the_final_chunk_only():
     assert last.form_tag == "ref-42"
 
 
+def test_part_notification_time_zone_rides_the_final_chunk_only():
+    part = AnswerPart(message="fill this in", schema=_FORM_SCHEMA, time_zone="Asia/Jerusalem")
+    record = _channel_record()
+    assert _part_notification(part, "fill th", record, final=False).time_zone is None
+    assert _part_notification(part, "is in", record, final=True).time_zone == "Asia/Jerusalem"
+
+
 def test_reply_part_bad_prefill_is_refused_loudly():
     # A tool's reply array whose form part carries a prefill value that fails the
     # schema is refused at the parse seam, so a partly filled form is never stored or sent.

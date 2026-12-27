@@ -113,6 +113,7 @@ class ParkedEntry(BaseModel):
     question: str | None = None
     answer_format: str | None = None
     format_payload: dict[str, Any] | None = None
+    time_zone: str | None = None
     payload: dict[str, Any] | None = None
     group_id: str | None = None
     created_at: str | None = None

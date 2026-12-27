@@ -161,6 +161,7 @@ async def send_conversation_thread_message(
     sections: list[dict[str, Any]] | None = None,
     header: dict[str, Any] | None = None,
     footer: str | None = None,
+    time_zone: str | None = None,
 ) -> dict[str, Any]:
     """Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.
 
@@ -177,7 +178,8 @@ async def send_conversation_thread_message(
     rows), ``header``/``footer`` (a media header / trailing line composing an interactive
     message) and ``schema`` (an ask-less form's
     answer schema — the channel renders ``text`` as the form's prompt, and the participant's
-    submission enters the conversation as an ordinary inbound message) are OPTIONAL
+    submission enters the conversation as an ordinary inbound message; ``time_zone`` rides it: the
+    IANA zone of the people the form is sent to, which its dates and times are read in) are OPTIONAL
     richer-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —
     delivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich
     part, exactly as a produced rich answer is, including the delivery machine's capability
@@ -237,6 +239,7 @@ async def send_conversation_thread_message(
         or sections is not None
         or header is not None
         or footer is not None
+        or time_zone is not None
     ):
         part = validate_body(
             AnswerPart,
@@ -250,6 +253,7 @@ async def send_conversation_thread_message(
                 "header": header,
                 "footer": footer,
                 "schema": schema,
+                "time_zone": time_zone,
             },
             "rich-send fields",
         )
@@ -286,5 +290,6 @@ async def send_conversation_thread_message(
         header=header_item,
         footer=footer,
         schema=schema,
+        time_zone=time_zone,
     )
     return {"message_id": message_id, "thread_id": thread_id}
