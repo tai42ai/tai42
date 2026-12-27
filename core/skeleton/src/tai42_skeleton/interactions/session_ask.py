@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel
+from tai42_contract.conversations import ConversationRoute
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
@@ -41,8 +42,19 @@ class AnsweredAddress(NamedTuple):
     sender_identity: str | None
 
 
+class AnsweredConversation(NamedTuple):
+    """The conversation a session's turn answers: the route it came through and the participant's address on it.
+
+    A linked person's address is the one the turn's message came from; for a turn no message started, the one they
+    last wrote from on the route.
+    """
+
+    route: ConversationRoute
+    address: str
+
+
 class SessionAsker(Protocol):
-    """What a session hands its acts: its id, its owner, the address its turn answers, and the raise of its asks."""
+    """What a session hands its acts: its id, its owner, what its turn answers, and the raise of its asks."""
 
     @property
     def session_id(self) -> str:
@@ -54,8 +66,8 @@ class SessionAsker(Protocol):
         """The session owner's principal: every ask of the session is addressed to it."""
         ...
 
-    async def answered_address(self) -> AnsweredAddress | None:
-        """The address of the route the running turn came through; ``None`` for a turn that answers no channel."""
+    async def answered_conversation(self) -> AnsweredConversation | None:
+        """The conversation the running turn answers; ``None`` for a turn no route opened."""
         ...
 
     async def ask(

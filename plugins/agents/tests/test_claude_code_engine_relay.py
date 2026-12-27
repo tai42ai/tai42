@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import os
 import socket
 import subprocess
+import sys
+import termios
 import threading
 from collections.abc import Iterator
 
@@ -25,7 +28,7 @@ from tai42_agents.claude_code.engine.protocol import (
 from tai42_agents.claude_code.engine.relay import EXIT_NO_DAEMON
 
 from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
-from ._waits import DEADLINE_SECONDS
+from ._waits import DEADLINE_SECONDS, wait_until
 
 ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[], held=[]))
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
@@ -234,6 +237,27 @@ def test_the_daemons_last_frames_are_carried_whatever_the_holder_still_sends(
         write(relay, ATTACH)
 
     assert end(relay) == (0, last, "")
+
+
+def test_the_whole_frames_read_before_a_reset_are_carried(daemon_home: EngineHome, daemon: Daemon) -> None:
+    # More than the holder's pipe and the relay's writer take while the holder does not read, and little enough for the
+    # relay to read it all: it meets the reset with frames in hand.
+    sent = b"".join(frame_bytes(f"{number:01000}".encode()) for number in range(160))
+    relay = daemon_home.run("attach")
+    connection = daemon.accept()
+    write(relay, ATTACH)
+    assert connection.recv(1, socket.MSG_PEEK) == ATTACH[:1]
+    connection.sendall(sent)
+    wait_until(lambda: _untaken_bytes(connection) == 0)
+    # What the relay sent is unread, so the close resets the connection.
+    connection.close()
+
+    assert end(relay) == (0, sent, "")
+
+
+def _untaken_bytes(connection: socket.socket) -> int:
+    """The bytes sent on ``connection`` that its other end has not read."""
+    return int.from_bytes(fcntl.ioctl(connection, termios.TIOCOUTQ, bytes(4)), sys.byteorder)
 
 
 def test_a_down_frame_of_any_size_arrives_whole(daemon_home: EngineHome, daemon: Daemon) -> None:

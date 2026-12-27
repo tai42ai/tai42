@@ -195,6 +195,21 @@ async def test_provision_concurrent_write_aborts_exec_then_raises(monkeypatch):
     assert not [k for k in fake._hashes if k.startswith(_KEY_PREFIX)]
 
 
+async def test_provision_whose_write_landed_and_whose_reply_was_lost_returns_the_key(monkeypatch):
+    """redis-py answers a connection lost during a watched EXEC with ``WatchError``, the write landed or not."""
+    fake = FakeRedis()
+    provider = _provider(fake, monkeypatch)
+    fake.lose_first_exec_reply = True
+
+    raw_key = await provider.provision("u1", "my key", owner_user_id="owner-1")
+
+    assert fake.lose_first_exec_reply is False
+    identity = await provider.validate_token(raw_key)
+    assert identity is not None
+    assert identity.user_id == "u1"
+    assert list(fake._hashes) == [_record(raw_key)]
+
+
 # -- revoke ------------------------------------------------------------------
 
 
@@ -209,6 +224,35 @@ async def test_revoke_deletes_record_and_reverse_lookup(monkeypatch):
     assert f"{_REVERSE_PREFIX}u1" not in fake._strings
     # The revoked key no longer authenticates.
     assert await provider.validate_token(raw_key) is None
+
+
+async def test_revoke_overtaken_by_another_revoke_and_a_new_key_leaves_the_new_key_whole(monkeypatch):
+    fake = FakeRedis()
+    provider = _provider(fake, monkeypatch)
+    old_key = await provider.provision("u1", "old", owner_user_id="owner-1")
+    new_hash = hash_api_key("sk-new")
+    new_record = {"user_id": "u1", "description": "new", OWNER_USER_ID_CLAIM: "owner-1"}
+
+    def overtaken() -> None:
+        del fake._hashes[_record(old_key)]
+        fake._hashes[_record("sk-new")] = dict(new_record)
+        fake._strings[f"{_REVERSE_PREFIX}u1"] = new_hash
+
+    fake.on_first_exec = overtaken
+
+    assert await provider.revoke("u1") is True
+    assert fake._hashes == {_record("sk-new"): new_record}
+    assert fake._strings == {f"{_REVERSE_PREFIX}u1": new_hash}
+
+
+async def test_revoke_whose_reply_was_lost_tells_the_key_it_deleted_existed(monkeypatch):
+    fake = FakeRedis()
+    provider = _provider(fake, monkeypatch)
+    await provider.provision("u1", "d", owner_user_id="owner-1")
+    fake.lose_first_exec_reply = True
+
+    assert await provider.revoke("u1") is True
+    assert (fake._hashes, fake._strings) == ({}, {})
 
 
 async def test_revoke_unknown_user_returns_false(monkeypatch):

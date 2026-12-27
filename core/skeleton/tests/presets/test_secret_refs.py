@@ -13,7 +13,12 @@ from __future__ import annotations
 import pytest
 from tai42_contract.secrets import SecretValue
 
-from tai42_skeleton.presets.secret_refs import resolve_secret_refs
+from tai42_skeleton.presets.secret_refs import (
+    ReferencedSecret,
+    put_back_secrets,
+    resolve_secret_refs,
+    take_out_secrets,
+)
 
 
 def test_present_var_resolves_to_a_masked_secret_value(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,3 +98,34 @@ def test_input_is_not_mutated(monkeypatch: pytest.MonkeyPatch) -> None:
     resolve_secret_refs(original)
     assert original["token"] == "!ENV ${PRESET_TOKEN}"
     assert original["nested"] == {"k": "!ENV ${PRESET_TOKEN}"}
+
+
+def test_a_resolved_value_names_the_reference_it_was_read_by(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRESET_TOKEN", "s3cr3t")
+    secret = resolve_secret_refs({"token": "!ENV ${PRESET_TOKEN:none}"})["token"]
+    assert isinstance(secret, ReferencedSecret)
+    assert secret.reference == "!ENV ${PRESET_TOKEN:none}"
+    assert "s3cr3t" not in repr(secret)
+
+
+def test_references_taken_out_of_a_value_are_read_again_at_their_places_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRESET_TOKEN", "s3cr3t")
+    text = "!ENV ${PRESET_TOKEN}"
+    given = {"note": text, **resolve_secret_refs({"keys": ["plain", text]})}
+
+    kept, places = take_out_secrets(given)
+
+    assert kept == {"note": text, "keys": ["plain", None]}
+    assert places == [(["keys", 1], text)]
+    monkeypatch.setenv("PRESET_TOKEN", "rotated")
+    opened = put_back_secrets(kept, places)
+    assert opened["note"] == text
+    assert opened["keys"][0] == "plain"
+    assert opened["keys"][1].reveal() == "rotated"
+    assert kept["keys"] == ["plain", None]
+
+
+def test_a_secret_that_names_no_reference_is_refused_with_its_place() -> None:
+    with pytest.raises(ValueError, match="/keys/0") as raised:
+        take_out_secrets({"keys": [SecretValue("s3cr3t")]})
+    assert "s3cr3t" not in str(raised.value)

@@ -21,48 +21,48 @@ def _app_manager(items: dict[str, str]) -> tuple[ResourceManager, _InMemoryStora
 async def test_a_locale_render_reads_the_absent_variants_once_then_never() -> None:
     manager, storage = _app_manager({"welcome": "default"})
 
-    assert await manager.render_by_id("welcome", locale="he-IL") == "default"
+    assert await manager.render_by_id("welcome", locales=("he-IL", "he")) == "default"
     assert storage.calls == [("load", "welcome@he-IL"), ("load", "welcome@he"), ("load", "welcome")]
     storage.calls.clear()
 
     for _ in range(3):
-        assert await manager.render_by_id("welcome", locale="he-IL") == "default"
+        assert await manager.render_by_id("welcome", locales=("he-IL", "he")) == "default"
     assert storage.calls == []
 
 
 async def test_uploading_an_absent_variant_makes_the_next_render_use_it() -> None:
     manager, _storage = _app_manager({"welcome": "default"})
-    assert await manager.render_by_id("welcome", locale="he") == "default"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
 
     await manager.upload_template("welcome@he", "shalom")
 
-    assert await manager.render_by_id("welcome", locale="he") == "shalom"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"
 
 
 async def test_a_bus_eviction_of_an_absent_variant_makes_the_next_render_use_it() -> None:
     manager, storage = _app_manager({"welcome": "default"})
-    assert await manager.render_by_id("welcome", locale="he") == "default"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
 
     # Another worker stored the variant and broadcast the eviction this worker applies.
     storage.items["welcome@he"] = "shalom"
     manager.evict_compiled("welcome@he")
 
-    assert await manager.render_by_id("welcome", locale="he") == "shalom"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"
 
 
 async def test_a_directory_eviction_and_a_cache_clear_forget_absent_ids() -> None:
     manager, storage = _app_manager({"dir/welcome": "default", "other": "x"})
-    assert await manager.render_by_id("dir/welcome", locale="he") == "default"
-    assert await manager.render_by_id("other", locale="he") == "x"
+    assert await manager.render_by_id("dir/welcome", locales=("he",)) == "default"
+    assert await manager.render_by_id("other", locales=("he",)) == "x"
 
     storage.items["dir/welcome@he"] = "shalom"
     manager.evict_dir("dir")
-    assert await manager.render_by_id("dir/welcome", locale="he") == "shalom"
+    assert await manager.render_by_id("dir/welcome", locales=("he",)) == "shalom"
 
     storage.items["other@he"] = "y"
-    assert await manager.render_by_id("other", locale="he") == "x"  # still remembered absent
+    assert await manager.render_by_id("other", locales=("he",)) == "x"  # still remembered absent
     manager.clear_cache()
-    assert await manager.render_by_id("other", locale="he") == "y"
+    assert await manager.render_by_id("other", locales=("he",)) == "y"
 
 
 async def test_an_absent_bare_id_raises_each_time_without_a_read() -> None:
@@ -91,11 +91,11 @@ async def test_a_storage_error_is_raised_each_time_and_never_recorded() -> None:
 
     for _ in range(2):
         with pytest.raises(ConnectionError):
-            await manager.render_by_id("welcome", locale="he")
+            await manager.render_by_id("welcome", locales=("he",))
     assert storage.calls.count(("load", "welcome@he")) == 2
 
     storage.failures.clear()
-    assert await manager.render_by_id("welcome", locale="he") == "default"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
 
 
 async def test_the_absent_cache_honours_the_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,14 +106,14 @@ async def test_the_absent_cache_honours_the_ttl(monkeypatch: pytest.MonkeyPatch)
     reset_all_settings()
     monkeypatch.setattr(absent_ids_module.time, "monotonic", lambda: clock["now"])
     manager, storage = _app_manager({"welcome": "default"})
-    assert await manager.render_by_id("welcome", locale="he") == "default"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
 
     storage.items["welcome@he"] = "shalom"  # created directly in the backend, outside the platform
     clock["now"] += 29
-    assert await manager.render_by_id("welcome", locale="he") == "default"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
     clock["now"] += 2
     manager.evict_compiled("welcome")  # the compiled default has its own TTL; drop it here
-    assert await manager.render_by_id("welcome", locale="he") == "shalom"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"
     reset_all_settings()
 
 
@@ -139,8 +139,8 @@ async def test_with_caching_off_every_render_reads_storage(monkeypatch: pytest.M
     reset_all_settings()
     manager, storage = _app_manager({"welcome": "default"})
 
-    await manager.render_by_id("welcome", locale="he")
-    await manager.render_by_id("welcome", locale="he")
+    await manager.render_by_id("welcome", locales=("he",))
+    await manager.render_by_id("welcome", locales=("he",))
 
     assert storage.calls.count(("load", "welcome@he")) == 2
     reset_all_settings()

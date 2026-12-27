@@ -198,11 +198,10 @@ async def in_job(app: HostedCelery, coroutine: Coroutine[Any, Any, Any], *, labe
 
 
 async def _tick_until_done(job: asyncio.Future[Any], tick: Callable[[], None], label: str) -> None:
-    """Tick the worker's progress once a second until ``job`` is done; a tick that raises ends the ticks."""
+    """Tick the worker's progress once a second until ``job`` is done; one that raises is logged."""
     while not job.done():
         try:
             tick()
         except Exception:
-            logger.exception("the progress tick during job %s failed; this job reports no more progress", label)
-            return
+            logger.exception("the progress tick during job %s failed; the next is made in a second", label)
         await asyncio.wait({job}, timeout=PROGRESS_TICK_SECONDS)

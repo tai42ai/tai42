@@ -166,9 +166,9 @@ WORK_TOKENS = 7
 #: before the ask, the work left open —, or after the turn's own ``usage``, the work finished there.
 WordedWork = Literal["before", "after"]
 
-#: What a malformed turn emits in place of its message: an event outside the vocabulary, a message carrying no
-#: frame id, or a ``usage`` carrying no frame id with its figures.
-Malformed = Literal["unlisted", "frameless", "frameless_usage"]
+#: What a malformed turn emits in place of its message: an event outside the vocabulary, or a message carrying no
+#: frame id.
+Malformed = Literal["unlisted", "frameless"]
 
 #: How long the kind waits for the holder to execute the ``fail`` it wrote before it ends its worker there.
 _FAILED_WRITE_SECONDS = 60.0
@@ -1139,8 +1139,6 @@ def _of_work(frame: EngineFrame) -> bool:
 def _malformed_event(malformed: Malformed) -> KindEvent:
     if malformed == "frameless":
         return MessageFinalEvent(data=FinalMessage(text="no frame"))
-    if malformed == "frameless_usage":
-        return UsageEvent(data=TurnUsage(input_tokens=1, output_tokens=1, cost_usd=0))
     return cast("KindEvent", UnlistedEvent())
 
 

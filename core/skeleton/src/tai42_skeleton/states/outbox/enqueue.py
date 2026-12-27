@@ -154,8 +154,7 @@ async def _insert_awaiting(service: _StatesServiceBase, held: HeldOutcomeSet, co
     }
     for state, subject in written.values():
         view = await service._store.read_record_view(state, subject, conn=conn)
-        folded = (subject,) if view is None else (subject, view["canonical_subject"], *view["folded_from"])
-        records, subjects = fold_keys(state, folded)
+        records, subjects = fold_keys(state, (subject, view["canonical_subject"], *view["folded_from"]))
         record_keys |= records
         subject_keys |= subjects
     return await service._store.outbox_insert_awaiting(

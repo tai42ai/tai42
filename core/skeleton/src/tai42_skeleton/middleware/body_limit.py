@@ -26,9 +26,10 @@ A route MAY raise its own bound above the app cap by declaring
 ingestion seam): the matched route's declared bound drives BOTH the up-front
 Content-Length reject and the running-total guard, so that ONE route streams a large
 payload while every other route keeps the app cap — never a global raise; its declared
-``max_body_refusal`` is the 413's text past that bound. The
-per-route bounds are compiled into a small table (only the routes that declare one)
-memoized against the route registry version, so a route declaring none costs nothing.
+``max_body_refusal`` is the 413's text past that bound. A route declaring none keeps the app
+cap where a more general route that declares one also matches its paths. The per-route bounds
+are compiled into a small table (the routes that declare one, each with the narrower routes
+that declare none) memoized against the route registry version.
 """
 
 from __future__ import annotations
@@ -62,8 +63,7 @@ class _RouteBodyCap:
 def _project_body_cap(meta: RouteMetadata) -> _RouteBodyCap | None:
     """A route's declared per-route body bound, or ``None`` to skip it.
 
-    Routes that declare none are skipped, so the common case is an empty table and the
-    per-request lookup is a no-op.
+    Routes that declare none are skipped, so the per-request lookup reads only the few that do.
     """
     if meta.max_body_bytes is None:
         return None
@@ -77,7 +77,7 @@ _body_limit_route_matchers_obj: RouteMatcherTable[_RouteBodyCap] = RouteMatcherT
 
 
 def _body_cap_for(scope: Scope) -> _RouteBodyCap | None:
-    """The declared per-route body cap covering this request, or ``None`` when no route declares one.
+    """The body cap the route of this request declares, or ``None`` when it declares none.
 
     ``None`` means the app-wide cap applies — the caller falls through to
     ``body_limit_settings().max_body_bytes``.

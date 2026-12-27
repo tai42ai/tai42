@@ -28,8 +28,7 @@ schema), because every native grammar closes objects; or a bare type-less node (
 by :func:`adapt_native_schema`), because a native grammar needs a concrete carrier.
 
 For a caller judging a schema against a specific grammar's own documented contract,
-:func:`iter_schema_nodes` walks every node with its JSON path, :func:`find_ref_cycle`
-reports a recursive ``$ref``, the ``has_*`` predicates test one node for a single
+:func:`find_ref_cycle` reports a recursive ``$ref``, the ``has_*`` predicates test one node for a single
 construct (``allOf`` with ``$ref``, a numeric constraint, a string length/pattern, an
 array constraint, a complex ``enum`` member, an open ``additionalProperties``), and
 :func:`count_union_or_type_array_nodes` / :func:`count_optional_properties` tally the
@@ -42,6 +41,16 @@ from __future__ import annotations
 import copy
 from collections.abc import Iterator
 from typing import Any
+
+from tai42_kit.utils.data.json_schema_util.schema_places import (
+    _DEFINITIONS,
+    _SCHEMA_LIST_VALUED,
+    _SCHEMA_MAP_VALUED,
+    _SCHEMA_VALUED,
+    _child_schemas,
+    _resolve_local_ref,
+    iter_schema_nodes,
+)
 
 _ANNOTATION_KEYWORDS = ("title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly")
 _OBJECT_KEYWORDS = (
@@ -66,13 +75,8 @@ _ARRAY_KEYWORDS = (
 )
 _STRING_KEYWORDS = ("minLength", "maxLength", "pattern", "format")
 _NUMBER_KEYWORDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")
-
-#: Keywords whose value is itself a single schema node to recurse into.
-_SCHEMA_VALUED = ("items", "contains", "propertyNames", "additionalProperties")
-#: Keywords whose value is a mapping of names to schema nodes.
-_SCHEMA_MAP_VALUED = ("properties", "patternProperties", "$defs")
-#: Keywords whose value is a list of schema nodes.
-_SCHEMA_LIST_VALUED = ("prefixItems",)
+#: Every keyword a node restricts its instances by, whatever their type.
+_VALUE_KEYWORDS = (*_OBJECT_KEYWORDS, *_ARRAY_KEYWORDS, *_STRING_KEYWORDS, *_NUMBER_KEYWORDS, "enum", "const")
 
 
 class NonPortableSchemaError(Exception):
@@ -107,6 +111,16 @@ def _json_type_of(value: Any) -> str:
     return "object"
 
 
+def _is_of_type(value: Any, json_type: str) -> bool:
+    """Whether a concrete ``value`` is one of ``json_type``: a whole number is a number, 2.0 an integer."""
+    own = _json_type_of(value)
+    if own == "integer":
+        return json_type in ("integer", "number")
+    if own == "number" and json_type == "integer":
+        return value.is_integer()
+    return own == json_type
+
+
 def _keywords_for_type(json_type: str) -> tuple[str, ...]:
     """The constraint keywords that apply to a node of ``json_type``."""
     if json_type == "object":
@@ -134,6 +148,17 @@ def _portable_keyword(keyword: str, value: Any, path: str, expand_mixed_enum: bo
     return copy.deepcopy(value)
 
 
+def _carried_keywords(
+    node: dict[str, Any], keywords: tuple[str, ...], path: str, expand_mixed_enum: bool
+) -> dict[str, Any]:
+    """Those of ``keywords`` that ``node`` holds, each rewritten."""
+    return {
+        keyword: _portable_keyword(keyword, node[keyword], path, expand_mixed_enum)
+        for keyword in keywords
+        if keyword in node
+    }
+
+
 def _single_type_body(node: dict[str, Any], json_type: str, path: str, expand_mixed_enum: bool) -> dict[str, Any]:
     """The ``{"type": json_type, ...}`` body for ``json_type``, restricted to its own keywords.
 
@@ -143,25 +168,40 @@ def _single_type_body(node: dict[str, Any], json_type: str, path: str, expand_mi
     """
     if json_type == "null":
         return {"type": "null"}
-    body: dict[str, Any] = {"type": json_type}
-    for keyword in _keywords_for_type(json_type):
-        if keyword in node:
-            body[keyword] = _portable_keyword(keyword, node[keyword], path, expand_mixed_enum)
+    body: dict[str, Any] = {
+        "type": json_type,
+        **_carried_keywords(node, _keywords_for_type(json_type), path, expand_mixed_enum),
+    }
     if "enum" in node:
-        members = [value for value in node["enum"] if _json_type_of(value) == json_type]
+        members = [value for value in node["enum"] if _is_of_type(value, json_type)]
         if members:
             body["enum"] = members
-    if "const" in node and _json_type_of(node["const"]) == json_type:
+    if "const" in node and _is_of_type(node["const"], json_type):
         body["const"] = node["const"]
     return body
 
 
+def _type_list_members(
+    node: dict[str, Any], json_types: list[str], path: str, expand_mixed_enum: bool
+) -> list[dict[str, Any]]:
+    """The single-type bodies a node with a list of types is rewritten into.
+
+    An ``enum``/``const`` alongside the list restricts the instances to those values; a listed
+    type with no value among them accepts nothing, so it contributes no body (a body with no
+    values would otherwise accept any instance of that type).
+    """
+    members = json_types
+    if "enum" in node or "const" in node:
+        values = [*node.get("enum", []), *([node["const"]] if "const" in node else [])]
+        members = [member for member in json_types if any(_is_of_type(value, member) for value in values)]
+    return [_single_type_body(node, member, f"{path}|{member}", expand_mixed_enum) for member in members]
+
+
 def _carry_defs(node: dict[str, Any], out: dict[str, Any], path: str, expand_mixed_enum: bool) -> None:
-    """Recurse and carry a ``$defs`` block (and a ``$ref``) onto the rewritten ``out`` node."""
-    if "$defs" in node and isinstance(node["$defs"], dict):
-        out["$defs"] = {
-            name: _portable(sub, f"{path}.$defs.{name}", expand_mixed_enum) for name, sub in node["$defs"].items()
-        }
+    """Recurse and carry the ``$defs``/``definitions`` blocks (and a ``$ref``) onto the rewritten ``out`` node."""
+    for keyword in _DEFINITIONS:
+        if isinstance(node.get(keyword), dict):
+            out[keyword] = _portable_keyword(keyword, node[keyword], path, expand_mixed_enum)
     if "$ref" in node:
         out["$ref"] = node["$ref"]
 
@@ -170,8 +210,11 @@ def _annotations(node: dict[str, Any]) -> dict[str, Any]:
     return {keyword: copy.deepcopy(node[keyword]) for keyword in _ANNOTATION_KEYWORDS if keyword in node}
 
 
-def _portable_combinator(node: dict[str, Any], path: str, expand_mixed_enum: bool) -> dict[str, Any]:
-    """The rewritten form of a node whose structure is an ``anyOf``/``oneOf``/``allOf``."""
+def _portable_beside(node: dict[str, Any], path: str, expand_mixed_enum: bool) -> dict[str, Any]:
+    """The rewritten form of a node whose structure is an ``anyOf``/``oneOf``/``allOf`` or a ``$ref``.
+
+    The node's type and every restriction beside them stay.
+    """
     out = _annotations(node)
     for present in ("anyOf", "oneOf", "allOf"):
         if present in node:
@@ -179,6 +222,18 @@ def _portable_combinator(node: dict[str, Any], path: str, expand_mixed_enum: boo
                 _portable(sub, f"{path}.{present}[{index}]", expand_mixed_enum)
                 for index, sub in enumerate(node[present])
             ]
+    json_type = node.get("type")
+    if isinstance(json_type, list):
+        members = _type_list_members(node, json_type, path, expand_mixed_enum)
+        if "anyOf" in out:
+            # The node's own anyOf is taken, so its types stand as one more member of its allOf.
+            out["allOf"] = [{"anyOf": members}, *out.get("allOf", [])]
+        else:
+            out["anyOf"] = members
+    elif json_type is None:
+        out.update(_carried_keywords(node, _VALUE_KEYWORDS, path, expand_mixed_enum))
+    else:
+        out.update(_single_type_body(node, json_type, path, expand_mixed_enum))
     _carry_defs(node, out, path, expand_mixed_enum)
     return out
 
@@ -200,6 +255,9 @@ def _portable_typeless(node: dict[str, Any], path: str, expand_mixed_enum: bool)
         return out
     if "enum" in node:
         types = sorted({_json_type_of(value) for value in node["enum"]})
+        if "number" in types and "integer" in types:
+            # A whole number among numbers is one of them.
+            types.remove("integer")
         if len(types) == 1:
             out = {**_annotations(node), **_single_type_body(node, types[0], path, expand_mixed_enum)}
         elif expand_mixed_enum:
@@ -220,13 +278,8 @@ def _portable(node: Any, path: str, expand_mixed_enum: bool) -> Any:
         # A boolean schema (True/False) or a non-dict leaf is already in the native subset.
         return copy.deepcopy(node)
 
-    if any(combinator in node for combinator in ("anyOf", "oneOf", "allOf")):
-        return _portable_combinator(node, path, expand_mixed_enum)
-
-    if "$ref" in node:
-        out = _annotations(node)
-        _carry_defs(node, out, path, expand_mixed_enum)
-        return out
+    if any(structure in node for structure in ("anyOf", "oneOf", "allOf", "$ref")):
+        return _portable_beside(node, path, expand_mixed_enum)
 
     json_type = node.get("type")
 
@@ -235,17 +288,7 @@ def _portable(node: Any, path: str, expand_mixed_enum: bool) -> Any:
 
     if isinstance(json_type, list):
         out = _annotations(node)
-        members = json_type
-        if "enum" in node or "const" in node:
-            # An ``enum``/``const`` alongside the type array restricts the instances to those
-            # values; a declared type with no value of that type among them accepts nothing, so
-            # it contributes no anyOf member (dropping it keeps the accepted set unchanged — a
-            # branch with no partitioned values would otherwise accept any instance of that type).
-            present = {_json_type_of(value) for value in node.get("enum", [])}
-            if "const" in node:
-                present.add(_json_type_of(node["const"]))
-            members = [member for member in json_type if member in present]
-        out["anyOf"] = [_single_type_body(node, member, f"{path}|{member}", expand_mixed_enum) for member in members]
+        out["anyOf"] = _type_list_members(node, json_type, path, expand_mixed_enum)
         _carry_defs(node, out, path, expand_mixed_enum)
         return out
 
@@ -262,7 +305,7 @@ def to_portable_schema(schema: dict[str, Any]) -> dict[str, Any]:
     node has its type inferred from the member(s), a mixed type-less ``enum`` expanding
     into an ``anyOf`` of single-type members; recursion runs through ``properties``,
     ``items``, ``prefixItems``, ``anyOf``/``oneOf``/``allOf``, ``additionalProperties``
-    schemas and ``$defs``. A node with no ``type`` and nothing to infer one from raises
+    schemas, ``$defs`` and ``definitions``. A node with no ``type`` and nothing to infer one from raises
     :class:`NonPortableSchemaError`.
     """
     return _portable(schema, "$", expand_mixed_enum=True)
@@ -277,29 +320,11 @@ def adapt_native_schema(schema: dict[str, Any]) -> dict[str, Any]:
     (bare): no value-preserving minimal adaptation gives it a single type, so it is left
     for :func:`check_native_representable` to report rather than inflated into an
     ``anyOf`` union. Recursion runs through ``properties``, ``items``, ``prefixItems``,
-    ``anyOf``/``oneOf``/``allOf``, ``additionalProperties`` schemas and ``$defs``, so a
+    ``anyOf``/``oneOf``/``allOf``, ``additionalProperties`` schemas, ``$defs`` and ``definitions``, so a
     mixed enum nested anywhere is left bare. The set of instances the schema accepts is
     unchanged.
     """
     return _portable(schema, "$", expand_mixed_enum=False)
-
-
-def _child_schemas(node: dict[str, Any], path: str) -> Iterator[tuple[Any, str]]:
-    """Every child schema node of ``node`` with its JSON path (for a representability walk)."""
-    for keyword in _SCHEMA_MAP_VALUED:
-        mapping = node.get(keyword)
-        if isinstance(mapping, dict):
-            for name, sub in mapping.items():
-                yield sub, f"{path}.{keyword}.{name}"
-    for keyword in (*_SCHEMA_LIST_VALUED, "anyOf", "oneOf", "allOf"):
-        members = node.get(keyword)
-        if isinstance(members, list):
-            for index, sub in enumerate(members):
-                yield sub, f"{path}.{keyword}[{index}]"
-    for keyword in ("items", "contains", "propertyNames"):
-        sub = node.get(keyword)
-        if isinstance(sub, dict):
-            yield sub, f"{path}.{keyword}"
 
 
 def _is_bare_typeless(node: dict[str, Any]) -> bool:
@@ -355,34 +380,6 @@ def native_representability_reason(schema: dict[str, Any]) -> str | None:
     return _nonrepresentable_reason(schema, "$")
 
 
-def iter_schema_nodes(schema: Any, path: str = "$") -> Iterator[tuple[dict[str, Any], str]]:
-    """Yield every schema node (each ``dict``) in ``schema`` with its JSON path, document order.
-
-    Walks the standard schema-valued positions — ``properties``, ``patternProperties``,
-    ``$defs``, ``prefixItems``, ``anyOf``/``oneOf``/``allOf``, ``items``, ``contains``,
-    ``propertyNames`` and ``additionalProperties`` (when a schema node) — without following
-    ``$ref`` (a reference target is reached through its own definition), so a reference cycle
-    never loops the walk. A non-dict value yields nothing.
-    """
-    if not isinstance(schema, dict):
-        return
-    yield schema, path
-    for keyword in _SCHEMA_MAP_VALUED:
-        mapping = schema.get(keyword)
-        if isinstance(mapping, dict):
-            for name, sub in mapping.items():
-                yield from iter_schema_nodes(sub, f"{path}.{keyword}.{name}")
-    for keyword in (*_SCHEMA_LIST_VALUED, "anyOf", "oneOf", "allOf"):
-        members = schema.get(keyword)
-        if isinstance(members, list):
-            for index, sub in enumerate(members):
-                yield from iter_schema_nodes(sub, f"{path}.{keyword}[{index}]")
-    for keyword in _SCHEMA_VALUED:
-        sub = schema.get(keyword)
-        if isinstance(sub, dict):
-            yield from iter_schema_nodes(sub, f"{path}.{keyword}")
-
-
 def has_ref_with_allof(node: dict[str, Any]) -> bool:
     """Whether ``node`` combines ``allOf`` with a sibling ``$ref`` in the same node."""
     return "allOf" in node and "$ref" in node
@@ -391,15 +388,6 @@ def has_ref_with_allof(node: dict[str, Any]) -> bool:
 def has_numeric_constraint(node: dict[str, Any]) -> bool:
     """Whether ``node`` carries any numeric range or step constraint keyword."""
     return any(keyword in node for keyword in _NUMBER_KEYWORDS)
-
-
-def has_string_length_or_pattern(node: dict[str, Any]) -> bool:
-    """Whether ``node`` carries a string length or ``pattern`` constraint.
-
-    A string ``format`` is an annotation, not a length/pattern constraint, and is not
-    reported here.
-    """
-    return "minLength" in node or "maxLength" in node or "pattern" in node
 
 
 def has_array_constraint(node: dict[str, Any]) -> bool:
@@ -453,38 +441,6 @@ def count_optional_properties(schema: dict[str, Any]) -> int:
             required_names = set(required) if isinstance(required, list) else set()
             total += sum(1 for name in properties if name not in required_names)
     return total
-
-
-def _resolve_local_ref(root: dict[str, Any], ref: str) -> tuple[Any, str] | None:
-    """Resolve a local ``$ref`` (``#/...``) against ``root`` to its ``(node, JSON path)``, or ``None``.
-
-    Follows the JSON-pointer tokens (unescaping ``~1``/``~0``) through object keys and array
-    indices. A pointer that does not resolve to a present node returns ``None``.
-    """
-    if not ref.startswith("#"):
-        return None
-    pointer = ref[1:].lstrip("/")
-    if pointer == "":
-        return root, "$"
-    node: Any = root
-    doc_path = "$"
-    for raw_token in pointer.split("/"):
-        token = raw_token.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, dict) and token in node:
-            node = node[token]
-            doc_path = f"{doc_path}.{token}"
-        elif isinstance(node, list):
-            try:
-                index = int(token)
-            except ValueError:
-                return None
-            if not 0 <= index < len(node):
-                return None
-            node = node[index]
-            doc_path = f"{doc_path}[{index}]"
-        else:
-            return None
-    return node, doc_path
 
 
 def _local_refs_in(node: dict[str, Any]) -> Iterator[str]:

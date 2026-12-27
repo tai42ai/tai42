@@ -1,5 +1,5 @@
 """A session's end met by its holder on a REAL Postgres and Redis: the deadline read first, an expiry, a forced close,
-and a deadline that passes during a kind's call outside a turn.
+a deadline that passes during a kind's call outside a turn, and the removal of one whose agent is gone.
 """
 
 from __future__ import annotations
@@ -547,3 +547,22 @@ async def test_a_version_move_whose_shutdown_fails_once_the_deadline_passed_noti
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
     await _expired_with_the_shutdown_s_failure_told(world, session_id, "boom")
+
+
+@pytest.mark.parametrize("gone", ["deleted", "renamed"])
+async def test_a_closed_session_whose_agent_is_gone_is_removed_past_its_retention(
+    world: SessionWorld, gone: str
+) -> None:
+    session_id = await world.opened_with_a_turn()
+    await close_session(session_id)
+    await world.until_event(session_id, "session.closed")
+    await world.released(session_id)
+    if gone == "deleted":
+        await agent_template_store().soft_delete(world.agent)
+    else:
+        await agent_template_store().rename(world.agent, f"{world.agent}-renamed")
+    await moment_past(session_id, "removal_at")
+
+    await walked(session_id)
+
+    await world.until_removed(session_id)

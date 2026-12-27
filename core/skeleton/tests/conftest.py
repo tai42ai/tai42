@@ -44,6 +44,12 @@ if not os.path.basename(os.environ.get("PROMETHEUS_MULTIPROC_DIR", "")).startswi
     os.environ["PROMETHEUS_MULTIPROC_DIR"] = tempfile.mkdtemp(prefix=_own_prefix)
     atexit.register(shutil.rmtree, os.environ["PROMETHEUS_MULTIPROC_DIR"], ignore_errors=True)
 
+# Every test reads the command line's output from one wide, plain terminal, whatever the
+# runner's own is. Typer forces a coloured terminal where GITHUB_ACTIONS, FORCE_COLOR or
+# PY_COLORS is set, and rich sizes a forced dumb terminal at 80 columns unless both COLUMNS
+# and LINES are given, so all four are pinned.
+os.environ.update(COLUMNS="200", LINES="50", NO_COLOR="1", TERM="dumb")
+
 # The manifest-driven suites name fixture packages by dotted path
 # (``tests.presets._fixtures``, ``tests.app._fixtures.extended_tools``) that the app's
 # own importer resolves through ``importlib`` and, on reload, pops from
@@ -127,6 +133,7 @@ from ._integration_loop_release import integration_test_releases_its_loop, loop_
 from ._interactions_store import configure_interactions_store
 from ._module_identity import restore_states_module_identity
 from ._probe_state import declare_probe_state
+from ._process_app import sole_active_auth_providers
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge
@@ -470,16 +477,8 @@ def recording_monitoring(monitoring_registry_cleared: None) -> RecordingMonitori
 @pytest.fixture
 def active_auth_providers() -> Iterator[dict[str, Any]]:
     """The serving core's recorded auth providers, emptied for the test and restored after it."""
-    from tai42_skeleton.app import instance
-
-    recorded = instance.app._serving_core.active_auth_providers
-    saved = dict(recorded)
-    recorded.clear()
-    try:
+    with sole_active_auth_providers({}) as recorded:
         yield recorded
-    finally:
-        recorded.clear()
-        recorded.update(saved)
 
 
 @pytest.fixture

@@ -33,7 +33,6 @@ import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import pinned_connection
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, wait_reached
 from tests._store_sql import execute_store_sql
@@ -42,13 +41,13 @@ import tai42_skeleton.db.locks as db_locks
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 # Presets seeded over a real Postgres; access control is not these tests' to exercise.
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("access_control_off")]
@@ -78,7 +77,7 @@ async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed
     monkeypatch.setattr(db_locks, "pinned_connection", pinned_connection)
     # Rebuild the cached settings so ``TAI_DATABASE_DEFAULT_PG_*`` from the environment is read.
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     name = f"seed_race_it_{uuid.uuid4().hex}"
     seed = PresetSeed(
         name=name,

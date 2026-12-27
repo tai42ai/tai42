@@ -13,11 +13,13 @@ import pytest
 from tests._fakes.plugin_environment_dists import LayingPip, current_layer_build, write_dist_info
 
 from tai42_skeleton.marketplace.compat import declared_compat
+from tai42_skeleton.marketplace.environments import change as change_module
+from tai42_skeleton.marketplace.environments import swap as swap_module
 from tai42_skeleton.marketplace.environments.change import compiled_module_notes, prepare_change
 from tai42_skeleton.marketplace.environments.layout import BuildInput, layer_dir, layer_site_dirs, server_dir
 from tai42_skeleton.marketplace.environments.swap import current_build
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, PluginPin, targets_of
-from tai42_skeleton.marketplace.errors import PipFailedError
+from tai42_skeleton.marketplace.errors import InstallUnwindError, PipFailedError
 
 from ._environment_builds import build_ids
 
@@ -230,6 +232,57 @@ async def test_swapping_back_restores_the_build_in_use_before_and_deletes_the_ne
     assert change.restores_builds is True
     assert current_build(layer_dir(tmp_path)) == before
     assert build_ids(layer_dir(tmp_path).root) == [before]
+
+
+def _fail_the_second_swap(monkeypatch: pytest.MonkeyPatch, *, and_the_restoration: bool = False) -> None:
+    """Make the second ``current`` swap of an operation fail, and, when asked, the one that restores the first."""
+    calls: list[str] = []
+
+    def point_current(environment, build_id: str) -> None:
+        calls.append(build_id)
+        if len(calls) == 2:
+            raise OSError("no space left")
+        swap_module.point_current(environment, build_id)
+
+    monkeypatch.setattr(change_module, "point_current", point_current)
+    if and_the_restoration:
+
+        def swap_back(environment, previous: str | None, failed: str) -> None:
+            raise OSError("read-only file system")
+
+        monkeypatch.setattr(change_module, "swap_back", swap_back)
+
+
+async def test_a_swap_that_fails_part_way_puts_every_environment_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _change(tmp_path, None, _placed("tai42-fixture-pkg"))
+    first.swap()
+    first.finish()
+    before = current_build(layer_dir(tmp_path))
+    change = await _change(tmp_path, _placed("tai42-fixture-pkg"), _placed("tai42-fixture-pkg", "2.0.0", server=True))
+    _fail_the_second_swap(monkeypatch)
+
+    with pytest.raises(OSError, match="no space left"):
+        change.swap()
+
+    assert current_build(layer_dir(tmp_path)) == before
+    assert build_ids(layer_dir(tmp_path).root) == [before]
+    assert not server_dir(tmp_path, "tai42-fixture-pkg").root.exists()
+
+
+async def test_a_failed_swap_that_cannot_be_put_back_names_both_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _change(tmp_path, None, _placed("tai42-fixture-pkg"))
+    first.swap()
+    change = await _change(tmp_path, _placed("tai42-fixture-pkg"), _placed("tai42-fixture-pkg", "2.0.0", server=True))
+    _fail_the_second_swap(monkeypatch, and_the_restoration=True)
+
+    with pytest.raises(InstallUnwindError) as caught:
+        change.swap()
+
+    assert (str(caught.value.step_error), str(caught.value.unwind_error)) == ("no space left", "read-only file system")
 
 
 async def test_a_failed_server_build_deletes_the_layer_build_the_operation_made(tmp_path: Path) -> None:

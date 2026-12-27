@@ -4,7 +4,8 @@ A raise drafts the ask as the session's (``SessionAskPlace``: addressed to the o
 ``session_answer`` with the session's own identity), logs its ``ask`` event — the session ``waiting`` at a turn's first
 pending ask — then persists it — refused where the machinery holds it withdrawn — so no answer reaches an ask the log
 does not hold, and delivers it to the address of the route its turn came through where the log holds no end of it by
-then; an ask withdrawn meanwhile is never delivered. A raise whose persist or delivery fails withdraws the ask it
+then; an ask withdrawn meanwhile is never delivered. An ask whose turn or open work ended before its ``ask`` event is
+written is refused, nothing of it logged. A raise whose persist or delivery fails withdraws the ask it
 logged, ``failed``, where the log holds no end of it yet, and raises. A bridge call's ask waits for its end, handed by
 the ``answer`` command or by its withdrawal.
 """
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
-from tai42_contract.conversations import door_channel
+from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
@@ -34,13 +35,14 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
+    AnsweredConversation,
     SessionAskPlace,
     deliver_session_ask,
     draft_session_ask,
 )
 from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, turn_ended_text, work_not_open_text
 from tai42_skeleton.sessions.actor.address_replies import input_address, origin_address
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
@@ -52,6 +54,8 @@ from tai42_skeleton.sessions.log import LoggedEvent, ask_ended
 from tai42_skeleton.sessions.settings import sessions_settings
 
 if TYPE_CHECKING:
+    from tai42_contract.sessions import SessionRecord
+
     from tai42_skeleton.sessions.actor.holder import Holder
 
 #: The refusal of the kind's ask of open work that would end it at its expiry.
@@ -95,32 +99,53 @@ class RaisedAsk:
     waiter: asyncio.Future[AskOutcome] | None = None
 
 
-async def _answered_address(held: HeldSession, turn: int) -> AnsweredAddress | None:
-    """The participant address of the route ``turn`` came through; ``None`` for a turn through no channel's route.
+async def _turn_route(held: HeldSession, turn: int) -> tuple[ConversationRoute, str] | None:
+    """The route ``turn`` came through and the address key it came by; ``None`` for a turn no route opened.
 
-    An input's turn is read from the input's ``reply_to``, an engine-originated turn's from the record's ``origin``; a
-    linked person's key is the address the person last wrote from on the route.
+    An input's turn is read from the input's ``reply_to``, an engine-originated turn's from the record's ``origin``.
     """
     row = await input_of_turn(held.session_id, turn)
     turn_address = origin_address(held.record) if row is None else input_address(row)
     if turn_address is None:
         return None
-    manager = get_conversations_manager()
-    route = await manager.get_route(turn_address.route)
+    route = await get_conversations_manager().get_route(turn_address.route)
     if route is None:
         raise LookupError(
             f"session {held.session_id}: the route {turn_address.route} its turn {turn} came through is gone"
         )
-    channel = door_channel(route.door)
-    if channel is None:
-        return None
-    address = await key_address(manager.records, route.route_name, turn_address.address)
+    return route, turn_address.address
+
+
+async def _participant_address(held: HeldSession, turn: int, route: ConversationRoute, key: str) -> str:
+    """The participant's address of ``key`` on ``route``: a linked person's is the one they last wrote from there."""
+    address = await key_address(get_conversations_manager().records, route.route_name, key)
     if address is None:
         raise LookupError(
             f"session {held.session_id}: the route {route.route_name} its turn {turn} came through holds no address "
-            f"of {turn_address.address}"
+            f"of {key}"
         )
-    return AnsweredAddress(channel, address, route.our_identity)
+    return address
+
+
+async def _answered_conversation(held: HeldSession, turn: int) -> AnsweredConversation | None:
+    """The conversation ``turn`` answers, through a route of any door; ``None`` for a turn no route opened."""
+    came_through = await _turn_route(held, turn)
+    if came_through is None:
+        return None
+    route, key = came_through
+    return AnsweredConversation(route, await _participant_address(held, turn, route, key))
+
+
+async def _answered_address(held: HeldSession, turn: int) -> AnsweredAddress | None:
+    """The participant address of the route ``turn`` came through; ``None`` for a turn through no channel's route."""
+    came_through = await _turn_route(held, turn)
+    if came_through is None:
+        return None
+    route, key = came_through
+    channel = door_channel(route.door)
+    if channel is None:
+        return None
+    return AnsweredAddress(channel, await _participant_address(held, turn, route, key), route.our_identity)
 
 
 def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str, Any]:
@@ -147,13 +172,30 @@ def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str,
     return data
 
 
+def _end_before_the_ask(held: HeldSession, record: SessionRecord, site: AskSite) -> str | None:
+    """The refusal of an ask whose turn or open work has ended, ``None`` where it goes on; read in the ask's write."""
+    if site.work_id is not None:
+        return None if site.work_id in record.open_work else work_not_open_text(site.work_id)
+    turn = held.turn_before_its_end()
+    return None if turn is not None and turn.number == site.turn else turn_ended_text(site.turn)
+
+
 async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> LoggedEvent:
-    """Log the ``ask`` event, stamped with the open work it waits on; a turn's ask sets a running session waiting."""
+    """Log the ``ask`` event, stamped with the open work it waits on; a turn's ask sets a running session waiting.
+
+    An ask whose turn or open work has ended is refused, nothing written.
+    """
+    logged = None
     async with held.fenced() as write:
         record = await held.reread(write)
-        logged = await write.append(held.session_id, site.turn, "ask", data, site.frame_id, work_id=site.work_id)
-        if site.work_id is None and record.state == "running":
-            await write.set(held.session_id, state="waiting")
+        refusal = _end_before_the_ask(held, record, site)
+        if refusal is None:
+            logged = await write.append(held.session_id, site.turn, "ask", data, site.frame_id, work_id=site.work_id)
+            if site.work_id is None and record.state == "running":
+                await write.set(held.session_id, state="waiting")
+    if logged is None:
+        # Raised outside the write, where a failure ends the hold.
+        raise ActRefusedError(refusal)
     await held.reread()
     return logged
 
@@ -266,9 +308,9 @@ class CallAsker:
         """The session owner's principal."""
         return self.holder.held.record.owner
 
-    async def answered_address(self) -> AnsweredAddress | None:
-        """The participant address the call's turn answers."""
-        return await _answered_address(self.holder.held, self.turn)
+    async def answered_conversation(self) -> AnsweredConversation | None:
+        """The conversation the call's turn answers."""
+        return await _answered_conversation(self.holder.held, self.turn)
 
     async def ask(
         self,

@@ -30,11 +30,15 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class UrlGuardError(Exception):
-    """Raised when a target host is unresolvable, non-public, over the size cap, or over-redirected.
+    """Raised when a target host is non-public, over the size cap, or over-redirected.
 
-    Covers a host that cannot be resolved or is rejected as non-public, a response that
-    exceeds the guard's size cap, and a redirect chain that exceeds ``max_redirects``.
+    Covers a URL or a host the guard refuses, a response that exceeds the guard's size
+    cap, and a redirect chain that exceeds ``max_redirects``.
     """
+
+
+class HostLookupError(Exception):
+    """Raised when the lookup of a target host fails or answers no address: the server cannot be reached."""
 
 
 class UrlGuardSettings(TaiBaseSettings):
@@ -128,7 +132,8 @@ async def resolve_and_validate(host: str) -> str:
     Resolving once and connecting to the returned address closes DNS-rebinding:
     the same lookup that is validated is the one the connection uses, so an
     attacker cannot answer public during the check and internal at connect time.
-    Raises :class:`UrlGuardError` if resolution fails or any address is blocked.
+    Raises :class:`HostLookupError` if the lookup fails or answers no address, and
+    :class:`UrlGuardError` if any address is blocked.
     """
     settings = url_guard_settings()
     allow_nets = [ip_network(cidr, strict=False) for cidr in settings.allow_cidrs]
@@ -136,10 +141,10 @@ async def resolve_and_validate(host: str) -> str:
     try:
         addresses = await resolve_addresses(host)
     except socket.gaierror as exc:
-        raise UrlGuardError(f"SSRF guard: cannot resolve host {host!r}: {exc}") from exc
+        raise HostLookupError(f"cannot resolve host {host!r}: {exc}") from exc
 
     if not addresses:
-        raise UrlGuardError(f"SSRF guard: host {host!r} resolved to no addresses.")
+        raise HostLookupError(f"host {host!r} resolved to no addresses")
 
     for ip_text in addresses:
         if _is_blocked_address(ip_text, allow_nets):

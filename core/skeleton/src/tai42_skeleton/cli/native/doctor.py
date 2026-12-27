@@ -16,11 +16,15 @@ from tai42_cli.render import print_json, render_table
 def doctor(ctx: typer.Context) -> None:
     """Run read-only health diagnostics against the environment.
 
-    Probes Python version, config mode, Postgres and Redis connectivity, whether
-    the schema is applied, and whether each plugin environment matches the install
-    store and this image. Purely read-only. Credentials are redacted:
-    connection-URL userinfo is masked and no DSN is echoed. Exits non-zero when
-    any dependency check fails.
+    Probes Python version, config mode, Postgres connectivity, whether the schema
+    is applied, whether each plugin environment matches the install store and this
+    image, and the connector store's Redis (``CONNECTOR_STORE_REDIS_URL``, else
+    ``TAI_DEFAULT_REDIS_URL``), which fails when neither is set; the Redis of every
+    other feature is not checked. The settings are read as the server reads them, the
+    stored settings included; when those cannot be read, the config mode check fails
+    and no service is checked. Purely read-only. Credentials are redacted:
+    connection-URL userinfo and query are masked and no DSN is echoed. Exits
+    non-zero when any dependency check fails.
     """
     from tai42_skeleton.cli.native.doctor_checks import FAIL, run_checks
 

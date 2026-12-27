@@ -446,9 +446,11 @@ def _form_property_draws_choice(prop: dict[str, Any], named_in_options: bool) ->
     )
 
 
-def _form_property_has_shape(prop: dict[str, Any]) -> bool:
-    # Whether a form property declares a shape its value can break: any of :data:`SHAPE_KEYWORDS`
-    # on the property itself or on an array's ``items``.
+def _form_property_has_shape(prop: dict[str, Any], named_in_options: bool) -> bool:
+    # Whether a form property declares a shape its value can break: a type other than text, a fixed
+    # set of choices, or any of :data:`SHAPE_KEYWORDS` on the property itself or on an array's ``items``.
+    if named_in_options or "enum" in prop or prop.get("type", "string") != "string":
+        return True
     items = prop.get("items")
     item_keys: set[str] = set(cast("dict[str, Any]", items)) if isinstance(items, dict) else set()
     return any(key in prop or key in item_keys for key in SHAPE_KEYWORDS)
@@ -488,7 +490,8 @@ def check_form_wording_fields(schema: dict[str, Any], data: FormData | None, fie
     member must have something to word on it: ``choice_label`` labels the field's picker, so the
     property must DRAW a choice list — a string with an ``enum`` or named in the per-send
     ``data.options``, or an array of strings with an ``items.enum`` or named in ``data.options``;
-    ``invalid`` words a value that breaks the field's declared shape, so the property must carry at
+    ``invalid`` words a value that breaks the field's declared shape, so the property must declare
+    one: a type other than text, a list of choices (``enum`` or the per-send ``data.options``), or at
     least one of :data:`SHAPE_KEYWORDS`; ``required`` words a missing required value, so the field
     must be named in the schema's ``required`` or carry a ``required`` list inside it;
     ``true_label`` / ``false_label`` word a boolean's two values, so the property must be a
@@ -512,7 +515,7 @@ def check_form_wording_fields(schema: dict[str, Any], data: FormData | None, fie
         named_in_options = name in option_names
         if wording.choice_label is not None and not _form_property_draws_choice(prop, named_in_options):
             raise ValueError(f"wording.form.fields names {name!r}, which draws no choice list")
-        if wording.invalid is not None and not _form_property_has_shape(prop):
+        if wording.invalid is not None and not _form_property_has_shape(prop, named_in_options):
             raise ValueError(f"wording.form.fields names {name!r}, which declares no shape to break")
         if wording.required is not None and not _form_property_demands_a_value(prop, name in required_names):
             raise ValueError(f"wording.form.fields names {name!r}, which is never required")

@@ -195,6 +195,11 @@ class BootMixin(LifecycleState):
         # register_write_validator() call each start(). Mirrors the resets above.
         self._write_validator_registry.reset()
 
+        # Reset so a dropped preset activation cascade doesn't linger across
+        # update()/reload — the manifest's tool modules re-run their
+        # register_activation_cascade() call each start().
+        self._activation_cascade_registry.reset()
+
         # Reset so a dropped conversation target validator doesn't linger across
         # update()/reload — the manifest's plugin modules re-run their
         # register_target_validator() call each start(). Mirrors the reset above. The

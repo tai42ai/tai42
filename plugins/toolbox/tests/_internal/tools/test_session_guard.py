@@ -1,12 +1,18 @@
 """Tests for the refcounted per-``session_key`` guard in the ``request`` tool.
 
-The guard serializes concurrent same-key requests (so a pooled session's shared RESOLVE pin is
-never clobbered) while evicting each key's entry once no holder or waiter references it.
+The guard serializes concurrent same-key requests (so a pooled session's shared curl options are
+never clobbered, and one call's cookies never reach a call that asked for none) while evicting
+each key's entry once no holder or waiter references it.
 """
 
 from __future__ import annotations
 
 import asyncio
+from typing import Any
+
+import pytest
+from tai42_kit.net import url_guard
+from tai42_kit.net.url_guard import UrlGuardSettings
 
 from tai42_toolbox._internal.tools import http_client
 
@@ -95,3 +101,22 @@ def test_waiter_reuses_the_same_lock_object() -> None:
         assert http_client._session_locks.get(loop) == {}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("curl_app")
+@pytest.mark.parametrize("guarded", [True, False])
+def test_overlapping_calls_on_one_key_start_without_each_others_cookies(
+    monkeypatch: pytest.MonkeyPatch, local_server: Any, guarded: bool
+) -> None:
+    # Every answer sets a cookie, so a jar cleared before the wait for the lock would hold the first call's.
+    settings = UrlGuardSettings(enabled=guarded, allow_cidrs=["127.0.0.0/8"])
+    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
+
+    async def overlap() -> None:
+        await asyncio.gather(
+            http_client.perform_request(f"{local_server.base_url}/", session_key="k"),
+            http_client.perform_request(f"{local_server.base_url}/", session_key="k"),
+        )
+
+    asyncio.run(overlap())
+    assert local_server.received_cookies == [None, None]

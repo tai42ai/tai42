@@ -23,8 +23,15 @@ class DataUri:
         return _type_of(self.media_type)
 
     def content(self) -> bytes:
-        """The bytes the payload holds."""
-        return base64.b64decode(self.payload) if self.is_base64 else unquote_to_bytes(self.payload)
+        """The bytes the payload holds; a base64 one, in either alphabet, that is not base64 raises ``ValueError``."""
+        if not self.is_base64:
+            return unquote_to_bytes(self.payload)
+        payload = "".join(self.payload.split()).replace("-", "+").replace("_", "/")
+        try:
+            # The URL-safe form commonly leaves its padding out.
+            return base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
+        except ValueError as exc:
+            raise ValueError(f"data: URI payload is not base64: {exc}") from exc
 
 
 def is_data_uri(uri: str) -> bool:

@@ -14,13 +14,11 @@ from typing import get_args
 import psycopg
 import pytest
 from tai42_contract.access_control import PrincipalKind
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.db import skeleton_entry
-
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -39,7 +37,7 @@ async def principal_id() -> AsyncIterator[str]:
     """A principal id of this test's own, its row removed after it."""
     require_real_pg("the baseline's domain and its CHECK")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     user_id = f"kind-{uuid.uuid4().hex[:12]}"
     yield user_id
     await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))

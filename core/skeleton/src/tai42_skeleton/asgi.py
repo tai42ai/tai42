@@ -11,8 +11,11 @@ app = create_app(manifest_path="manifest.yml")
 ```
 
 The returned Starlette app carries the full worker lifespan (manifest load,
-``app_context``, transport selection, and the inner FastMCP lifespan), so the host
-serves it exactly as the runtime CLI serves its own workers.
+``app_context``, transport selection, and the inner FastMCP lifespan), so an ASGI
+server runs it exactly as the runtime CLI serves its own workers.
+
+A host that mounts the app must enter ``lifespan(app)`` in its own lifespan, else
+every request is answered 503: Starlette does not run a mounted app's lifespan.
 
 One app per process. The ``tai42_app`` contract handle and the built app are
 process-global singletons, so a second ``create_app`` lifespan entered while one

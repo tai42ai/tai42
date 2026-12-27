@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.storage import Storage
+from tai42_contract.storage import Storage, StoragePathConflictError
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
@@ -22,8 +23,9 @@ from tai42_skeleton.storage.provider_records import (
     ProviderStoredFileOwnership,
     is_reserved_key,
 )
+from tai42_skeleton.storage.stored_files import create_stored_file
 
-from .._fakes.local_storage import install_local_storage
+from .._fakes.local_storage import install_local_storage, install_provider_records
 
 ALICE = StoredFileOwnership(owner="alice")
 BOB = StoredFileOwnership(owner="bob")
@@ -94,6 +96,45 @@ async def test_a_home_proof_the_provider_refuses_raises_the_home_s_refusal(
         await ProviderStoredFileOwnership().prove_home()
 
     assert str(refused.value) == _refusal("a record there", key)
+
+
+async def test_a_claim_whose_record_a_leftover_record_blocks_raises_the_home_s_refusal(provider: Storage) -> None:
+    store = ProviderStoredFileOwnership()
+    await _claimed(store, "notes")
+
+    with pytest.raises(StoredFileRecordHomeRefusalError) as refused:
+        await _claimed(store, "notes/today")
+
+    assert f"the record of 'notes/today' at '{STORED_FILE_RECORDS_PREFIX}notes/today'" in str(refused.value)
+    assert isinstance(refused.value.__cause__, StoragePathConflictError)
+    assert await store.get("notes/today") is None
+
+
+async def test_a_create_a_leftover_record_blocks_leaves_no_object(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = install_provider_records(monkeypatch)
+    await _claimed(store, "notes")
+
+    async def _write() -> None:
+        await provider.upload("notes/today", "text")
+
+    async def _remove() -> None:
+        await provider.delete("notes/today")
+
+    with pytest.raises(StoredFileRecordHomeRefusalError):
+        await create_stored_file("notes/today", ALICE, _write, _remove, standing=nullcontext())
+
+    assert await provider.list() == [f"{STORED_FILE_RECORDS_PREFIX}notes"]
+
+
+async def test_a_home_proof_an_object_at_the_prefix_blocks_raises_the_home_s_refusal(provider: Storage) -> None:
+    await provider.upload(STORED_FILE_RECORDS_PREFIX.rstrip("/"), "text")
+
+    with pytest.raises(StoredFileRecordHomeRefusalError) as refused:
+        await ProviderStoredFileOwnership().prove_home()
+
+    assert isinstance(refused.value.__cause__, StoragePathConflictError)
 
 
 async def test_a_record_is_one_object_under_the_prefix_holding_the_whole_record(provider: Storage) -> None:

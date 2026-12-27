@@ -853,13 +853,13 @@ def test_a_403_authorization_denial_emits_one_refusal_line_carrying_the_cause(ca
 
     class _Denied(AuthenticationBackend):
         async def authenticate(self, conn):
-            raise AuthorizationError("Access Denied", cause=DenialCause.HARD_FENCE)
+            raise AuthorizationError("Access Denied", principal="alice", cause=DenialCause.HARD_FENCE)
 
     match, response = _driven_auth_error(caplog, _Denied())
     assert response.status_code == 403
-    # A 403 is authenticated-but-denied; the caller id is not bound at this pre-gate
-    # site, so it reads as ``anonymous`` while the ``reason=`` (DenialCause) is what
-    # marks the line a refusal.
+    # A 403 is authenticated-but-denied: the line names the caller the refusal carries, and
+    # the ``reason=`` (DenialCause) marks it a refusal.
+    assert match.group("principal") == "alice"
     assert match.group("status") == "403"
     assert match.group("reason") == DenialCause.HARD_FENCE.value
 
@@ -873,7 +873,7 @@ def test_a_403_without_a_cause_omits_the_reason_field(caplog):
 
     class _Denied(AuthenticationBackend):
         async def authenticate(self, conn):
-            raise AuthorizationError("Access Denied")
+            raise AuthorizationError("Access Denied", principal="alice")
 
     match, response = _driven_auth_error(caplog, _Denied())
     assert response.status_code == 403

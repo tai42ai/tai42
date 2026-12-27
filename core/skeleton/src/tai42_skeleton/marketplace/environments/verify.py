@@ -4,7 +4,9 @@
 names, it compares the ``current`` build's record with the store's pins, the interpreter and
 platform it was built for with the running ones, and, for the layer, which plugins it installed
 and left out with the ones this image's ``tai42-contract`` supports (:mod:`.quarantine`) and its
-distributions with the image's (:mod:`.consistency`). A plugin the layer's record lists as left
+distributions with the image's (:mod:`.consistency`), and, for a server package, whether the
+build holds the package with its console scripts, and the folder these start their interpreter
+from with the build's own. A plugin the layer's record lists as left
 out is still one of the layer's plugins. Each environment carries at most one
 :class:`~.findings.Finding`, whose text reads the same for ``tai doctor``, for ``tai marketplace
 rebuild`` and at boot; a ``current`` build without a record, or whose record does not read, is one
@@ -23,6 +25,7 @@ from pathlib import Path
 
 from tai42_skeleton.marketplace.compat import running_contract_version
 from tai42_skeleton.marketplace.environments.consistency import overlaps, unmet_requirements
+from tai42_skeleton.marketplace.environments.console_scripts import package_console_scripts, script_interpreter
 from tai42_skeleton.marketplace.environments.current_record import current_record
 from tai42_skeleton.marketplace.environments.findings import LAYER_SUBJECT, REBUILD_DEPLOYMENT, REBUILD_IMAGE, Finding
 from tai42_skeleton.marketplace.environments.image import distributions_by_name, image_distributions
@@ -38,6 +41,7 @@ from tai42_skeleton.marketplace.environments.layout import (
 )
 from tai42_skeleton.marketplace.environments.quarantine import partition
 from tai42_skeleton.marketplace.environments.targets import PluginPin, Targets, store_targets, unnamed_server_dirs
+from tai42_skeleton.marketplace.errors import PluginsDirError
 from tai42_skeleton.marketplace.store import InstallRecord
 
 #: How a server directory the store does not name and that holds no ``current`` build reads.
@@ -59,9 +63,12 @@ class EnvironmentStatus:
     server_package: str | None = None
 
     def summary(self) -> str:
-        """``<n> plugins, built <when>`` for a passing environment."""
-        built = "no build" if self.record is None else f"built {self.record.built_at}"
-        return f"{len(self.pins)} plugins, {built}"
+        """``<n> plugins, built <when>`` for a passing environment; a plugin it left out is counted apart and named."""
+        if self.record is None:
+            return f"{len(self.pins)} plugins, no build"
+        left_out = [excluded.input.label() for excluded in self.record.excluded]
+        text = f"{len(self.pins) - len(left_out)} plugins, built {self.record.built_at}"
+        return f"{text}; {len(left_out)} left out: {', '.join(left_out)}" if left_out else text
 
 
 @dataclass(frozen=True)
@@ -232,6 +239,37 @@ def _image_conflict(environment: EnvironmentDir, build_id: str) -> Finding | Non
     return None
 
 
+def _console_scripts_fault(subject: str, package: str, build: Path) -> Finding | None:
+    """The finding when ``build`` lacks ``package`` or one of its console scripts, or a script starts elsewhere.
+
+    A script that starts an interpreter outside ``build`` tells that the folder moved.
+    """
+    try:
+        scripts = package_console_scripts(build, package)
+    except PluginsDirError:
+        return Finding(
+            head=f"{subject} is incomplete",
+            detail=f"its current build {build.name} holds no distribution {package}",
+            tail=REBUILD_DEPLOYMENT,
+        )
+    own = build / "bin"
+    for script in scripts.values():
+        if not script.is_file():
+            return Finding(
+                head=f"{subject} is incomplete",
+                detail=f"its current build {build.name} has no console script {script}",
+                tail=REBUILD_DEPLOYMENT,
+            )
+        interpreter = script_interpreter(script)
+        if interpreter is not None and interpreter.parent.resolve() != own.resolve():
+            return Finding(
+                head=f"{subject} was made in another folder",
+                detail=f"its console script {script} starts {interpreter}, not the interpreter in {own}",
+                tail=REBUILD_DEPLOYMENT,
+            )
+    return None
+
+
 def _verify_server(plugins_dir: Path, package: str, pin: PluginPin) -> EnvironmentStatus:
     environment = server_dir(plugins_dir, package)
     subject = _server_subject(package)
@@ -247,8 +285,10 @@ def _verify_server(plugins_dir: Path, package: str, pin: PluginPin) -> Environme
         elif venv_version is None:
             finding = Finding(head=f"{subject} records no Python version in {build / 'pyvenv.cfg'}", tail=REBUILD_IMAGE)
         else:
-            finding = _interpreter_mismatch(subject, venv_version, record.platform) or _interpreter_mismatch(
-                subject, record.python, record.platform
+            finding = (
+                _interpreter_mismatch(subject, venv_version, record.platform)
+                or _interpreter_mismatch(subject, record.python, record.platform)
+                or _console_scripts_fault(subject, package, build)
             )
     return EnvironmentStatus(
         label=f"server {package}",

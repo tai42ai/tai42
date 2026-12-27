@@ -405,3 +405,11 @@ def test_form_timed_range_refuses_a_same_day_earlier_end_time_on_the_end_time():
     with pytest.raises(AnswerMismatchError, match="The end time must be on or after the start time") as exc:
         check_answer(_form(schema), {**day, "start_time": "10:00", "end_time": "09:00"})
     assert exc.value.field == "end_time"
+
+
+def test_form_refuses_an_answer_lacking_a_required_name_no_property_declares():
+    question = _form({"type": "object", "properties": {"size": {"type": "string"}}, "required": ["sizes"]})
+    with pytest.raises(AnswerMismatchError) as exc:
+        check_answer(question, {"size": "m"})
+    assert exc.value.field == "sizes"
+    assert check_answer(question, {"sizes": "m"}) == {"sizes": "m"}

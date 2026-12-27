@@ -69,6 +69,13 @@ def test_a_record_the_changed_schema_refuses_is_named() -> None:
     assert refused.value.extra["state"] == "profile"
 
 
+def test_a_record_with_a_write_stamp_the_changed_schema_has_no_room_for_is_named() -> None:
+    closed = {**_schema(n={"type": "integer"}), "additionalProperties": False}
+    change = SchemaChange(state="profile", effective_schema=closed, act="replace of template 'notes'")
+    with pytest.raises(SchemaNarrowsError, match=r"agent/a thread/t1: .*'_trace' was unexpected"):
+        refuse_for_record(change, _validator(change), "agent/a thread/t1", {"n": 5, "_trace": {"at": "x"}})
+
+
 def test_a_change_whose_door_takes_no_migration_offers_none() -> None:
     change = SchemaChange(
         state="profile", effective_schema=_schema(n={"type": "string"}), act="restore", migratable=False

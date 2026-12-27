@@ -21,11 +21,11 @@ import pytest
 
 from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.process_existence import process_exists
+from tai42_kit.process_stat import process_stat_fields
 from tai42_kit.process_testing import (
     kill_process,
     kill_process_group,
     process_has_ended,
-    process_stat_fields,
 )
 from tai42_kit.sandbox.exec_group_scripts import (
     KILL_NOTHING_RUNNING,
@@ -323,6 +323,25 @@ async def test_a_wrapped_argv_reads_its_stdin_and_reports_its_own_status(tmp_pat
     assert list(tmp_path.iterdir()) == [leader]
     # The argv's group, its id the argv's own pid, ends with the wrapper: its anchor is gone too.
     await _until_group_gone(int(leader.read_text()))
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGQUIT], ids=["interrupt", "quit"])
+@pytest.mark.parametrize("shell", ["bash", "dash", "busybox"])
+async def test_an_interrupt_or_a_quit_ends_the_wrapped_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str, sent: signal.Signals
+) -> None:
+    found = shutil.which(shell)
+    if found is None:
+        pytest.fail(f"the host has no {shell}")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sh").symlink_to(found)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    async with _wrapped(tmp_path, "ended", "/bin/sh", "-c", "ulimit -c 0; echo up; exec sleep 60") as wrapper:
+        assert wrapper.stdout is not None
+        assert await asyncio.wait_for(wrapper.stdout.readline(), WAIT_TIMEOUT_S) == b"up\n"
+        os.kill(int((tmp_path / "tai-exec.ended").read_text()), sent)
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 128 + sent
 
 
 async def test_a_kill_of_a_recorded_process_that_has_exited_finds_nothing_running(tmp_path: Path) -> None:

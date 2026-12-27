@@ -47,6 +47,7 @@ TERMINAL_KINDS: frozenset[str] = frozenset(
         ErrorKind.NOT_FOUND,
         ErrorKind.CONFLICT,
         ErrorKind.CANCELLED,
+        ErrorKind.COMPLETION_OWED,
     }
 )
 

@@ -28,6 +28,7 @@ from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.setup_gate import (
     SetupContendedError,
+    SetupTokenAbsentError,
     clear_setup_failures,
     record_setup_failure,
     setup_lock,
@@ -53,6 +54,7 @@ async def recover_owner_key(setup_token: str, *, key_user_id: str | None, key_de
     control is off; consult the ``local`` throttle BEFORE comparing (a wrong-token flood
     escalates a backoff that turns further attempts away without comparing); a wrong/absent
     token is a generic ``Forbidden`` (no oracle, ``TAI_SETUP_OPEN`` opens it as for the door);
+    refuse, saying how to give one, when the deployment has no setup token to compare with;
     refuse when no provider can mint. Under the shared mint mutex — so recovery and an
     initialize never interleave — the owner principal, the owner's surviving key rows, the
     live-key guard and the row choice are resolved, then exactly ONE row is re-minted. On
@@ -65,7 +67,11 @@ async def recover_owner_key(setup_token: str, *, key_user_id: str | None, key_de
         logger.warning("setup recovery: throttled")
         raise SetupRecoveryError("Forbidden")
 
-    if not await verify_setup_token(setup_token):
+    try:
+        opened = await verify_setup_token(setup_token)
+    except SetupTokenAbsentError as exc:
+        raise SetupRecoveryError(str(exc)) from exc
+    if not opened:
         await record_setup_failure(LOCAL_SOURCE)
         logger.warning("setup recovery: token mismatch/absent")
         raise SetupRecoveryError("Forbidden")

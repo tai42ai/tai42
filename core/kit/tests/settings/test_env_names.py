@@ -4,10 +4,11 @@ Both as pydantic-settings reads env names.
 """
 
 import json
+from typing import Annotated
 
 import pytest
-from pydantic import AliasChoices, Field
-from pydantic_settings import SettingsConfigDict
+from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic_settings import NoDecode, SettingsConfigDict
 
 from tai42_kit.settings import (
     SettingsFieldRef,
@@ -112,10 +113,83 @@ def test_an_object_field_s_value_merges_its_json_and_delimited_names(monkeypatch
 
     value = settings_field_env_value(env, *_info(parent, "families"))
 
-    # A delimited name's value is the string it is set to; the field's validation coerces it.
     assert value is not None
-    assert json.loads(value) == {"events": {"limit": "9", "window": 60}}
+    assert json.loads(value) == {"events": {"limit": 9, "window": 60}}
     assert parent().model_dump()["families"] == {"events": {"limit": 9, "window": 60}}
+
+
+class _Caps(BaseModel):
+    limit: int = 1
+    burst: int = 1
+
+
+@pytest.mark.parametrize("names", [("EVENTS", "EVENTS__BURST"), ("EVENTS__BURST", "EVENTS")])
+def test_an_object_given_whole_below_its_field_s_name_is_read_with_the_names_below_it(monkeypatch, names):
+    class CapsSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="NAMESCAPS_", env_nested_delimiter="__")
+
+        families: dict[str, _Caps] = Field(default_factory=dict)
+
+    given = {"EVENTS": json.dumps({"limit": 10}), "EVENTS__BURST": "5"}
+    env = {f"NAMESCAPS_FAMILIES__{name}": given[name] for name in names}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    value = settings_field_env_value(env, *_info(CapsSettings, "families"))
+
+    assert value is not None
+    read = {kind: _Caps.model_validate(caps) for kind, caps in json.loads(value).items()}
+    assert read["events"].limit == 10
+    assert read == CapsSettings().families
+
+
+def test_an_object_name_set_above_the_name_below_it_keeps_both(monkeypatch):
+    _conn, parent = _groups()
+    env = {"NAMES_FAMILIES__EVENTS__BURST": "5", "NAMES_FAMILIES": json.dumps({"events": {"limit": 10}})}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    value = settings_field_env_value(env, *_info(parent, "families"))
+
+    assert value is not None
+    assert json.loads(value) == {"events": {"limit": 10, "burst": 5}}
+    assert parent().model_dump()["families"] == {"events": {"limit": 10, "burst": 5}}
+
+
+@pytest.mark.parametrize("member", ["URL", "Url", "url"])
+def test_a_member_of_a_nested_group_s_json_is_read_whatever_its_case(monkeypatch, member):
+    conn, parent = _groups()
+    env = {"NAMES_CONN": json.dumps({member: "json"})}
+    monkeypatch.setenv("NAMES_CONN", env["NAMES_CONN"])
+
+    assert parent().model_dump()["conn"]["url"] == "json"
+    assert settings_field_env_value(env, *_info(conn, "url")) == "json"
+
+
+def test_a_member_named_by_its_alias_is_read_whatever_its_case(monkeypatch):
+    conn, parent = _groups()
+    env = {"NAMES_CONN": json.dumps({"names_wait": 9})}
+    monkeypatch.setenv("NAMES_CONN", env["NAMES_CONN"])
+
+    assert parent().model_dump()["conn"]["timeout"] == 9
+    assert settings_field_env_value(env, *_info(conn, "timeout")) == "9"
+
+
+def test_a_plain_text_list_in_a_group_with_a_nested_delimiter_is_read_as_its_text(monkeypatch):
+    class HostsSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="NAMESPLAIN_", env_nested_delimiter="__")
+
+        hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+        @field_validator("hosts", mode="before")
+        @classmethod
+        def _split(cls, value):
+            return value.split(",") if isinstance(value, str) else value
+
+    monkeypatch.setenv("NAMESPLAIN_HOSTS", "a,b")
+
+    assert HostsSettings().hosts == ["a", "b"]
+    assert settings_field_env_value({"NAMESPLAIN_HOSTS": "a,b"}, *_info(HostsSettings, "hosts")) == "a,b"
 
 
 def test_a_name_whose_value_must_be_json_and_is_not_raises():

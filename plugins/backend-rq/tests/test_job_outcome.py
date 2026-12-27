@@ -8,9 +8,12 @@ from typing import Any
 
 import fakeredis
 import pytest
+from rq import Queue, SimpleWorker
 from rq.job import Job, JobStatus
 from rq.results import Result
+from tai42_contract.secrets import SecretValue
 
+from tai42_backend_rq.job_loop import PrivateLoopJob
 from tai42_backend_rq.job_outcome import (
     JobEnded,
     JobFailed,
@@ -106,3 +109,22 @@ def test_a_corrupt_stored_result_raises(conn: Any) -> None:
     conn.xadd(Result.get_key(job.id), {"type": Result.Type.SUCCESSFUL.value, "return_value": b"!!!not-base64!!!"})
     with pytest.raises(binascii.Error):
         read_job_outcome(Job(job.id, connection=conn))
+
+
+def returns_a_secret() -> dict[str, SecretValue]:
+    """RQ job body: its return value refuses to be stored."""
+    return {"token": SecretValue("shown-once")}
+
+
+def test_a_job_whose_result_could_not_be_stored_reads_as_failed_and_its_follower_does_not_run(conn: Any) -> None:
+    queue = Queue("q", connection=conn)
+    job = queue.enqueue(returns_a_secret)
+    follower = queue.enqueue("os.getpid", depends_on=job)
+
+    SimpleWorker([queue], connection=conn, job_class=PrivateLoopJob).work(burst=True, with_scheduler=False)
+
+    outcome = read_job_outcome(Job(job.id, connection=conn))
+    assert isinstance(outcome, JobFailed)
+    assert "SecretValue refuses serialization transport" in outcome.reason
+    assert "shown-once" not in outcome.reason
+    assert follower.get_status(refresh=True) == JobStatus.DEFERRED

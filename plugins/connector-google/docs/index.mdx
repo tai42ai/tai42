@@ -10,9 +10,8 @@ engine runs the OAuth flow, seals the tokens, and reaches Google's hosted MCP
 servers with the connection's own token.
 
 <Note>
-Google's hosted Workspace MCP servers are in **Developer Preview**. The operator
-must enroll the Cloud project in Google's Workspace Developer Preview Program and
-use their own OAuth client before these endpoints answer.
+The operator must enable Google's MCP services in a Cloud project and use their own
+OAuth client before these endpoints answer.
 </Note>
 
 ## Install
@@ -23,10 +22,23 @@ tai marketplace install tai42/connector-google
 
 ## Create the Google OAuth client
 
-Create a **Web application** OAuth 2.0 client in the Google Cloud console and enable
-the APIs behind the services you intend to offer (Gmail, Calendar, Drive, Docs,
-Sheets, Slides, Chat, People). Enroll the Cloud project in Google's Workspace
-Developer Preview Program so the hosted MCP servers accept the token.
+Create a **Web application** OAuth 2.0 client in the Google Cloud console. In the same
+project, enable the product API and the MCP service of each service you intend to offer;
+the hosted MCP servers refuse the calls until both are enabled:
+
+| Service | Product API | MCP service |
+| --- | --- | --- |
+| Gmail | `gmail.googleapis.com` | `gmailmcp.googleapis.com` |
+| Calendar | `calendar-json.googleapis.com` | `calendarmcp.googleapis.com` |
+| Drive | `drive.googleapis.com` | `drivemcp.googleapis.com` |
+| Docs | `docs.googleapis.com` | `docsmcp.googleapis.com` |
+| Sheets | `sheets.googleapis.com` | `sheetsmcp.googleapis.com` |
+| Slides | `slides.googleapis.com` | `slidesmcp.googleapis.com` |
+| Chat | `chat.googleapis.com` | `chatmcp.googleapis.com` |
+| People | `people.googleapis.com` | none: the product API serves it |
+
+To send messages in Chat, also configure a Chat app in the same project, on the Google Chat
+API's **Configuration** page. Reading Chat needs none.
 
 Add this exact redirect URI, where `{origin}` is your deployment's public origin:
 

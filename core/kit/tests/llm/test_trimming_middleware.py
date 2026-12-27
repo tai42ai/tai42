@@ -3,6 +3,7 @@
 short-circuit. Plus the _build_middleware unsupported-method guard.
 """
 
+import base64
 import logging
 from typing import Any
 
@@ -238,7 +239,7 @@ def test_the_first_strategy_keeps_the_current_turn_whole_and_the_earliest_messag
     assert _kept_by_first(msgs, whole) == [m.id for m in msgs]
     assert _kept_by_first(msgs, whole - 1) == ["1", "2", *kept_turn]
     assert _kept_by_first(msgs, turn_tokens) == kept_turn
-    assert _kept_by_first(msgs, whole - 1, end_on="human") == ["1", "2", "now"]
+    assert _kept_by_first(msgs, whole - 1, end_on="human") == ["1", "2", *kept_turn]
 
 
 def test_the_first_strategy_keeps_no_earlier_tool_call_without_its_result():
@@ -370,6 +371,54 @@ def test_the_last_strategy_keeps_no_tool_result_without_its_call(dropped: int):
     assert [m.id for m in update["messages"][1:]] == [*whole, "2", "now"]
 
 
+def test_the_default_token_budget_is_10000():
+    assert TrimmingMiddlewareSettings().max_tokens == 10_000
+
+
 def test_a_start_constraint_with_the_first_strategy_is_refused():
     with pytest.raises(ValidationError, match="TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last"):
         TrimmingMiddlewareSettings(strategy="first", start_on="human")
+
+
+_PDF = base64.b64encode(b"%PDF-1.7" + b"0" * 30_000).decode()
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        {"type": "file", "base64": _PDF, "mime_type": "application/pdf"},
+        {"type": "file", "file": {"file_data": f"data:application/pdf;base64,{_PDF}", "filename": "a.pdf"}},
+    ],
+    ids=["library", "chat-completions"],
+)
+def test_a_file_counts_at_a_fixed_cost_and_not_by_its_encoded_text(file: dict[str, Any]):
+    said: list[AnyMessage] = [HumanMessage("hello", id="1"), AIMessage("hi", id="2")]
+    asked = HumanMessage([{"type": "text", "text": "Sum up."}, file], id="now")
+
+    assert TrimmingMiddleware().before_model({"messages": [*said, asked]}, _RUNTIME) is None
+
+
+@pytest.mark.parametrize("strategy", ["first", "last"])
+@pytest.mark.parametrize("over_budget", [False, True])
+def test_an_end_constraint_never_cuts_the_current_turns_own_tool_results(strategy: str, over_budget: bool):
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 20)]
+    msgs: list[AnyMessage] = [HumanMessage("a " * 40, id="1"), AIMessage("b", id="2"), *turn]
+    budget = tr.count_tokens_approximately(turn if over_budget else msgs)
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=budget, end_on="human")
+
+    update = middleware.before_model({"messages": msgs}, _RUNTIME)
+
+    if not over_budget:
+        assert update is None
+        return
+    assert update is not None
+    assert update["messages"][1:] == turn
+
+
+def test_an_end_constraint_ends_a_history_whose_turn_has_no_tool_result():
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b", id="2")]
+
+    update = TrimmingMiddleware(end_on="human").before_model({"messages": msgs}, _RUNTIME)
+
+    assert update is not None
+    assert [m.id for m in update["messages"][1:]] == ["1"]

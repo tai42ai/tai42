@@ -25,11 +25,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.backup import BackupSectionReport
+from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
+from tai42_kit.backup.report import section_report
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import JqLibrary
 
-from tai42_skeleton.backup.registry import current_import_mode, restored_view
+from tai42_skeleton.backup.registry import restored_view
 from tai42_skeleton.jq_library import checked_library_write, library_after, library_changes, library_texts_after
 from tai42_skeleton.jq_library.backup import ArchivedLibraryFiles, export_files
 from tai42_skeleton.template.errors import HolderUnreadableError, NoStorageProviderError, StoredObjectHeldError
@@ -107,27 +109,36 @@ async def _library_left(payload: Any) -> RestoredLibrary | None:
 async def import_jq_library(payload: dict[str, Any]) -> BackupSectionReport:
     """The section importer: the archived files written as one checked library write.
 
-    ``created``/``updated`` count the files landed; ``details["files"]`` carries ``created``, ``updated`` and
-    ``skipped_existing``. A refused unit reports its refusal as the one error and every archived file as skipped,
-    with nothing written. A payload of any other version, or of a malformed shape, raises.
+    ``created``/``updated`` count the files landed, one stored with its archived text included;
+    ``details["files"]`` carries ``created``, ``updated`` and ``skipped_existing``. A refused unit reports its
+    refusal as the one error and every archived file as skipped, with nothing written. A write that fails part-way
+    raises, the report kept with the files stored before it. A payload of any other version, or of a malformed
+    shape, raises.
     """
     overwrite, files = _read(payload)
+    tally = {"created": 0, "updated": 0, "skipped_existing": 0}
+    report = BackupSectionReport(details={"files": tally})
+
+    def landed(file_id: str) -> None:
+        tally["updated" if file_id in files.stored else "created"] += 1
+        report.created, report.updated = tally["created"], tally["updated"]
+
     try:
         async with checked_library_write(files.changes) as write:
-            await write.commit()
+            section_report(report)
+            if overwrite:
+                for file_id in files.stored - write.changes.keys():
+                    landed(file_id)
+            else:
+                tally["skipped_existing"] = len(files.stored)
+            await write.commit(on_stored=landed)
     except _REFUSALS as exc:
         return BackupSectionReport(
             skipped=len(files.files),
             errors=[f"jq library: {exc}"],
             details={"files": {"created": 0, "updated": 0, "skipped_existing": 0}},
         )
-    stored = len(files.stored)
-    tally = {
-        "created": len(files.files) - stored,
-        "updated": stored if overwrite else 0,
-        "skipped_existing": 0 if overwrite else stored,
-    }
-    return BackupSectionReport(created=tally["created"], updated=tally["updated"], details={"files": tally})
+    return report
 
 
 def register_jq_library_backup_section(registry: Any) -> None:

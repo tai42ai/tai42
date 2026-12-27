@@ -1,4 +1,4 @@
-"""The inbound descriptor, subject/locale, ambient state context and run attribution a turn surfaces.
+"""The inbound descriptor, subject, ambient state context and run attribution a turn surfaces.
 
 Surfaced on the turn's payload and deposited around its target run.
 """
@@ -70,27 +70,12 @@ def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:
     return fields
 
 
-def _resolved_locale(person: Person | None, record: ConversationRecord, route: ConversationRoute) -> str | None:
-    """The subject's locale for the rendering layer, by precedence.
-
-    A person's STORED locale (an operator override or a first-contact seed) wins,
-    else the channel's per-message hint on this record, else the route's
-    operator-declared default, else ``None`` — the explicit "no locale known" the
-    renderer never silently defaults away. Every stored form is already canonical,
-    so no reparse here.
-    """
-    if person is not None and person.locale is not None:
-        return person.locale
-    if record.inbound_locale is not None:
-        return record.inbound_locale
-    return route.locale
-
-
 def _turn_block(
     record: ConversationRecord,
     route: ConversationRoute,
     *,
     person: Person | None,
+    locales: tuple[str, ...],
     thread_id: str,
     reply_window: ReplyWindow,
     unseen: ThreadUnseen,
@@ -101,9 +86,9 @@ def _turn_block(
     descriptor (``inbound.id`` / ``inbound.kind`` message/event /
     ``inbound.source``), and the ``subject`` block a state binding's ``subject_expr``
     reads — the target scope plus the ``person`` id (null off a non-multichannel
-    target) and the resolved ``thread`` id, the same candidates the ambient state
-    context carries. ``reply_window`` is the pair's window as the channel reported it
-    (``{state, closes_at}``; ``none`` where the channel or address has no window). ``unseen`` is the
+    target), the resolved ``thread`` id and the conversation's language, the first of ``locales``
+    (null when none is known), as the ambient state context carries them. ``reply_window`` is the pair's window as the
+    channel reported it (``{state, closes_at}``; ``none`` where the channel or address has no window). ``unseen`` is the
     thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block, and ``lines`` the lines
     of them the target neither said nor was handed, each ``{role, content, attachments}``, its files by media id.
     """
@@ -116,7 +101,7 @@ def _turn_block(
             "target_name": route.target_name,
             "person": person.person_id if person is not None else None,
             "thread": thread_id,
-            "locale": _resolved_locale(person, record, route),
+            "locale": locales[0] if locales else None,
         },
         "reply_window": reply_window.model_dump(mode="json"),
         "unseen": unseen.block(),
@@ -125,16 +110,21 @@ def _turn_block(
 
 
 def _conversation_state_context(
-    route: ConversationRoute, intake: ConversationRecord, person: Person | None, *, actor: str | None
+    route: ConversationRoute,
+    intake: ConversationRecord,
+    person: Person | None,
+    *,
+    locales: tuple[str, ...],
+    actor: str | None,
 ) -> StateContext:
     """The ambient :class:`StateContext` a conversation turn deposits for downstream state writes.
 
     Every downstream state write resolves its subject and completes its provenance from this one
     door. Its thread is the conversation thread of the address the route fires for; its candidates
     are the ``person`` id (only a multichannel target resolves a person) under the route's target
-    scope; ``actor`` is the turn's generic attribution ``user_id``, ``turn_id`` the intake's
-    ``message_id`` and ``inbound_id`` the inbound message the turn answers — the same identity the
-    run trace is stamped with.
+    scope, with the conversation's languages ``locales``; ``actor`` is the turn's generic attribution ``user_id``,
+    ``turn_id`` the intake's ``message_id`` and ``inbound_id`` the inbound message the turn answers — the same identity
+    the run trace is stamped with.
     """
     by_kind: dict[str, str] = {PERSON_KIND: person.person_id} if person is not None else {}
     inbound_id, _source = _inbound_id_and_source(intake)
@@ -144,7 +134,7 @@ def _conversation_state_context(
             target_kind=route.target_kind,
             target_name=route.target_name,
             by_kind=by_kind,
-            locale=_resolved_locale(person, intake, route),
+            locales=locales,
         ),
         thread=intake.thread_id,
         actor=actor,

@@ -22,6 +22,80 @@ KIND_NAME = "claude_code"
 #: The Claude Code settings that run a command for a model credential.
 COMMAND_SETTINGS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh")
 
+# The variables by which Claude Code and its providers' libraries read a model credential, find one or leave the
+# stored login unread, beside the ways' own.
+_OTHER_CREDENTIAL_VARIABLES = frozenset(
+    {
+        "ANTHROPIC_CONFIG_DIR",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_IDENTITY_TOKEN",
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+        "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_SCOPE",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID",
+        "ANTHROPIC_WORKSPACE_ID",
+        "AWS_CONFIG_FILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_LOGIN_CACHE_DIRECTORY",
+        "AWS_PROFILE",
+        "AWS_ROLE_ARN",
+        "AWS_ROLE_SESSION_NAME",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AZURE_AUTHORITY_HOST",
+        "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+        "AZURE_CLIENT_CERTIFICATE_PATH",
+        "AZURE_CLIENT_ID",
+        "AZURE_CLIENT_SECRET",
+        "AZURE_FEDERATED_TOKEN_FILE",
+        "AZURE_PASSWORD",
+        "AZURE_POD_IDENTITY_AUTHORITY_HOST",
+        "AZURE_TENANT_ID",
+        "AZURE_TOKEN_CREDENTIALS",
+        "AZURE_USERNAME",
+        "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_FEDERATION_CACHE_DIR",
+        "CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
+        "CLAUDE_CODE_SIMPLE",
+        "CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+        "CLAUDE_SESSION_INGRESS_TOKEN_FILE",
+        "IDENTITY_ENDPOINT",
+        "IDENTITY_HEADER",
+        "METADATA_SERVER_DETECTION",
+        "MSI_ENDPOINT",
+        "MSI_SECRET",
+    }
+)
+_CREDENTIAL_PREFIXES = (
+    "AWS_BEARER_TOKEN_",
+    "AWS_CONTAINER_",
+    "AWS_EC2_METADATA_",
+    "CLAUDE_CODE_HOST_",
+    "CLAUDE_CODE_OAUTH_",
+    "GCE_METADATA_",
+    "GOOGLE_EXTERNAL_ACCOUNT_",
+)
+# Those that choose or address the model's provider, beside the ways' own.
+_OTHER_PROVIDER_VARIABLES = frozenset(
+    {
+        "ANTHROPIC_UNIX_SOCKET",
+        "AWS_DEFAULT_REGION",
+        "CLAUDE_CODE_API_BASE_URL",
+        "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+        "CLAUDE_CODE_USE_GATEWAY",
+        "GCLOUD_PROJECT",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_QUOTA_PROJECT",
+    }
+)
+_PROVIDER_PREFIXES = ("ANTHROPIC_FOUNDRY_", "AWS_ENDPOINT_URL", "VERTEX_REGION_")
+
 
 @dataclass(frozen=True, slots=True)
 class WayPlacing:
@@ -131,16 +205,25 @@ _FIELDS = [field for way in CONNECTOR.ways for field in way.credential.fields]
 _FIELD_VARIABLES = frozenset(variable_of(field.key) for field in _FIELDS)
 _SECRET_VARIABLES = frozenset(variable_of(field.key) for field in _FIELDS if field.secret)
 
+_SECOND_CREDENTIAL = "a variable that decides the model credential; a turn runs under one model credential"
+
 
 def variable_refusal(name: str) -> str | None:
-    """Why the environment variable ``name`` is a sign-in way's alone; ``None`` for a variable no way owns."""
+    """Why the environment variable ``name`` is the sign-in's alone; ``None`` for one that is not.
+
+    A variable of a way is told as that way's; any other, by whether it decides the credential or the provider.
+    """
     if name in _SECRET_VARIABLES:
-        return "a model credential variable; a turn runs under one model credential"
+        return _SECOND_CREDENTIAL
     if name in _FIELD_VARIABLES:
         return "a field of the credential's way; the way carries it, never a setting"
     labels = [f'"{way.label}"' for way in CONNECTOR.ways if name in WAY_PLACINGS[way.id].variables]
     if labels:
         return f"the provider is the credential's way; connect with one of these ways instead: {', '.join(labels)}"
+    if name in _OTHER_CREDENTIAL_VARIABLES or name.startswith(_CREDENTIAL_PREFIXES):
+        return _SECOND_CREDENTIAL
+    if name in _OTHER_PROVIDER_VARIABLES or name.startswith(_PROVIDER_PREFIXES):
+        return "a variable of the model's provider; the provider is the credential's way"
     return None
 
 

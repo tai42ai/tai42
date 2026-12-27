@@ -1,8 +1,9 @@
 """The ``channel_web_words`` backup section: every web route's stored words.
 
 The exporter writes ``{"version": 1, "words": {identity: words}}``; the importer validates the
-whole document before it writes anything, then stores each identity's words (replacing any already
-set). The section is not secret: the words are the texts a visitor reads.
+whole document before it writes anything, then stores each identity's words, words already set
+being left or replaced as the import's mode says. The section is not secret: the words are the
+texts a visitor reads.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ from typing import Any, Final
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
+from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.backup.payload import read_payload_version
+from tai42_kit.backup.report import section_report
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_channel_web.routes.dtos import _clean_identity
@@ -66,10 +69,13 @@ def _archive_words(payload: Any) -> dict[str, WebWords]:
 
 
 async def import_words(payload: Any) -> BackupSectionReport:
-    """The section importer: store every identity's words from ``payload``.
+    """The section importer: store each identity's words from ``payload``.
 
+    Under ``skip`` words already set are left as they are, counted in ``details["skipped_existing"]``;
+    under ``overwrite`` they are replaced.
     The whole document is validated first, so a broken entry writes nothing. Words in a document
-    imported where no store is configured raise: they would have nowhere to go.
+    imported where no store is configured raise: they would have nowhere to go. A store failure
+    raises, the count of the words stored before it kept.
     """
     words = _archive_words(payload)
     if not words:
@@ -78,9 +84,13 @@ async def import_words(payload: Any) -> BackupSectionReport:
         raise RuntimeError(
             f"cannot import the {_SECTION} section: the web channel store is not configured on this deployment"
         )
-    report = BackupSectionReport()
+    overwrite = current_import_mode() == "overwrite"
+    report = section_report(BackupSectionReport(details={"skipped_existing": 0}))
     for identity, entry in words.items():
         existed = await get_words(identity) is not None
+        if existed and not overwrite:
+            report.details["skipped_existing"] += 1
+            continue
         await set_words(identity, entry)
         if existed:
             report.updated += 1

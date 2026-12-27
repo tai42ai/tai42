@@ -198,25 +198,42 @@ def test_on_threads_the_running_job_leaves_the_ticks_to_the_hub(monkeypatch: pyt
     assert ticks == []
 
 
-def test_a_tick_that_raises_during_a_job_is_logged_once_and_ends_the_job_s_ticks(
+def test_a_tick_that_raises_during_a_job_is_logged_and_the_next_ticks_are_made(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(job_slots, "PROGRESS_TICK_SECONDS", 0.01)
-    calls: list[str] = []
+    reports: list[str] = []
 
-    def _tick() -> None:
-        calls.append("tick")
-        raise RuntimeError("the embedded beat (-B) is not alive")
+    async def _main() -> None:
+        reported_twice = asyncio.Event()
+        ticks = 0
 
-    _watch(ticks_in_job=True, tick=_tick)
+        def _tick() -> None:
+            nonlocal ticks
+            ticks += 1
+            if ticks == 1:
+                raise RuntimeError("the embedded beat (-B) is not alive")
+            reports.append("report")
+            if len(reports) == 2:
+                reported_twice.set()
+
+        _watch(ticks_in_job=True, tick=_tick)
+
+        async def _job() -> str:
+            # The job ends once two reports followed the failed tick; the bound only turns a
+            # ticker that ended on it into a failure instead of a hang.
+            await asyncio.wait_for(reported_twice.wait(), timeout=5)
+            return "done"
+
+        assert await job_slots.in_job(celery_app, _job(), label="tool t1") == "done"
 
     with caplog.at_level(logging.ERROR, logger=job_slots.__name__):
-        assert asyncio.run(job_slots.in_job(celery_app, sleep_then(0.1, "done"), label="tool t1")) == "done"
+        asyncio.run(_main())
 
-    assert calls == ["tick"]
+    assert reports == ["report", "report"]
     [record] = [r for r in caplog.records if r.name == job_slots.__name__]
     assert record.levelno == logging.ERROR
-    assert record.getMessage() == "the progress tick during job tool t1 failed; this job reports no more progress"
+    assert record.getMessage() == "the progress tick during job tool t1 failed; the next is made in a second"
     assert record.exc_info is not None
     assert str(record.exc_info[1]) == "the embedded beat (-B) is not alive"
 

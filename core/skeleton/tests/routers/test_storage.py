@@ -36,7 +36,6 @@ from .._fakes.content_fixtures import (
     LOCKED_PDF_MESSAGE,
     NOTES_PDF,
     RAGGED_CSV,
-    RAGGED_CSV_MESSAGE,
     SQL,
     SQL_LATIN1,
     locked_pdf,
@@ -725,7 +724,6 @@ async def test_entry_refusals_answer_400_with_their_text(files, install):
         {
             "queries/latin.sql": (SQL_LATIN1, None),
             "docs/locked.pdf": (locked_pdf(), None),
-            "data/scores.csv": (RAGGED_CSV, None),
         },
     )
     latin = await router.read_resource(path_params_request(resource_id="queries/latin.sql"))
@@ -734,9 +732,12 @@ async def test_entry_refusals_answer_400_with_their_text(files, install):
     locked = await router.read_resource(path_params_request(resource_id="docs/locked.pdf"))
     assert locked.status_code == 400
     assert response_json(locked) == {"error": f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"}
-    ragged = await router.read_resource(path_params_request(resource_id="data/scores.csv"))
-    assert ragged.status_code == 400
-    assert response_json(ragged) == {"error": f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"}
+
+
+async def test_entry_of_a_csv_with_uneven_rows_is_its_text(files, install):
+    await _with(install, files, {"data/scores.csv": (RAGGED_CSV, None)})
+    body = response_data(await router.read_resource(path_params_request(resource_id="data/scores.csv")))
+    assert (body["kind"], body["content"]) == ("text", RAGGED_CSV.decode())
 
 
 async def test_entry_genuine_provider_failure_is_not_mapped(files, install, monkeypatch):

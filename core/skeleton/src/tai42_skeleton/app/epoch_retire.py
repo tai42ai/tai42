@@ -4,7 +4,8 @@ The retire cancels the old generation's periodic loops, drains its admitted work
 requests, session calls, backend jobs on the serving loop) and background runs, resets the
 settings caches, closes its transports (its FastMCP lifespan and the sub-app lifespans it
 adopted), then its retired client pools and its retired loop-bound registries (checkpoint
-savers), and arms the generation's certification
+savers), hands over the monitoring backends the swap replaced, each shut down off the serving
+loop once the last run that writes to it has ended, and arms the generation's certification
 (:func:`~tai42_skeleton.app.retired_generations.arm_retired_generation_certification`).
 
 The drain budget bounds the work that can finish on its own. Some work cannot finish before a
@@ -24,8 +25,8 @@ the retire leaves the transports, the client pools and the loop-bound registries
 the drain and the close to a background tail, even when that work stops waiting before the retire
 returns: the tail, not the synchronous retire, then drains the work a drain left out. The tail
 lets the gate turn over, drains the admitted work within the budget, waits for every driver to
-answer, and, while work of the generation still waits on a recorded lock, waits for those waits to
-end and repeats; it then drains the generation's background runs within the budget, as the
+answer, and, when work of the generation waited on a recorded lock meanwhile, waits for those waits
+to end and repeats; it then drains the generation's background runs within the budget, as the
 synchronous retire does, and only then closes. Work that starts a recorded wait after the retire
 last looks for one (once the synchronous drains have ended, or once the tail has found no waiter)
 is closed under as ordinary work is. A failure of the tail is logged at ERROR with its traceback.
@@ -47,6 +48,7 @@ from tai42_kit.loop_bound import close_retired_registries
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.retired_generations import arm_retired_generation_certification
+from tai42_skeleton.monitoring.registry import shut_down_backends, take_replaced_backends
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.epoch import Epoch
@@ -95,7 +97,7 @@ async def retire_epoch(old: Epoch, retired: int, deadline: float | None) -> None
     Cancels the generation's periodic loops first (no timer outlives its epoch), drains
     its admitted work and background supervisors, resets the settings, closes its
     transports, then its retired client pools and loop-bound registries
-    (:func:`_close_generation`), and — once
+    (:func:`_close_generation`), hands over the monitoring backends the swap replaced, and — once
     its admitted work is drained and its transports closed — arms its certification:
     the generation's settings are swept for stale-config leaks once its serving surface is
     collected. Each step is independent
@@ -119,6 +121,8 @@ async def retire_epoch(old: Epoch, retired: int, deadline: float | None) -> None
     it drives or waits on the gate; one that waited is drained by the tail once its wait has
     ended.
     """
+    # Taken before the first await, so a later swap's retire never finds this generation's.
+    replaced_monitoring = take_replaced_backends()
     budget = _drain_budget(deadline)
     await old._cancel_periodic_loops(budget)
     loop = asyncio.get_running_loop()
@@ -169,8 +173,10 @@ async def retire_epoch(old: Epoch, retired: int, deadline: float | None) -> None
         )
         _deferred_retire_tasks.add(task)
         task.add_done_callback(_on_deferred_retire_done, context=contextvars.Context())
+        task.add_done_callback(lambda _tail: shut_down_backends(replaced_monitoring), context=contextvars.Context())
     else:
         await _close_generation(old, retired, budget)
+        shut_down_backends(replaced_monitoring)
         arm_retired_generation_certification(old, retired)
 
 
@@ -244,10 +250,11 @@ async def _deferred_drain_and_close(old: Epoch, retired: int, budget: float) -> 
     ordinary in-flight work again). Then drains the ordinary admitted work within the
     drain budget (loud past it) and waits for all admitted work and every supervisor driving a gated
     body of this generation to finish — their responses flush on the still-live
-    transports, and their own bounds bound the wait. While work of this generation still
-    waits on a recorded lock (the gate behind another reload, or a lock whose holder is no
+    transports, and their own bounds bound the wait. When work of this generation waited on a
+    recorded lock meanwhile (the gate behind another reload, or a lock whose holder is no
     work of this generation), the tail waits for those waits to end, without holding the loop,
-    and repeats. Once no wait is left, the generation's background runs that waited are ordinary
+    and repeats, so work whose wait has ended is drained too. Once no wait is left, the
+    generation's background runs that waited are ordinary
     work: they are drained within the drain budget, as the synchronous retire drains its own.
     Only then are the transports closed, the retired client pools drained and closed, the
     retired loop-bound registries closed, and the retired generation's certification armed.
@@ -259,9 +266,13 @@ async def _deferred_drain_and_close(old: Epoch, retired: int, budget: float) -> 
         while True:
             async with reload_gate.synchronized():
                 pass
+            # Work that waited at either end of the drain had no whole budget of it: once its
+            # wait has ended, it is drained by another round, even when it ended meanwhile.
+            waited = old.gate_waiters
             await old._drain_in_flight(budget)
+            waited = waited or old.gate_waiters
             await old._wait_driving()
-            if not old.gate_waiters:
+            if not waited and not old.gate_waiters:
                 break
             await old._wait_gate_waiters()
         await _drain_generation_supervisors(old, budget)

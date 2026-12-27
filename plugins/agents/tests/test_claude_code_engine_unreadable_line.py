@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any, Literal
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIJSONDecodeError
+from tai42_kit.interactions import MediaIngestCapSettings
 
 from tai42_agents.claude_code.engine.bridge_names import BRIDGE_SERVER_NAME
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
@@ -29,6 +31,7 @@ from tai42_agents.claude_code.engine.protocol import (
     TurnDoneFrame,
     TurnOpenedFrame,
 )
+from tai42_agents.claude_code.settings import ClaudeCodeSettings
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
@@ -112,6 +115,22 @@ async def test_a_line_past_the_buffer_as_a_turn_connects_fails_that_turn(
         ]
         assert holder.events()[1:] == [(2, "message.final", "short")]
         assert not life.running.done()
+
+
+@asynchronous
+async def test_a_line_with_the_largest_image_the_platform_takes_is_read(tmp_path: Path) -> None:
+    image_bytes = MediaIngestCapSettings.model_fields["max_image_bytes"].default
+    make_client, log = claude_process(
+        tmp_path,
+        writes_long_line_at="turn",
+        line_bytes=4 * math.ceil(image_bytes / 3),
+        buffer_bytes=ClaudeCodeSettings.model_fields["sdk_buffer_bytes"].default,
+    )
+    async with a_life(make_client) as (_, holder):
+        holder.send(turn_frame(1))
+        await holder.next(TurnDoneFrame)
+        assert holder.events() == [(1, "message.final", "short")]
+        assert log.read_text() == "start \nmessage\n"
 
 
 # --- The turn it fails ----------------------------------------------------------------------
@@ -410,6 +429,11 @@ async def test_a_turn_it_ends_lies_on_the_platform_turn_that_crosses_it_which_ru
         await runs_turn(life, holder, 3)
 
 
+def a_command_started() -> frames.Frame:
+    """The start of the work ``k``, whose output the engine reads at its end."""
+    return frames.task_started("k", run_id="r", tool_use_id="a", task_type="local_bash")
+
+
 async def _hold_reading(life: Life, output: Path) -> None:
     """Have the line come behind the end of the work ``k``, whose reading waits until the test writes ``output``."""
     os.mkfifo(output)
@@ -428,7 +452,7 @@ async def test_a_timeout_that_waits_ahead_of_it_stops_the_turn_it_fails(tmp_path
         life.claude.hold("interrupt")
         holder.send(turn_frame(1))
         await life.next_message()
-        life.claude.play(frames.agent_call("a"), frames.task_started("k", run_id="r", tool_use_id="a"))
+        life.claude.play(frames.agent_call("a"), a_command_started())
         await _hold_reading(life, tmp_path / "output")
         let_pass(start_frame().turn_timeout_seconds)
         await let_run(20)
@@ -460,7 +484,7 @@ async def test_a_stop_that_waits_ahead_of_it_is_over_with_the_turn_it_fails(tmp_
         life.claude.hold("interrupt")
         holder.send(turn_frame(1))
         await life.next_message()
-        life.claude.play(frames.agent_call("a"), frames.task_started("k", run_id="r", tool_use_id="a"))
+        life.claude.play(frames.agent_call("a"), a_command_started())
         await _hold_reading(life, tmp_path / "output")
         holder.send(InterruptFrame(id="stop", turn=1))
         await holder.taken("stop")
@@ -475,7 +499,7 @@ async def _a_first_turn_with_work(life: Life, holder: Holder, *first: frames.Fra
     """Have the work ``k`` open, by a turn that ended; ``first`` is played before its call."""
     holder.send(turn_frame(1))
     uuid = await life.next_message()
-    start = frames.task_started("k", run_id="r", tool_use_id="a")
+    start = a_command_started()
     life.claude.play(*first, frames.agent_call("a"), start, frames.result(uuid))
     await holder.next(TurnDoneFrame)
 
@@ -710,7 +734,10 @@ async def test_the_work_of_a_turn_held_ahead_of_the_failed_one_ends_the_engine_b
 async def test_a_work_whose_end_the_failed_turn_holds_is_told_finished_and_the_engine_lives_on() -> None:
     async with a_life() as (life, holder):
         seq = await _work_of_an_ended_turn(life, holder)
-        life.claude.play(frames.text_delta("half"), frames.task_notification("k", run_id="r", tool_use_id="a"))
+        life.claude.play(
+            frames.text_delta("half"),
+            frames.task_notification("k", run_id="r", tool_use_id="a"),
+        )
         life.claude.write_unreadable_line()
         await until(lambda: life.disconnects() == 1)
         holder.send(TurnOpenedFrame(seq=seq, turn=2))
@@ -726,7 +753,10 @@ async def test_a_work_whose_end_the_failed_turn_holds_is_told_finished_and_the_e
 async def test_a_work_whose_end_the_failed_turn_holds_is_told_finished_though_that_turn_is_refused() -> None:
     async with a_life() as (life, holder):
         seq = await _work_of_an_ended_turn(life, holder)
-        life.claude.play(frames.text_delta("half"), frames.task_notification("k", run_id="r", tool_use_id="a"))
+        life.claude.play(
+            frames.text_delta("half"),
+            frames.task_notification("k", run_id="r", tool_use_id="a"),
+        )
         life.claude.write_unreadable_line()
         await until(lambda: life.disconnects() == 1)
         holder.send(TurnOpenedFrame(seq=seq, turn=2))

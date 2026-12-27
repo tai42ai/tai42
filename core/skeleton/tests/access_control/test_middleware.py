@@ -522,10 +522,10 @@ async def test_any_authenticated_reach_is_the_declared_route_not_a_prefix():
 
 async def test_any_authenticated_reach_matches_the_jq_fence_on_the_canonical_path():
     # The declaration lookup and the backend's jq fence read ONE path — the canonical one —
-    # so every spelling of the route is decided alike on both sides: the trailing-slash
+    # so both spellings of the route are decided alike on both sides: the trailing-slash
     # ``/api/auth/me/`` is ``/api/auth/me``, admitted by the declaration AND by the editor
     # fence (the router then answers its own redirect).
-    for spelling in ("/api/auth/me", "/api/auth/me/", "/api//auth/./me"):
+    for spelling in ("/api/auth/me", "/api/auth/me/"):
         captured: dict = {}
         mw = ResourceGuardMiddleware(_make_app(captured), _FakeVerifier([]), PUBLIC_ID)
         scope = _http_scope(path=spelling, user=_authed_user(), auth=AuthCredentials(["read"]))
@@ -708,14 +708,13 @@ async def test_unauthenticated_route_walk(monkeypatch, bound_app):
         sent = await _drive(mw, _http_scope(path=path, user=UnauthenticatedUser(), auth=AuthCredentials()))
         assert _status(sent) == 200
 
-    # Hostile corpus: every /api-canonicalizing form is gated (401/403), never data;
-    # a form that genuinely resolves to a non-/api path reaches the public shell. The guard
-    # reasons on the canonical form of the RAW target (``scope["path"]``/``raw_path``), the
-    # SAME form the router matches — so ``//api/x`` collapses to ``/api/x`` and is GATED (a
-    # leading ``//`` is not a protocol-relative escape into the shell), and ``/api%2Fx``'s
-    # encoded slash resolves to no raw-path-matched route and is gated too.
-    gated = ("/%61pi/x", "/agents/../api/secret", "/api%2Fx", "//api/x")
-    shell = ("/api/../agents", "/API/x")
+    # Hostile corpus: every form that reads as /api, or that carries an empty or dot segment,
+    # is gated (401/403), never data; a form that is a non-/api path reaches the public shell.
+    # The guard reasons on the canonical form of the RAW target (``scope["path"]``/``raw_path``),
+    # the SAME form the router matches — a leading ``//`` is refused, and ``/api%2Fx``'s encoded
+    # slash resolves to no raw-path-matched route and is gated too.
+    gated = ("/%61pi/x", "/agents/../api/secret", "/api/../agents", "/api%2Fx", "//api/x")
+    shell = ("/agents/x", "/API/x")
     for path in gated:
         sent = await _drive(mw, _http_scope(path=path, user=UnauthenticatedUser(), auth=AuthCredentials()))
         assert _status(sent) in (401, 403), f"hostile {path} was not gated"

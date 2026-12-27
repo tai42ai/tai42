@@ -1,14 +1,18 @@
-"""A door's wait on a session's log, offline: which stream blocks read the log again, and how a wait ends."""
+"""A door's wait on a session's log, offline: which stream blocks read the log again, how a wait ends, and a block that
+outlasts the connection's socket timeout."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.sessions import event_wait
+from tai42_skeleton.sessions import event_wait, streams
 from tai42_skeleton.sessions.event_wait import (
     WaitBoundPassedError,
     WaitSessionRemovedError,
@@ -119,3 +123,32 @@ async def test_an_ending_event_past_one_page_of_the_log_is_answered_without_a_bl
     monkeypatch.setattr(event_wait, "read_events_after", read_events_after)
     answer = await first_event_after("s1", 0, lambda event: event.event == "ending")
     assert (answer.seq, stream.positions) == (READ_LIMIT + 1, [])
+
+
+async def test_a_block_longer_than_the_socket_timeout_is_a_read_on_its_own_connection_without_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken: list[tuple[float | None, bool]] = []
+
+    class _Redis:
+        def __init__(self, socket_timeout: float | None) -> None:
+            self.socket_timeout = socket_timeout
+
+        async def xread(self, positions: dict[str, str], *, block: int, count: int) -> list[Any]:
+            if self.socket_timeout is not None and block / 1000 >= self.socket_timeout:
+                raise TimeoutError("Timeout reading from the socket")
+            return []
+
+    @asynccontextmanager
+    async def client_ctx(client: object, settings: Any, *, fresh: bool = False) -> AsyncIterator[_Redis]:
+        taken.append((settings.socket_timeout, fresh))
+        yield _Redis(settings.socket_timeout)
+
+    monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", "redis://127.0.0.1:6379/0")
+    monkeypatch.setenv("TAI_SESSIONS_SOCKET_TIMEOUT", "2")
+    reset_all_settings()
+    monkeypatch.setattr(streams, "client_ctx", client_ctx)
+    assert streams.sessions_settings().redis.socket_timeout == 2
+
+    assert await streams.read_stream("tai42:session:s1:events", "0-0", 5) == []
+    assert taken == [(None, True)]

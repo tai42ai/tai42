@@ -21,7 +21,7 @@ from aiobotocore.awsrequest import AioAWSResponse
 from aiobotocore.config import AioConfig
 from aiobotocore.httpsession import AIOHTTPSession
 from botocore.exceptions import ConnectionError as BotocoreConnectionError
-from botocore.exceptions import HTTPClientError
+from botocore.exceptions import HTTPClientError, ReadTimeoutError
 from tai42_kit.clients.base import PooledClient, is_loop_bound_runtime_error, reject_unknown_connection_kwargs
 
 from tai42_storage_s3.settings import s3_settings
@@ -85,6 +85,10 @@ class S3Client(PooledClient[Any]):
         return (BotocoreConnectionError, HTTPClientError)
 
     def _is_disconnection_error(self, exc: BaseException) -> bool:
+        # A read timeout is one request the store left unanswered; the other requests
+        # sharing the client go on.
+        if isinstance(exc, ReadTimeoutError):
+            return False
         # The loop-bound aiohttp transport surfaces use-after-loop-close as a plain
         # RuntimeError; match those by message so an unrelated RuntimeError from
         # caller code never tears down the pool.

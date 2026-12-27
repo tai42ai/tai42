@@ -213,6 +213,35 @@ def test_a_login_that_failed_earlier_restarts_no_subprocess_on_another_credentia
     _run(body)
 
 
+def test_a_reached_cost_limit_restarts_once_and_the_new_subprocess_is_not_due() -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start(PLACEMENT, "alpha")
+        daemon.subprocess.note_cost_limit()
+        await daemon.subprocess.restart_between_turns()
+        assert daemon.acts == RESTARTED
+        assert daemon.subprocess.started == SubprocessStart(placement=PLACEMENT, reach=tuple(_reach("alpha")))
+        await daemon.subprocess.restart_between_turns()
+        assert await daemon.subprocess.connect_for_turn(_reach("alpha"))
+        assert daemon.acts == RESTARTED
+
+    _run(body)
+
+
+@pytest.mark.parametrize("busy", [replace(IDLE, is_idle=False), replace(IDLE, work_open=True)], ids=["running", "work"])
+def test_a_reply_after_a_reached_cost_limit_waits_for_the_quiet_moment(busy: EngineActivity) -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start()
+        daemon.subprocess.note_cost_limit()
+        daemon.activity = replace(busy, turn_open=True)
+        assert await daemon.subprocess.connect_for_turn([])
+        assert daemon.acts == STARTED
+        daemon.activity = replace(IDLE, turn_open=True)
+        assert await daemon.subprocess.connect_for_turn([])
+        assert daemon.acts == RESTARTED
+
+    _run(body)
+
+
 @pytest.mark.parametrize("names", [["alpha", "beta"], ["beta"], []])
 def test_a_reach_that_differs_by_a_name_restarts_before_the_turns_query(names: list[str]) -> None:
     async def body(daemon: _Daemon) -> None:

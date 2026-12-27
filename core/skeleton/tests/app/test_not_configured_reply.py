@@ -1,4 +1,4 @@
-"""A plugin's "not configured: set X" refusal reaches the caller at whichever door hit it."""
+"""A plugin's "not configured: set X" refusal, and why a plugin cannot be loaded, reach the caller at each door."""
 
 import asyncio
 from collections.abc import Callable
@@ -13,6 +13,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
+from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations import (
     OperationRegistry,
     operation,
@@ -21,6 +22,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, FleetResult
 from tai42_skeleton.operations.presets import authoring
+from tai42_skeleton.plugins.registry import StudioPluginError
 
 from .lifecycle._doubles import _Mixin
 
@@ -131,6 +133,23 @@ def test_another_hook_error_beside_it_stays_masked():
     _, body = _reply(_broadcast(_hook_failure(_unreachable, _unset(*_CHANNELS[0]))))
 
     assert "CHANNEL_TELEGRAM_BOT_TOKEN" in body["error"]
+    assert "db.internal" not in str(body)
+
+
+def _cannot_load(kind: type[Exception]) -> Callable[[], None]:
+    def hook() -> None:
+        raise kind("studio plugin 'sample-panel' ships no manifest.json — update the plugin")
+
+    return hook
+
+
+@pytest.mark.parametrize("kind", [CorePluginBootError, StudioPluginError])
+@pytest.mark.parametrize("wrap", [_broadcast, lambda cause: cause], ids=["broadcast", "direct"])
+def test_a_plugin_a_hook_cannot_load_is_named(kind: type[Exception], wrap: Callable[[Exception], Exception]):
+    status, body = _reply(wrap(_hook_failure(_cannot_load(kind), _unreachable)))
+
+    assert status == 500
+    assert body["error"].splitlines()[0] == "studio plugin 'sample-panel' ships no manifest.json — update the plugin"
     assert "db.internal" not in str(body)
 
 

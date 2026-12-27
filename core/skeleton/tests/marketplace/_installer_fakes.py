@@ -14,6 +14,7 @@ import weakref
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from importlib.metadata import Distribution
 from pathlib import Path
 from typing import Any, cast
 
@@ -425,8 +426,20 @@ class Harness:
         )
 
 
+def image_without_the_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build against an image that does not provide the package :func:`make_spec` names.
+
+    A development environment holds every plugin of the workspace, that one among them."""
+    read = build_module.image_distributions
+
+    def without(layer_root: Path) -> dict[str, Distribution]:
+        return {name: dist for name, dist in read(layer_root).items() if name != "tai42-toolbox"}
+
+    monkeypatch.setattr(build_module, "image_distributions", without)
+
+
 def fake_verified_fetch(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Patch the environment build's ``fetch_verified_artifact`` to record its args and
+    """Build against :func:`image_without_the_plugin`, with ``fetch_verified_artifact`` patched to record its args and
     write a stand-in archive where the real fetch writes the verified download.
     Lets a test assert the installer fetched the registry artifact_ref + sha256
     and pip-installed the archive it keeps under the plugins directory."""
@@ -440,6 +453,7 @@ def fake_verified_fetch(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]
         )
         return path
 
+    image_without_the_plugin(monkeypatch)
     monkeypatch.setattr(build_module, "fetch_verified_artifact", fake)
     return calls
 

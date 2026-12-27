@@ -100,12 +100,13 @@ Settings are read from the `ARQ_` environment group (see `ArqSettings`):
 | `ARQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a job may run on the worker (the `--job-timeout` default), and how long a synchronous branch tool waits for its queued job's result. The run is cut shortly before it, to handle its own failure. |
 | `ARQ_TOOL_NAME_ARG` | `backend_tool_name` | kwargs key carrying the target tool name into a queued execution |
 
-`ARQ_MANIFEST_KEY`, `ARQ_TASK_TIMEOUT`, and `ARQ_TOOL_NAME_ARG` mirror the
-host's backend settings defaults — both sides
-must agree on these values without sharing code, so override them only in
-lockstep with the host. `ARQ_QUEUE_NAME` must agree the same way: the host
-enqueues to it and records every labelled queue under `<ARQ_QUEUE_NAME>:queues`,
-and each worker consumes it or a queue derived from it.
+`ARQ_MANIFEST_KEY` is the one value the host holds too, as its own
+`BACKEND_MANIFEST_KEY`: the two must agree, so change them together.
+`ARQ_TASK_TIMEOUT` and `ARQ_TOOL_NAME_ARG` are this backend's alone. Every
+process of one stack, the server that enqueues and the workers, sets the same
+`ARQ_TOOL_NAME_ARG` and the same `ARQ_QUEUE_NAME`: the server enqueues to that
+queue and records every labelled queue under `<ARQ_QUEUE_NAME>:queues`, and each
+worker consumes it or a queue derived from it.
 
 `ARQ_REDIS_URL` and `ARQ_REDIS_MAX_CONNECTIONS` fall back to the shared
 `TAI_DEFAULT_REDIS_URL` / `TAI_DEFAULT_REDIS_MAX_CONNECTIONS` when unset.
@@ -118,14 +119,19 @@ same retry: arq's poll loop has no reconnect of its own, so an outage longer
 than the retry ends the worker.
 
 Worker CLI options (after the `worker` subcommand): `--redis-url` (defaults to
-`ARQ_REDIS_URL`; the other connection settings still apply), `--burst`, `--keep-result` (default `3600`; `0` disables
-result retention), `--queue LABEL` (consume `<ARQ_QUEUE_NAME>.<label>` instead of
-`ARQ_QUEUE_NAME`; one label per worker, letters, digits, `_` or `-`; any other
-value is refused before the worker starts), `--max-jobs` (default `10`),
-`--job-timeout` (defaults to `ARQ_TASK_TIMEOUT`), `--poll-delay` (default `0.5`),
-`--health-check-interval` (default `60`). The worker
+`ARQ_REDIS_URL`; the other connection settings still apply), `--burst`, `--keep-result` (the
+seconds the result of a finished task is kept, default `3600`; see below), `--queue
+LABEL` (consume `<ARQ_QUEUE_NAME>.<label>` instead of `ARQ_QUEUE_NAME`; one label per
+worker, letters, digits, `_` or `-`; any other value is refused before the worker
+starts), `--max-jobs` (default `10`), `--job-timeout` (defaults to `ARQ_TASK_TIMEOUT`),
+`--poll-delay` (default `0.5`), `--health-check-interval` (default `60`). The worker
 runs with arq's `allow_abort_jobs` enabled — task cancellation and schedule
 replace/delete rely on abort processing.
+
+With `--keep-result 0` no result is kept: a callback fails, a wait for a result
+finds none though the task succeeded, a cancel of a running task cannot be
+confirmed, and the list of failed tasks stays empty; so `0` is for a worker whose
+jobs use none of these. Schedules work with it.
 
 A dispatched tool runs once: the backend never retries a tool body (a tool that
 wants retries declares a `ToolRetryPolicy`). arq takes a job up again when its
@@ -156,12 +162,11 @@ reload rebuilds on, and a sync tool a job runs off the loop goes on running
 while that loop is busy, so each job that runs manifest code (`tool_execution`,
 `callback_job`) holds the fork gate for its whole run, as the in-process pools
 of the other backends do. The schedule driver `task_scheduler` runs platform
-code only and holds none, so a reload never waits on a schedule that is waiting
-for its target. A reload that re-imports the manifest modules waits for the
-running jobs first, up to 30s, and past that logs an error and goes ahead. A
-job that arrives while a reload is pending starts after it, waiting up to 120s
-without holding up the loop. A job waiting on a config reload's lock does not
-hold that reload up.
+code only and holds none, so a reload never waits on it. A reload that re-imports the
+manifest modules waits for the running jobs first, up to 30s, and past that logs an
+error and goes ahead. A job that arrives while a reload is pending starts after it,
+waiting up to 120s without holding up the loop. A job waiting on a config reload's lock
+does not hold that reload up.
 
 Code a job runs may still fork: a tool that starts a `multiprocessing` child, or
 a `subprocess` with a `preexec_fn`. The worker installs the kit's fork guard
@@ -188,31 +193,30 @@ concept: https://docs.tai42.ai/concepts/worker-bus
 ## Schedules
 
 Recurring runs live in per-schedule Redis hashes (`arq:schedule:{name}`)
-driven by a self-rescheduling `task_scheduler` job. The job waits for the run it
-started: an interval's runs that come meanwhile start one after another when it ends;
-once the next of them is more than a minute late they are passed over, as a crontab's
-are. A startup watchdog restarts schedules whose pending job was lost, at their next
-run or at once where that has passed; a resume restarts such a schedule too, making
-up no run. The schedule tools
-(`backend_list_schedules` — the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, the schedule's
-ownership fields `enabled` / `owner` / `visibility` / `shared_with` /
+driven by a self-rescheduling `task_scheduler` job. That job starts the run and ends:
+it holds no worker slot while the run goes on and never reads its result. A schedule's
+runs still follow one another: an interval's runs that come while its last run goes on
+start one after another when it ends; once the next of them is more than a minute late
+they are passed over, as a crontab's are. A startup watchdog restarts schedules whose
+pending job was lost, at their next run or at once where that has passed; a resume
+restarts such a schedule too, making up no run. The schedule tools
+(`backend_list_schedules` — the contract's `ScheduleListRow`: `name` / `target_kind` /
+`target_name` / `cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`,
+the schedule's ownership fields `enabled` / `owner` / `visibility` / `shared_with` /
 `runs_as` / `runs_as_fingerprint` / `transferred_by` / `transferred_at`, never the
-stored arguments —, `backend_get_schedule` — the contract's `ScheduleDetail`: the
-row plus `args` and `kwargs` —, `backend_delete_schedule`,
-`backend_pause_schedule`, `backend_resume_schedule`,
-`backend_run_schedule_now`, `backend_schedule_exists`,
-`backend_update_schedule`) operate on those hashes, and
-`backend_export_schedules` / `backend_import_schedules` round-trip the
-contract's `ScheduleRecord` rows for backup (per-row import errors surfaced as
-`{"index", "name", "error"}`, never swallowed). The export is entered by the
-platform's own export and the import by its backup restore, which decides each
-row first; a direct call to either is refused. A status reply is
-`{"status", "name"}`; an update given no change replies `skipped` with `No
-changes provided; nothing updated.` A schedule's cadence is the
-contract's typed `ScheduleCadence` (`tai42_contract.backend.scheduling`); the hash
-stores its JSON dump in the `schedule` field. arq cannot honour a relative
-interval, so `relative: true` is refused on create, update and import.
+stored arguments —, `backend_get_schedule` — the contract's `ScheduleDetail`: the row
+plus `args` and `kwargs` —, `backend_delete_schedule`, `backend_pause_schedule`,
+`backend_resume_schedule`, `backend_run_schedule_now`, `backend_schedule_exists`,
+`backend_update_schedule`) operate on those hashes, and `backend_export_schedules` /
+`backend_import_schedules` round-trip the contract's `ScheduleRecord` rows for backup
+(per-row import errors surfaced as `{"index", "name", "error"}`, never swallowed). The
+export is entered by the platform's own export and the import by its backup restore,
+which decides each row first; a direct call to either is refused. A status reply is
+`{"status", "name"}`; an update given no change replies `skipped` with `No changes
+provided; nothing updated.` A schedule's cadence is the contract's typed
+`ScheduleCadence` (`tai42_contract.backend.scheduling`); the hash stores its JSON dump
+in the `schedule` field. arq cannot honour a relative interval, so `relative: true` is
+refused on create, update and import.
 
 ### Upgrading: reset the schedule store
 
@@ -280,18 +284,21 @@ confirmed-abort verdict; stored failures are reported with their detail; inside
 a job it requests the abort and returns without waiting. `terminate=True` also
 stops a running job; without `terminate` a job that has not started is kept
 from running, and a running job is refused with `UnsupportedBackendTool`,
-because arq cannot cancel a running job without stopping it), `backend_active_tasks` (a flat
+because arq cannot cancel a running job without stopping it; a schedule's own job,
+and a job neither on this deployment's queues nor finished on one, is no task: the reply
+is `Task <id> not found`, and it is left as it is), `backend_active_tasks` (a flat
 job-id-keyed map — arq has no per-worker attribution), `backend_reserved_tasks`
-(due job ids keyed by queue: `ARQ_QUEUE_NAME` and every labelled queue a task
-was sent to, an empty queue as `[]`), `backend_scheduled_tasks` (each job deferred by an `eta` or `countdown`, keyed by job id,
-across every queue, each carrying its due time as `next_run_at_ts` and `next_run_at_iso`;
-a schedule's next run is `backend_list_schedules`'s), `backend_list_failed_tasks` (failed/aborted results
-within the keep-result window, as `{"task_id", "error"}` rows carrying the
-stored failure detail). arq keeps no per-worker record, so no tool narrows to a
-worker: a `worker_name` is refused, and the capabilities arq has no reliable
-data model for raise `UnsupportedBackendTool`: `backend_registered_tasks`,
-`backend_worker_stats`, `backend_worker_queues`, `backend_ping_worker`,
-`backend_list_active_workers`.
+(the ids of the due jobs not started yet, keyed by queue: `ARQ_QUEUE_NAME` and every
+labelled queue a task was sent to, an empty queue as `[]`), `backend_scheduled_tasks`
+(each job deferred by an `eta` or `countdown`, keyed by job id, across every queue, each
+carrying its due time as `next_run_at_ts` and `next_run_at_iso`; a schedule's next run
+is `backend_list_schedules`'s), `backend_list_failed_tasks` (failed/aborted results
+within the keep-result window, as `{"task_id", "error"}` rows carrying the stored
+failure detail). These lists hold the tasks of this deployment's own queues alone, and
+never a schedule's own job. arq keeps no per-worker record, so no tool narrows to a
+worker: a `worker_name` is refused, and the capabilities arq has no reliable data model
+for raise `UnsupportedBackendTool`: `backend_registered_tasks`, `backend_worker_stats`,
+`backend_worker_queues`, `backend_ping_worker`, `backend_list_active_workers`.
 
 ## Development
 

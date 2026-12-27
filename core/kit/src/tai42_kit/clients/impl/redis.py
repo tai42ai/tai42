@@ -39,16 +39,18 @@ from urllib.parse import urlsplit
 
 from redis import Redis as SyncRedis
 from redis.asyncio import Redis as AsyncRedis
+from redis.asyncio.client import Pipeline as AsyncPipeline
 from redis.asyncio.client import PubSub as AsyncPubSub
 from redis.asyncio.retry import Retry as AsyncRetry
 from redis.backoff import AbstractBackoff, ExponentialBackoff, NoBackoff
 from redis.client import PubSub as SyncPubSub
 from redis.connection import Connection as SyncConnection
 from redis.connection import parse_url
-from redis.exceptions import AuthenticationError
+from redis.exceptions import AuthenticationError, MaxConnectionsError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from redis.retry import Retry as SyncRetry
+from tai42_contract.errors import ErrorKind, register_error_kind
 
 from tai42_kit.clients.backoff import CONNECT_RETRY_BACKOFF_BASE_SECONDS, CONNECT_RETRY_BACKOFF_CAP_SECONDS
 from tai42_kit.clients.base import PooledClient, reject_unknown_connection_kwargs
@@ -58,9 +60,16 @@ from tai42_kit.clients.impl.redis_connections import (
     kit_sync_connection_class,
     run_unretried,
 )
+from tai42_kit.clients.settings import RedisConnectionSettingsBase
 from tai42_kit.settings import NotConfiguredError, not_configured_message
 
 logger = logging.getLogger(__name__)
+
+# No connection was had or kept, or its server is still loading. A refused login is the server's own answer,
+# though redis-py makes it a connection error.
+register_error_kind(RedisConnectionError, ErrorKind.UNAVAILABLE, transport=True)
+register_error_kind(RedisTimeoutError, ErrorKind.TIMED_OUT, transport=True)
+register_error_kind(AuthenticationError, ErrorKind.UNKNOWN)
 
 _T = TypeVar("_T")
 
@@ -175,7 +184,21 @@ def async_redis_from_url(url: str, *, single_connection_client: bool = False, **
     return client
 
 
-class RedisClient(PooledClient[KitAsyncRedis]):
+class _RedisPooledClient[C](PooledClient[C]):
+    """What both pooled Redis clients take for a lost connection."""
+
+    def _disconnection_exceptions(self) -> tuple[type[Exception], ...]:
+        return RedisConnectionError, RedisTimeoutError
+
+    def _is_disconnection_error(self, exc: BaseException) -> bool:
+        """Whether ``exc`` says the connection is lost.
+
+        A caller the full pool refused had none: it fails alone, and the pool's connections live on.
+        """
+        return super()._is_disconnection_error(exc) and not isinstance(exc, MaxConnectionsError)
+
+
+class RedisClient(_RedisPooledClient[KitAsyncRedis]):
     """A pooled async Redis client keyed on its full connection configuration.
 
     One client per configuration per event loop — URL, decode mode, ``max_connections``,
@@ -190,11 +213,14 @@ class RedisClient(PooledClient[KitAsyncRedis]):
     async def _close(self, client: KitAsyncRedis):
         await client.aclose()
 
-    def _disconnection_exceptions(self) -> tuple[type[Exception], ...]:
-        from redis.exceptions import ConnectionError as RedisConnectionError
-        from redis.exceptions import TimeoutError as RedisTimeoutError
 
-        return RedisConnectionError, RedisTimeoutError
+def blocking_read_settings[S: RedisConnectionSettingsBase](settings: S) -> S:
+    """``settings`` with no socket timeout, for a connection that blocks on its reads.
+
+    A blocking read is silent for as long as it blocks, which a socket timeout would take for a dead
+    connection. It also pins its connection for that long, so open the client ``fresh``, off the shared pool.
+    """
+    return settings.model_copy(update={"socket_timeout": None})
 
 
 class ReentrantPubSub(SyncPubSub):
@@ -252,7 +278,7 @@ class KitSyncRedis(SyncRedis):
         )
 
 
-class SyncRedisClient(PooledClient[KitSyncRedis]):
+class SyncRedisClient(_RedisPooledClient[KitSyncRedis]):
     """A pooled sync Redis client keyed on its full connection configuration.
 
     One client per configuration per event loop — URL, decode mode, ``max_connections``,
@@ -268,12 +294,6 @@ class SyncRedisClient(PooledClient[KitSyncRedis]):
         # Sync close can do network I/O to release pool connections — keep it
         # off the event loop.
         await asyncio.to_thread(client.close)
-
-    def _disconnection_exceptions(self) -> tuple[type[Exception], ...]:
-        from redis.exceptions import ConnectionError as RedisConnectionError
-        from redis.exceptions import TimeoutError as RedisTimeoutError
-
-        return RedisConnectionError, RedisTimeoutError
 
 
 class _LoggedAsyncRetry(AsyncRetry):
@@ -466,3 +486,14 @@ def glob_escape(segment: str) -> str:
     for ch in ("\\", "*", "?", "[", "]"):
         segment = segment.replace(ch, "\\" + ch)
     return segment
+
+
+def queue_window_count(pipe: AsyncPipeline, key: str, window_seconds: int) -> None:
+    """Queue one count of a fixed window on ``pipe``, whose ``execute`` answers two results for it.
+
+    The first is the count so far, the second whether this count fixed the window's end. In a
+    ``transaction=True`` pipeline no counter is left without an end.
+    """
+    pipe.incr(key)
+    # Only a counter with no end takes one, so the first count fixes the window.
+    pipe.expire(key, window_seconds, nx=True)

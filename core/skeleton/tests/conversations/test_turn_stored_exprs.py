@@ -106,6 +106,7 @@ async def _turn(
         thread,
         "+15550002222",
         record=record,
+        locales=(),
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
@@ -159,6 +160,8 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
         with delivery_fire("late-1"):
             await turn_module.deliver_tool_completion(
                 thread_id=f"bridge:{route.route_name}:+15550002222",
+                route_name=route.route_name,
+                client_address="+15550002222",
                 completion_id="late-1",
                 result="late",
                 status=PARK_COMPLETION_SUCCEEDED,

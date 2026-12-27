@@ -23,6 +23,8 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
+    merge_assignments,
+    parse_assignment_arg,
     seg,
 )
 from tai42_cli.commands._sharing import register_sharing_commands
@@ -32,6 +34,21 @@ app = typer.Typer(
     help="Manage conversation routes.",
     no_args_is_help=True,
 )
+
+
+#: How every ``--reply-*`` option is given, ending its help.
+_PER_LANGUAGE = (
+    "Repeatable, one text per language; none in the conversation's languages sends the built-in English text."
+)
+
+
+def _text_per_language(given: list[str], *, flag: str) -> dict[str, str]:
+    """The ``{locale: text}`` map of the repeated ``LOCALE=TEXT`` values of ``flag``."""
+    texts: dict[str, str] = {}
+    merge_assignments(
+        texts, (parse_assignment_arg(token, param_hint=flag, form="LOCALE=TEXT") for token in given), source=flag
+    )
+    return texts
 
 
 @app.command("list")
@@ -145,131 +162,141 @@ def create_route(
         ),
     ] = None,
     reply_error: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-error",
+            metavar="LOCALE=TEXT",
             help=(
                 "Reply sent when a turn the participant sent fails and the target gave no reply of its own. "
-                "Unset sends the built-in English text."
+                + _PER_LANGUAGE
             ),
         ),
     ] = None,
     reply_unavailable: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-unavailable",
+            metavar="LOCALE=TEXT",
             help=(
                 "Reply sent when a message is refused for the state of its session, its route or its route's key, "
-                "or when a session took it and later dropped it. Unset sends the built-in English text."
+                "or when a session took it and later dropped it. " + _PER_LANGUAGE
             ),
         ),
     ] = None,
     reply_slow_down: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-slow-down",
-            help="Reply sent when an address is over the turn cap. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Reply sent when an address is over the turn cap. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_linked: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-linked",
-            help=(
-                "Reply sent when a pair code was redeemed and the two persons merged. "
-                "Unset sends the built-in English text."
-            ),
+            metavar="LOCALE=TEXT",
+            help="Reply sent when a pair code was redeemed and the two persons merged. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_unlinked: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-unlinked",
-            help="Reply sent when /unlink detached the address. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Reply sent when /unlink detached the address. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_not_linked: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-not-linked",
-            help=(
-                "Reply sent when /unlink came from an address linked to nothing. Unset sends the built-in English text."
-            ),
+            metavar="LOCALE=TEXT",
+            help="Reply sent when /unlink came from an address linked to nothing. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_code_invalid: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-code-invalid",
-            help="Reply sent when a pair-code redeem was refused. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Reply sent when a pair-code redeem was refused. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_code: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-code",
+            metavar="LOCALE=TEXT",
             help=(
-                "The /link reply template; must contain {pairing_code} and may contain {expires_at}. "
-                "Unset sends the built-in English text."
+                "The /link reply template; must contain {pairing_code} and may contain {expires_at}. " + _PER_LANGUAGE
             ),
         ),
     ] = None,
     reply_pairing_link_unavailable: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-link-unavailable",
-            help=(
-                "Reply sent when a pair-code redeem met a person being deleted. Unset sends the built-in English text."
-            ),
+            metavar="LOCALE=TEXT",
+            help="Reply sent when a pair-code redeem met a person being deleted. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_unlink_unavailable: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-pairing-unlink-unavailable",
-            help="Reply sent when /unlink met a person being deleted. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Reply sent when /unlink met a person being deleted. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_rejected_unsupported_type: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-rejected-unsupported-type",
-            help="Notice for an inbound message the channel cannot bridge. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Notice for an inbound message the channel cannot bridge. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_rejected_too_large: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-rejected-too-large",
-            help="Notice for an inbound file over the size cap. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Notice for an inbound file over the size cap. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_rejected_could_not_receive: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-rejected-could-not-receive",
-            help="Notice for an inbound file the channel could not fetch. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Notice for an inbound file the channel could not fetch. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_rejected_unreadable: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-rejected-unreadable",
-            help="Notice for an inbound message the channel could not read. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Notice for an inbound message the channel could not read. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_rejected_choice_unavailable: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--reply-rejected-choice-unavailable",
-            help="Notice for a tap on a choice the channel can no longer read. Unset sends the built-in English text.",
+            metavar="LOCALE=TEXT",
+            help="Notice for a tap on a choice the channel can no longer read. " + _PER_LANGUAGE,
         ),
     ] = None,
     locale: Annotated[
         str | None,
         typer.Option(
             "--locale",
-            help="Default BCP 47 locale for templated reply parts when a turn states none; unset means no default.",
+            help=(
+                "The conversation's language of last resort; without it a participant of unknown language reads the "
+                "built-in English replies, even where the route holds its own English text."
+            ),
         ),
     ] = None,
     overlap_running: Annotated[
@@ -356,26 +383,28 @@ def create_route(
     if overlap:
         body["overlap"] = overlap
     # Pack only the reply texts the operator gave, so every unset line keeps its built-in text;
-    # omit the catalogue entirely when none is given. The server validates each text.
-    reply_texts = compact(
-        {
-            "error": reply_error,
-            "unavailable": reply_unavailable,
-            "slow_down": reply_slow_down,
-            "pairing_linked": reply_pairing_linked,
-            "pairing_unlinked": reply_pairing_unlinked,
-            "pairing_not_linked": reply_pairing_not_linked,
-            "pairing_code_invalid": reply_pairing_code_invalid,
-            "pairing_code": reply_pairing_code,
-            "pairing_link_unavailable": reply_pairing_link_unavailable,
-            "pairing_unlink_unavailable": reply_pairing_unlink_unavailable,
-            "rejected_unsupported_type": reply_rejected_unsupported_type,
-            "rejected_too_large": reply_rejected_too_large,
-            "rejected_could_not_receive": reply_rejected_could_not_receive,
-            "rejected_unreadable": reply_rejected_unreadable,
-            "rejected_choice_unavailable": reply_rejected_choice_unavailable,
-        }
-    )
+    # omit the catalogue entirely when none is given. The server validates each language and text.
+    reply_texts = {
+        member: _text_per_language(given, flag=f"--reply-{member.replace('_', '-')}")
+        for member, given in (
+            ("error", reply_error),
+            ("unavailable", reply_unavailable),
+            ("slow_down", reply_slow_down),
+            ("pairing_linked", reply_pairing_linked),
+            ("pairing_unlinked", reply_pairing_unlinked),
+            ("pairing_not_linked", reply_pairing_not_linked),
+            ("pairing_code_invalid", reply_pairing_code_invalid),
+            ("pairing_code", reply_pairing_code),
+            ("pairing_link_unavailable", reply_pairing_link_unavailable),
+            ("pairing_unlink_unavailable", reply_pairing_unlink_unavailable),
+            ("rejected_unsupported_type", reply_rejected_unsupported_type),
+            ("rejected_too_large", reply_rejected_too_large),
+            ("rejected_could_not_receive", reply_rejected_could_not_receive),
+            ("rejected_unreadable", reply_rejected_unreadable),
+            ("rejected_choice_unavailable", reply_rejected_choice_unavailable),
+        )
+        if given is not None
+    }
     if reply_texts:
         body["reply_texts"] = reply_texts
     with ctx_obj.client() as client:

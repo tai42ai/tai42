@@ -25,6 +25,7 @@ from tai42_contract.setup import SetupRequest, SetupResult
 
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, roles
 from tai42_skeleton.access_control.management import is_minted_policy
+from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.setup_gate import (
@@ -90,7 +91,7 @@ async def _compensate(owner_user_id: str, key_user_id: str) -> None:
     try:
         body = await store.get_policy_body(owner_user_id)
         if body is not None and not is_minted_policy(body):
-            await store.delete_policy(owner_user_id)
+            await store.delete_policy(owner_user_id, fingerprint=None)
         await store.delete_principal(owner_user_id)
         await _clear_first_key(key_user_id)
         await policy_version.bump_policy_version()
@@ -101,6 +102,17 @@ async def _compensate(owner_user_id: str, key_user_id: str) -> None:
             owner_user_id,
             key_user_id,
         )
+
+
+def _first_ids(owner_user_id: str | None, key_user_id: str | None) -> tuple[str, str]:
+    """The owner id and the first key's id, generated where not named; one id for both is refused."""
+    owner_id = owner_user_id or f"usr-{token_urlsafe(8)}"
+    key_id = key_user_id or f"{owner_id}-key"
+    if key_id == owner_id:
+        raise ConflictError(
+            f"the owner id and the key id are both {owner_id!r}; they must differ, choose another key id"
+        )
+    return owner_id, key_id
 
 
 @operation(
@@ -127,11 +139,13 @@ async def setup_deployment(
     identity provider, or the access-control Redis unset. The per-IP backoff is consulted
     BEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away
     without ever comparing; a wrong/absent token is a generic 403 (no oracle for the
-    initialized state). Under one mint mutex: 409 "Already initialized" when any principal other
+    initialized state), and one id named for both the owner and the key is a 409 before anything
+    is written. Under one mint mutex: 409 "Already initialized" when any principal other
     than the deployment's own exists, 409 for an owner id that is the deployment's own or lies in
     the platform's reserved ``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created
     before it is compensated); else the owner principal (``kind=human``) is created, granted the
-    admin role, its first key (owned by the owner) is minted and returned ONCE, and — when a
+    admin role, its first key (owned by the owner) is minted, recorded as version 1 of its policy
+    history and returned ONCE, and — when a
     configured accounts provider can attach a login and the request carries one — the owner's
     login is attached (a password set now, or an invite whose one-time link is returned). A failure
     past the owner create is compensated, and what an earlier failed setup left of the key is
@@ -153,8 +167,7 @@ async def setup_deployment(
         logger.warning("setup: token mismatch/absent from ip=%s", client_ip)
         raise ForbiddenError("Forbidden")
 
-    owner_id = owner_user_id or f"usr-{token_urlsafe(8)}"
-    key_id = key_user_id or f"{owner_id}-key"
+    owner_id, key_id = _first_ids(owner_user_id, key_user_id)
 
     try:
         async with setup_lock():
@@ -165,9 +178,10 @@ async def setup_deployment(
             try:
                 await _clear_first_key(key_id)
                 await roles.apply_role(owner_id, RESERVED_ADMIN_ROLE)
-                raw_key, _body, key_fingerprint = await api_key_lifecycle.add_user_api_key(
+                raw_key, body, key_fingerprint = await api_key_lifecycle.add_user_api_key(
                     key_id, key_description, [UNIVERSAL_SCOPE], owner_user_id=owner_id
                 )
+                await ac_policy_store().write(key_id, body)
                 attachment = await _attach_owner_login(owner_id, login)
             except LoginConflictError as exc:
                 # A login/email collision the operator can resolve: compensate so setup

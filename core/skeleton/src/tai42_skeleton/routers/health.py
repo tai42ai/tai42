@@ -29,6 +29,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.routers.paths import HEALTH_PATH, READY_PATH
 
 #: The health family's door.
 HEALTH_DOOR = DoorDeclaration(
@@ -61,7 +62,7 @@ class ReadinessStatus(BaseModel):
 
 
 @tai42_app.http.custom_route(
-    "/health",
+    HEALTH_PATH,
     door=HEALTH_DOOR.name,
     methods=["GET"],
     summary="Liveness probe",
@@ -120,7 +121,7 @@ async def _ping_connection(client_cls: type, settings: ClientSettings) -> Except
 
 
 @tai42_app.http.custom_route(
-    "/ready",
+    READY_PATH,
     door=HEALTH_DOOR.name,
     methods=["GET"],
     summary="Readiness probe",

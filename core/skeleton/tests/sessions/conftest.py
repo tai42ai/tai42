@@ -36,7 +36,7 @@ from tai42_contract.sandbox import (
     SandboxIsolation,
 )
 from tai42_contract.sandbox.models import SandboxDirEntry
-from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
+from tai42_contract.sessions import AgentTemplate, AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -52,11 +52,11 @@ from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.served_media import ServedMediaRecord
-from tai42_skeleton.interactions.session_ask import AnsweredAddress, SessionAsker
+from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import input_seam
@@ -89,6 +89,7 @@ from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
 from .._env_gated_tiers import require_real_pg, require_real_redis
+from .._platform_chains import apply_platform_chains
 from ..operations.sessions._kinds import kind_item
 from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind
@@ -469,12 +470,12 @@ def held_session(
     sandbox: Any = None,
     held_under: str | None = None,
 ) -> HeldSession:
-    """A held view of ``session_id`` under ``hold``, with no template, its kind, record and compute those given."""
+    """A held view of ``session_id`` under ``hold``, with a bare template, its kind, record and compute those given."""
     return HeldSession(
         session_id=session_id,
         hold=hold,
         kind=cast(Any, kind),
-        template=cast(Any, None),
+        template=AgentTemplate(name="assistant", version=1, kind="scripted", instructions="be brief"),
         record=cast(Any, record),
         sandbox=cast(Any, sandbox),
         held_under=held_under,
@@ -927,8 +928,8 @@ class _NoAsker:
     def __init__(self, call_id: str) -> None:
         self._call_id = call_id
 
-    async def answered_address(self) -> AnsweredAddress | None:
-        raise AssertionError(f"call {self._call_id} read its turn's address through a bridge whose calls send nothing")
+    async def answered_conversation(self) -> None:
+        return None
 
     async def ask(self, shape: AskShape, **_: Any) -> AskAnswer:
         raise AssertionError(f"call {self._call_id} asked through a bridge whose calls ask nothing")
@@ -1174,9 +1175,7 @@ async def world(
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
     monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "2")
     reset_all_settings()
-    from tai42_kit.db import apply_migrations
-
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     app = process_app_with_empty_manifest
     # The world is a serving worker: its holders run on the test's loop, as a serving process's do on its serving loop.
     app.bind_serving_loop()

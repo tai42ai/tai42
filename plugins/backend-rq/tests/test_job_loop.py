@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 from redis import Redis
 from rq.timeouts import BaseDeathPenalty, JobTimeoutException, TimerDeathPenalty, UnixSignalDeathPenalty
+from tai42_contract.secrets import SecretValue
 from tai42_kit.backend import private_loop
 from tai42_kit.backend.testing import host_loop_on_thread
 
@@ -30,6 +31,14 @@ async def _reports_its_loop() -> str:
 async def _raises() -> None:
     _seen["loop"] = asyncio.get_running_loop()
     raise ValueError("raised by the job")
+
+
+def _returns_a_secret() -> dict[str, SecretValue]:
+    return {"token": SecretValue("shown-once")}
+
+
+async def _returns_a_secret_from_a_coroutine() -> dict[str, SecretValue]:
+    return _returns_a_secret()
 
 
 def _sync() -> str:
@@ -263,3 +272,12 @@ def test_each_worker_class_declares_the_job_class_of_its_pool() -> None:
     assert worker_pools.CustomRQWorker.job_class is PrivateLoopJob
     assert worker_pools.CustomRQSimpleWorker.job_class is PrivateLoopJob
     assert worker_pools.CustomRQGeventWorker.job_class is HostLoopJob
+
+
+# --- a return value rq cannot store --------------------------------------------
+
+
+@pytest.mark.parametrize("func", [_returns_a_secret, _returns_a_secret_from_a_coroutine], ids=["sync", "coroutine"])
+def test_a_job_whose_return_value_cannot_be_stored_raises(func: Any) -> None:
+    with pytest.raises(TypeError, match="SecretValue refuses serialization transport"):
+        _job(PrivateLoopJob, func)._execute()

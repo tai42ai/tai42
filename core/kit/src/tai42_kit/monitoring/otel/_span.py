@@ -300,6 +300,9 @@ def _usage_attributes(usage: TokenUsage) -> dict[str, int | float]:
 
 
 def _apply_level(otel_span: otel_trace.Span, level: MonitoringLevel | None, status_message: str | None) -> None:
+    if status_message is not None:
+        # The exporter encodes a whole batch at once, and a lone surrogate has no UTF-8 form.
+        status_message = status_message.encode("utf-8", "backslashreplace").decode()
     if level is not None and level is not MonitoringLevel.DEFAULT:
         otel_span.set_attribute(attr.LEVEL, MonitoringLevel(level).value)
         if level is MonitoringLevel.ERROR:

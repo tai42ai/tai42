@@ -8,15 +8,16 @@ provider writes another list at its create or at an apply, or another session's 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from ipaddress import ip_network
 from typing import Any, ClassVar
 
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities, SandboxNetwork, SandboxSessionSpec, SandboxSpecRejectedError
 
 from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, ReadyEnvironment, SandboxSettings
-from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, with_permissive_policy
 from tai42_kit.sandbox.conformance_network import (
     check_a_kind_whose_engine_hosts_raise,
     check_a_reload_with_an_entry_that_does_not_build,
@@ -29,7 +30,7 @@ from tai42_kit.sandbox.conformance_network import (
 )
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy
-from tai42_kit.sandbox.reach_in_force import reach_in_force
+from tai42_kit.sandbox.reach_in_force import apply_reach, reach_in_force
 
 from .fake_network import NETWORK_PROBE, session_rules
 from .fakes import FakeSandbox, NetworkSandbox, fake_config, network_probe_config, on_the_private_network
@@ -218,6 +219,32 @@ async def test_each_check_leaves_the_reach_of_the_settings_and_no_kind_in_force(
     assert sandbox.applied_reaches[-1] == reach_in_force()
 
 
+@pytest.mark.parametrize(
+    "check",
+    [
+        check_each_tier_s_reach,
+        check_egress_allow_list,
+        check_a_reload_with_an_entry_that_does_not_build,
+        check_an_engine_host_that_does_not_resolve,
+        check_a_kind_whose_engine_hosts_raise,
+        check_a_session_s_own_way_hosts,
+        check_a_woken_session_s_own_way_hosts,
+        check_the_internal_tier_s_private_network,
+    ],
+)
+async def test_each_check_passes_on_a_deployment_that_sets_an_allow_list_and_leaves_it_in_force(
+    check: Callable[[FakeSandbox, SandboxConformanceConfig], Awaitable[None]],
+) -> None:
+    sandbox = _network(NetworkSandbox)
+    config = network_probe_config(sandbox)
+    settings = sandbox.sandbox_settings().model_copy(update={"egress_allow": ["198.51.100.0/24"]})
+    sandbox._sandbox_settings_override = settings
+    await apply_reach(sandbox, dict, tick=False)
+    await check(sandbox, config)
+    assert reach_in_force().public_reach.addresses == (ip_network("198.51.100.0/24"),)
+    assert sandbox.sandbox_settings() is settings
+
+
 # --- the allow-list ---------------------------------------------------------------
 
 
@@ -345,7 +372,7 @@ class _RefusingUnderAnUnbuiltEntrySandbox(NetworkSandbox):
         environment: ReadyEnvironment | None,
         renew: ClaimRenewal,
     ) -> ProviderRef:
-        if reach_in_force().unbuilt:
+        if any(entry.error is not None for entry in reach_in_force().allow_list):
             raise SandboxSpecRejectedError("an entry of the list is unbuilt")
         return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 

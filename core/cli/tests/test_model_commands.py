@@ -360,3 +360,16 @@ def test_an_unreadable_attachment_sends_nothing(monkeypatch: pytest.MonkeyPatch,
     result = run_cli(monkeypatch, handler, ["model", "call", "look", "--attach", str(tmp_path / "missing.png")])
 
     assert result.exit_code == 2
+
+
+def test_an_answer_holding_unicode_line_separators_arrives_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = "one\u2028two\u2029three\x85four"
+    frame = json.dumps({**_RESULT, "answer": answer}, ensure_ascii=False)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=f"event: result\ndata: {frame}\n\n".encode())
+
+    result = run_cli(monkeypatch, handler, ["model", "call", "hi"], json_output=True)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["answer"] == answer

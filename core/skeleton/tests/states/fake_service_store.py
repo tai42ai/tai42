@@ -26,8 +26,10 @@ from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
+from tai42_skeleton.states.store.restore import RestoreOutcome
 from tai42_skeleton.states.store.schema_change import ChangedDeclaration
 from tai42_skeleton.states.store.trace import _refuse_composing_shape
+from tai42_skeleton.states.store.writes import DerivedOps
 
 from .._fakes.template_renderer import FakeTemplateRenderer
 
@@ -334,11 +336,17 @@ class FakeStatesStore:
         del self.attachments[(state, template)]
 
     # records
-    async def read_record_view(self, state, subject, *, conn=None, check_outbox=True):
+    async def read_record_view(self, state, subject, *, conn=None):
         row = self.records.get((state, subject.target_kind, subject.target_name, subject.kind, subject.key))
-        if row is None:
-            return None
-        return {"data": copy.deepcopy(row), "seq": 1.0, "canonical_subject": subject, "folded_from": []}
+        return {
+            "data": copy.deepcopy(row),
+            "seq": None if row is None else 1.0,
+            "canonical_subject": subject,
+            "folded_from": [],
+        }
+
+    async def surviving_subjects(self, names, *, conn):
+        return {name: name[1] for name in names}
 
     async def apply_ops(
         self,
@@ -358,6 +366,10 @@ class FakeStatesStore:
         # The real store validates the subject inside the write txn from the locked declaration's
         # subject_kinds; mirror that so the service's admission refusals still fire end to end.
         await validate_subject_in_txn(list(decl["subject_kinds"]), subject)
+        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
+        current = self.records.get(key)
+        if isinstance(ops, DerivedOps):
+            ops = await ops.derive(copy.deepcopy(current))
         _refuse_composing_shape(ops, entry.regime_paths)
         self.applied_origins.append(origin)
         # Mirror the store's chokepoint so the service-level provenance test is end to
@@ -369,14 +381,12 @@ class FakeStatesStore:
             for (s, _template), m in self.attachments.items()
             if s == state and m["template"] in self.templates
         ]
-        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
-        current = self.records.get(key)
         applied_ops, guarded_skipped = partition_guarded(current or {}, ops)
         if not applied_ops:
             return (True, current, None if current is None else 1.0, guarded_skipped)
         traced = _traced_paths(attach_rows)
         if traced:
-            stamp_trace(applied_ops, traced, trace_stamp(origin))
+            applied_ops = stamp_trace(applied_ops, traced, trace_stamp(origin))
         doc = apply_path_ops(current or {}, applied_ops)
         if validate:
             validate_document(entry.validator, doc)
@@ -394,11 +404,11 @@ class FakeStatesStore:
                 skipped += 1
                 continue
             self.records[key] = row["data"]
-        return skipped
+        return RestoreOutcome(skipped=skipped, refused=[])
 
     async def restore_aliases(self, state, rows, *, admit_persons_in_txn, overwrite):
         self.restored_aliases = list(rows)
-        return 0
+        return RestoreOutcome(skipped=0, refused=[])
 
     async def replace(
         self,

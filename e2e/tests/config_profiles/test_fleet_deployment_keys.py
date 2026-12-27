@@ -381,7 +381,7 @@ async def test_a_fleet_that_reaches_its_bus_through_a_stored_url_settles_and_sta
     assert census_lives(stack) == settled, (settled, census_lives(stack))
 
     # Each worker heartbeats with the TTL it runs: the process whose deployment sets the heartbeat
-    # runs that value, and every other process (the serve worker, the queue worker) the field
+    # runs that value, and every other process (the serve worker, the queue worker, the beat) the field
     # default, not the stored copy it withdrew. Sampled every second across several refreshes,
     # the largest PTTL is within a second of the running TTL.
     deployed_ms = {

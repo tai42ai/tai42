@@ -57,7 +57,7 @@ from tai42_kit.clients.impl.redis import KitSyncRedis, redis_from_url_kwargs
 
 from tai42_backend_rq.job_loop import HostLoopJob
 from tai42_backend_rq.queue import TaskBudgetQueue
-from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
+from tai42_backend_rq.settings import rq_client_kwargs, rq_settings, serve_worker_redis_url
 from tai42_backend_rq.worker_pools import (
     CustomRQGeventWorker,
     CustomRQSimpleWorker,
@@ -96,9 +96,10 @@ def rq_redis_connection(redis_url: str | None) -> KitSyncRedis:
     pub/sub included; ``redis_url`` (a CLI override) replaces only the URL. The caller
     closes it.
     """
-    return KitSyncRedis.from_url(
-        **redis_from_url_kwargs({**rq_client_kwargs(), "url": redis_url or rq_settings().redis.redis_url}, sync=True)
-    )
+    kwargs = rq_client_kwargs()
+    if redis_url:
+        kwargs["url"] = redis_url
+    return KitSyncRedis.from_url(**redis_from_url_kwargs(kwargs, sync=True))
 
 
 def _build_worker(
@@ -200,7 +201,11 @@ class RqWorkerRuntime(BackendRuntime):
         Runs before the readiness gate: building an engine object consumes nothing. On the gevent
         pool the jobs are handed the host's running loop first, the one loop the process's OS
         thread runs, which their coroutines run on (:class:`~tai42_backend_rq.job_loop.HostLoopJob`).
+        An address given with ``--redis-url`` becomes the whole process's: its callbacks and its
+        schedule store read it too.
         """
+        if self._params["redis_url"]:
+            serve_worker_redis_url(self._params["redis_url"])
         if self._params["pool"] == "gevent":
             HostLoopJob.share_loop(asyncio.get_running_loop())
         self._worker, self._redis_conn = _build_worker(
@@ -213,10 +218,18 @@ class RqWorkerRuntime(BackendRuntime):
         )
 
     def run_blocking(self) -> None:
-        """RQ's own work loop, on the daemon thread the base spawned."""
+        """RQ's own work loop, on the daemon thread the base spawned.
+
+        rq logs a Redis timeout or an error of its loop and returns as after a stop, so a loop that
+        returns with no stop asked and no burst raises here.
+        """
         worker = self._require_worker()
         worker.work(burst=self._params["burst"], logging_level=self._params["loglevel"].upper(), with_scheduler=True)
         worker.raise_for_liveness_failure()
+        if not self._params["burst"] and not worker._stop_requested:
+            raise RuntimeError(
+                f"rq worker {worker.name!r}: its work loop ended with no stop asked; rq logged the cause"
+            )
 
     def request_drain(self) -> None:
         """Stop after the current job by setting rq's OWN stop flag, always.
@@ -238,6 +251,11 @@ class RqWorkerRuntime(BackendRuntime):
         worker = self._require_worker()
         logger.warning("rq worker %r: warm shutdown requested", worker.name)
         worker._stop_requested = True
+
+    @property
+    def drain_window(self) -> float:
+        """The job budget: a busy worker stops after its job."""
+        return float(rq_settings().task_timeout)
 
     def request_terminate(self) -> None:
         """Cold stop on a repeated signal: kill the work-horse now.
@@ -270,7 +288,12 @@ class RqWorkerRuntime(BackendRuntime):
 
 
 @click.command("rq-worker")
-@click.option("--redis-url", default=None, help="Redis URL (default: the RQ_REDIS_URL setting)")
+@click.option(
+    "--redis-url",
+    default=None,
+    help="Redis URL of the whole worker process, its callbacks and schedules included "
+    "(default: the RQ_REDIS_URL setting)",
+)
 @click.option(
     "--name",
     "-n",

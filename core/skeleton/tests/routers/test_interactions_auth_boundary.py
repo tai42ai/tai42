@@ -12,6 +12,7 @@ handlers with NO credentials, and that the ``authed=True`` ``/stream`` and
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 import pytest
@@ -22,10 +23,12 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteAction, RouteRegistry
-from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.interactions import served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.routers import interactions as router
+from tai42_skeleton.webhooks.builtin.shared_secret import SharedSecretVerifier
+from tai42_skeleton.webhooks.verify import VERIFY_FAILED
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.interactions_redis import FakeRedis as InteractionsFake
@@ -167,8 +170,6 @@ async def _seed_bound_question(fake, settings, ticket: str, verifier: dict) -> s
 
     from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
-    from tai42_skeleton.interactions.store import InteractionStore
-
     store = InteractionStore(settings.key_prefix)
     now = datetime.now(UTC)
     request = InteractionRequest(
@@ -185,27 +186,71 @@ async def _seed_bound_question(fake, settings, ticket: str, verifier: dict) -> s
     return "i1"
 
 
-def test_post_only_empty_body_query_answer_denied_unauthenticated(
-    guarded_client, interactions_seam, process_app_bound: TaiMCP
-):
+def test_post_only_empty_body_query_answer_denied_unauthenticated(guarded_client, interactions_seam, verifier_registry):
     # The security fix holds through the real middleware stack with NO credentials:
     # a post_only verifier + empty body + ``?approved=true`` is denied (400), the
     # answer never injected — proving the public route still reaches the handler.
-    import asyncio
-
-    reg = process_app_bound._webhook_verifier_registry
-    reg.register("prov", RecordingVerifier(post_only=True))
-    try:
-        asyncio.run(
-            _seed_bound_question(
-                interactions_seam.fake,
-                interactions_seam.settings,
-                "TKT",
-                {"verifier": "prov", "config": {}},
-            )
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
+    asyncio.run(
+        _seed_bound_question(
+            interactions_seam.fake,
+            interactions_seam.settings,
+            "TKT",
+            {"verifier": "prov", "config": {}},
         )
-        resp = guarded_client.post("/api/interactions/callback/TKT?approved=true", content=b"")
-        assert resp.status_code == 400
-        assert resp.json()["error"] == router._POST_ONLY_EMPTY_BODY_DENY
-    finally:
-        reg.reset()
+    )
+    resp = guarded_client.post("/api/interactions/callback/TKT?approved=true", content=b"")
+    assert resp.status_code == 400
+    assert resp.json()["error"] == router._POST_ONLY_EMPTY_BODY_DENY
+
+
+@pytest.fixture
+def locked_question_client(guarded_client, interactions_seam, verifier_registry, monkeypatch):
+    """The callback door with the real ``shared_secret`` verifier; ``ask(header)`` opens ticket ``TKT`` locked by it."""
+    monkeypatch.setenv("CALLBACK_SECRET", "s3cret")
+    verifier_registry.register("shared_secret", SharedSecretVerifier())
+
+    def ask(header: str) -> None:
+        binding = {
+            "verifier": "shared_secret",
+            "config": {"header": header, "secret_env": "CALLBACK_SECRET", "id_header": "X-Id"},
+        }
+        asyncio.run(_seed_bound_question(interactions_seam.fake, interactions_seam.settings, "TKT", binding))
+
+    return guarded_client, ask
+
+
+def _status_of(fake, settings) -> str:
+    state = asyncio.run(InteractionStore(settings.key_prefix).get_state(fake, "i1"))
+    assert state is not None
+    return state.status
+
+
+@pytest.mark.parametrize("header", ["X-Secret", "Authorization"])
+@pytest.mark.parametrize("wrong", [None, "guess", "Bearer guess"])
+def test_a_locked_question_is_answered_with_its_secret_alone(
+    locked_question_client, interactions_seam, header: str, wrong: str | None
+):
+    client, ask = locked_question_client
+    ask(header)
+
+    def answer(secret: str | None):
+        headers = {"X-Id": "abc"} if secret is None else {"X-Id": "abc", header: secret}
+        return client.post("/api/interactions/callback/TKT", headers=headers, json={"approved": True})
+
+    refused = answer(wrong)
+    assert refused.status_code == 401
+    assert refused.json() == {"error": VERIFY_FAILED}
+    assert _status_of(interactions_seam.fake, interactions_seam.settings) == "pending"
+
+    accepted = answer("s3cret")
+    assert accepted.status_code == 200
+    assert accepted.json() == {"data": {"interaction_id": "i1", "status": "answered"}}
+    assert _status_of(interactions_seam.fake, interactions_seam.settings) == "answered"
+
+
+def test_a_locked_question_shows_no_page_whatever_credential_is_presented(locked_question_client):
+    client, ask = locked_question_client
+    ask("Authorization")
+    for headers in ({}, {"Authorization": "s3cret"}, {"Authorization": "Bearer guess"}):
+        assert client.get("/api/interactions/callback/TKT", headers=headers).status_code == 404

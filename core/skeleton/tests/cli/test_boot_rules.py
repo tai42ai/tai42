@@ -246,7 +246,7 @@ def test_run_mcp_app_stamps_the_worker_count_and_leaves_the_workers_rules_to_the
         manifest_path="unused.yml",
         transport="http",
         host="127.0.0.1",
-        port=8000,
+        port=0,
         workers=4,
         stateless_http=True,
     )
@@ -267,7 +267,7 @@ def test_run_mcp_app_under_reload_stamps_the_one_process_it_serves(
         manifest_path="unused.yml",
         transport="http",
         host="127.0.0.1",
-        port=8000,
+        port=0,
         workers=2,
         stateless_http=True,
         uvicorn_kwargs={"reload": True},

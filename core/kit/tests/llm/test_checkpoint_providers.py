@@ -40,6 +40,9 @@ class _Hooks(CheckpointProvider):
     def value_encoding(self, saver: Any, compress_threshold: int | None) -> Any:
         raise NotImplementedError
 
+    async def delete_thread(self, saver: Any, values: Any, thread_id: str) -> None:
+        raise NotImplementedError
+
     async def recorded_generation(self, resource: Any) -> int | None:
         raise NotImplementedError
 
@@ -411,3 +414,12 @@ def test_shared_value_threshold_refuses_an_unknown_provider(switch):
     switch(None)
     with pytest.raises(UnknownCheckpointProviderError):
         shared_value_threshold("cassandra")
+
+
+async def test_sqlite_opened_without_an_address_names_the_setting_that_gives_it():
+    with pytest.raises(ValueError, match="no default connection") as raised:
+        await checkpoint_provider("sqlite").open(None)
+    assert str(raised.value) == (
+        "the sqlite checkpoint store has no default connection: it opens only as the deployment's own store, its file "
+        "named by LLM_PROVIDER_CHECKPOINT_CONN_STRING"
+    )

@@ -1,7 +1,7 @@
 """The directory of every person, fanning out over the accounts-provider registry.
 
 ``list_members`` aggregates every registered accounts provider's people and
-outstanding invitations, and every ``human`` principal no provider lists, into one
+outstanding invitations, and every ``human`` principal no provider owns, into one
 deployment-wide view, so a generic Members screen can render without knowing how
 each person is provisioned or which providers are installed. Each provider
 supplies its own :class:`~tai42_contract.accounts.models.MemberListing` through
@@ -32,10 +32,12 @@ from tai42_contract.accounts import (
     MemberPrincipalState,
     MemberRow,
 )
+from tai42_contract.errors import UnavailableError
 
 from tai42_skeleton.access_control import management, roles
 from tai42_skeleton.operations import ForbiddenError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.accounts_members import member_claiming
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.member_actions import (
     _encode_action_key,
@@ -87,7 +89,7 @@ def _row_role(principals: list[MemberPrincipalState]) -> str | None:
 
 
 def _platform_person_row(row: Mapping[str, Any], role: str | None) -> MemberRow:
-    """The row of a ``human`` principal no provider lists: its own person, held by the platform."""
+    """The row of a ``human`` principal no provider owns: its own person, held by the platform."""
     return MemberRow(
         id=row["user_id"],
         email=None,
@@ -104,7 +106,7 @@ def _platform_person_row(row: Mapping[str, Any], role: str | None) -> MemberRow:
 @operation(
     summary="List members and invites",
     tags=["access-control"],
-    errors=[ForbiddenError],
+    errors=[ForbiddenError, UnavailableError],
     response_model=MemberDirectory,
 )
 async def list_members() -> MemberDirectory:
@@ -117,8 +119,10 @@ async def list_members() -> MemberDirectory:
     and the role it holds. The provider's declared
     :meth:`~tai42_contract.accounts.provider.AccountsProvider.display_name` rides on every
     member and invite row it owns. After the providers' rows comes one row per ``human``
-    principal no provider's listing names, in display-name order — its own person, held by the
-    platform; a service principal and the deployment's own are no person's and have no row.
+    principal no provider's listing names and no provider answers is its own, in display-name
+    order — its own person, held by the platform. A person invited whose principal exists is the
+    inviting provider's: their one row is the invite's until they accept. A service principal and
+    the deployment's own are no person's and have no row.
     The roles of every row's principals are one ``principal_roles`` read; such a ``human``
     principal removed between the two reads is gone and has no row. A row's ``disabled``
     is derived True only when EVERY principal is disabled; its ``role`` is the one role every
@@ -136,8 +140,9 @@ async def list_members() -> MemberDirectory:
         principal_id for _, _, listing in listings for entry in listing.members for principal_id in entry.principal_ids
     ]
     listed = set(listed_ids)
+    unlisted = [row for row in principal_rows.values() if row["kind"] == "human" and row["user_id"] not in listed]
     platform_persons = sorted(
-        (row for row in principal_rows.values() if row["kind"] == "human" and row["user_id"] not in listed),
+        [row for row in unlisted if await member_claiming(row["user_id"]) is None],
         key=lambda row: (row["display_name"], row["user_id"]),
     )
     role_by_principal = await roles.principal_roles([*listed_ids, *(row["user_id"] for row in platform_persons)])

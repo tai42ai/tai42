@@ -17,12 +17,12 @@ import pytest
 pytest.importorskip("jq")
 
 import referencing.exceptions
-from tai42_contract.states.errors import AttachConflictError, TemplateValidationError
+from tai42_contract.states.errors import AttachConflictError, SchemaValidationError, TemplateValidationError
 from tai42_contract.states.models import StateTemplateDeclarations, StateTemplateDocument, StateTemplateParameter
 from tai42_contract.template import TemplatedText, TemplateRenderError
 
 from tai42_kit.compute import ComputeWorkerLostError
-from tai42_kit.states.templates import StateTemplate, attach_rules, validate_template
+from tai42_kit.states.templates import StateTemplate, attach_rules, compose_effective_schema, validate_template
 from tai42_kit.states.templates.attach_rules import (
     effective_parameters,
     validate_attach_declarations,
@@ -409,3 +409,43 @@ async def test_a_pool_fault_in_the_close_input_check_is_not_the_author_s_error(
     monkeypatch.setattr(attach_rules, "run_jq_first", _worker_lost)
     with pytest.raises(ComputeWorkerLostError):
         await _admit(_REASON_INPUT, {"reason": "late"})
+
+
+async def test_a_keyword_left_to_a_parameter_is_checked_at_the_attach() -> None:
+    template = validate_template(
+        template_doc(
+            schema={
+                "type": "object",
+                "properties": {
+                    "x": {"type": "string", "maxLength": {"$parameter": "most"}, "enum": {"$parameter": "of"}}
+                },
+            },
+            parameters={"most": {"schema": {"type": "integer"}}, "of": {"schema": {"type": "array"}}},
+        )
+    )
+    with pytest.raises(TemplateValidationError, match="attach parameter 'most' is invalid"):
+        await _validate(template, {"most": "ten", "of": ["a"]}, {})
+    await _validate(template, {"most": -1, "of": ["a"]}, {})
+    base = {"type": "object"}
+    with pytest.raises(
+        SchemaValidationError, match=r"attach of template 'demo' at .*: -1 is less than the minimum of 0"
+    ):
+        compose_effective_schema(base, [(template, ["box"], {"most": -1, "of": ["a"]})])
+    effective = compose_effective_schema(base, [(template, ["box"], {"most": 3, "of": ["a"]})])
+    assert effective["properties"]["box"]["properties"]["x"] == {"type": "string", "maxLength": 3, "enum": ["a"]}
+
+
+async def test_an_attach_value_under_a_decimal_limit_is_judged_by_its_text() -> None:
+    limit = {"type": "number", "multipleOf": 0.01}
+    template = validate_template(
+        template_doc(
+            schema={"type": "object", "properties": {"x": {"type": "number", "maximum": {"$parameter": "cap"}}}},
+            parameters={"cap": {"schema": limit}},
+            declarations={"schema": {"type": "object", "properties": {"rate": limit}}},
+        )
+    )
+    await _validate(template, {"cap": 19.99}, {"rate": 0.07})
+    with pytest.raises(TemplateValidationError, match=r"19\.999 is not a multiple of 0\.01"):
+        await _validate(template, {"cap": 19.999}, {})
+    with pytest.raises(TemplateValidationError, match=r"0\.075 is not a multiple of 0\.01"):
+        await _validate(template, {"cap": 1}, {"rate": 0.075})

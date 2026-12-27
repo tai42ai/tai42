@@ -8,14 +8,13 @@ blocked. An EXTERNAL question is answered through its callback URL, never here;
 ``read_open_interaction`` and ``answer_open_interaction`` hold the door's gates but
 that refusal, for the act that completes an external ask's own surface.
 
-The answer is validated through the shared ``check_answer``
-(``tai42_app.interactions.check_answer`` /
-:mod:`tai42_skeleton.interactions.answer_check`), the one check every door reaches. The
-reply-TTL clamp and the serializer-guarded claim live here because the router's still-handler
-callback door shares them (the store claim, the reply TTL). The router's HTTP-edge extractor
-reads/parses the request body (the byte cap → 413, invalid JSON, neither or both of ``answer`` and
-``answer_text`` → 400) and hands this operation the already-parsed ``answer`` value, or the
-person's typed reply as a :class:`PersonReply`, which the reply reader reads before the check.
+The answer is validated through the shared ``check_answer`` (``tai42_app.interactions.check_answer``
+/ :mod:`tai42_skeleton.interactions.answer_check`), the one check every door reaches. The
+serializer-guarded claim lives here because the router's still-handler callback door shares it. The
+router's HTTP-edge extractor reads/parses the request body (the byte cap → 413, invalid JSON,
+neither or both of ``answer`` and ``answer_text`` → 400) and hands this operation the already-parsed
+``answer`` value, or the person's typed reply as a :class:`PersonReply`, which the reply reader
+reads before the check.
 """
 
 from __future__ import annotations
@@ -54,8 +53,11 @@ from tai42_skeleton.interactions.reaction import (
     react,
 )
 from tai42_skeleton.interactions.readers import current_reader, refusal
-from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
-from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore
+from tai42_skeleton.interactions.settings import (
+    interactions_settings,
+    interactions_store_configured,
+)
+from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore, ttl
 from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.interactions.store.pending_order import PendingPosition
 from tai42_skeleton.interactions.withdrawal import (
@@ -120,15 +122,6 @@ class InteractionReactionResult(BaseModel):
     update: dict[str, Any]
 
 
-def _reply_ttl(request: InteractionRequest) -> int:
-    """Short TTL for the reply key ≈ the remaining timeout budget.
-
-    So a late answer to a timed-out question expires instead of resurrecting it.
-    """
-    remaining = int((request.timeout_at - datetime.now(UTC)).total_seconds())
-    return max(1, remaining)
-
-
 async def _claim_storable_answer(
     store: InteractionStore,
     r: Any,
@@ -164,6 +157,20 @@ async def _claim_storable_answer(
         )
     except UnstorableJsonError as exc:
         raise BadRequestError(str(exc)) from exc
+
+
+async def _let_the_run_go_on(
+    store: InteractionStore, r: Any, request: InteractionRequest, response: InteractionResponse
+) -> None:
+    """End the channel's hold on the question ``response`` just answered, then fire its run's continuation.
+
+    In that order, so the run's next question finds the conversation free. The run of a sync question goes on
+    as soon as its answer is recorded, so the ask that waits for the answer ends the hold itself.
+    """
+    if request.mode != "async":
+        return
+    await complete_owed_settle(r, store, request.interaction_id)
+    await fire_continuation_after_claim(r, store, request, response)
 
 
 async def _held_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
@@ -340,17 +347,14 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
         r,
         response,
         state.group_id,
-        _reply_ttl(state.request),
+        ttl.reply_ttl(state.request, interactions_settings().blocking_grace_seconds),
         continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
     if not claimed:
         await _refuse_lost_claim(store, r, interaction_id)
-    # This door claimed the answer: if the question is an async park, fire its
-    # stored continuation ONCE (the shared post-claim seam both answer doors run,
-    # so the fire happens exactly once regardless of which door claimed).
-    await fire_continuation_after_claim(r, store, state.request, response)
-    await complete_owed_settle(r, store, interaction_id)
+    # Only the door that claimed the answer comes here, so the run goes on once.
+    await _let_the_run_go_on(store, r, state.request, response)
 
 
 async def read_open_interaction(interaction_id: str) -> InteractionRequest:

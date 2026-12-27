@@ -30,7 +30,7 @@ from tai42_contract.states.errors import (
     TemplateValidationError,
     ValueValidationError,
 )
-from tai42_contract.states.models import AttachBody, WriteOrigin
+from tai42_contract.states.models import AttachBody, ConsumerRow, WriteOrigin
 from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -377,6 +377,26 @@ async def test_a_template_replace_waits_for_a_binding_save_and_is_judged_against
     assert current.reads == "free"
 
 
+async def test_a_state_delete_waits_for_a_binding_save_and_is_refused_by_its_binding(
+    svc: StatesService,
+) -> None:
+    written: list[ConsumerRow] = []
+
+    async def consumers(_state: str) -> list[ConsumerRow]:
+        return list(written)
+
+    svc.register_consumer_lister("hook", consumers)
+    await _declared(svc, (TEMPLATE, "free"))
+    async with saved_binding(door_app(svc), binding(templates=[TEMPLATE]), holder=hook_holder("status-hook")):
+        delete = asyncio.get_running_loop().create_task(svc.delete_declaration(STATE.name), context=_fresh_context())
+        await asyncio.sleep(0.01)
+        assert not delete.done()
+        written.append(ConsumerRow(kind="hook", name="status-hook"))
+    with pytest.raises(DeclarationInUseError, match="state 'alerts' is still bound by hook:status-hook"):
+        await asyncio.wait_for(delete, WAIT_TIMEOUT_S)
+    assert await svc.get_declaration(STATE.name) is not None
+
+
 # -- one region, many bindings --------------------------------------------------------------------
 
 
@@ -505,13 +525,15 @@ def _schedule_row(name: str, saved: StateBinding) -> dict[str, Any]:
 
 
 class _ImportTool:
-    """The schedule import tool: records each call's row names, and the write among the store's events."""
+    """The tools of a backend with no schedule: records each import's row names, and its write among the events."""
 
     def __init__(self, svc: StatesService) -> None:
         self._svc = svc
         self.calls: list[list[str]] = []
 
     async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
+        if key == schedules_section.SCHEDULE_EXPORT_TOOL:
+            return []
         fake_store(self._svc).events.append(("write",))
         self.calls.append([row["name"] for row in arguments["schedules"]])
         return {

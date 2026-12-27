@@ -523,8 +523,8 @@ async def drive_and_deliver(
     to the run that asked: the end of another run comes as a ``RunEnd``, takes neither and is delivered
     under that run's id (:func:`~tai42_skeleton.interactions.run_end.take_run_end`).
 
-    A receiver-less drive of a run addressed to a thread holds the run's working signal for its
-    whole body, and every drive first tells the signal the answer landed (``_state_resumed``).
+    A receiver-less drive of a run whose delivery names a route and an address holds the run's working
+    signal for its whole body, and every drive first tells the signal the answer landed (``_state_resumed``).
 
     The due record is cleared only AFTER a terminal is delivered, so a transient delivery failure
     leaves it for the reaper. A live receiver settles the park turn's held writes right after that
@@ -551,11 +551,14 @@ async def drive_and_deliver(
     # The run owes its user a reply while this receiver-less drive runs: hold its working signal
     # for the whole drive and delivery. A drive with a live receiver holds nothing; the receiver's
     # own signal covers it.
-    park_thread = park_context.thread if park_context is not None else None
+    answers = delivery.context or {} if delivery is not None else {}
+    route_name, client_address = answers.get("route_name"), answers.get("client_address")
     signal_ctx: AbstractContextManager[None] = (
         nullcontext()
-        if receives_outcome or run_delivery_id is None or delivery is None or park_thread is None
-        else working_signal.hold(run_completion_id(run_delivery_id), thread_id=park_thread)
+        if receives_outcome or run_delivery_id is None or route_name is None or client_address is None
+        else working_signal.hold(
+            run_completion_id(run_delivery_id), route_name=route_name, client_address=client_address
+        )
     )
     async with (
         serving_receiver(store, interaction_id, receives_outcome=receives_outcome) as received,

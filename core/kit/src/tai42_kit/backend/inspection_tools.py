@@ -65,7 +65,11 @@ class BackendInspection:
         raise self._unsupported("backend_active_tasks")
 
     async def reserved_tasks(self) -> dict[str, Any]:
-        """The tasks taken off the queue and waiting for a free worker slot."""
+        """The tasks due and not started yet.
+
+        Those a worker has taken and holds or, on a backend whose workers take none ahead, those
+        still waiting in the queue.
+        """
         raise self._unsupported("backend_reserved_tasks")
 
     async def scheduled_tasks(self) -> dict[str, float]:
@@ -156,7 +160,11 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
 
     @tool
     async def backend_reserved_tasks() -> dict[str, Any]:
-        """List the tasks taken off the queue and waiting for a free worker slot."""
+        """List the tasks due and not started yet.
+
+        Those a worker has taken and holds or, on a backend whose workers take none ahead, those
+        still waiting in the queue.
+        """
         return await inspection.reserved_tasks()
 
     @tool

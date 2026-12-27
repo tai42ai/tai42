@@ -107,20 +107,29 @@ class FetchingChannel(FakeChannel):
 
 @dataclass
 class Uploads:
-    """The media door's uploads: each one's record in ``store``, its bytes, the one picture, in ``blobs``."""
+    """The media door's uploads: each one's record in ``store``, its bytes in ``blobs``."""
 
     store: InboundMediaMetaStore
     blobs: InMemoryBytesStorage
 
     async def upload(self, named: str, principal: str, *, pending_for: float = 600) -> None:
         """A pending picture of ``principal``, ``pending_for`` seconds before its horizon."""
+        await self._put(named, principal, PICTURE, "image/png", "pic.png", MediaKind.IMAGE, pending_for)
+
+    async def upload_document(self, named: str, principal: str, data: bytes) -> None:
+        """A pending CSV of ``principal`` holding ``data``."""
+        await self._put(named, principal, data, "text/csv", "rows.csv", MediaKind.DOCUMENT, 600)
+
+    async def _put(
+        self, named: str, principal: str, data: bytes, mime: str, filename: str, kind: MediaKind, pending_for: float
+    ) -> None:
         await self.store.put(
             named,
-            mime="image/png",
-            size=len(PICTURE),
+            mime=mime,
+            size=len(data),
             sha256="abc",
-            filename="pic.png",
-            kind=MediaKind.IMAGE,
+            filename=filename,
+            kind=kind,
             storage_path=media_blob(named),
             pending=True,
             owner_channel_id="",
@@ -129,7 +138,7 @@ class Uploads:
             expiry_at=time.time() + pending_for,
             owner_principal=principal,
         )
-        await self.blobs.upload_bytes(media_blob(named), PICTURE)
+        await self.blobs.upload_bytes(media_blob(named), data)
 
     async def owned_by_a_record(self, named: str, message_id: str) -> None:
         """Make ``named`` the route's record ``message_id``'s own."""

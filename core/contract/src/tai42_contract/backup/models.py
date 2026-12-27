@@ -34,9 +34,11 @@ class BackupSectionInfo(BaseModel):
 class BackupSectionReport(BaseModel):
     """One section's import outcome — the typed result every importer returns.
 
-    The platform reads ONLY these fields: ``created``/``updated``/``skipped`` are
+    The platform carries ONLY these fields: ``created``/``updated``/``skipped`` are
     the per-record counts (``skipped`` is the per-record REJECTION count, each also
-    carried in ``errors``), ``errors`` is the per-record failure messages, and
+    carried in ``errors``), ``errors`` is the per-record failure messages, ``notes`` is the lines
+    for the person about what the restore did, in the importer's or its cascades' words, never
+    read by the platform, and
     ``fanout`` is the platform's own per-worker report for a section whose restore
     broadcasts a fleet eviction (``None`` for every section that does not), and
     ``recycle`` the fleet recycle roll a section's restore ran for a recycle-class env
@@ -67,6 +69,7 @@ class BackupSectionReport(BaseModel):
     updated: int = 0
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
     details: dict[str, Any] = Field(default_factory=dict)
     fanout: FanoutSummary | None = None
     recycle: RecycleRoll | None = None

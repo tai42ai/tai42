@@ -7,6 +7,7 @@ value inside ``aput``, read back by ``aget_tuple``'s document walk) and a pendin
 
 from __future__ import annotations
 
+import asyncio
 import operator
 import uuid
 from collections.abc import AsyncIterator
@@ -22,6 +23,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
+from tai42_kit.llm.checkpoint.envelope import KIT_ENVELOPE_ID
+from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
 from ._checkpoint_values import VALUES, Inner, Outer
 from ._delta_reducer import extend_with_writes
@@ -388,8 +391,6 @@ async def test_deleting_a_thread_removes_every_write_past_one_search_page(redis_
 
 
 async def test_a_delete_round_that_removes_nothing_raises(redis_saver: Any, monkeypatch) -> None:
-    from langgraph.checkpoint.redis.aio import AsyncRedisSaver
-
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointDeleteError
 
     thread_id = f"delete-{uuid.uuid4().hex}"
@@ -398,11 +399,11 @@ async def test_a_delete_round_that_removes_nothing_raises(redis_saver: Any, monk
     )
     await redis_saver.aput_writes(saved, [("v", 1)], task_id="task-1")
 
-    async def _removes_nothing(self: Any, thread_id: str) -> None:
-        return None
+    async def _removes_nothing(*_: Any) -> bool:
+        return True
 
     with monkeypatch.context() as patch:
-        patch.setattr(AsyncRedisSaver, "adelete_thread", _removes_nothing)
+        patch.setattr(GuardedAsyncRedisSaver, "_delete_whole", _removes_nothing)
         with pytest.raises(CheckpointDeleteError) as stuck:
             await redis_saver.adelete_thread(thread_id)
     assert str(stuck.value) == (
@@ -470,3 +471,45 @@ async def test_the_registry_hands_a_declared_waiting_view_on_real_redis() -> Non
         assert await reg.get_checkpointer("redis", url, ThreadRetention(2, 2)) is view
     finally:
         await reg.close_all()
+
+
+_SHAPED_AS_MARKERS: dict[str, Any] = {
+    "envelope": {"lc": 2, "type": "constructor", "id": list(KIT_ENVELOPE_ID), "args": ["datetime", "never"]},
+    "constructor": {"lc": 1, "type": "constructor", "id": ["nowhere", "Missing"], "kwargs": {}},
+    "bytes": {"__bytes__": "not base64"},
+    "send": {"__send__": True, "node": "n", "arg": 1},
+    "snapshot": {"__delta_snapshot__": True, "value": 1},
+}
+
+
+@pytest.mark.parametrize("name", list(_SHAPED_AS_MARKERS))
+async def test_data_shaped_as_a_stored_marker_reads_back_as_that_data(redis_saver: Any, name: str) -> None:
+    shaped = _SHAPED_AS_MARKERS[name]
+    value = {"plain": shaped, "nested": [{"in": shaped}]}
+    for got in await _round_trip(redis_saver, value):
+        assert got == value
+
+
+@pytest.mark.parametrize("name", list(_SHAPED_AS_MARKERS))
+async def test_data_shaped_as_a_stored_marker_inside_an_error_reads_back(redis_saver: Any, name: str) -> None:
+    error = NodeFailureError("failed", "n1")
+    error.details = _SHAPED_AS_MARKERS[name]  # pyright: ignore[reportAttributeAccessIssue]
+    for got in await _round_trip(redis_saver, error):
+        assert got.record["kwargs"]["details"] == _SHAPED_AS_MARKERS[name]
+
+
+async def test_a_delete_with_writes_landing_beside_it_ends_with_nothing_left_or_a_whole_checkpoint(
+    redis_saver: Any,
+) -> None:
+    thread_id = f"delete-{uuid.uuid4().hex}"
+    checkpoint = {**empty_checkpoint(), "channel_values": {"v": _PAD}, "channel_versions": {"v": "1"}}
+    metadata = {"source": "input", "step": 0, "parents": {}}
+    for _ in range(20):
+        await redis_saver.aput(_config(thread_id), checkpoint, metadata, {"v": "1"})
+        await asyncio.gather(
+            redis_saver.adelete_thread(thread_id),
+            redis_saver.aput(_config(thread_id), checkpoint, metadata, {"v": "1"}),
+        )
+        tup = await redis_saver.aget_tuple(_config(thread_id))
+        assert tup is None or tup.checkpoint["channel_values"] == {"v": _PAD}
+    await redis_saver.adelete_thread(thread_id)

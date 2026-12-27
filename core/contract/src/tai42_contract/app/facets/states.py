@@ -345,6 +345,10 @@ class AppStates(Protocol):
         stamps ``_trace`` under a traced attachment, and records one ``state_writes`` row with
         the touched paths and the completed origin. A replayed ``op_id`` returns
         ``applied=False`` without re-writing; guarded ops land in ``skipped``.
+
+        An ``op_id`` applies once per state and surviving subject: used on two states, or on two
+        subjects, it applies on each. A fold carries the folded subject's keys to the survivor, so
+        a repeat after it is still a repeat.
         """
         ...
 
@@ -393,8 +397,8 @@ class AppStates(Protocol):
         Its jq maps the record subtree (its ``.``) with ``$input`` bound to a template-relative op
         batch, rebased under the attachment path and applied through the same chokepoint as
         :meth:`apply` — so regimes, the
-        composing-shape guard, trace stamping and ``op_id`` idempotency all hold. ``name``
-        resolves as for :meth:`eval_template_jq`. An unknown name is a
+        composing-shape guard, trace stamping and ``op_id`` idempotency, in :meth:`apply`'s scope,
+        all hold. ``name`` resolves as for :meth:`eval_template_jq`. An unknown name is a
         :class:`~tai42_contract.states.StateNotFoundError`; an ambiguous unqualified name, an
         ``input``-purpose name, an evaluation failure or a wrong-shaped return is a
         :class:`~tai42_contract.states.ValueValidationError`.
@@ -409,8 +413,9 @@ class AppStates(Protocol):
         :meth:`apply_template_jq` (its outcome mapped onto the item's ``ApplyResult``) — over the
         SAME store transaction, so items on one subject read each other's uncommitted writes in
         order. Any item that raises rolls the WHOLE batch back and propagates loudly: no partial
-        write survives. ``op_id`` idempotency holds per item (a replayed key returns
-        ``applied=False`` without re-writing while its siblings land). The transaction's connection
+        write survives. ``op_id`` idempotency holds per item, in the scope :meth:`apply`
+        gives it (a replayed key returns ``applied=False`` without re-writing while its siblings
+        land). The transaction's connection
         stays hidden behind this seam — a door passes only the write set, never threads a
         connection. An empty list is a no-op returning ``[]``.
         """
@@ -451,9 +456,13 @@ class AppStates(Protocol):
     async def fold(
         self, state: str, subject: StateSubject, into: StateSubject, mode: str, *, origin: WriteOrigin
     ) -> dict[str, Any]:
-        """Fold ``subject`` into ``into`` and return the resulting canonical document.
+        """Fold ``subject`` into ``into`` and return the report of the merge, not the merged document.
 
-        ``mode`` decides how the documents combine. A self-fold, a cycle, a conflicting re-fold,
+        The report is ``{"mode", "from", "into", "already", "flattened"}`` — the two subjects each as
+        ``{"kind", "key"}``, whether the fold already stood, and the number of aliases moved onto
+        the survivor — and, for a ``merge`` that did not already stand, ``merged_members``, the
+        top-level members the survivor took. :meth:`read` answers the merged record. ``mode``
+        decides how the documents combine. A self-fold, a cycle, a conflicting re-fold,
         or a merge whose result fails the schema raises
         :class:`~tai42_contract.states.SubjectFoldError`; a retried fold to the same target is a quiet no-op.
         """

@@ -21,16 +21,16 @@ class Backend(ABC):
 
     Each backend declares its own drain bound (:attr:`drain_timeout`); the app
     announces it, together with its own shutdown bounds, when the process leaves,
-    so a fleet restart waits for the worker to finish its in-flight work rather
-    than reporting it timed out.
+    so a fleet restart waits for the launched runtime to stop rather than
+    reporting it timed out.
     """
 
     @property
     @abstractmethod
     def drain_timeout(self) -> float:
-        """How long, in seconds, this backend's worker may take to finish its in-flight work and exit when stopped.
+        """How long, in seconds, the launched runtime's body may take to return once asked to stop.
 
-        Read at call time, so a settings change applies to the next stop.
+        And the process to exit. Read at call time, so a settings change applies to the next stop.
         """
 
     @abstractmethod

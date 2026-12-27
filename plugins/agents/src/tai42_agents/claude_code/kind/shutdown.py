@@ -44,12 +44,20 @@ _STEP_FAILURES: Final = {
 
 
 def _read_absent(home: str) -> str:
-    """The script printing a word for each thing ``home`` is known not to hold; an unreadable folder prints none."""
+    """The script printing a word for each thing ``home`` is known not to hold.
+
+    A path that does not test as there is absent only where the nearest folder over it that does can be searched.
+    """
     record = shlex.quote(f"{engine_home(home)}/{PLACED_VALUES_FILE}")
     credentials = shlex.quote(credentials_home(home))
     return f"""\
-test -e {record} || echo record
-if test ! -e {credentials}; then echo credentials
+absent() {{
+  test ! -e "$1" || return 1
+  over=$(dirname "$1")
+  test -x "$over" || absent "$over"
+}}
+if absent {record}; then echo record; fi
+if absent {credentials}; then echo credentials
 elif files=$(find {credentials} ! -type d) && test -z "$files"; then echo credentials
 fi
 """

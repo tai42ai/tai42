@@ -17,8 +17,9 @@ from typing import Any
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
-from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts
+from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider, checkpoint_provider_facts
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
+from tai42_kit.llm.checkpoint.envelope import KIT_ENVELOPE_ID
 
 from ._checkpoint_store_params import checkpoint_store_conn_string, checkpoint_store_params
 
@@ -86,15 +87,78 @@ async def test_a_store_lists_the_threads_past_their_waiting_horizon(store: tuple
         await _cleanup(saver, ledger, sorted(mine))
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"lc": 2, "type": "constructor", "id": list(KIT_ENVELOPE_ID), "args": ["ref", "no digest"]},
+        {"lc": 1, "type": "constructor", "id": ["nowhere", "Missing"], "kwargs": {}},
+        {"__bytes__": "not base64"},
+        {"__send__": True, "node": "n", "arg": 1},
+    ],
+    ids=["envelope", "constructor", "bytes", "send"],
+)
+async def test_a_thread_holding_data_shaped_as_a_stored_marker_stops_no_listing(
+    store: tuple[str, Any, Any], marker: dict[str, Any]
+) -> None:
+    _provider, saver, ledger = store
+    now = datetime.now(UTC)
+    thread_id = f"stale-marker-{uuid.uuid4().hex[:10]}"
+    config: Any = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+    checkpoint = empty_checkpoint()
+    checkpoint["ts"] = (now - timedelta(hours=3)).isoformat()
+    version = saver.get_next_version(None, None)
+    checkpoint["channel_values"] = {"data": marker}
+    checkpoint["channel_versions"] = {"data": version}
+    try:
+        await saver.aput(config, checkpoint, _METADATA, {"data": version})
+        await _put(saver, f"{thread_id}-other", now - timedelta(hours=3))
+        listed = await ledger.stale_threads(saver, now=now, default_minutes=60)
+        if checkpoint_provider_facts(_provider).retention != "native_ttl":
+            assert {thread_id, f"{thread_id}-other"} <= set(listed)
+        assert (await saver.aget_tuple(config)).checkpoint["channel_values"] == {"data": marker}
+    finally:
+        await _cleanup(saver, ledger, [thread_id, f"{thread_id}-other"])
+
+
+async def test_a_thread_holding_data_shaped_as_a_reference_beside_a_shared_value_stops_no_listing(
+    store: tuple[str, Any, Any],
+) -> None:
+    """The shared value has the listing resolve the thread's references; the data is none of them."""
+    _provider, saver, ledger = store
+    now = datetime.now(UTC)
+    thread_id = f"stale-reference-{uuid.uuid4().hex[:10]}"
+    config: Any = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+    values: dict[str, Any] = {
+        "data": {"lc": 2, "type": "constructor", "id": list(KIT_ENVELOPE_ID), "args": ["ref", ["ab" * 32, 9, []]]},
+        "large": "a" * 200_000,
+    }
+    checkpoint = empty_checkpoint()
+    checkpoint["ts"] = (now - timedelta(hours=3)).isoformat()
+    version = saver.get_next_version(None, None)
+    checkpoint["channel_values"] = values
+    checkpoint["channel_versions"] = {"data": version, "large": version}
+    try:
+        await saver.aput(config, checkpoint, _METADATA, dict.fromkeys(values, version))
+        await _put(saver, f"{thread_id}-other", now - timedelta(hours=3))
+        listed = await ledger.stale_threads(saver, now=now, default_minutes=60)
+        if checkpoint_provider_facts(_provider).retention != "native_ttl":
+            assert {thread_id, f"{thread_id}-other"} <= set(listed)
+        assert (await saver.aget_tuple(config)).checkpoint["channel_values"] == values
+    finally:
+        await _cleanup(saver, ledger, [thread_id, f"{thread_id}-other"])
+
+
 async def test_a_naive_now_is_refused(store: tuple[str, Any, Any]) -> None:
     _provider, saver, ledger = store
     with pytest.raises(ValueError, match="timezone-aware"):
         await ledger.stale_threads(saver, now=datetime.now(UTC).replace(tzinfo=None), default_minutes=60)
 
 
-async def test_the_walk_pages_the_declared_lookup_and_sorts_the_ids() -> None:
+async def test_the_walk_pages_the_declared_lookup_and_sorts_the_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.llm.checkpoint.ledger import stale_threads_by_walk
 
+    # The process's one in-memory store, empty.
+    monkeypatch.setattr(checkpoint_provider("memory"), "_store", None)
     registry = CheckpointRegistry()
     try:
         saver = await registry.get_checkpointer("memory", None)

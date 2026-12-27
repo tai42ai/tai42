@@ -6,29 +6,35 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
 import threading
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import fakeredis
 import pytest
 from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import ReadOnlyError, ResponseError
+from redis.exceptions import ReadOnlyError
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until, poll_until_blocking
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    park_until,
+    park_until_blocking,
+    poll_until,
+    poll_until_blocking,
+    wait_reached,
+)
 
 import tai42_skeleton.app.bus as bus_module
 import tai42_skeleton.app.bus.life as life_module
-from tai42_skeleton.app.bus import OpOutcome, WorkerBus, WorkerKind, WorkerState, _PresenceValue
+from tai42_skeleton.app.bus import LastOp, OpOutcome, WorkerBus, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.life import _Heartbeat
 from tai42_skeleton.app.bus.models import WorkerRow
 from tai42_skeleton.app.bus.ops import ReloadConfig
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ..._fakes.kit_redis import KitFakeRedis
 from .conftest import (
     _make_nonmember_bus,
     _noop_op,
@@ -440,7 +446,8 @@ async def test_presence_writes_are_skipped_on_a_lost_claim(wire_bus_client: None
         await bus.mark_recycling()
         assert await client.get(bus._settings.presence_key(name)) is None  # the write was skipped
 
-        await bus._stamp_last_op(client, "reload_config", "applied")
+        bus._last_op = LastOp(op="reload_config", outcome="applied", at=now)
+        await bus._stamp_last_op(client)
         assert bus._presence.last_op is None  # not stamped — the write was skipped
     finally:
         await client.aclose()
@@ -584,6 +591,31 @@ async def test_a_second_departure_announce_writes_nothing_and_keeps_the_first_dr
         assert (row.state, row.drain_seconds) == (WorkerState.recycling, 630.0)
     finally:
         await _stop(task)
+
+
+async def test_a_cancelled_departure_announce_still_signals_and_the_cancel_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: signals.append((pid, sig)))
+    bus = make_bus()
+    announcing = asyncio.Event()
+    announced = asyncio.Event()
+
+    async def an_announce_in_flight() -> None:
+        announcing.set()
+        await park_until(announced)
+
+    monkeypatch.setattr(bus, "mark_recycling", an_announce_in_flight)
+    assert bus.decide_departure("a restart it owes") is None
+    departure = asyncio.create_task(bus.announce_departure())
+    await wait_reached(announcing, "the departure's announce")
+    departure.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await departure
+    assert signals == [(bus._pid, signal.SIGTERM)]
+    announced.set()
+    await bus.leaving_announced()
 
 
 # -- the life's end: after the subscription and the shutdown handlers ------------
@@ -732,76 +764,31 @@ async def test_leaving_the_census_leaves_the_keys_to_their_ttl_on_a_transport_er
     await probe.aclose()
 
 
-def _wire_a_presence_delete_raising(
-    monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer, error: Exception
-) -> None:
-    """Route the bus's next connections to a handle whose transaction (the presence delete) raises ``error``."""
-
-    @asynccontextmanager
-    async def ctx(client_cls: object, settings: object = None, **_k: object) -> AsyncIterator[KitFakeRedis]:
-        client = KitFakeRedis(server=server, decode_responses=True)
-
-        def pipeline(**_kw: object) -> Any:
-            class _Raising:
-                def delete(self, *_a: object) -> None:
-                    return None
-
-                def srem(self, *_a: object) -> None:
-                    return None
-
-                async def execute(self) -> None:
-                    raise error
-
-            return _Raising()
-
-        client.pipeline = pipeline  # type: ignore[method-assign]
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", ctx)
-
-
-async def test_leaving_the_census_leaves_the_row_to_its_ttl_on_a_presence_delete_transport_error(
-    wire_bus_client: None,
-    server: fakeredis.FakeServer,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    bus = make_bus(heartbeat_ttl=5.0)
-    task, ident = await _spawn_subscriber(bus, _noop_op)
-    settings = bus._settings
-    try:
-        await cancel_and_wait(task)
-        _wire_a_presence_delete_raising(
-            monkeypatch, server, RedisConnectionError("presence delete lost its connection")
-        )
-    finally:
-        with caplog.at_level(logging.WARNING):
-            await _stop(task)  # must NOT raise
-
-    assert any("presence delete for" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
-    assert bus._presence is None
-    probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
-    assert await probe.exists(settings.presence_key(ident.name)) == 1
-    await probe.aclose()
-
-
-async def test_leaving_the_census_raises_a_presence_delete_error_that_is_not_a_transport_error(
+async def test_leaving_the_census_never_deletes_the_row_of_the_life_that_takes_the_slot(
     wire_bus_client: None, server: fakeredis.FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Only a transport blip is left to the TTL; any other failure of a leave step is the stop's to raise.
-    bus = make_bus(heartbeat_ttl=5.0)
-    task, _ident = await _spawn_subscriber(bus, _noop_op)
+    # The next worker claims the slot and writes its row the moment the leaving one released it.
+    leaving = make_bus()
+    successor = make_bus()
+    task, ident = await _spawn_subscriber(leaving, _noop_op)
     await cancel_and_wait(task)
-    _wire_a_presence_delete_raising(monkeypatch, server, ResponseError("a server-side error on the delete"))
+    real_release = leaving._release_claim
+    successors: list[asyncio.Task[None]] = []
 
-    with pytest.raises(ResponseError, match="a server-side error on the delete"):
+    async def release_then_a_worker_takes_the_slot(r: Any, name: str) -> bool:
+        released = await real_release(r, name)
+        started, _ = await _spawn_subscriber(successor, _noop_op)
+        successors.append(started)
+        return released
+
+    monkeypatch.setattr(leaving, "_release_claim", release_then_a_worker_takes_the_slot)
+    try:
         await _stop(task)
-
-    assert _live_heartbeat_threads() == []
-    assert bus._presence is None
+        assert successor.identity.name == ident.name
+        rows = {row.name: row.generation for row in await successor.census()}
+        assert rows == {ident.name: ident.generation + 1}
+    finally:
+        await _stop(*successors)
 
 
 async def test_leaving_the_census_raises_a_claim_release_error_that_is_not_a_transport_error(

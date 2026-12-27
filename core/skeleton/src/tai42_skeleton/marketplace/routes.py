@@ -49,10 +49,11 @@ class ResolvedRoute:
 
 @dataclass(frozen=True)
 class OwnedRoute:
-    """One ``/api`` route the live registry already owns.
+    """One ``/api`` route the live registry already owns, or that the plugin being checked would own.
 
-    Its parsed ``shape`` and served ``methods``, the ``owner_label`` (``core`` or
-    ``plugin:<ref>``), the owning ``owner_ref`` (``None`` for core), and the registered
+    Its parsed ``shape`` and served ``methods``, the ``owner_label`` (``core``,
+    ``plugin:<ref>``, or the item for another route of the plugin being checked), the owning
+    ``owner_ref`` (``None`` for a route no installed plugin owns), and the registered
     ``path`` — the identity a candidate route is collision-checked against.
     """
 
@@ -181,33 +182,72 @@ def find_collisions(
     owned: Sequence[OwnedRoute],
     *,
     exclude_ref: str | None,
-) -> list[dict[str, Any]]:
-    """Each candidate route that collides with an already-owned route (shape overlap + method intersection).
+) -> dict[ResolvedRoute, dict[str, Any]]:
+    """Each candidate route that collides with an owned route or another candidate (shape overlap + shared method).
 
-    Reported as ``{item, full_path, methods, conflict_owner, conflict_path}``. Routes
+    Each with its row ``{item, full_path, methods, conflict_owner, conflict_path}``. Routes
     owned by ``exclude_ref`` are skipped — an update excludes the plugin's OWN
     currently-installed routes so a surviving route never self-collides. At most one
-    clash is reported per candidate (the first found).
+    clash is reported per candidate (the first found: an owned route, then a candidate).
     """
-    out: list[dict[str, Any]] = []
-    for route in routes:
-        candidate = parse_shape(route.full_path)
-        candidate_methods = frozenset(route.methods)
-        for owner in owned:
-            if exclude_ref is not None and owner.owner_ref == exclude_ref:
+    candidates = [
+        OwnedRoute(
+            shape=parse_shape(route.full_path),
+            methods=frozenset(route.methods),
+            owner_label=f"this plugin's item {route.item}",
+            owner_ref=None,
+            path=route.full_path,
+        )
+        for route in routes
+    ]
+    others = [owner for owner in owned if exclude_ref is None or owner.owner_ref != exclude_ref]
+    out: dict[ResolvedRoute, dict[str, Any]] = {}
+    for route, candidate in zip(routes, candidates, strict=True):
+        for owner in (*others, *candidates):
+            if owner is candidate:
                 continue
-            if collision(candidate, candidate_methods, owner.shape, owner.methods):
-                out.append(
-                    {
-                        "item": route.item,
-                        "full_path": route.full_path,
-                        "methods": list(route.methods),
-                        "conflict_owner": owner.owner_label,
-                        "conflict_path": owner.path,
-                    }
-                )
+            if collision(candidate.shape, candidate.methods, owner.shape, owner.methods):
+                out[route] = _collision_row(route, owner.owner_label, owner.path)
                 break
     return out
+
+
+def _collision_row(route: ResolvedRoute, conflict_owner: str, conflict_path: str) -> dict[str, Any]:
+    return {
+        "item": route.item,
+        "full_path": route.full_path,
+        "methods": list(route.methods),
+        "conflict_owner": conflict_owner,
+        "conflict_path": conflict_path,
+    }
+
+
+def reserved_prefix_rows(
+    routes: Sequence[ResolvedRoute],
+    reserved_prefixes: Sequence[str],
+) -> dict[ResolvedRoute, dict[str, Any]]:
+    """Each public route that resolves under a reserved never-public prefix, with its row.
+
+    The row is that of :func:`find_collisions`, the prefix its ``conflict_path``.
+    """
+    prefixes = {route: _reserved_prefix_of(route, reserved_prefixes) for route in routes}
+    return {
+        route: _collision_row(route, "reserved prefix", prefix)
+        for route, prefix in prefixes.items()
+        if prefix is not None
+    }
+
+
+def _reserved_prefix_of(route: ResolvedRoute, reserved_prefixes: Sequence[str]) -> str | None:
+    """The reserved never-public prefix the public ``route`` resolves under, or ``None``."""
+    if not route.public:
+        return None
+    # Canonicalize (dot-resolution + slash-collapse) BEFORE the prefix test so a
+    # non-canonical resolved path cannot dodge a reserved prefix it only falls
+    # under after normalization — "reserved always wins", matching the runtime
+    # verifier and the boot mount-map audit.
+    full_path = canonicalize_path(route.full_path)
+    return next((prefix for prefix in reserved_prefixes if under_prefix(full_path, prefix)), None)
 
 
 def reserved_public_offenders(
@@ -218,18 +258,7 @@ def reserved_public_offenders(
 
     A resolved path equal to a prefix or nested beneath it.
     """
-    offenders: list[ResolvedRoute] = []
-    for route in routes:
-        if not route.public:
-            continue
-        # Canonicalize (dot-resolution + slash-collapse) BEFORE the prefix test so a
-        # non-canonical resolved path cannot dodge a reserved prefix it only falls
-        # under after normalization — "reserved always wins", matching the runtime
-        # verifier and the boot mount-map audit.
-        full_path = canonicalize_path(route.full_path)
-        if any(under_prefix(full_path, prefix) for prefix in reserved_prefixes):
-            offenders.append(route)
-    return offenders
+    return [route for route in routes if _reserved_prefix_of(route, reserved_prefixes) is not None]
 
 
 def public_rows(routes: Sequence[ResolvedRoute]) -> list[dict[str, Any]]:

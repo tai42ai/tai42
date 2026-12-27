@@ -6,21 +6,21 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
 
 import orjson
 import pytest
-from arq.constants import abort_jobs_ss, in_progress_key_prefix, result_key_prefix
-from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError
+from arq.constants import abort_jobs_ss, in_progress_key_prefix, job_key_prefix, result_key_prefix
+from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError, serialize_result
 from tai42_contract.backend import IntervalCadence, ScheduledTask, ScheduleRecord, UnsupportedScheduleError
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.schedule_export import platform_schedule_export
 
-from tai42_backend_arq import inspection, scheduler
+from tai42_backend_arq import inspection, pool, scheduler
 from tai42_backend_arq.jobs import register_queue
 from tai42_backend_arq.schedule_store import ArqScheduleStore
-from tai42_backend_arq.settings import TaskFailedError
+from tai42_backend_arq.settings import TaskFailedError, arq_settings, job_serializer
 
 from .conftest import (
     SCHEDULE_OWNERSHIP,
@@ -30,8 +30,10 @@ from .conftest import (
     DeleteOnLockRedis,
     HangingJob,
     backend_tools,
+    built_worker,
     handle_of,
     submit_job,
+    unlocked_schedule,
 )
 
 _REFUSAL = "^backend 'arq' does not support backend_cancel_task without terminate for a running task$"
@@ -93,6 +95,62 @@ class _StatusJob:
         return _Job()
 
 
+async def _run_job(redis: Any, job_id: str, *, queue: str | None = None) -> None:
+    """A task a worker is running: queued, as arq keeps it until it ends, with its in-progress key."""
+    name = arq_settings().queue_name if queue is None else f"{arq_settings().queue_name}.{queue}"
+    await register_queue(redis, name)
+    await redis.enqueue_job("tool_execution", _job_id=job_id, _queue_name=name)
+    await redis.set(in_progress_key_prefix + job_id, b"1")
+
+
+async def _keep_result(
+    redis: Any,
+    job_id: str,
+    *,
+    queue: str | None = None,
+    function: str = "tool_execution",
+    success: bool = False,
+    result: Any = "x",
+    sent_ms: int = 0,
+) -> None:
+    """Store the result a worker of ``queue`` (the settings queue by default) keeps of a finished job."""
+    stored = serialize_result(
+        function,
+        (),
+        {},
+        1,
+        sent_ms,
+        success,
+        result,
+        0,
+        0,
+        job_id,
+        queue or arq_settings().queue_name,
+        job_id,
+        serializer=job_serializer,
+    )
+    assert stored is not None
+    await redis.set(result_key_prefix + job_id, stored)
+    if queue is not None and queue.startswith(f"{arq_settings().queue_name}."):
+        await register_queue(redis, queue)
+
+
+async def _due_schedule(*, next_run_in: float = 0.0) -> None:
+    """The stored schedule ``hourly``, its own job due ``next_run_in`` seconds from now."""
+    store = ArqScheduleStore()
+    await store.write(
+        ScheduleRecord(
+            name="hourly",
+            target_kind="tool",
+            target_name="t",
+            cadence=IntervalCadence(every=3600),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+        )
+    )
+    assert await store.update("hourly", cadence=None, next_run_at_ts=datetime.now(UTC).timestamp() + next_run_in)
+
+
 # -- task tools -------------------------------------------------------------------
 
 
@@ -106,40 +164,70 @@ async def test_active_tasks_lists_only_in_progress(arq_redis) -> None:
     assert await backend_tools().backend_active_tasks() == {running.job_id: {"status": "in_progress"}}
 
 
-async def test_active_tasks_are_ordered_by_id_whatever_the_scan_order(arq_redis, monkeypatch) -> None:
-    keys = [in_progress_key_prefix + job_id for job_id in ("job-b", "job-c", "job-a")]
-    for key in keys:
-        await arq_redis.set(key, b"1")
+async def test_active_tasks_are_ordered_by_id_across_the_queues(arq_redis) -> None:
+    for queue, job_id in (("gpu", "job-b"), (None, "job-c"), ("gpu", "job-a")):
+        await _run_job(arq_redis, job_id, queue=queue)
 
-    async def _scan(match: Any = None) -> Any:
-        for key in keys:
-            yield key.encode()
-
-    monkeypatch.setattr(arq_redis, "scan_iter", _scan)
     assert list(await backend_tools().backend_active_tasks()) == ["job-a", "job-b", "job-c"]
 
 
-async def test_active_tasks_reads_each_job_in_one_round_trip(arq_redis, monkeypatch) -> None:
-    await register_queue(arq_redis, f"{SETTINGS_QUEUE}.gpu")
-    for job_id in ("job-a", "job-b", "job-c"):
-        await arq_redis.set(in_progress_key_prefix + job_id, b"1")
+async def test_a_running_job_whose_definition_expired_is_still_listed_as_active(arq_redis, caplog) -> None:
+    """A definition kept for the job's ``expires`` only can end while the job runs."""
+    await _run_job(arq_redis, "job-a")
+    await arq_redis.delete(job_key_prefix + "job-a")
+
+    with caplog.at_level("WARNING", logger="tai42_backend_arq.jobs"):
+        assert list(await backend_tools().backend_active_tasks()) == ["job-a"]
+    assert caplog.records == []
+
+
+async def test_a_running_job_is_in_the_active_list_only(arq_redis) -> None:
+    waiting = await submit_job()
+    await _run_job(arq_redis, "running")
+
+    assert list(await backend_tools().backend_active_tasks()) == ["running"]
+    assert await backend_tools().backend_reserved_tasks() == {SETTINGS_QUEUE: [waiting.job_id]}
+
+
+@pytest.mark.parametrize("tool", ["backend_active_tasks", "backend_reserved_tasks", "backend_scheduled_tasks"])
+async def test_a_queue_is_listed_in_as_many_commands_whatever_its_length(arq_redis, monkeypatch, tool) -> None:
     trips: list[str] = []
-    command, pipeline = arq_redis.execute_command, arq_redis.pipeline
+    command = arq_redis.execute_command
 
     async def _command(*args: Any, **kwargs: Any) -> Any:
-        if args[0] != "SCAN":
-            trips.append(args[0])
+        trips.append(args[0])
         return await command(*args, **kwargs)
 
-    def _pipeline(*args: Any, **kwargs: Any) -> Any:
-        trips.append("pipeline")
-        return pipeline(*args, **kwargs)
-
+    for _ in range(20):
+        await submit_job()
     monkeypatch.setattr(arq_redis, "execute_command", _command)
-    monkeypatch.setattr(arq_redis, "pipeline", _pipeline)
 
-    assert len(await backend_tools().backend_active_tasks()) == 3
-    assert trips == ["pipeline"] * 3
+    await getattr(backend_tools(), tool)()
+
+    assert trips == ["SMEMBERS", "ZRANGE", "MGET"]
+
+
+@pytest.fixture
+def capped_connections(redis_url, settings_queue, monkeypatch) -> None:
+    """The enqueue connection's pool over the fake server, capped at five connections."""
+    monkeypatch.setenv("ARQ_REDIS_MAX_CONNECTIONS", "5")
+    reset_all_settings()
+
+
+async def test_a_queue_longer_than_the_connection_cap_is_listed(capped_connections) -> None:
+    waiting = {(await submit_job()).job_id for _ in range(30)}
+    deferred = {(await submit_job(countdown=60)).job_id for _ in range(30)}
+
+    assert set((await backend_tools().backend_reserved_tasks())[SETTINGS_QUEUE]) == waiting
+    assert set(await backend_tools().backend_scheduled_tasks()) == deferred
+
+
+async def test_more_failed_tasks_than_the_connection_cap_are_listed(capped_connections) -> None:
+    async with pool.arq_connection() as redis:
+        for n in range(30):
+            await _keep_result(redis, f"bad-{n}")
+
+    assert len(await backend_tools().backend_list_failed_tasks()) == 30
 
 
 async def test_reserved_and_scheduled_tasks_span_every_known_queue(arq_redis) -> None:
@@ -259,26 +347,110 @@ async def test_reserved_tasks_leave_out_a_job_finished_during_the_read_without_a
     assert [record for record in caplog.records if record.levelname == "WARNING"] == []
 
 
-async def test_list_failed_tasks_rows_carry_stored_failure_detail(bind_pool) -> None:
-    """Each failed row names the task and its stored failure detail: the
-    revived failure's stored repr, a revived abort's ``CancelledError``
-    message, or the repr of whatever else was stored."""
-    fake = AsyncMock()
-    fake.all_job_results = AsyncMock(
-        return_value=[
-            _job_result("ok-1", True),
-            _job_result("bad-1", False, result=TaskFailedError("ValueError", "ValueError('boom')", None)),
-            _job_result("bad-2", False, result=asyncio.CancelledError("CancelledError()")),
-            _job_result("bad-3", False, result="unable to serialize result"),
-        ]
-    )
-    bind_pool(fake)
+async def test_list_failed_tasks_rows_carry_stored_failure_detail(arq_redis) -> None:
+    """Each failed row names the task and its stored failure detail, in the order the tasks were
+    sent: the revived failure's stored repr, a revived abort's ``CancelledError`` message, or the
+    repr of whatever else was stored."""
+    await _keep_result(arq_redis, "bad-3", result="unable to serialize result", sent_ms=4)
+    await _keep_result(arq_redis, "ok-1", success=True, sent_ms=1)
+    await _keep_result(arq_redis, "bad-1", result=ValueError("boom"), sent_ms=2)
+    await _keep_result(arq_redis, "bad-2", result=asyncio.CancelledError(), sent_ms=3)
 
     assert await backend_tools().backend_list_failed_tasks() == [
         {"task_id": "bad-1", "error": "ValueError('boom')"},
         {"task_id": "bad-2", "error": "CancelledError()"},
         {"task_id": "bad-3", "error": "'unable to serialize result'"},
     ]
+
+
+# -- another deployment on the same Redis -------------------------------------------
+
+
+_FOREIGN_QUEUE = "ns-2:arq:queue"
+
+
+async def test_two_deployments_on_one_redis_list_only_their_own_tasks(arq_redis, monkeypatch) -> None:
+    for queue in (SETTINGS_QUEUE, _FOREIGN_QUEUE):
+        monkeypatch.setenv("ARQ_QUEUE_NAME", queue)
+        reset_all_settings()
+        await _run_job(arq_redis, f"runs on {queue}", queue="gpu")
+        await _keep_result(arq_redis, f"failed on {queue}", queue=f"{queue}.gpu")
+
+    for queue in (SETTINGS_QUEUE, _FOREIGN_QUEUE):
+        monkeypatch.setenv("ARQ_QUEUE_NAME", queue)
+        reset_all_settings()
+        assert list(await backend_tools().backend_active_tasks()) == [f"runs on {queue}"]
+        assert [row["task_id"] for row in await backend_tools().backend_list_failed_tasks()] == [f"failed on {queue}"]
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "finished"])
+async def test_a_task_of_another_deployment_is_not_found_and_not_cancelled(arq_redis, state) -> None:
+    if state == "finished":
+        await _keep_result(arq_redis, "theirs", queue=_FOREIGN_QUEUE)
+    else:
+        await arq_redis.enqueue_job("tool_execution", _job_id="theirs", _queue_name=_FOREIGN_QUEUE)
+    if state == "running":
+        await arq_redis.set(in_progress_key_prefix + "theirs", b"1")
+
+    assert await backend_tools().backend_cancel_task("theirs", terminate=True) == "Task theirs not found"
+    assert not await _marked(arq_redis, "theirs")
+
+
+async def test_a_finished_task_of_this_deployment_cannot_be_cancelled(arq_redis) -> None:
+    await _keep_result(arq_redis, "done", success=True)
+
+    assert await backend_tools().backend_cancel_task("done") == "Task done cannot be canceled (status: complete)"
+
+
+# -- a schedule's own job is no task ------------------------------------------------
+
+
+async def test_no_list_shows_a_schedule_s_own_job(arq_redis) -> None:
+    await _due_schedule()
+    own_job = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    assert await arq_redis.zscore(SETTINGS_QUEUE, own_job) <= datetime.now(UTC).timestamp() * 1000
+
+    assert await backend_tools().backend_reserved_tasks() == {SETTINGS_QUEUE: []}
+    await arq_redis.set(in_progress_key_prefix + own_job, b"1")
+    assert await backend_tools().backend_active_tasks() == {}
+    await _keep_result(arq_redis, own_job, function="task_scheduler", result=asyncio.CancelledError())
+    assert await backend_tools().backend_list_failed_tasks() == []
+
+
+@pytest.mark.parametrize("state", ["due", "running", "failed"])
+async def test_a_schedule_s_own_job_is_not_found_and_not_cancelled(arq_redis, state) -> None:
+    await _due_schedule()
+    own_job = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    if state == "running":
+        await arq_redis.set(in_progress_key_prefix + own_job, b"1")
+    if state == "failed":
+        await arq_redis.zrem(SETTINGS_QUEUE, own_job)
+        await _keep_result(arq_redis, own_job, function="task_scheduler")
+
+    assert await backend_tools().backend_cancel_task(own_job, terminate=True) == f"Task {own_job} not found"
+    assert not await _marked(arq_redis, own_job)
+
+
+# arq's own ``Worker.close`` closes its pool through redis-py's deprecated ``close``.
+@pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+async def test_an_edited_schedule_leaves_nothing_on_the_failed_list(queue, bind_pool, monkeypatch) -> None:
+    bind_pool(queue)
+    monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
+    await _due_schedule(next_run_in=3600)
+    replaced = (await queue.hget("arq:schedule:hourly", "job_id")).decode()
+    assert await ArqScheduleStore().update("hourly", cadence=IntervalCadence(every=7200), next_run_at_ts=None)
+    assert await _marked(queue, replaced)
+
+    async with built_worker("--poll-delay", "0.05") as runtime:
+        run = asyncio.ensure_future(runtime.run_on_loop())
+        async with asyncio.timeout(10):
+            while await queue.zscore(SETTINGS_QUEUE, replaced) is not None:
+                await asyncio.sleep(0.05)
+        runtime.request_drain()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    assert await backend_tools().backend_list_failed_tasks() == []
 
 
 def test_the_inspection_terminates() -> None:
@@ -289,6 +461,13 @@ async def _marked(redis: Any, job_id: str) -> bool:
     return await redis.zscore(abort_jobs_ss, job_id) is not None
 
 
+@pytest.fixture
+async def queued_j1(arq_redis) -> None:
+    """The task ``j1`` on the settings queue; the tests drive its handle with canned statuses."""
+    await arq_redis.enqueue_job("tool_execution", _job_id="j1", _queue_name=SETTINGS_QUEUE)
+
+
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_with_terminate_aborts_a_running_job(monkeypatch, arq_redis) -> None:
     """With ``terminate`` a running job is marked for abort; the revived ``CancelledError`` its
     result replays is arq's confirmed-abort verdict."""
@@ -369,6 +548,7 @@ async def test_cancel_task_without_terminate_never_marks_a_job_a_worker_claims_m
     assert not await _marked(arq_redis, job.job_id)
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_unconfirmed_reported(monkeypatch, arq_redis) -> None:
     """A wait ending without a stored outcome while the task still reads as live has no finished
     outcome to report: the request stays recorded, reported as requested-but-unconfirmed with the
@@ -384,6 +564,7 @@ async def test_cancel_task_unconfirmed_reported(monkeypatch, arq_redis) -> None:
 _IN_JOB_UNCONFIRMED = "Task j1 abort requested but not awaited inside a job, so not confirmed (status: queued)"
 
 
+@pytest.mark.usefixtures("queued_j1")
 @pytest.mark.parametrize(
     ("verdict", "reply"),
     [
@@ -405,6 +586,7 @@ async def test_cancel_task_inside_a_job_requests_the_abort_without_waiting(
     assert await _marked(arq_redis, "j1")
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_inside_a_job_reports_the_abort_unconfirmed_with_its_status(monkeypatch, arq_redis) -> None:
     jobs = _StatusJob({"j1": JobStatus.queued, "verdict:j1": TimeoutError()})
     monkeypatch.setattr(inspection, "job_handle", handle_of(jobs))
@@ -414,6 +596,7 @@ async def test_cancel_task_inside_a_job_reports_the_abort_unconfirmed_with_its_s
     assert out == _IN_JOB_UNCONFIRMED
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_inside_a_job_without_terminate_refuses_a_running_job(monkeypatch, arq_redis) -> None:
     await arq_redis.set(in_progress_key_prefix + "j1", b"1")
     monkeypatch.setattr(inspection, "job_handle", handle_of(_StatusJob({"j1": JobStatus.in_progress})))
@@ -431,6 +614,7 @@ def _fresh(statuses: dict[str, Any]) -> dict[str, Any]:
 _REVIVED = TaskFailedError("ValueError", "ValueError('boom')", None)
 
 
+@pytest.mark.usefixtures("queued_j1")
 @pytest.mark.parametrize(
     ("statuses", "reply"),
     [
@@ -475,6 +659,7 @@ async def test_cancel_task_inside_a_job_reports_a_task_finishing_during_the_requ
     assert inside == outside == reply
 
 
+@pytest.mark.usefixtures("queued_j1")
 @pytest.mark.parametrize("terminate", [False, True])
 @pytest.mark.parametrize(
     ("status", "reply"),
@@ -490,6 +675,7 @@ async def test_cancel_task_not_cancellable(monkeypatch, arq_redis, status, reply
     assert not await _marked(arq_redis, "j1")
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_wait_elapsed_reports_unconfirmed(monkeypatch, arq_redis) -> None:
     """arq's ``Job.result`` raises TimeoutError when the confirmation wait
     elapses; the tool reports requested-but-unconfirmed, with the status the job reached, instead of raising --
@@ -501,6 +687,7 @@ async def test_cancel_task_wait_elapsed_reports_unconfirmed(monkeypatch, arq_red
     assert out == "Task j1 abort requested but not confirmed (status: in_progress)"
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_revived_failure_replay_reports_failed_on_its_own(monkeypatch, arq_redis) -> None:
     """The wait polls the result key, so a stored FAILURE landing mid-wait
     replays out of the poll as its revived exception. A revived
@@ -522,6 +709,7 @@ async def test_cancel_task_revived_failure_replay_reports_failed_on_its_own(monk
     assert out == "Task j1 failed on its own before the abort could take effect: ValueError('boom')"
 
 
+@pytest.mark.usefixtures("queued_j1")
 @pytest.mark.parametrize(
     ("replay", "stored", "detail"),
     [
@@ -557,6 +745,7 @@ async def test_cancel_task_undetailed_failure_replay_reports_aborted_or_failed(
     assert out == f"Task j1 finished in failure after the abort request (aborted or failed on its own): {detail}"
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_exception_replay_without_stored_failure_reports_not_cancelable(
     monkeypatch, arq_redis
 ) -> None:
@@ -575,6 +764,7 @@ async def test_cancel_task_exception_replay_without_stored_failure_reports_not_c
     assert out == f"Task j1 cannot be canceled (status: {JobStatus.complete.value})"
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_job_vanishing_during_wait_reports_not_cancelable(monkeypatch, arq_redis) -> None:
     """A task whose stored outcome replays but then vanishes before the status
     re-check (result retention lapsing) is equally finished: gone, nothing to
@@ -590,6 +780,7 @@ async def test_cancel_task_job_vanishing_during_wait_reports_not_cancelable(monk
     assert await backend_tools().backend_cancel_task("j1", terminate=True) == "Task j1 not found"
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_own_cancellation_propagates_never_reads_as_aborted(monkeypatch, arq_redis) -> None:
     """A stored abort and a cancellation of the task CALLING the cancel both
     surface from the wait as ``CancelledError``. A cancelled cancel call must
@@ -603,6 +794,7 @@ async def test_cancel_task_own_cancellation_propagates_never_reads_as_aborted(mo
         await task
 
 
+@pytest.mark.usefixtures("queued_j1")
 @pytest.mark.parametrize(
     ("final_status", "reply"),
     [
@@ -622,6 +814,7 @@ async def test_cancel_task_success_replay_reports_not_cancelable(monkeypatch, ar
     assert await backend_tools().backend_cancel_task("j1", terminate=True) == reply
 
 
+@pytest.mark.usefixtures("queued_j1")
 async def test_cancel_task_real_wait_error_propagates(monkeypatch, arq_redis) -> None:
     jobs = _StatusJob({"j1": JobStatus.in_progress, "verdict:j1": ConnectionError("redis gone")})
     monkeypatch.setattr(inspection, "job_handle", handle_of(jobs))

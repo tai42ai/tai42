@@ -179,6 +179,10 @@ in each command's process group ends when the provider lets the group go and is 
 by the init process (PID 1); a container that runs the server as its PID 1 therefore
 needs an init.
 
+A command ends together with the `nsenter` process that entered the session's namespaces for it:
+where that process is killed, the command is killed too, so an exec reported as ended has no
+command still running.
+
 ## A command's input
 
 The provider writes a command's stdin while the command runs. A command that closes

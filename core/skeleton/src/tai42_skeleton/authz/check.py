@@ -74,9 +74,9 @@ def synthesize_path(op: OperationMetadata, call_arguments: dict[str, object]) ->
     A plain ``{name}`` value that carries ``/`` (a state record ``{key}`` — a thread key
     carries ``/``) is a single addressed segment: it is re-encoded so the slash stays
     INSIDE the segment, exactly as the raw-path record doors keep it, never split across
-    segments. A ``{name:path}`` value keeps its ``/`` as separators. Either way no value
-    may contribute an empty or ``.``/``..`` segment (checked per decoded segment);
-    anything else raises :class:`PermissionDeniedError`.
+    segments. A ``{name:path}`` value keeps its ``/`` as separators. A ``%`` in either is
+    data. No value may contribute an empty or ``.``/``..`` segment; one that would raises
+    :class:`PermissionDeniedError`.
     """
     if op.route_template is None:
         raise ValueError(f"operation {op.name!r} has no route template; it was never registered as a route")
@@ -86,14 +86,13 @@ def synthesize_path(op: OperationMetadata, call_arguments: dict[str, object]) ->
         if param not in call_arguments:
             raise PermissionDeniedError(f"access denied: missing path argument {param!r} for {op.name!r}")
         value = str(call_arguments[param])
-        if any(segment in _UNSAFE_SEGMENTS for segment in value.split("/")):
+        # A ``:path`` parameter's ``/`` are genuine separators; a plain one's are data.
+        segments = value.split("/") if match.group(2) == _MULTI_SEGMENT_CONVERTER else [value]
+        if any(segment in _UNSAFE_SEGMENTS for segment in segments):
             raise PermissionDeniedError(f"access denied: path argument {param!r} for {op.name!r} is not a path segment")
-        if match.group(2) == _MULTI_SEGMENT_CONVERTER:
-            # A ``:path`` parameter's ``/`` are genuine separators, not data.
-            return value
-        # A plain segment: re-encode reversibly so a data slash stays one segment, matching
-        # the canonical form ``request_canonical_path`` builds from the raw request path.
-        return value.replace("%", "%25").replace("/", "%2F")
+        # Re-encoded reversibly, matching the canonical form ``request_canonical_path``
+        # builds from the raw request path.
+        return "/".join(segment.replace("%", "%25").replace("/", "%2F") for segment in segments)
 
     return _PATH_PARAM.sub(_sub, op.route_template)
 
@@ -244,7 +243,7 @@ async def check(
 
     # An identity the execution-identity builder built (it alone carries a fingerprint)
     # rather than the request-scope caller; keys several terms of the shared tail.
-    is_execution_fire = caller_identity.key_fingerprint is not None
+    is_built = caller_identity.key_fingerprint is not None
 
     # The one target every layer of the tail keys on — its canonical form, the SAME
     # ``.request.path`` the HTTP edge's jq reads — pinned to the operation's OWN registered
@@ -267,7 +266,7 @@ async def check(
         path=path,
         method=method,
         route=route,
-        is_execution_fire=is_execution_fire,
+        is_built=is_built,
     )
 
 
@@ -279,14 +278,14 @@ async def _authorize_pinned_route(
     path: str,
     method: str,
     route: RouteMetadata,
-    is_execution_fire: bool,
+    is_built: bool,
 ) -> None:
     """Run the post-pin authorization tail over a target already resolved to ``path``, ``method`` and ``route``.
 
     ``path`` is the canonical target. The ONE spelling of the HTTP edge's decision
-    downstream of the route pin. ``is_execution_fire`` is the caller's to decide; it keys
-    the deleted-principal refusal, the fingerprint re-assert, the live effective-scope
-    derivation and the token-free-evaluable re-assert. Returns on an allow; raises
+    downstream of the route pin. ``is_built`` is the caller's to decide; it keys the
+    fingerprint re-assert and the live effective-scope derivation, and, for an identity no
+    request bound, the token-free-evaluable re-assert. Returns on an allow; raises
     :class:`PermissionDeniedError` on a deny, and never grants on a read fault.
     """
     # The store's policy VERSION, read ONCE and threaded through EVERY versioned read
@@ -309,9 +308,9 @@ async def _authorize_pinned_route(
     public = ac_settings.public_resource_id
 
     # 2. Standing + live context + scopes, pinned to ``version``.
-    principal = await _resolve_principal_policies(enforcer, caller_identity, user_id, version, is_execution_fire)
+    principal = await _resolve_principal_policies(enforcer, caller_identity, user_id, version, is_built)
 
-    scopes = _pinned_scope_set(caller_identity, principal.standing, is_execution_fire)
+    scopes = _pinned_scope_set(caller_identity, principal.standing, is_built)
     # Publicness (the public id ALONE — deny wins) relaxes the SCOPE test alone; the policy,
     # jq and LEVEL passes still run. A route declaring ``any_authenticated`` is reachable by
     # any authenticated identity whatever its scopes, as the HTTP resource guard admits it
@@ -321,7 +320,8 @@ async def _authorize_pinned_route(
         _assert_scope_covers(resource_ids, scopes, public)
 
     # 3. The jq policy fences over the canonical path.
-    await _enforce_pinned_conditions(enforcer, user_id, path, method, principal, scopes, is_execution_fire)
+    token_free = is_built and not caller_identity.is_request
+    await _enforce_pinned_conditions(enforcer, user_id, path, method, principal, scopes, token_free)
 
     # 4. The per-tag LEVEL pass over the pinned route.
     await _enforce_pinned_tag_level(
@@ -376,22 +376,22 @@ async def _resolve_principal_policies(
     caller_identity: CallerIdentity,
     user_id: str,
     version: int,
-    is_execution_fire: bool,
+    is_built: bool,
 ) -> _PinnedPrincipal:
     """Resolve the caller's standing and live context pinned to ``version``.
 
     One order for every door (:func:`~tai42_skeleton.access_control.standing.resolve_standing`):
     a principal with no policy (what a deleted key reads as) or a disabled one is denied; a
-    fire's bound per-mint fingerprint is re-asserted against the LIVE policy on every dispatch,
-    so a within-fire revoke+remint of the same ``user_id`` is denied rather than authorized
-    against the reminted key's grants; the owner the stored policy names must be the owner
+    built identity's bound per-mint fingerprint is re-asserted against the LIVE policy on every
+    dispatch, so a revoke+remint of the same ``user_id`` meanwhile is denied rather than
+    authorized against the reminted key's grants; the owner the stored policy names must be the owner
     the caller's claims carry, and must exist and be enabled. A read fault denies fail-closed.
     """
     # The caller's verified token claims; empty only on the internal/direct-construction
     # path, matching a request that carried no claims.
     claims: dict[str, Any] = dict(caller_identity.claims) if caller_identity.claims is not None else {}
     bound_fingerprint: str | None = None
-    if is_execution_fire:
+    if is_built:
         bound_fingerprint = caller_identity.key_fingerprint
         if bound_fingerprint is None:
             # An invariant breach: a gate-on execution identity always carries one — ""
@@ -417,16 +417,16 @@ async def _resolve_principal_policies(
     return _PinnedPrincipal(standing=standing, context=context, claims=claims)
 
 
-def _pinned_scope_set(caller_identity: CallerIdentity, standing: Standing, is_execution_fire: bool) -> list[str]:
+def _pinned_scope_set(caller_identity: CallerIdentity, standing: Standing, is_built: bool) -> list[str]:
     """Return the scope set for the decision.
 
-    On the request path this CONSUMES the auth backend's already-decided effective scopes
-    (owner-attenuated), never re-deriving the attenuation; it falls back to the caller's own
-    policy scopes only when none was carried. A background fire carries no attenuation
+    For the request-scope caller this CONSUMES the auth backend's already-decided effective
+    scopes (owner-attenuated), never re-deriving the attenuation; it falls back to the caller's
+    own policy scopes only when none was carried. A built identity carries no attenuation
     decision, so the set is the one its standing derived from the policies just read live —
     narrowing a running key's scopes denies its very next dispatch.
     """
-    if is_execution_fire:
+    if is_built:
         return standing.effective_scopes
     if caller_identity.effective_scopes is not None:
         return list(caller_identity.effective_scopes)
@@ -450,7 +450,7 @@ async def _enforce_pinned_conditions(
     method: str,
     principal: _PinnedPrincipal,
     scopes: list[str],
-    is_execution_fire: bool,
+    token_free: bool,
 ) -> None:
     """Enforce the jq policy fences over the canonical path, keyed on {"method", "path"}.
 
@@ -459,9 +459,9 @@ async def _enforce_pinned_conditions(
     owner's as a SEPARATE pass over the OWNER's policy_data + scopes. Two sequential
     enforce calls are semantically AND; never concatenate the jq strings.
 
-    A fire presents no token, so its ``.identity`` carries only the stored owner claim; each
-    rendered condition is re-asserted token-free-evaluable before being enforced. An ordinary
-    request carries full claims and skips this.
+    A background run presents no token, so its ``.identity`` carries only the stored owner
+    claim; with ``token_free`` each rendered condition is re-asserted token-free-evaluable
+    before being enforced. A request's identity carries the full claims and skips this.
     """
     passes = jq_passes(
         principal.standing,
@@ -474,7 +474,7 @@ async def _enforce_pinned_conditions(
     try:
         for jq_pass in passes:
             rendered = await _render_condition(jq_pass.condition, principal=jq_pass.principal)
-            if is_execution_fire and rendered.text and jq_pass.condition is not None:
+            if token_free and rendered.text and jq_pass.condition is not None:
                 await _assert_execution_condition_evaluable(
                     rendered.text, principal=jq_pass.principal, template_id=jq_pass.condition.id
                 )

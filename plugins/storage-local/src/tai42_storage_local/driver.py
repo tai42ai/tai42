@@ -33,14 +33,26 @@ _NO_DIRECTORY_ON_THE_WAY: Final = (errno.ENOTDIR, errno.ELOOP)
 
 
 @contextmanager
+def _too_long_refused(path: str) -> Iterator[None]:
+    """Raise ``ValueError`` naming ``path`` where the filesystem takes no name that long, never with the host path."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise
+        raise ValueError(f"Path {path} is too long for the filesystem of the storage root") from exc
+
+
+@contextmanager
 def _missing_unless_object(path: str) -> Iterator[None]:
     """Raise ``FileNotFoundError`` naming ``path`` where the filesystem finds no file there.
 
     Nothing there, a directory, a path under a file and a link the kernel cannot follow all
-    answer so, never with the host path.
+    answer so, never with the host path. A path too long for the filesystem is a ``ValueError``.
     """
     try:
-        yield
+        with _too_long_refused(path):
+            yield
     except OSError as exc:
         if exc.errno not in (errno.ENOENT, errno.EISDIR, *_NO_DIRECTORY_ON_THE_WAY):
             raise
@@ -67,17 +79,19 @@ class AsyncLocalDriver:
         entries cannot become a file, and an id beneath an id held as a file or any other
         non-directory cannot be made; either raises :class:`StoragePathConflictError` naming the
         stored ids in the way. An id naming an empty leftover directory tree has that tree
-        removed. Missing parents are made where ``create_dirs`` is set. Each pass reads every
-        entry by itself and runs again only where one of its system calls contradicts an earlier
-        one of the same pass, so a pass over a tree no other actor changes always ends.
+        removed. Missing parents are made where ``create_dirs`` is set. A path too long for the
+        filesystem raises ``ValueError`` naming it. Each pass reads every entry by itself and runs
+        again only where one of its system calls contradicts an earlier one of the same pass, so a
+        pass over a tree no other actor changes always ends.
         """
         root, target = self._resolve(path)
         if target == root:
             raise ValueError(f"Refusing to remove the storage root (path resolves to it): {path}")
         while True:
             self._root_stands(root)
-            if self._parents_stand(root, target, path) and self._target_id_free(root, target, path):
-                return target
+            with _too_long_refused(path):
+                if self._parents_stand(root, target, path) and self._target_id_free(root, target, path):
+                    return target
 
     def _root_stands(self, root: Path) -> None:
         """Refuse a root that is no directory, making a missing one where ``create_dirs`` is set.
@@ -376,21 +390,30 @@ class AsyncLocalDriver:
 
         A ``directory`` is resolved under the root first (an escape or a path resolving
         to the root itself raises ``ValueError``) and only its subtree is walked; a
-        directory that does not exist, or names a file, holds no objects and answers ``[]``.
+        directory that does not exist, or names a file, holds no objects and answers ``[]``,
+        and so does one removed during the walk. A directory that cannot be read raises its
+        error, and a ``directory`` too long for the filesystem ``ValueError``.
         """
+
+        def _raise_unless_gone(error: OSError) -> None:
+            if error.errno not in (errno.ENOENT, *_NO_DIRECTORY_ON_THE_WAY):
+                raise error
 
         def _walk() -> list[str]:
             root = Path(self.root_path).resolve()
             if directory is None:
                 start = root
+                stands = start.is_dir()
             else:
                 root, start = self._resolve(directory_prefix(directory).rstrip("/"))
                 if start == root:
                     raise ValueError(f"Directory {directory} resolves to the storage root")
+                with _too_long_refused(directory):
+                    stands = start.is_dir()
             results: list[str] = []
-            if not start.is_dir():
+            if not stands:
                 return results
-            for dirpath, dirnames, files in os.walk(start):
+            for dirpath, dirnames, files in os.walk(start, onerror=_raise_unless_gone):
                 if Path(dirpath) == root and PARTIAL_UPLOADS_DIRECTORY in dirnames:
                     dirnames.remove(PARTIAL_UPLOADS_DIRECTORY)
                 for file in files:

@@ -43,6 +43,7 @@ from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientToolError
 
 from tai42_kit.media import holds_media_content
+from tai42_kit.utils.lc.open_arguments_tool import OpenArgumentsTool
 
 __all__ = [
     "DuplicateToolNameError",
@@ -175,8 +176,8 @@ def current_tool_call_id() -> str | None:
     return _tool_call_id.get()
 
 
-class _PlatformTool(StructuredTool):
-    """A ``StructuredTool`` that keeps the id of the model's call for what the handle runs."""
+class _PlatformTool(OpenArgumentsTool):
+    """A tool that keeps the id of the model's call for what the handle runs."""
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002 the library's name
         """Run the handle on ``input``, the model's tool call or its arguments alone."""
@@ -211,7 +212,7 @@ def preset_tool_handle(preset: PresetSpec, call: ToolCall) -> StructuredTool:
 
 
 def preset_arguments_schema(preset: PresetSpec, base_schema: dict[str, Any]) -> dict[str, Any]:
-    """The arguments ``preset`` takes: its base tool's ``base_schema`` less the fixed kwargs.
+    """The arguments ``preset`` takes: its base tool's ``base_schema`` less the fixed kwargs, its definitions kept.
 
     A ``required`` that is not a list of names raises ``TypeError``.
     """
@@ -225,4 +226,5 @@ def preset_arguments_schema(preset: PresetSpec, base_schema: dict[str, Any]) -> 
         key: value for key, value in base_schema.get("properties", {}).items() if key not in preset.fixed_kwargs
     }
     required = [name for name in base_required if name in properties]
-    return {"type": "object", "properties": properties, "required": required}
+    definitions = {key: base_schema[key] for key in ("$defs", "definitions") if key in base_schema}
+    return {"type": "object", **definitions, "properties": properties, "required": required}

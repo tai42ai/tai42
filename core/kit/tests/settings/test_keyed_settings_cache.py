@@ -61,6 +61,23 @@ def test_reset_all_settings_drops_every_entry() -> None:
     assert calls == ["one", "one"]
 
 
+def test_a_value_read_before_a_reset_is_not_kept_after_it() -> None:
+    source = {"value": "old"}
+    in_read = [reset_all_settings]
+
+    @keyed_settings_cache
+    def accessor(key: str) -> str:
+        value = source["value"]
+        while in_read:
+            # The configuration changes and is reset between this read and its return.
+            source["value"] = "new"
+            in_read.pop()()
+        return f"{key} {value}"
+
+    assert accessor("one") == "one old"
+    assert accessor("one") == "one new"
+
+
 def test_the_clear_is_registered_under_the_accessor_name() -> None:
     @keyed_settings_cache
     def named_accessor(key: str) -> str:

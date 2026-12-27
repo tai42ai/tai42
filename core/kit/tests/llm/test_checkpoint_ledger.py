@@ -12,13 +12,13 @@ import aiosqlite
 import fakeredis
 import pytest
 
-from tai42_kit.llm.checkpoint import ThreadRetention
+from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider
 from tai42_kit.llm.checkpoint import ledger as ledger_mod
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.llm.checkpoint.ledger import mark_threads_active, mark_threads_finished
 from tai42_kit.llm.checkpoint.stores.memory import MemoryFinishedThreadLedger
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_FINISHED_THREADS_KEY, RedisFinishedThreadLedger
-from tai42_kit.llm.checkpoint.stores.sqlite import SqliteFinishedThreadLedger
+from tai42_kit.llm.checkpoint.stores.sqlite import SqliteFinishedThreadLedger, SqliteHandle
 from tai42_kit.settings import reset_all_settings
 
 from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
@@ -34,7 +34,7 @@ async def _memory_ledger(_tmp: Path) -> AsyncIterator[Any]:
 async def _sqlite_ledger(tmp: Path) -> AsyncIterator[Any]:
     conn = await aiosqlite.connect(str(tmp / "ledger.db"))
     try:
-        ledger = SqliteFinishedThreadLedger(conn)
+        ledger = SqliteFinishedThreadLedger(SqliteHandle(conn))
         await ledger.setup()
         await ledger.setup()  # idempotent
         yield ledger
@@ -235,19 +235,21 @@ async def test_marks_land_in_the_deployment_store_by_default(monkeypatch):
         reset_all_settings()
 
 
-async def test_a_per_run_provider_reaches_that_store_ledger_with_the_default_conn_string(monkeypatch, tmp_path):
+async def test_a_per_run_provider_reaches_that_store_ledger_alone(monkeypatch, tmp_path):
     db = await _sqlite_conn(tmp_path)
+    # The process's one in-memory store, empty.
+    monkeypatch.setattr(checkpoint_provider("memory"), "_store", None)
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT", "memory")
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_CONN_STRING", db)
     reset_all_settings()
     registry = checkpoint_registry()
     try:
-        await mark_threads_finished(["run-thread"], provider="sqlite")
+        await mark_threads_finished(["run-thread"], provider="sqlite", conn_string=db)
         sqlite_ledger = await registry.ledger("sqlite", db)
         memory_ledger = await registry.ledger("memory", db)
         assert await sqlite_ledger.finished_before(_past_due(), limit=10) == ["run-thread"]
         assert await memory_ledger.finished_before(_past_due(), limit=10) == []
-        await mark_threads_active(["run-thread"], provider="sqlite")
+        await mark_threads_active(["run-thread"], provider="sqlite", conn_string=db)
         assert await sqlite_ledger.finished_before(_past_due(), limit=10) == []
     finally:
         await registry.close_all()
@@ -284,7 +286,7 @@ async def test_a_store_error_propagates(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT", "sqlite")
     reset_all_settings()
     try:
-        with pytest.raises(ValueError, match="sqlite checkpoint provider requires a conn_string"):
+        with pytest.raises(ValueError, match="LLM_PROVIDER_CHECKPOINT_CONN_STRING"):
             await mark_threads_finished(["t"])
     finally:
         reset_all_settings()

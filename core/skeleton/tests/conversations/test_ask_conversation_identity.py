@@ -92,7 +92,8 @@ def _turn() -> Iterator[None]:
         thread=route_thread_id(_channel_route().route_name, _PARTICIPANT),
         turn_id="turn-1",
     )
-    address = DeliveryAddress(tool=DELIVER_TOOL_COMPLETION_NAME, context={"message_id": "turn-1"})
+    binding = {"route_name": _channel_route().route_name, "client_address": _PARTICIPANT, "message_id": "turn-1"}
+    address = DeliveryAddress(tool=DELIVER_TOOL_COMPLETION_NAME, context=binding)
     with state_context(context), run_delivery(RunDelivery("rd-turn", address)):
         yield
 

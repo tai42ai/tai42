@@ -4,7 +4,8 @@ The act is no command: it needs the compute up, and the wake that brings it up i
 the log is taken first, then the state decides — ``opening`` waits for the open, ``expired`` serves a
 get and a listing and refuses a put, ``closing`` and ``closed`` refuse — then ``last_files_at`` is
 written and the compute read: ``running`` is served, any other has a ``wake`` written and the route
-waits for its end on the log, the state read again once the compute is up. ``last_files_at`` is written every
+waits for its end on the log, the state read again once the compute is up; a kind that is not installed is refused
+before the ``wake``, which nothing would execute. ``last_files_at`` is written every
 third of the session's idle limit while the transfer runs and when it ends.
 """
 
@@ -46,6 +47,7 @@ from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail, state_read
 from tai42_skeleton.sessions.event_wait import WaitSessionRemovedError, first_event_after
+from tai42_skeleton.sessions.kind_registry import installed_kind
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.store import mark_files_act, newest_event_seq, read_record
 from tai42_skeleton.sessions.writes import session_write
@@ -101,6 +103,8 @@ async def _waited(session_id: str, after: int, ends: Any) -> LoggedEvent:
 async def _wake(record: SessionRecord, after: int) -> None:
     """Write the ``wake`` and wait on the log for its end; its failure or refusal answers the door's ``409``."""
     session_id = record.id
+    if installed_kind(record.kind) is None:
+        raise ConflictError(f"session {session_id} is asleep and cannot wake: kind {record.kind} is not installed")
     try:
         async with session_write() as write:
             await write.write_command(session_id, "wake", {})

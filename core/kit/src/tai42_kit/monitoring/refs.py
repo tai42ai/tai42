@@ -8,6 +8,7 @@ is refused, so a decoded marker was always written by the writer.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
@@ -20,7 +21,9 @@ from tai42_contract.monitoring import (
 )
 
 if TYPE_CHECKING:
-    from tai42_contract.monitoring import MonitoringObservation, MonitoringReader
+    from collections.abc import Mapping
+
+    from tai42_contract.monitoring import MonitoringObservation, MonitoringReader, MonitoringTrace
 
 __all__ = [
     "PayloadRefValue",
@@ -29,6 +32,7 @@ __all__ = [
     "is_payload_ref",
     "payload_ref",
     "resolve_refs",
+    "resolve_trace_refs",
     "unrecorded",
 ]
 
@@ -109,7 +113,34 @@ async def resolve_refs(value: Any, reader: MonitoringReader, *, trace_id: str, m
     chain deeper than ``max_depth`` raise ``PayloadRefUnresolvedError``; the unrecorded
     marker and every other value are returned unchanged.
     """
-    return await _Resolver(reader, max_depth).resolve(value, trace_id, 0)
+    return await _Resolver(reader, max_depth, {}).resolve(value, trace_id, 0)
+
+
+async def resolve_trace_refs(
+    trace: MonitoringTrace, reader: MonitoringReader, *, max_depth: int = 32
+) -> MonitoringTrace:
+    """Return ``trace`` with every reference in its observations' input and output resolved.
+
+    A reference to one of the trace's own records is resolved without a read, so ``trace`` must carry its payloads;
+    a record of another trace is fetched once. The trace's own ``input`` and ``output`` stay as recorded, and a value
+    holding no reference is returned as it is. What :func:`resolve_refs` refuses raises ``PayloadRefUnresolvedError``
+    here too.
+    """
+    observations = trace.observations
+    resolver = _Resolver(reader, max_depth, {(trace.id, o.id): o for o in observations})
+    resolved: list[Any] = []
+    for o in observations:
+        resolved.append(await resolver.resolve([o.input, o.output], trace.id, 0))
+        # A reference into the trace itself never suspends, so the loop is yielded here.
+        await asyncio.sleep(0)
+    return trace.model_copy(
+        update={
+            "observations": [
+                o.model_copy(update={"input": input_, "output": output})
+                for o, (input_, output) in zip(observations, resolved, strict=True)
+            ]
+        }
+    )
 
 
 def _parse_ref(value: Any) -> PayloadRef:
@@ -145,19 +176,32 @@ def _step(current: Any, part: str) -> Any:
 
 
 class _Resolver:
-    def __init__(self, reader: MonitoringReader, max_depth: int) -> None:
+    def __init__(
+        self, reader: MonitoringReader, max_depth: int, known: Mapping[tuple[str, str], MonitoringObservation]
+    ) -> None:
         self._reader = reader
         self._max_depth = max_depth
-        self._cache: dict[tuple[str, str], MonitoringObservation] = {}
+        self._cache = dict(known)
 
     async def resolve(self, value: Any, trace_id: str, depth: int) -> Any:
         if is_payload_ref(value):
             target, target_trace = await self._deref(value, trace_id, depth)
             return await self.resolve(target, target_trace, depth + 1)
         if isinstance(value, dict):
-            return {k: await self.resolve(v, trace_id, depth) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType]
+            fields: dict[Any, Any] = {}
+            changed = False
+            for key, old in value.items():  # pyright: ignore[reportUnknownVariableType]
+                fields[key] = new = await self.resolve(old, trace_id, depth)
+                changed = changed or new is not old
+            return fields if changed else value  # pyright: ignore[reportUnknownVariableType]
         if isinstance(value, list):
-            return [await self.resolve(v, trace_id, depth) for v in value]  # pyright: ignore[reportUnknownVariableType]
+            items: list[Any] = []
+            changed = False
+            for old in value:  # pyright: ignore[reportUnknownVariableType]
+                new = await self.resolve(old, trace_id, depth)
+                items.append(new)
+                changed = changed or new is not old
+            return items if changed else value  # pyright: ignore[reportUnknownVariableType]
         return value
 
     async def _deref(self, value: Any, trace_id: str, depth: int) -> tuple[Any, str]:

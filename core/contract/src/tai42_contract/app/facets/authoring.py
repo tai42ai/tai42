@@ -8,6 +8,7 @@ from tai42_contract.app.facets.routing import RouteAction
 from tai42_contract.presets import (
     CARRY_FORWARD,
     CarryForward,
+    PresetActivationCascade,
     PresetBody,
     PresetInputSchemaSupport,
     PresetSeed,
@@ -146,6 +147,20 @@ class AppPresets(Protocol):
         the dry-run ``validate`` verdict, so a body its base tool cannot accept is a
         loud 400 that never persists. A base tool with no registered validator gets no
         extra check.
+        """
+        ...
+
+    def register_activation_cascade(self, base_tool: str, cascade: PresetActivationCascade) -> None:
+        """Register a :data:`~tai42_contract.presets.PresetActivationCascade` for the presets over ``base_tool``.
+
+        A base-tool plugin that keeps records beside its presets calls this through the ``tai42_app``
+        handle when its module loads. The cascade runs on every change of the active version of a preset
+        over ``base_tool`` — a save, a rollback, a restore that gives a live preset another active text —
+        once the version is active, which a save and a rollback have bound fleet-wide by then and a restore
+        has not; the lines it returns are the ``notes`` of the
+        door's answer. Several cascades may be registered for one base tool; the same cascade twice raises
+        loudly. The write validator (:meth:`register_write_validator`) judges a body before it persists and
+        has no side effect; the activation cascade acts after, and its failure leaves the version active.
         """
         ...
 

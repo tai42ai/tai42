@@ -28,11 +28,11 @@ from datetime import timedelta
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple, Union, cast, get_args, get_origin
 
-from pydantic import AliasChoices, BaseModel, PrivateAttr, SecretBytes, SecretStr, TypeAdapter
+from pydantic import AliasChoices, BaseModel, PrivateAttr, TypeAdapter
 from pydantic.fields import FieldInfo
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from tai42_kit.settings.base import ReloadClass
+from tai42_kit.settings.base import ReloadClass, present_env_value
 from tai42_kit.settings.default_namespace import TAI_DEFAULT_ENV_PREFIX
 from tai42_kit.typed_stored_refs import field_annotation, names_stored_refs, refused_position
 
@@ -63,9 +63,8 @@ class SettingsFieldInfo(BaseModel):
     # True when the field's type names a stored reference at any depth: a ``TemplatedText``, or tool
     # kwargs declared with the contract's ``ToolKwargsOf``.
     names_stored_refs: bool = False
-    # Every env name the settings layer reads for this field: the primary env var
-    # plus every other string choice of an ``AliasChoices`` (a nested-group
-    # reference reads ``env_prefix + name`` as JSON).
+    # Every env name the settings layer reads for this field, the primary env var first; a
+    # nested-group reference reads each as JSON.
     accepted_env_vars: list[str]
     # The field's type annotation, set at the extraction; never part of the plain data.
     _annotation: Any = PrivateAttr(default=None)
@@ -159,18 +158,6 @@ def _union_members(annotation: Any) -> list[Any]:
     return [annotation]
 
 
-def _strip_annotated(annotation: Any) -> Any:
-    """The underlying type of an ``Annotated[...]``, else the annotation itself.
-
-    A nullable classified type (e.g. ``KeyMaterial | None``) leaves its non-null
-    branch as ``Annotated[SecretStr, FieldInfo(...)]``; unwrap it so the subclass
-    check that identifies a secret reaches the ``SecretStr`` underneath.
-    """
-    if getattr(annotation, "__metadata__", None) is not None:
-        return annotation.__origin__
-    return annotation
-
-
 def _extra_dicts(field_info: FieldInfo) -> list[dict[str, Any]]:
     """Every ``json_schema_extra`` mapping reachable from a field's classification.
 
@@ -201,20 +188,18 @@ def _settings_member(annotation: Any) -> type[BaseSettings] | None:
     return None
 
 
-def _is_secret(field_info: FieldInfo) -> bool:
-    """Whether a field holds a secret value.
+def _is_secret(schema: Any) -> bool:
+    """Whether a field's JSON schema holds a secret value anywhere in it.
 
-    True if its annotation is/contains ``SecretStr``/``SecretBytes``, or it is explicitly flagged
-    via ``json_schema_extra={"secret": True}``.
-
-    Union members are unwrapped through ``Annotated`` so ``KeyMaterial | None``
-    (whose non-null branch is ``Annotated[SecretStr, ...]``) is still recognized.
+    A secret is a ``SecretStr``/``SecretBytes`` (pydantic writes both as the ``password`` format)
+    or a value flagged via ``json_schema_extra={"secret": True}``, at any depth: a list's items,
+    an object's values, a model's fields.
     """
-    for member in _union_members(field_info.annotation):
-        stripped = _strip_annotated(member)
-        if isinstance(stripped, type) and issubclass(stripped, (SecretStr, SecretBytes)):
-            return True
-    return any(extra.get("secret") is True for extra in _extra_dicts(field_info))
+    if isinstance(schema, dict):
+        return (
+            schema.get("format") == "password" or schema.get("secret") is True or any(map(_is_secret, schema.values()))
+        )
+    return isinstance(schema, list) and any(map(_is_secret, schema))
 
 
 def _is_key_material(field_info: FieldInfo) -> bool:
@@ -358,12 +343,15 @@ def _env_var(name: str, field_info: FieldInfo, env_prefix: str, case_sensitive: 
     return env_var if case_sensitive else env_var.upper()
 
 
-def _accepted_env_vars(name: str, field_info: FieldInfo, env_prefix: str, case_sensitive: bool) -> list[str]:
-    """Every env name the settings layer reads for a scalar field.
+def _accepted_env_vars(name: str, field_info: FieldInfo, config: SettingsConfigDict) -> list[str]:
+    """Every env name a settings class of ``config`` reads for a field, in the order it tries them.
 
     The primary env var (``_env_var``) first, then every other string choice of an
-    ``AliasChoices``, each upper-cased unless ``case_sensitive``.
+    ``AliasChoices``, then ``env_prefix + name`` where ``config`` has an aliased field read by its
+    own name too, each upper-cased unless ``case_sensitive``.
     """
+    env_prefix = config.get("env_prefix", "")
+    case_sensitive = bool(config.get("case_sensitive"))
     primary = _env_var(name, field_info, env_prefix, case_sensitive)
     names = [primary if case_sensitive else primary.upper()]
     alias = field_info.validation_alias or field_info.alias
@@ -373,6 +361,10 @@ def _accepted_env_vars(name: str, field_info: FieldInfo, env_prefix: str, case_s
                 candidate = choice if case_sensitive else choice.upper()
                 if candidate not in names:
                     names.append(candidate)
+    if config.get("populate_by_name") or config.get("validate_by_name"):
+        own = env_prefix + name if case_sensitive else (env_prefix + name).upper()
+        if own not in names:
+            names.append(own)
     return names
 
 
@@ -453,12 +445,14 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
                     description=field_info.description,
                     nested_group=nested.__name__,
                     reload_class=class_reload,
-                    accepted_env_vars=[env_prefix + name if case_sensitive else (env_prefix + name).upper()],
+                    accepted_env_vars=_accepted_env_vars(name, field_info, cls.model_config),
                 )
             )
             continue
 
-        secret = _is_secret(field_info)
+        schema = _field_schema(name, field_info)
+        # The schema holds what the annotation declares; the field's own flags are beside it.
+        secret = _is_secret(schema) or _is_secret(field_info.json_schema_extra)
         required = field_info.is_required()
         if required or secret:
             default: Any | None = None
@@ -469,7 +463,6 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
         field_reload = (
             _as_reload_class(reload_override, f"field {name!r}") if reload_override is not None else class_reload
         )
-        schema = _field_schema(name, field_info)
         annotation = field_annotation(field_info)
         names_refs = names_stored_refs(annotation)
         _refuse_unread_position(name, annotation)
@@ -486,7 +479,7 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
             reload_class=field_reload,
             key_material=_is_key_material(field_info),
             names_stored_refs=names_refs,
-            accepted_env_vars=_accepted_env_vars(name, field_info, env_prefix, case_sensitive),
+            accepted_env_vars=_accepted_env_vars(name, field_info, cls.model_config),
         )
         field._annotation = annotation
         fields.append(field)
@@ -736,19 +729,22 @@ def bind_unbound_respawn_class_env() -> None:
 def respawn_class_env_drift() -> frozenset[str]:
     """The env vars of the bound respawn-class fields whose value now differs from the value they were bound under.
 
-    Each value is read as the settings layer reads it, under every name that sets the field
-    (:func:`~tai42_kit.settings.settings_field_env_value`): the field's own names, its nested
-    groups' JSON names and its delimited names, from the process env now and from the env the
-    field was bound under. Such a value takes effect only in a respawned process. Empty while
-    nothing is bound.
+    Each value is read as the settings layer reads it, from the process env now and from the env
+    the field was bound under: under every name that sets the field
+    (:func:`~tai42_kit.settings.settings_field_env_value`) and, where none does, under the
+    ``TAI_DEFAULT_*`` var it falls back to. The env var named is the field's own. Such a value
+    takes effect only in a respawned process. Empty while nothing is bound.
     """
     from tai42_kit.settings.env_names import settings_field_env_value
 
     if _BOUND_ENV is None:
         return frozenset()
+
+    def value_in(env: Mapping[str, str], bound: _BoundField) -> str | None:
+        value = settings_field_env_value(env, bound.group, bound.field)
+        default_var = bound.field.default_namespace_var
+        return present_env_value(env, default_var) if value is None and default_var is not None else value
+
     return frozenset(
-        var
-        for var, bound in _BOUND_ENV.items()
-        if settings_field_env_value(os.environ, bound.group, bound.field)
-        != settings_field_env_value(bound.env, bound.group, bound.field)
+        var for var, bound in _BOUND_ENV.items() if value_in(os.environ, bound) != value_in(bound.env, bound)
     )

@@ -26,7 +26,6 @@ import hashlib
 import re
 import threading
 from typing import Any
-from urllib.parse import unquote
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -195,7 +194,7 @@ class FakeGithub:
             # to it; a path that names a blob is a 422 and a missing path a 404, as the real
             # Trees API answers.
             _, _, directory = tree_ish.partition(":")
-            directory = unquote(directory).strip("/")
+            directory = directory.strip("/")
             prefix = f"{directory}/" if directory else ""
             with self._lock:
                 if directory in self._objects:

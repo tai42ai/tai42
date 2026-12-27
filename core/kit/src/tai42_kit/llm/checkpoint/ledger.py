@@ -132,10 +132,10 @@ async def mark_threads_finished(
 
     They become deletable their finished retention after now: ``retention``'s (the owner's
     declaration, see :func:`~tai42_kit.llm.checkpoint.retention.resolve_retention`), else the
-    platform's. ``provider`` and ``conn_string`` resolve independently: ``None`` is the deployment's
-    configured checkpoint provider, respectively its configured connection string. A caller that
-    checkpoints on a per-run provider passes it. An empty sequence is a no-op; a store error
-    propagates.
+    platform's. ``provider`` and ``conn_string`` name the store as
+    :func:`~tai42_kit.llm.checkpoint.checkpoint_registry.configured_store` resolves them: ``None`` is the
+    deployment's own store. A caller that checkpoints on a per-run provider passes it.
+    An empty sequence is a no-op; a store error propagates.
     """
     if not thread_ids:
         return

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
-from tai42_kit.time_testing import park_until, poll_until, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import current_applying_save, outbox_apply_scope, run_entry_drain
@@ -217,3 +217,68 @@ async def test_a_task_that_outlives_its_deferred_call_ignores_the_inherited_scop
     if finisher is not None:
         await finisher
     assert seen == [None]  # the newer save on A was applied first: no skip from a dead scope
+
+
+# -- an erase inside a deferred call -------------------------------------------------------------------
+
+
+async def _erase_beneath(bed: OutboxBed, saving: int, subject: str, erased: str) -> list[str]:
+    """The erase drain on thread ``erased``, run by a deferred call of save ``saving`` on ``subject``."""
+    with outbox_apply_scope(saving, frozenset({_key(subject)}), "me"):
+        return await asyncio.wait_for(
+            bed.svc.drain_saves_for_erase("agent", "a", [("thread", erased)]), timeout=WAIT_TIMEOUT_S
+        )
+
+
+async def test_an_erase_in_a_deferred_call_applies_a_newer_pending_save(bed: OutboxBed, probe: Any) -> None:
+    saving = await _running_save(bed, "A")
+    newer = await bed.enqueue(bed.write(bed.subject("A"), [_set("n", 4)]))
+    assert await _erase_beneath(bed, saving, "A", "A") == []
+    assert await bed.status(newer) is None
+    record = await bed.svc.read(bed.state, bed.subject("A"))
+    assert record is not None
+    assert record.data == {"n": 4}
+
+
+@pytest.mark.parametrize(
+    ("status", "line"),
+    [
+        (
+            "failed",
+            "failed pending state save {row} holds up work under target agent/a; an operator must retry or discard it",
+        ),
+        (
+            "parked",
+            "pending state save {row} under target agent/a holds writes of a parked turn until the turn sends its "
+            "reply; an operator may discard it",
+        ),
+    ],
+)
+async def test_an_erase_in_a_deferred_call_names_a_newer_save_that_cannot_be_applied(
+    bed: OutboxBed, probe: Any, status: str, line: str
+) -> None:
+    saving = await _running_save(bed, "A")
+    newer = await bed.enqueue(bed.write(bed.subject("A"), [_set("n", 4)]))
+    await execute("UPDATE state_outbox SET status = %s WHERE id = %s", (status, newer))
+    assert await _erase_beneath(bed, saving, "A", "A") == [line.format(row=newer)]
+
+
+@pytest.mark.parametrize("chained", [False, True])
+async def test_an_erase_in_a_deferred_call_waits_for_no_calls_that_wait_on_it(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, probe: Any, chained: bool
+) -> None:
+    # A drain timeout far past the bound of the wait: an erase that waited these calls out would never return.
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="600", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    saving = await _running_save(bed, "A")
+    erased = "A"
+    if chained:
+        between = await bed.enqueue(calls=(("echo", {}),))  # on A and C: waits on ``saving`` directly
+        await execute(
+            "UPDATE state_outbox SET subject_keys = %s::text[] WHERE id = %s", ([_key("A"), _key("C")], between)
+        )
+        erased = "C"
+    with _door(erased):
+        newer = await bed.enqueue(bed.write(bed.subject(erased), [_set("n", 4)]), calls=(("echo", {}),))
+    assert await _erase_beneath(bed, saving, "A", erased) == []
+    assert await bed.status(newer) == "calls"
+    assert probe.applied == []

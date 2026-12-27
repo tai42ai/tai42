@@ -2,8 +2,9 @@
 
 A key step on a declared field, on a known entry of a field or a variable, or deeper takes its categories from the
 typing; an index or an iteration of an array read takes its element's. Each step records the read it makes with the
-read recorder, and each alternative jq raises on (the step kinds of the evaluator's module docstring) is a failure
-(:class:`~tai42_kit.utils.data.jq_reads.facts.IndexFailure`) when no other alternative of the same read survives it.
+read recorder (the key step a plain assignment writes makes none), and each alternative jq raises on (the step kinds of
+the evaluator's module docstring) is a failure (:class:`~tai42_kit.utils.data.jq_reads.facts.IndexFailure`) when no
+other alternative of the same read survives it.
 """
 
 from collections.abc import Callable
@@ -32,6 +33,10 @@ class PathSteps:
     def key(self, value: Value, key: str) -> Value:
         """``value.key``."""
         return self._taken(value, key, lambda alt: self._key_alt(alt, key))
+
+    def written_key(self, value: Value, key: str) -> Value:
+        """``value.key`` as the step a plain assignment writes: typed and failing as :meth:`key`, recording no read."""
+        return self._taken(value, key, lambda alt: self._key_alt(alt, key, read=False))
 
     def element(self, value: Value, step: ElementStep, *, iterate: bool) -> Value:
         """The element ``step`` of ``value``: one number index, or every element when ``iterate``."""
@@ -85,8 +90,8 @@ class PathSteps:
             self._add_failure(failure)
         return frozenset(out)
 
-    def _key_alt(self, alt: Alt, key: str) -> Value | None:
-        if alt.origin is not None:
+    def _key_alt(self, alt: Alt, key: str, *, read: bool = True) -> Value | None:
+        if read and alt.origin is not None:
             self._reads.record_key(alt.origin, key)
         if alt.category in _KEY_FAILS:
             return None

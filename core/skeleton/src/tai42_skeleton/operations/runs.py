@@ -23,7 +23,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.access_control.user import acting_principal, restricted_identity
@@ -59,15 +59,21 @@ class RunsFilterQuery(BaseModel):
         default=None,
         description=(
             "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row "
-            "and every resume dispatch's row."
+            "and every resume dispatch's row. A row keeps the first question it carries: a run resumed from "
+            "one question and stopped on another stays under the first, and the second question's id finds "
+            "only the rows of its own answer."
         ),
     )
     outcome: RunOutcome | None = Field(default=None, description="Filter to one outcome.")
-    t0: datetime | None = Field(
-        default=None, alias="from", description="Inclusive lower bound on the run start as an ISO-8601 instant."
+    t0: AwareDatetime | None = Field(
+        default=None,
+        alias="from",
+        description="Inclusive lower bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
     )
-    t1: datetime | None = Field(
-        default=None, alias="to", description="Inclusive upper bound on the run start as an ISO-8601 instant."
+    t1: AwareDatetime | None = Field(
+        default=None,
+        alias="to",
+        description="Inclusive upper bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
     )
 
 
@@ -124,7 +130,9 @@ def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
     The whole row adds its id, a failed run's ``error`` text, its principal and key, the tool it
     dispatched, the preset version, the ``traceId`` a client deep-links to the observability trace
     view with (``None`` when the run has no trace), the session and turn of a turn row, the
-    ``interactionId`` lifecycle key joining a parked run's row with every resume dispatch's row, the
+    ``interactionId`` lifecycle key joining a parked run's row with every resume dispatch's row (the
+    first question the row carries: a run resumed from one question and stopped on another stays under
+    the first, and the second question's id is on the rows of its own answer alone), the
     attempts, the nested calls, the connections the run used and the parked ids it resumed or took
     across its span.
     """
@@ -188,8 +196,8 @@ async def list_runs(
     session: str | None,
     interaction: str | None,
     outcome: RunOutcome | None,
-    t0: datetime | None,
-    t1: datetime | None,
+    t0: AwareDatetime | None,
+    t1: AwareDatetime | None,
     cursor: str | None,
     page_size: int = DEFAULT_RUNS_PAGE_SIZE,
 ) -> dict:
@@ -197,9 +205,10 @@ async def list_runs(
 
     ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.
     A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the
-    wrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)
-    is a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400, and an
-    unknown ``outcome`` is refused by the tool's input schema before the store is read.
+    wrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant or names no zone, a
+    ``page_size`` below 1) is a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size``
+    below 1 is a 400, and an unknown ``outcome`` or a time bound with no zone is refused by the tool's input
+    schema before the store is read.
     """
     limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
     after = read_cursor(cursor, RunIndexCursor.from_token)

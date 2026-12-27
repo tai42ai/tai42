@@ -74,7 +74,7 @@ class Shutdown:
         # Before the turn's end: a running Claude Code could begin another turn after it.
         await self._disconnect()
         # Before it too: a turn the holder opens from here on would never be ended.
-        self._delivery.drop_engine_turn()
+        self._delivery.drop_requests()
         await self._end_turn()
         errors = _pay_owed_steps(self._engine_home, self._redact_owed)
         await self._delivery.wait_until_acknowledged()

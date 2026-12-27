@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import socket
 from collections.abc import Callable
 from typing import Any
 
@@ -20,12 +21,13 @@ import pytest
 
 from tai42_kit.net import fetch_url, url_guard
 from tai42_kit.net.fetch_url import _HTTPCORE_TO_HTTPX, PinningTransport, _PinningBackend, unwrap_guard_error
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.net.testing import configured_reply_server
 from tai42_kit.net.url_guard import UrlGuardError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
-from .conftest import enable_url_guard, record_async_clients
+from .conftest import UNPACKED_BYTES, EncodedServer, enable_url_guard, peak_memory_of, record_async_clients
 
 
 async def test_fetch_url_returns_bytes_and_content_type_when_guard_disabled(
@@ -271,29 +273,62 @@ async def test_fetch_url_surfaces_guard_error_when_pin_is_blocked(
     assert local_server.requests == []
 
 
-async def test_fetch_url_reports_the_resolver_failure_that_provoked_the_rejection(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("answers", "reason"), [({}, "cannot resolve host"), ({"example.invalid": []}, "resolved to no addresses")]
+)
+async def test_fetch_url_reports_a_failed_name_lookup_as_a_connect_error(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[str]], reason: str
 ) -> None:
-    """A rejection raised while handling a resolver error reports that error as its cause.
+    """A name with no address is an unreachable server, as it is without the guard, not a refusal of the guard."""
+    enable_url_guard(monkeypatch)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering(answers))
+    with pytest.raises(httpx.ConnectError, match=reason):
+        await fetch_url("http://example.invalid/doc")
 
-    The rejection is chained off the resolver error exactly as ``resolve_and_validate``
-    chains it. Crossing the network backend drops that explicit cause, leaving the
-    resolver error reachable only through the rejection's context — which is what
-    ``fetch_url`` re-chains onto, so the caller sees it again.
-    """
+
+async def test_fetch_url_reports_what_provoked_a_rejection_as_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rejection raised while handling another error reports that error as its cause."""
     enable_url_guard(monkeypatch)
 
-    async def failing_resolve(host: str) -> str:
+    async def refusing_resolve(host: str) -> str:
         try:
-            raise OSError("Name or service not known")
+            raise OSError("no route")
         except OSError as exc:
-            raise UrlGuardError(f"SSRF guard: cannot resolve host {host!r}.") from exc
+            raise UrlGuardError(f"SSRF guard: refused {host!r}.") from exc
 
-    monkeypatch.setattr(url_guard, "resolve_and_validate", failing_resolve)
+    monkeypatch.setattr(url_guard, "resolve_and_validate", refusing_resolve)
 
-    with pytest.raises(UrlGuardError, match="cannot resolve host") as ei:
+    with pytest.raises(UrlGuardError, match="refused") as ei:
         await fetch_url("http://example.invalid/doc")
     assert isinstance(ei.value.__cause__, OSError)
+
+
+async def test_fetch_url_refuses_a_compressed_body_before_it_is_unpacked_whole(
+    monkeypatch: pytest.MonkeyPatch, unpacking_server: EncodedServer
+) -> None:
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=1024 * 1024)
+
+    async def _fetch() -> None:
+        with pytest.raises(UrlGuardError, match="exceeds max_response_bytes"):
+            await fetch_url(f"{unpacking_server.base_url}/packed")
+
+    assert await peak_memory_of(_fetch) < UNPACKED_BYTES // 4
+
+
+@pytest.mark.parametrize("guard_on", [True, False])
+async def test_fetch_url_asks_only_for_the_encodings_it_unpacks_and_returns_the_body_unpacked(
+    monkeypatch: pytest.MonkeyPatch,
+    disable_url_guard: Callable[[], None],
+    unpacking_server: EncodedServer,
+    guard_on: bool,
+) -> None:
+    if guard_on:
+        enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    else:
+        disable_url_guard()
+    content, _ = await fetch_url(f"{unpacking_server.base_url}/packed")
+    assert content == bytes(UNPACKED_BYTES)
+    assert unpacking_server.accepted == ["gzip, deflate"]
 
 
 async def test_fetch_url_recovers_a_guard_error_masked_by_a_cleanup_failure(

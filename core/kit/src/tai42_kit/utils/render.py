@@ -15,16 +15,17 @@ from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateRenderError
 
 
-async def render_templated_text(text: TemplatedText, locale: str | None = None) -> str:
+async def render_templated_text(text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
     """Return ``text`` rendered with its own ``kwargs``.
 
     The source is the stored resource it names by ``id``, or its inline ``content``.
-    ``locale`` selects the stored resource's locale variant and reaches the render as its
-    language. A text that cannot be rendered as authored raises the manager's
+    ``locales`` are the languages to try, most specific first: the first with a stored variant
+    selects it, and the first of all reaches the render as its language.
+    A text that cannot be rendered as authored raises the manager's
     :class:`~tai42_contract.template.TemplateRenderError`; every other failure (the store,
     the network, the manager's own code) propagates as itself.
     """
-    return await tai42_app.storage.resource_manager.render_templated_text(text, locale)
+    return await tai42_app.storage.resource_manager.render_templated_text(text, locales)
 
 
 class SchemaBodyError(ValueError):
@@ -37,7 +38,7 @@ class SchemaBodyError(ValueError):
 
 
 async def resolve_schema_body(
-    field: str, value: TemplatedText | dict[str, Any] | None, *, locale: str | None = None
+    field: str, value: TemplatedText | dict[str, Any] | None, *, locales: tuple[str, ...] = ()
 ) -> dict[str, Any] | None:
     """Resolve an authored JSON-Schema body — the ``TemplatedText | dict`` union — to a plain schema ``dict``.
 
@@ -50,7 +51,7 @@ async def resolve_schema_body(
     LOUDLY naming ``field`` (and the stored ``id`` when it is by-id); none falls back to an empty
     schema, accepts the raw text, or skips the caller's own JSON-Schema validation that follows on
     the returned dict. Any other failure of the render propagates as itself. ``None`` resolves to
-    ``None`` (the unset body). ``locale`` selects a stored resource's locale variant.
+    ``None`` (the unset body). ``locales`` select a stored resource's locale variant.
     """
     if value is None:
         return None
@@ -58,7 +59,7 @@ async def resolve_schema_body(
         return value
     where = f"stored id {value.id!r}" if value.id is not None else "inline templated content"
     try:
-        rendered = await render_templated_text(value, locale)
+        rendered = await render_templated_text(value, locales)
     except TemplateRenderError as exc:
         raise SchemaBodyError(f"{field} {exc}") from exc
     try:
@@ -81,14 +82,16 @@ class TextBodyError(ValueError):
     """
 
 
-async def resolve_text_body(field: str, value: TemplatedText | str | None, *, locale: str | None = None) -> str | None:
+async def resolve_text_body(
+    field: str, value: TemplatedText | str | None, *, locales: tuple[str, ...] = ()
+) -> str | None:
     """Resolve an authored text body — the ``TemplatedText | str`` union — to its text.
 
     A ``str`` is the text itself; a :class:`~tai42_contract.template.TemplatedText` is RENDERED
     through the resource manager (its stored ``id`` or inline ``content``). A text the manager cannot
     render as authored raises :class:`TextBodyError` naming ``field`` (and the stored ``id`` when it
     is by-id), and so does an empty or whitespace-only text: the unset state is ``None``. Any other
-    failure of the render propagates as itself. ``None`` resolves to ``None``. ``locale`` selects a
+    failure of the render propagates as itself. ``None`` resolves to ``None``. ``locales`` select a
     stored resource's locale variant.
     """
     if value is None:
@@ -97,7 +100,7 @@ async def resolve_text_body(field: str, value: TemplatedText | str | None, *, lo
         text = value
     else:
         try:
-            text = await render_templated_text(value, locale)
+            text = await render_templated_text(value, locales)
         except TemplateRenderError as exc:
             raise TextBodyError(f"{field} {exc}") from exc
     if not text.strip():

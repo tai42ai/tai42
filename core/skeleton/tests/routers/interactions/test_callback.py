@@ -11,15 +11,15 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.channels import ChannelSettlement
 from tai42_contract.conversations import channel_door
-from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
+from tai42_contract.interactions import EXPIRY_ANSWER, AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
-from tai42_skeleton.operations.interactions import _reply_ttl, pending_frame
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
+from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_DENY
 from tai42_skeleton.routers.interactions.callback_envelope import callback_post_size_guard
@@ -91,10 +91,9 @@ async def test_post_valid_body_wakes_caller(wired):
     assert state.response.answered_by == "system:external-callback"
 
 
-async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wired):
+async def test_post_to_a_waiting_ask_leaves_the_channel_s_settle_to_that_ask(wired):
     request = _external_request(wired.store).model_copy(update={"channel": "neutral", "recipient": "r1"})
     await wired.store.add(wired.fake, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
-    # The delivery already reported its exit, so the door's own completion settles at once.
     await wired.store.mark_delivery_over(wired.fake, "i1", int(request.timeout_at.timestamp() * 1000))
 
     first = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
@@ -102,8 +101,10 @@ async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wi
 
     assert response_data(first)["status"] == "answered"
     assert response_data(second)["status"] == "already_answered"
-    settlement = ChannelSettlement(interaction_id="i1", recipient="r1", timeout_at=request.timeout_at, end="answered")
-    assert wired.settles == [("neutral", settlement)]
+    assert wired.settles == []
+    owed = await wired.store.read_settle_due(wired.fake, "i1")
+    assert owed is not None
+    assert owed.end == "answered"
 
 
 async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
@@ -333,6 +334,27 @@ async def test_get_pending_confirm_page_no_state_change(wired):
     assert await task == AskAnswer(answer={"ok": 1}, reply_to=None, params=None)
 
 
+async def test_head_on_a_confirm_link_is_answered_as_get_and_leaves_the_question_open(wired):
+    await _seed_typed(wired, AnswerFormat.CONFIRM)
+
+    head = await router.callback(make_request("HEAD", path_params={"ticket": "TKT"}))
+    get = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+
+    assert (head.status_code, head.headers) == (200, get.headers)
+    state = await wired.store.get_state(wired.fake, "t1")
+    assert state is not None
+    assert state.status == "pending"
+
+
+async def test_head_while_the_store_is_off_is_answered_as_get(wired):
+    _off(wired)
+
+    head = await router.callback(make_request("HEAD", path_params={"ticket": "TKT"}))
+    get = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+
+    assert (head.status_code, head.headers) == (404, get.headers)
+
+
 async def test_get_answered_done_page(wired):
     await _seed(wired)
     prior = InteractionResponse(
@@ -454,6 +476,71 @@ async def test_post_lost_race_is_already_answered(wired, monkeypatch):
     assert response_data(resp)["status"] == "already_answered"
 
 
+async def _expire(wired, interaction_id: str) -> None:
+    """Close the question as its expiry does."""
+    state = await wired.store.get_state(wired.fake, interaction_id)
+    assert state is not None
+    expired = InteractionResponse(
+        interaction_id=interaction_id,
+        answer=EXPIRY_ANSWER,
+        answered_by=EXPIRY_ANSWERED_BY,
+        answered_at=datetime.now(UTC),
+    )
+    assert await wired.store.record_answer(wired.fake, expired, state.group_id, 1)
+
+
+async def test_get_of_a_question_its_expiry_closed_is_the_page_of_a_link_that_is_gone(wired):
+    await _seed(wired)
+    await _expire(wired, "i1")
+
+    late = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
+    unknown = await router.callback(make_request("GET", path_params={"ticket": "NONE"}))
+
+    assert (late.status_code, late.body, late.headers) == (404, unknown.body, unknown.headers)
+
+
+async def test_post_to_a_question_its_expiry_closed_is_the_uniform_404(wired):
+    await _seed(wired)
+    await _expire(wired, "i1")
+
+    late = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
+    unknown = await router.callback(make_request("POST", path_params={"ticket": "NONE"}, body=b'{"ok":1}'))
+
+    assert (late.status_code, late.body) == (404, unknown.body)
+
+
+async def test_post_whose_question_expires_during_its_claim_is_the_uniform_404(wired, monkeypatch):
+    await _seed(wired)
+    claim = InteractionStore.record_answer
+
+    async def _expired_first(self, r, response, *args, **kwargs):
+        if response.answered_by != EXPIRY_ANSWERED_BY:
+            await _expire(wired, "i1")
+        return await claim(self, r, response, *args, **kwargs)
+
+    monkeypatch.setattr(InteractionStore, "record_answer", _expired_first)
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
+
+    assert resp.status_code == 404
+    assert response_error(resp) == "not found"
+
+
+async def test_post_to_a_bound_question_its_expiry_closed_checks_the_secret_first(wired, verifier_registry):
+    from tai42_contract.webhooks import WebhookVerificationError
+
+    await _seed(wired, verifier=_BINDING)
+    await _expire(wired, "i1")
+    request = {"path_params": {"ticket": "TKT"}, "body": b'{"ok":1}'}
+
+    verifier_registry.register("prov", RecordingVerifier(post_only=True, raise_exc=WebhookVerificationError("bad sig")))
+    refused = await router.callback(make_request("POST", **request))
+    verifier_registry.reset()
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
+    admitted = await router.callback(make_request("POST", **request))
+
+    assert (refused.status_code, admitted.status_code) == (401, 404)
+
+
 async def test_post_three_repeated_query_values(wired):
     task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
@@ -462,11 +549,18 @@ async def test_post_three_repeated_query_values(wired):
     assert await task == AskAnswer(answer={"tag": ["a", "b", "c"]}, reply_to=None, params=None)
 
 
-def test_reply_ttl_clamps_past_deadline(wired):
-    # A question already past its deadline still gets a positive reply TTL (the
-    # 1s floor) so the RPUSH/EXPIRE pair stays valid and the key dies at once.
-    req = _external_request(wired.store, budget=-30)
-    assert _reply_ttl(req) == 1
+@pytest.mark.parametrize(("budget", "seconds"), [(60, 62), (-30, 2)])
+async def test_the_reply_list_outlives_the_deadline_by_the_blocking_reads_grace(wired, monkeypatch, budget, seconds):
+    settings = wired.settings.model_copy(update={"blocking_grace_seconds": 1.5})
+    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    await wired.store.add(
+        wired.fake, _external_request(wired.store, budget=budget), idle_ttl=86400, ticket="TKT", ticket_ttl=60
+    )
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
+
+    assert resp.status_code == 200
+    assert await wired.fake.ttl(wired.store.reply_key("i1")) == seconds
 
 
 async def test_callback_answers_addressed_external_regardless_of_audience(wired):

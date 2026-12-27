@@ -58,10 +58,10 @@ class _FaultingRenderer(FakeTemplateRenderer):
         super().__init__(self.templates)
         self.fault: Exception | None = None
 
-    async def render_templated_text(self, text, locale=None) -> str:
+    async def render_templated_text(self, text, locales=()) -> str:
         if self.fault is not None:
             raise self.fault
-        return await super().render_templated_text(text, locale)
+        return await super().render_templated_text(text, locales)
 
 
 @pytest.fixture

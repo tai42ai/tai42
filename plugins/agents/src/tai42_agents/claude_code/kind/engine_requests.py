@@ -2,7 +2,7 @@
 
 Each is acted on as whoever made it, beside the reading of the next frames, and ends in one answer to its frame: what
 the platform gave, or the text of what the runtime refused (``RuntimeRefused``). A request the hold's end cuts
-(``HoldEnded``) is answered nothing.
+(``HoldEnded``) is answered nothing. A call of a turn the platform ended is answered ended, its act cancelled.
 """
 
 from __future__ import annotations
@@ -45,7 +45,8 @@ class EngineRequests:
         self._delivery = delivery
         self._runtime_of_turn = runtime_of_turn
         self._runtime_of_work = runtime_of_work
-        self._running: dict[asyncio.Task[None], RequestFrame] = {}
+        # Each act's frame and that frame's id.
+        self._running: dict[asyncio.Task[None], tuple[RequestFrame, str]] = {}
 
     def start(self, rt: SessionRuntime, frame: RequestFrame, frame_id: str) -> None:
         """Act on ``frame`` and answer it when the act ends; ``frame_id`` is its id, as ``act`` was given it.
@@ -53,14 +54,23 @@ class EngineRequests:
         The act is of the turn or the work as it stands before the next frame is read.
         """
         task = self._delivery.act_beside(frame_id, self._answer(rt, frame, frame_id))
-        self._running[task] = frame
+        self._running[task] = (frame, frame_id)
         task.add_done_callback(self._running.pop)
 
     async def wait_turn_calls_answered(self, turn: int) -> None:
         """Wait until each call ``turn`` made itself is answered; one of open work goes on."""
-        await self._wait_answered(
-            lambda frame: isinstance(frame, CallFrame) and frame.work_id is ABSENT and frame.turn == turn
-        )
+        await self._wait_answered(lambda frame: _is_own_call(frame, turn))
+
+    async def end_turn_calls(self, turn: int) -> None:
+        """Answer each call ``turn`` made itself, now that the platform ended the turn, and wait for its end no more.
+
+        The platform's own call runs on to its end; one of open work is answered as before.
+        """
+        calls = [(task, frame, asked) for task, (frame, asked) in self._running.items() if _is_own_call(frame, turn)]
+        for task, frame, asked in calls:
+            await self._delivery.answer(asked, _failed(frame, _turn_ended(turn)))
+            # Cancelled once answered: a cancel inside the act's own write would cut its frame short.
+            task.cancel()
 
     async def wait_asks_answered(self) -> None:
         """Wait until the engine was told the id of each ask now being raised.
@@ -70,7 +80,7 @@ class EngineRequests:
         await self._wait_answered(lambda frame: isinstance(frame, AskFrame))
 
     async def _wait_answered(self, waited: Callable[[RequestFrame], bool]) -> None:
-        tasks = [task for task, frame in self._running.items() if waited(frame)]
+        tasks = [task for task, (frame, _) in self._running.items() if waited(frame)]
         if tasks:
             await asyncio.wait(tasks)
 
@@ -92,7 +102,7 @@ class EngineRequests:
         if frame.work_id is ABSENT:
             runtime = self._runtime_of_turn(rt, frame.turn)
             if runtime is None:
-                return _failed(frame, f"turn {frame.turn} ended")
+                return _failed(frame, _turn_ended(frame.turn))
         else:
             runtime = self._runtime_of_work(rt, frame.work_id)
         if isinstance(frame, CallFrame):
@@ -109,6 +119,14 @@ class EngineRequests:
             frame_id=frame_id,
         )
         return AskRaisedFrame(seq=frame.seq, ask_id=ask_id)
+
+
+def _is_own_call(frame: RequestFrame, turn: int) -> bool:
+    return isinstance(frame, CallFrame) and frame.work_id is ABSENT and frame.turn == turn
+
+
+def _turn_ended(turn: int) -> str:
+    return f"turn {turn} ended"
 
 
 def _failed(frame: RequestFrame, error: str) -> RequestAnswer:

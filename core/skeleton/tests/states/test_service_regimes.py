@@ -4,8 +4,11 @@ retention, the write audit page, the template catalog) — against the in-memory
 from __future__ import annotations
 
 import pytest
+from tai42_contract.states.errors import RegimeViolationError
 from tai42_contract.states.models import (
+    ApplyResult,
     AttachBody,
+    StateContext,
     StateDeclaration,
     StateRegimeRule,
     StateTemplateDocument,
@@ -15,7 +18,7 @@ from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _STATE, FakeStatesStore, _subject
+from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject
 
 _REGIME_TEMPLATE = {
     "kind": "state-template",
@@ -126,6 +129,7 @@ async def test_writes_returns_a_keyset_page_with_next_cursor(unbound_svc: States
             "run_id": None,
             "op_id": None,
             "turn_id": None,
+            "inbound_id": None,
             "paths": [["n"]],
         }
         for rid in (3, 2, 1)
@@ -167,3 +171,33 @@ async def test_list_templates_catalog_adds_attached_to_and_shipped_default(svc: 
     assert catalog["tagmod"]["shipped_default"] is True
     assert catalog["loose"]["attached_to"] == 0
     assert catalog["loose"]["shipped_default"] is False
+
+
+async def test_a_path_declared_free_under_a_wider_composing_rule_takes_a_plain_write(
+    svc: StatesService, door_context: StateContext
+) -> None:
+    template = {
+        "kind": "state-template",
+        "name": "board",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "object",
+                    "properties": {"note": {"type": "string"}, "items": {"type": "array", "items": {"type": "string"}}},
+                }
+            },
+        },
+        "regimes": [{"path": ["cards"], "regime": "composing"}, {"path": ["cards", "note"], "regime": "free"}],
+    }
+    await svc.put_declaration(_STATE)
+    await svc.put_template(StateTemplateDocument.model_validate(template), replace=False)
+    await svc.attach("alerts", "board", AttachBody(path=["b"]))
+
+    async def write(path: list[str | int], value: object) -> ApplyResult:
+        ops = [{"op": "set", "path": path, "value": value}]
+        return await svc.apply("alerts", _subject(), ops, op_id=None, origin=_ORIGIN)
+
+    assert (await write(["b", "cards", "note"], "hi")).data == {"b": {"cards": {"note": "hi"}}}
+    with pytest.raises(RegimeViolationError, match="composing path"):
+        await write(["b", "cards", "items"], [])

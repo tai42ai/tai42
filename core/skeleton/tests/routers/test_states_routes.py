@@ -559,6 +559,22 @@ def test_extract_attach_declarations_carries_options_only_when_present() -> None
     assert without == {"declarations": {"n": 1}}
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["NaN", "Infinity", "-Infinity", "1e999", '[1, {"n": NaN}]', "oops", "[" * 200_000],
+    ids=["nan", "infinity", "minus-infinity", "past-a-float", "nested", "no-json", "too-deep"],
+)
+def test_a_template_jq_param_that_is_no_json_value_is_a_400_naming_it(raw: str) -> None:
+    with pytest.raises(BadRequestError, match="template_jq param 'limit' must be a JSON value"):
+        _run(router._extract_template_jq_params(json_body_stand_in(query_params={"limit": raw})))
+
+
+def test_a_template_jq_param_is_read_as_the_json_value_it_is() -> None:
+    query = {"limit": "1.5", "names": '["NaN", null]'}
+    context = _run(router._extract_template_jq_params(json_body_stand_in(query_params=query)))
+    assert context == {"params": {"limit": 1.5, "names": ["NaN", None]}}
+
+
 def test_extract_template_install_reads_the_document_and_its_jq_file() -> None:
     path = "/api/state-templates/summary"
     with_jq = asyncio.run(
@@ -636,7 +652,7 @@ class _ProgramResourceManager(FakeTemplateRenderer):
     def __init__(self) -> None:
         super().__init__(_TEMPLATE_JQ_STORED)
 
-    async def render_templated_text(self, text, locale=None):
+    async def render_templated_text(self, text, locales=()):
         if text.id == _STORED_BINARY_ID:
             from tai42_contract.template import TemplateNotTextError
 
@@ -644,7 +660,7 @@ class _ProgramResourceManager(FakeTemplateRenderer):
                 f"references stored id {text.id!r}, which could not be fetched: "
                 f"Template {text.id!r} is not a text template"
             )
-        return await super().render_templated_text(text, locale)
+        return await super().render_templated_text(text, locales)
 
 
 def _real_states_door(monkeypatch: pytest.MonkeyPatch):

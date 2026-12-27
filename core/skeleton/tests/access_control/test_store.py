@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 from psycopg.errors import UniqueViolation
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
@@ -381,10 +381,31 @@ async def test_wildcard_mixed_with_unrouted_scope_still_raises(pg: FakeAccessCon
     assert await STORE().get_policy_body("u1") is None
 
 
+async def test_empty_policy_drops_every_right_and_keeps_the_owner_and_the_fingerprint(pg: FakeAccessControlPg) -> None:
+    anchors = {KEY_FINGERPRINT_CLAIM: "fp", OWNER_USER_ID_CLAIM: "owner"}
+    pg.add_policy("u1", scopes=["*"], policy_data={"tier": "x", **anchors}, condition={"content": "true"})
+    emptied = {"scopes": [], "policy_data": anchors, "condition": None}
+    assert await STORE().empty_policy("u1") == emptied
+    assert pg.policy_body("u1") == emptied
+
+
+async def test_empty_policy_of_an_unknown_user_writes_nothing(pg: FakeAccessControlPg) -> None:
+    assert await STORE().empty_policy("ghost") is None
+    assert pg.policies == []
+
+
 async def test_delete_policy(pg: FakeAccessControlPg) -> None:
     pg.add_policy("u1")
-    assert await STORE().delete_policy("u1") is True
-    assert await STORE().delete_policy("u1") is False
+    assert await STORE().delete_policy("u1", fingerprint=None) is True
+    assert await STORE().delete_policy("u1", fingerprint=None) is False
+
+
+async def test_delete_policy_deletes_only_the_row_of_the_named_key(pg: FakeAccessControlPg) -> None:
+    pg.add_policy("u1", policy_data={KEY_FINGERPRINT_CLAIM: "new"})
+    assert await STORE().delete_policy("u1", fingerprint="old") is False
+    assert await STORE().delete_policy("u1", fingerprint=None) is False
+    assert await STORE().delete_policy("u1", fingerprint="new") is True
+    assert pg.policies == []
 
 
 # -- update_policy_fields (the policy half of edit) --------------------------

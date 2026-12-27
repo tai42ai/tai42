@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,6 +13,8 @@ from tai42_contract.backend import ScheduledTask
 from tai42_kit.backend import UnsupportedBackendTool
 
 from tai42_backend_celery.core import inspection
+
+from .conftest import ReleaseRecorder
 
 
 @pytest.fixture
@@ -176,10 +179,17 @@ class _FakeAsyncResult:
         self.status = status
         self._value = value
         self._failure = failure
+        self.id = "t1"
+        self.backend = ReleaseRecorder()
         self.get_calls: list[float | None] = []
 
     def ready(self) -> bool:
         return self._ready
+
+    def maybe_throw(self) -> Any:
+        if self._failure is not None:
+            raise self._failure
+        return self._value
 
     def get(self, timeout: float | None = None) -> Any:
         self.get_calls.append(timeout)
@@ -206,7 +216,21 @@ async def test_task_result_without_a_timeout_reads_the_state_at_once(tools, monk
 async def test_task_result_without_a_timeout_returns_a_finished_result(tools, monkeypatch):
     fake = _patch_async_result(monkeypatch, _FakeAsyncResult(ready=True, status="SUCCESS", value=42))
     assert await tools.backend_task_result("t2") == 42
-    assert fake.get_calls == [None]
+    assert fake.get_calls == []
+
+
+async def test_task_result_without_a_timeout_raises_a_finished_task_s_failure(tools, monkeypatch):
+    _patch_async_result(monkeypatch, _FakeAsyncResult(ready=True, status="FAILURE", failure=ValueError("boom")))
+    with pytest.raises(ValueError, match="boom"):
+        await tools.backend_task_result("t2")
+
+
+async def test_task_result_with_a_wait_of_zero_seconds_answers_at_once(tools, monkeypatch):
+    unfinished = _patch_async_result(monkeypatch, _FakeAsyncResult(ready=False, status="PENDING"))
+    assert await tools.backend_task_result("t1", timeout=0) == "Task t1 is not ready (status: PENDING)"
+    finished = _patch_async_result(monkeypatch, _FakeAsyncResult(ready=True, status="SUCCESS", value=42))
+    assert await tools.backend_task_result("t2", timeout=0) == 42
+    assert unfinished.get_calls == finished.get_calls == []
 
 
 async def test_task_result_with_a_timeout_waits(tools, monkeypatch):
@@ -231,6 +255,26 @@ async def test_task_result_raises_the_task_s_failure(tools, monkeypatch):
 async def test_task_status_reads_the_result_backend_s_state(tools, monkeypatch):
     _patch_async_result(monkeypatch, _FakeAsyncResult(ready=False, status="STARTED"))
     assert await tools.backend_task_status("t1") == "STARTED"
+
+
+@pytest.mark.parametrize(
+    ("tool", "options"),
+    [("backend_task_status", {}), ("backend_task_result", {}), ("backend_task_result", {"timeout": 5})],
+)
+async def test_a_read_releases_its_result_object_on_the_reading_thread(tools, monkeypatch, tool, options):
+    fake = _FakeAsyncResult(ready=True, status="SUCCESS", value=42)
+    backend = fake.backend
+    made_on: list[int] = []
+
+    def made(task_id: str, app: Any = None) -> _FakeAsyncResult:
+        made_on.append(threading.get_ident())
+        return fake
+
+    monkeypatch.setattr(inspection, "AsyncResult", made)
+    await getattr(tools, tool)("t1", **options)
+
+    assert backend.released == [("t1", made_on[0])]
+    assert fake.backend is None
 
 
 # --- the cancel: a revoke awaited for the workers' replies ---------------------

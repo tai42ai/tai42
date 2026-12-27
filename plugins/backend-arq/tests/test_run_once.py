@@ -166,7 +166,9 @@ async def test_a_schedule_driver_picked_up_again_moves_the_schedule_on_without_f
     # Not a burst run: the driver defers its own replacement, which a burst worker would wait for.
     async with built_worker() as runtime:
         run = asyncio.ensure_future(runtime.run_on_loop())
-        assert await wait_job_result(driver, timeout=_STARTS_WITHIN) is None
+        async with asyncio.timeout(_STARTS_WITHIN):
+            while await driver.status() != JobStatus.not_found:
+                await asyncio.sleep(0.05)
         runtime.request_drain()
         with pytest.raises(asyncio.CancelledError):
             await run

@@ -39,11 +39,11 @@ async def default_rebuild(epoch: Epoch) -> None:
     serving untouched.
     """
     from tai42_skeleton.app import instance
-    from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.manifest.refusals import read_configured_manifest
 
     app = instance.app
     epoch.core = app._build_serving_core()
-    manifest = Manifest.model_validate(app.config.config_manager.read_manifest())
+    manifest = read_configured_manifest(app.config.config_manager)
     await app.lifecycle.reload_registries(manifest)
 
 

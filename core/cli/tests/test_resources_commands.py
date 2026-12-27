@@ -112,3 +112,10 @@ def test_resources_get_prints_an_extractors_refusal(monkeypatch: pytest.MonkeyPa
     )
     assert result.exit_code == 1
     assert result.stderr.strip() == f"Error (HTTP 400): {message}"
+
+
+def test_resources_get_prints_the_text_as_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = "# Greeting\n\nSay:\n    - hello\n\t- welcome"
+    result = run_cli(monkeypatch, lambda _request: data_response(text), ["resources", "get", "prompts/greeting.md"])
+    assert result.exit_code == 0, result.output
+    assert result.output == f"{text}\n"

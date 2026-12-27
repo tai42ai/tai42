@@ -6,20 +6,12 @@ from datetime import UTC, datetime
 from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
 from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
 from tai42_skeleton.access_control.policy_version_scope import close_policy_version_scope, policy_version_scope
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_effective_scopes,
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_effective_scopes,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
+from tai42_skeleton.access_control.request_binding import request_caller_scope
 from tai42_skeleton.access_control.role_gate import declares_any_authenticated, refusal_route
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz.execution import gate_off_deployment_identity_scope
@@ -107,7 +99,8 @@ class ResourceGuardMiddleware:
             canonical_path = request_canonical_path(scope)
         except MalformedPathError:
             logger.warning(
-                "access_control: malformed request path (NUL/control/backslash or non-ASCII) — denying; %s",
+                "access_control: malformed request path (NUL/control/backslash, non-ASCII, or an empty or "
+                "dot segment) — denying; %s",
                 _DISABLE_HINT,
             )
             await deny_request(scope, receive, send, 403, "Forbidden: malformed path", _REASON_RESOLVE_ERROR)
@@ -249,31 +242,11 @@ class ResourceGuardMiddleware:
             close_policy_version_scope()
             await self.app(scope, receive, send)
             return
-        user_id = user.token.client_id
-        context_token = set_request_user_id(user_id)
-        # Carry the auth backend's already-decided effective scopes (owner-attenuated
-        # for an owned key) so the tool-edge authorization consumes the SAME scope set
-        # this edge enforces, never an owned key's unattenuated policy scopes. Bound
-        # as a set with the caller id, so a bound caller always carries them.
-        scopes_token = set_request_effective_scopes(tuple(user.token.scopes))
-        # Carry the caller's verified token claims too, so the tool-edge check reads
-        # the SAME identity the backend does: the ``.identity.*`` a policy condition
-        # references, and the owner reference that drives the owner second-pass enforce.
-        claims_token = set_request_identity_claims(user.token.claims)
-        # Carry the backend's admin verdict for the tool-edge check, bound as a set with the
-        # claims.
-        is_admin_token = set_request_is_admin(bool(getattr(user, "is_admin", False)))
-
-        # The access-control decision is made: the app and everything it starts read the
-        # policy version live, so a bump during a long-lived request is seen.
-        close_policy_version_scope()
-        try:
+        with request_caller_scope(user):
+            # The access-control decision is made: the app and everything it starts read the
+            # policy version live, so a bump during a long-lived request is seen.
+            close_policy_version_scope()
             await self.app(scope, receive, send)
-        finally:
-            reset_request_user_id(context_token)
-            reset_request_effective_scopes(scopes_token)
-            reset_request_identity_claims(claims_token)
-            reset_request_is_admin(is_admin_token)
 
 
 async def deny_request(

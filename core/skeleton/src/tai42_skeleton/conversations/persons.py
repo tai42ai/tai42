@@ -72,6 +72,7 @@ from tai42_skeleton.conversations.person_scripts import (
     _ENSURE_LUA,
     _ERASE_LUA,
     _GET_BY_ID_LUA,
+    _GET_BY_ID_OR_SURVIVOR_LUA,
     _LOOKUP_LUA,
     _MARK_ERASING_LUA,
     _MERGE_LUA,
@@ -143,6 +144,14 @@ def _required_kind(door: ConversationDoor) -> ConversationDoorKind:
 def _as_str(value: Any) -> str:
     """Normalize Redis's ``bytes``-or-``str`` return to ``str`` (the row JSON is utf-8)."""
     return value.decode() if isinstance(value, bytes) else value
+
+
+def _standing_person(result: Any, *, include_erasing: bool = False) -> Person | None:
+    """The person of a ``{row, erase mark}`` answer; ``None`` with no row, or with a mark unless ``include_erasing``."""
+    raw = _as_str(result[0])
+    if not raw or (int(result[1]) == 1 and not include_erasing):
+        return None
+    return Person.model_validate_json(raw)
 
 
 class PersonErasingError(UnavailableError):
@@ -225,10 +234,9 @@ class ConversationPersonStore:
     async def get_by_id(self, person_id: str, *, include_erasing: bool = False) -> Person | None:
         """The person row named by ``person_id``, or ``None`` when no such row exists.
 
-        The aggregated person-thread read door resolves the ``bridge:@person:{person_id}`` key
-        this way — against the store, never by parsing addresses out of the thread id. A person
-        whose erase is running answers ``None`` too, unless ``include_erasing`` asks for its row.
-        The row and the mark are read in one step.
+        It answers the row alone: the id of a person a link absorbed has none. A person whose erase is
+        running answers ``None`` too, unless ``include_erasing`` asks for its row. The row and the mark
+        are read in one step.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
             result = await eval_script(
@@ -238,10 +246,29 @@ class ConversationPersonStore:
                 self.settings.keyspace.person_key(person_id),
                 self.settings.keyspace.person_erasing_key(person_id),
             )
-        raw = _as_str(result[0])
-        if not raw or (int(result[1]) == 1 and not include_erasing):
-            return None
-        return Person.model_validate_json(raw)
+        return _standing_person(result, include_erasing=include_erasing)
+
+    async def get_by_id_or_survivor(self, person_id: str) -> Person | None:
+        """The person ``person_id`` stands for now: its own row, or the row of the person a link merged it into.
+
+        The read of whoever holds a thread and needs the person it names. ``None`` for an id with neither row
+        nor pointer (never minted, or erased) and for a person, or a survivor, whose erase is running. A pointer
+        whose survivor row is gone raises. The row, the pointer and the mark are read in one step;
+        :meth:`get_by_id` answers the id's own row alone.
+        """
+        keyspace = self.settings.keyspace
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            result = await eval_script(
+                r,
+                _GET_BY_ID_OR_SURVIVOR_LUA,
+                3,
+                keyspace.person_key(person_id),
+                keyspace.person_erasing_key(person_id),
+                keyspace.person_absorbed_into_key(person_id),
+                keyspace.person_key_prefix,
+                keyspace.person_erasing_key_prefix,
+            )
+        return _standing_person(result)
 
     async def mark_erasing(self, person_id: str) -> bool:
         """Set ``person_id``'s erase mark while its row stands; ``False`` (nothing set) when the row is gone.
@@ -457,8 +484,9 @@ class ConversationPersonStore:
         """Set ``person_id``'s stored locale to ``locale`` (canonical BCP 47) or clear it with ``None``.
 
         Updated in place on the person row; returns the updated person, or ``None`` when no such
-        person exists. The one WRITE door an operator drives to override the channel-seeded locale;
-        a later turn's ``ensure_provisional`` never clobbers it. A person whose erase is running
+        person exists. The one WRITE door an operator drives to override the channel-seeded locale,
+        one of the languages :func:`~tai42_skeleton.conversations.language.conversation_locales`
+        orders; a later turn's ``ensure_provisional`` never clobbers it. A person whose erase is running
         raises :class:`PersonErasingError` with nothing written.
         """
         row_key = self.settings.keyspace.person_key(person_id)

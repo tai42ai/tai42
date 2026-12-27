@@ -130,12 +130,18 @@ def error_carriers(
 
 
 def shaped_fields(properties: dict[str, Any]) -> frozenset[str]:
-    """The fields carrying a shape a value can break — the ones a caller's ``invalid`` sentence may word."""
+    """The fields carrying a shape a value can break — the ones a caller's ``invalid`` sentence may word.
+
+    A field whose type is not text, one with a fixed set of choices, and one with any of ``SHAPE_KEYWORDS`` on
+    itself or on an array's ``items``. A text given its choices per send is none: the list drawn is the list
+    offered, so the form's own check never refuses a pick of it.
+    """
     out: set[str] = set()
     for name, prop in properties.items():
         items = prop.get("items")
         item_keys = set(items) if isinstance(items, dict) else set()
-        if any(key in prop or key in item_keys for key in SHAPE_KEYWORDS):
+        bound = "enum" in prop or prop.get("type", "string") != "string"
+        if bound or any(key in prop or key in item_keys for key in SHAPE_KEYWORDS):
             out.add(name)
     return frozenset(out)
 

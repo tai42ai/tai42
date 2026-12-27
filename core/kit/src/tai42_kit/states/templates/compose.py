@@ -24,7 +24,7 @@ from tai42_kit.states.schema_rules import DRAFT_2020_12, validate_schema
 from tai42_kit.states.schema_walk import iter_refs, schema_nodes
 from tai42_kit.states.templates.model import StateTemplate
 from tai42_kit.states.templates.parameters import iter_marker_names, substitute_parameters
-from tai42_kit.states.templates.trace import inject_trace
+from tai42_kit.states.templates.trace import TRACE_FIELD, inject_trace
 
 
 def compose_effective_schema(
@@ -34,7 +34,8 @@ def compose_effective_schema(
 
     Each attachment is ``(template, path, parameters)``: the template's fragment is
     substituted with ``defaults`` overlaid by ``parameters`` (an unsupplied no-default
-    marker is a loud refusal), ``_trace``-stamped when the template traces, and placed at
+    marker is a loud refusal), ``_trace``-stamped when the template traces (at the root, with
+    the whole schema it is merged into), and placed at
     ``path`` — creating intermediate ``{"type": "object", "properties": {}}`` levels. At a
     non-empty path every ``#`` / ``#/…`` ``$ref`` in the fragment is rebased to the placement
     pointer (``#/properties/<seg>/…``), so it resolves inside the fragment as it did alone;
@@ -73,9 +74,15 @@ def compose_effective_schema(
                 f"attach of template {template.name!r} leaves parameter(s) {leftover} unsupplied at {list(path)}"
             )
         _check_fragment_schema(fragment, template.name, list(path))
-        if template.trace.enabled:
+        traces = template.trace.enabled
+        if traces and path:
             fragment = inject_trace(fragment)
         _place_fragment(result, list(path), fragment, template.name)
+        if traces and not path:
+            # A root attach traces every write of the state, the state's own objects included.
+            if TRACE_FIELD in base_schema.get("properties", {}):
+                raise _property_collision(template.name, TRACE_FIELD)
+            result = inject_trace(result)
     validate_schema(result)
     return result
 
@@ -144,7 +151,8 @@ def _refuse_unmergeable_root(fragment: dict[str, Any], template_name: str) -> No
     """Refuse a root-attached fragment whose root cannot merge into the state's object root.
 
     A root ``$schema`` naming any dialect but draft 2020-12 (:class:`SchemaValidationError`,
-    the dialect rule a placed fragment meets too); a root ``type`` other than ``object``, a
+    the dialect rule a placed fragment meets too); a root ``type`` other than ``object``, an
+    ``$id``, which a placed fragment may not carry either, a
     validating root keyword outside ``properties`` / ``required`` / ``$defs``, or a pointer ref
     whose target would move to the state's root (:class:`AttachConflictError`).
     """
@@ -158,6 +166,11 @@ def _refuse_unmergeable_root(fragment: dict[str, Any], template_name: str) -> No
             f"attach of template {template_name!r} at the root has root type {fragment.get('type')!r}, which cannot "
             f"be merged into the state's object root — attach it at a path"
         )
+    if "$id" in fragment:
+        raise AttachConflictError(
+            f"attach of template {template_name!r} at the root carries '$id' at its root, which no attached "
+            f"schema may carry — remove it"
+        )
     for key in fragment:
         if key not in _ROOT_MERGED and key not in _ROOT_ANNOTATIONS:
             raise AttachConflictError(
@@ -165,6 +178,12 @@ def _refuse_unmergeable_root(fragment: dict[str, Any], template_name: str) -> No
                 f"merged into the state's root schema — attach it at a path"
             )
     _refuse_root_relative_refs(fragment, template_name)
+
+
+def _property_collision(template_name: str, key: str) -> AttachConflictError:
+    return AttachConflictError(
+        f"attach of template {template_name!r} at the root collides with existing property {key!r}"
+    )
 
 
 def _merge_root_fragment(root: dict[str, Any], fragment: dict[str, Any], template_name: str) -> None:
@@ -179,9 +198,7 @@ def _merge_root_fragment(root: dict[str, Any], fragment: dict[str, Any], templat
     root_props = root.setdefault("properties", {})
     for key, value in fragment.get("properties", {}).items():
         if key in root_props:
-            raise AttachConflictError(
-                f"attach of template {template_name!r} at the root collides with existing property {key!r}"
-            )
+            raise _property_collision(template_name, key)
         root_props[key] = value
     for req in fragment.get("required", []):
         required = root.setdefault("required", [])

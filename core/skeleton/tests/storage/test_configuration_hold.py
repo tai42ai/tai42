@@ -220,6 +220,53 @@ async def test_every_configuration_naming_the_file_is_named_in_one_refusal_in_re
     )
 
 
+def _included_by(files: MemoryStoredFileOwnership, *texts: str) -> None:
+    """Stage each of ``texts`` shared with everyone: the last one includes the named file, each other the next one."""
+    for text, included in zip(texts, (*texts[1:], NAMED), strict=True):
+        body = f"{{% include '{included}' %}}"
+        stage_stored_file(files, text, body, owner=CALLER, visibility="shared", shared_with="*")
+
+
+@pytest.mark.parametrize("texts", [("x/root",), ("x/root", "x/part")], ids=["directly", "through another"])
+@pytest.mark.parametrize(
+    ("act", "verb"),
+    [
+        (lambda: storage_ops.unshare_resource(NAMED), "unshared"),
+        (lambda: storage_ops.share_resource(NAMED, ["bob"]), "shared with named principals"),
+        (lambda: _upload("v2"), "edited"),
+    ],
+    ids=["unshare", "share-with-named", "edit"],
+)
+@pytest.mark.usefixtures("admin")
+async def test_every_configuration_naming_a_text_that_includes_the_file_holds_it_until_none_does(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    texts: tuple[str, ...],
+    act: Callable[[], Awaitable[Any]],
+    verb: str,
+) -> None:
+    _included_by(files, *texts)
+    _name(monkeypatch, "x/root")
+    configurations.roles = [{"name": "viewer", "condition": _condition(NAMED)}]
+    configurations.policies = [("alice", {"condition": _condition("x/root"), "policy_data": {}})]
+    with pytest.raises(ConflictError) as refused:
+        await act()
+    assert str(refused.value) == _held(
+        verb,
+        "- principal 'alice' names 'x/root' at condition",
+        f"- role 'viewer' names '{NAMED}' at condition",
+        _setting_line("x/root"),
+    )
+    assert files.records[NAMED].shared_with == "*"
+    assert await _object() == "v1"
+
+    monkeypatch.delenv(PROMPT_ENV)
+    configurations.roles = []
+    configurations.policies = [("alice", {"condition": _condition(PRIVATE), "policy_data": {}})]
+    await act()
+
+
 @pytest.mark.usefixtures("admin")
 async def test_a_setting_the_hosting_layer_set_naming_the_file_holds_it_the_same(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership, configurations: _Configurations

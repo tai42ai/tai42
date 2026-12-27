@@ -93,6 +93,17 @@ def test_nested_group_reference_accepts_its_json_env_var():
     assert unknown_owned_env_keys(["SYNTH_INNER", "SYNTH_URL"]) == []
 
 
+def test_a_delimited_name_that_sets_a_registered_field_is_known():
+    class DeepSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="DEEP_", env_nested_delimiter="__")
+        env_prefix_owned: ClassVar[bool] = True
+
+        families: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+    assert unknown_owned_env_keys(["DEEP_FAMILIES__EVENTS__BURST"]) == []
+    assert unknown_owned_env_keys(["DEEP_FAMILYS__EVENTS__BURST"]) == [("DEEP_FAMILYS__EVENTS__BURST", "DEEP_")]
+
+
 def test_ownership_is_inherited():
     class OwnedBase(TaiBaseSettings):
         registry_exclude: ClassVar[bool] = True

@@ -119,7 +119,7 @@ async def list_workers() -> WorkerListing:
     request_model=ReloadConfig,
     response_model=FleetReloadResponse,
 )
-async def fleet_reload_config(targets: list[str] | None) -> Any:
+async def fleet_reload_config(targets: list[str] | None = None) -> Any:
     """Soft-restart the worker fleet, optionally restricted to the named ``targets``, then restart the drifted.
 
     Called over MCP on a worker the reload applies to (no ``targets``, or ``targets`` naming that

@@ -1,9 +1,9 @@
 """Harness self-tests for which processes the respawn-on-exit supervisor watches.
 
 A supervised stack brings back every process a recycle can make exit: each serve worker, the
-backend worker and each queue-label worker (``backend-queue-<label>``), every one a member of
-the bus census a roll targets. The backend variant's extra processes and the metrics server are
-no recycle target and stay unwatched."""
+backend worker, the backend variant's beat and each queue-label worker
+(``backend-queue-<label>``), every one a member of the bus census a roll targets. The metrics
+server is no recycle target and stays unwatched."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.supervisor import RespawnSupervisor
+from tai42_e2e.variants.backends import BACKENDS
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -24,6 +25,7 @@ def _stack(names: list[str], *, queue_workers: tuple[str, ...]) -> TaiStack:
     stack.config = SimpleNamespace(  # type: ignore[attr-defined]
         supervised=True, run_backend=True, queue_workers=queue_workers, green_pool_workers=False, name="watch"
     )
+    stack.infra = SimpleNamespace(variants=SimpleNamespace(backend=BACKENDS["rq"]))  # type: ignore[assignment]
     stack.supervisor = RespawnSupervisor(stack)
     return stack
 
@@ -38,4 +40,4 @@ def test_the_supervisor_watches_every_bus_member_process_a_recycle_can_end() -> 
     finally:
         stack.supervisor.stop()
 
-    assert watched == {"serve", "backend", "backend-queue-b"}
+    assert watched == {"serve", "backend", "backend-queue-b", "backend-beat"}

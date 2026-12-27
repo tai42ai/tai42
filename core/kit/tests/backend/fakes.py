@@ -78,6 +78,10 @@ class RecordingRuntime(BackendRuntime):
         if not self.drain_stalls:
             self.release()
 
+    @property
+    def drain_window(self) -> float:
+        return float(FakeDispatchSettings().task_timeout)
+
     def request_terminate(self) -> None:
         self.calls.append("request_terminate")
         self.terminate_requests += 1
@@ -162,8 +166,8 @@ class FakeThreadWorker(RecordingThreadRuntime):
 
 
 class FakeSchedulerRuntime(RecordingRuntime):
-    """A non-consuming runtime that blocks the serving loop on purpose: nothing
-    else runs on it, so its engine keeps its own signal disposition."""
+    """A runtime that blocks the serving loop on purpose: nothing of the host runs
+    while it does, so its engine keeps its own signal disposition."""
 
     name = "scheduler"
     mode = ExecutionMode.inline
@@ -175,27 +179,15 @@ class FakeSchedulerRuntime(RecordingRuntime):
 
 
 class FakeOnLoopReporter(RecordingLoopRuntime):
-    """Non-consuming, but driven on the loop rather than inline — a dashboard or
-    a metrics exporter. It pulls no work and declares no drain, so a cancellation
-    is simply its stop."""
+    """Pulls no work and is driven on the loop: a scheduler or a metrics exporter."""
 
     name = "reporter"
     mode = ExecutionMode.on_loop
     liveness = HttpLiveness("/")
 
-    async def run_on_loop(self) -> None:
-        self._enter_body()
-        try:
-            await park_until(self._stopped)
-        except asyncio.CancelledError:
-            self.calls.append("body_cancelled")
-            raise
-        self._leave_body()
-
 
 class FakeThreadReporter(RecordingThreadRuntime):
-    """Non-consuming on a blocking body — the same quadrant as
-    :class:`FakeOnLoopReporter`, off the loop."""
+    """Pulls no work and blocks its thread, off the loop."""
 
     name = "reporter"
     mode = ExecutionMode.worker_thread

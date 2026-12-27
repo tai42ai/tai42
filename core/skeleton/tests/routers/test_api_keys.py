@@ -17,10 +17,11 @@ record, live context, and version counter are on Redis (the ``FakeRedis``); the
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
+import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -40,6 +41,7 @@ from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
@@ -892,7 +894,7 @@ async def test_the_operation_refuses_an_empty_description_with_nothing_written(
     store: _Fakes, provider: SpyApiKeyProvider, pg_store: MemoryVersionedStore, description: str | None
 ) -> None:
     await _seed_key(store, condition="a")
-    with pytest.raises(BadRequestError, match=r"^description must be a non-empty string$"):
+    with pytest.raises(BadRequestError, match=r"^invalid edit: description: "):
         await operations_api_keys.edit_api_key(
             "u1", {"description": description, "condition": TemplatedText(content="b")}
         )
@@ -1425,10 +1427,104 @@ async def test_validate_condition_malformed_sample_context_names_each_field_and_
     )
 
 
+# -- a name with a slash is one encoded segment of the address ---------------
+
+
+def _served_key_routes() -> Starlette:
+    """The key and scope doors as the process serves them, on the routes the router registers."""
+    from tai42_skeleton.app.http import _fastmcp_route_table
+    from tai42_skeleton.app.instance import app
+
+    table = _fastmcp_route_table(app._fast_mcp)
+    assert table is not None
+    return Starlette(routes=[route for route in table if getattr(route, "path", "").startswith("/api/auth/")])
+
+
+@pytest.fixture
+async def key_client(store: _Fakes) -> AsyncIterator[httpx.AsyncClient]:
+    from tai42_skeleton.app.instance import app
+    from tai42_skeleton.manifest import Manifest
+
+    async with app.app_context(Manifest.model_validate({})):
+        transport = httpx.ASGITransport(app=_served_key_routes())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+
+
+async def test_a_key_whose_user_id_holds_a_slash_is_edited_and_revoked_at_its_encoded_address(
+    store: _Fakes, pg_store: MemoryVersionedStore, key_client: httpx.AsyncClient
+) -> None:
+    await api_keys.add_scope_url(_req(body={"scope_id": "scope-a", "url": "/a"}))
+    await api_keys.add_scope_url(_req(body={"scope_id": "scope-b", "url": "/b"}))
+    await api_keys.create_api_key(_req(body={"user_id": "ci/deploy", "description": "d", "scopes": ["scope-a"]}))
+    address = "/api/auth/api-keys/ci%2Fdeploy"
+
+    edited = await key_client.put(address, json={"scopes": ["scope-b"]})
+    assert (edited.status_code, edited.json()) == (200, {"data": {"user_id": "ci/deploy", "updated": True}})
+    rescoped = await key_client.post(f"{address}/scopes", json={"add": ["scope-a"]})
+    assert rescoped.json()["data"]["scopes"] == ["scope-b", "scope-a"]
+    history = await key_client.get(f"{address}/policy/versions")
+    assert [row["version"] for row in history.json()["data"]] == [1, 2, 3]
+    rolled_back = await key_client.post(f"{address}/policy/rollback", json={"version": 1})
+    assert rolled_back.status_code == 200
+    assert store.pg.policy_body("ci/deploy")["scopes"] == ["scope-a"]
+    revoked = await key_client.delete(address)
+    assert (revoked.status_code, revoked.json()) == (200, {"data": {"user_id": "ci/deploy", "revoked": True}})
+    assert store.pg.policy("ci/deploy") is None
+
+
+async def test_a_scope_whose_name_holds_a_slash_is_deleted_at_its_encoded_address(
+    store: _Fakes, key_client: httpx.AsyncClient
+) -> None:
+    await api_keys.add_scope_url(_req(body={"scope_id": "team/read", "url": "/a"}))
+    deleted = await key_client.delete("/api/auth/scopes/team%2Fread")
+    assert deleted.status_code == 200
+    assert deleted.json()["data"]["scope_id"] == "team/read"
+    assert await management.get_all_existing_scopes() == {}
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("PUT", "/api/auth/api-keys/ci%2Fdeploy"), ("DELETE", "/api/auth/scopes/team%2Fread")],
+)
+async def test_the_access_decision_reads_the_encoded_address_as_the_door_it_is(
+    key_client: httpx.AsyncClient, method: str, path: str
+) -> None:
+    from tai42_skeleton.access_control.path_canon import canonicalize_path
+    from tai42_skeleton.access_control.role_gate import resolve_route_meta
+
+    meta = resolve_route_meta(canonicalize_path(path), method)
+    assert meta is not None
+    assert meta.path in ("/api/auth/api-keys/{user_id}", "/api/auth/scopes/{scope_id}")
+
+
 # -- route catalog (GET /api/auth/routes) ------------------------------------
 
 
-async def test_list_routes_catalogs_route_table(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[[object], None]:
+    """Make an app the one the live generation serves its requests from."""
+    served: list[object] = []
+
+    def _serve(surface: object) -> None:
+        served.append(surface)
+        epoch = epoch_module.Epoch(number=0)
+        epoch.record_serving_surface(surface)
+        monkeypatch.setattr(epoch_module, "_current", epoch)
+
+    return _serve
+
+
+async def test_list_routes_in_a_process_that_serves_no_routes_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(epoch_module, "_current", None)
+    resp = await api_keys.list_routes(_req())
+    assert resp.status_code == 500
+    assert response_error(resp) == "this process serves no HTTP routes, so it has none to list"
+
+
+async def test_list_routes_catalogs_route_table(
+    monkeypatch: pytest.MonkeyPatch, serve: Callable[[object], None]
+) -> None:
     # A hand-built Starlette app with a GET route, a multi-method route, an unmapped
     # route, and a Mount. The catalog excludes the Mount, strips HEAD, sorts by path,
     # and reports each route's mapping (scope / public marker / null).
@@ -1452,7 +1548,8 @@ async def test_list_routes_catalogs_route_table(monkeypatch: pytest.MonkeyPatch)
         return {"/api/z": "scope-x", "/api/a": marker}
 
     monkeypatch.setattr(management, "get_all_route_mappings", _mappings)
-    resp = await api_keys.list_routes(cast(Request, SimpleNamespace(app=hand_built)))
+    serve(hand_built)
+    resp = await api_keys.list_routes(_req())
     assert resp.status_code == 200
     data = response_data(resp)
     # Sorted by path, Mount excluded (three Route entries, no /app).
@@ -1494,22 +1591,28 @@ async def test_list_routes_catalogs_route_table(monkeypatch: pytest.MonkeyPatch)
     }
 
 
-async def test_list_routes_raises_on_unclassified_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_routes_raises_on_unclassified_entry(
+    monkeypatch: pytest.MonkeyPatch, serve: Callable[[object], None]
+) -> None:
     # A route-table entry that is neither Route nor Mount must raise loudly — never a
     # silent skip (a new starlette routing type has to be classified here).
     class _Weird: ...
+
+    class _App:
+        routes: ClassVar[list[object]] = [_Weird()]
 
     async def _mappings() -> dict[str, str]:
         return {}
 
     monkeypatch.setattr(management, "get_all_route_mappings", _mappings)
-    req = cast(Request, SimpleNamespace(app=SimpleNamespace(routes=[_Weird()])))
+    app = _App()
+    serve(app)
     with pytest.raises(TypeError, match="unclassified"):
-        await api_keys.list_routes(req)
+        await api_keys.list_routes(_req())
 
 
 async def test_list_routes_joins_the_committed_generation_s_metadata(
-    monkeypatch: pytest.MonkeyPatch, route_registry_restored: None
+    monkeypatch: pytest.MonkeyPatch, route_registry_restored: None, serve: Callable[[object], None]
 ) -> None:
     # A generation still being built re-records a served route with other tags: the catalogue
     # keeps describing the route as the committed generation serves it until that build commits.
@@ -1525,18 +1628,18 @@ async def test_list_routes_joins_the_committed_generation_s_metadata(
     served = Starlette(routes=[Route("/api/probe-catalogued", _h, methods=["GET"])])
     commit_generation(route_registry, ProbeRoute("/api/probe-catalogued", tags=("probe-served",)))
     stage_generation(route_registry, ProbeRoute("/api/probe-catalogued", tags=("probe-building",)))
+    serve(served)
     try:
-        data = response_data(await api_keys.list_routes(cast(Request, SimpleNamespace(app=served))))
+        data = response_data(await api_keys.list_routes(_req()))
     finally:
         route_registry.abort_staging()
     assert [entry["tags"] for entry in data] == [["probe-served"]]
 
 
-async def test_probe_request_app_is_route_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # PROBE: at runtime, ``request.app`` inside a handler is the route-bearing Starlette
-    # app, so ``request.app.routes`` is the live table ``list_routes`` reads. Starlette
-    # sets ``scope["app"]`` to this app and ``HttpSurface.finalize``'s pure-ASGI
-    # middleware wrappers do not replace it.
+async def test_list_routes_catalogs_the_app_the_process_serves(
+    monkeypatch: pytest.MonkeyPatch, serve: Callable[[object], None]
+) -> None:
+    # The serving surface the live generation records is the route-bearing Starlette app.
     #
     # Boot the process app under a full default manifest and probe INSIDE the context: the
     # route table hangs off the live epoch's serving core, which each ``app_context`` builds
@@ -1560,11 +1663,9 @@ async def test_probe_request_app_is_route_bearing(monkeypatch: pytest.MonkeyPatc
         assert {"/api/auth/routes", "/api/auth/public-routes", "/api/hooks/verifiers"} <= paths
         assert any(isinstance(route, Mount) for route in routing_app.routes)
 
-        # Drive ``list_routes`` against that real route-bearing app: the endpoint reads
-        # ``request.app.routes``, so the catalog it returns IS the live table — proving it
-        # reads the right object (the custom routes present, the sub-MCP Mount excluded),
-        # not a hand-built stand-in like the other list_routes tests.
-        catalog = response_data(await api_keys.list_routes(cast(Request, SimpleNamespace(app=routing_app))))
+        # The catalog IS that app's live table: the custom routes present, the sub-MCP Mount excluded.
+        serve(routing_app)
+        catalog = response_data(await api_keys.list_routes(_req()))
         catalog_paths = {entry["path"] for entry in catalog}
         assert {"/api/auth/routes", "/api/auth/public-routes", "/api/hooks/verifiers"} <= catalog_paths
         assert "/app" not in catalog_paths
@@ -1575,7 +1676,9 @@ async def test_probe_request_app_is_route_bearing(monkeypatch: pytest.MonkeyPatc
         assert (transport["tags"], transport["summary"], transport["action"]) == ([], "", None)
 
 
-async def test_list_routes_marks_the_routes_public_by_their_declaration(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_routes_marks_the_routes_public_by_their_declaration(
+    monkeypatch: pytest.MonkeyPatch, serve: Callable[[object], None]
+) -> None:
     # A route declared public answers everyone whatever scope a row maps it to, so the
     # catalogue says so: ``declared_public`` is the same declaration the access check reads.
     from tai42_skeleton.app.instance import app
@@ -1588,13 +1691,16 @@ async def test_list_routes_marks_the_routes_public_by_their_declaration(monkeypa
     async with app.app_context(Manifest.model_validate({})):
         star = app.http_app()
         routing_app = getattr(star, "mcp_lifespan_app", star)
-        catalog = response_data(await api_keys.list_routes(cast(Request, SimpleNamespace(app=routing_app))))
+        serve(routing_app)
+        catalog = response_data(await api_keys.list_routes(_req()))
     by_path = {entry["path"]: entry for entry in catalog}
     assert by_path["/health"]["declared_public"] is True
     assert by_path["/api/auth/routes"]["declared_public"] is False
 
 
-async def test_list_routes_reports_each_routes_role_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_routes_reports_each_routes_role_reach(
+    monkeypatch: pytest.MonkeyPatch, serve: Callable[[object], None]
+) -> None:
     # Each row carries the server's decision of what opens the route for a non-admin role.
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.manifest import Manifest
@@ -1606,7 +1712,8 @@ async def test_list_routes_reports_each_routes_role_reach(monkeypatch: pytest.Mo
     async with app.app_context(Manifest.model_validate({})):
         star = app.http_app()
         routing_app = getattr(star, "mcp_lifespan_app", star)
-        catalog = response_data(await api_keys.list_routes(cast(Request, SimpleNamespace(app=routing_app))))
+        serve(routing_app)
+        catalog = response_data(await api_keys.list_routes(_req()))
     by_key = {(entry["path"], tuple(entry["methods"])): entry for entry in catalog}
     assert by_key[("/api/auth/api-keys", ("POST",))]["role_reach"] == "self_service"
     assert by_key[("/api/auth/scopes", ("POST",))]["role_reach"] == "admin_only"

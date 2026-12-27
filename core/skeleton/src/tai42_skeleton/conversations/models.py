@@ -360,10 +360,11 @@ class ConversationRecord(BaseModel):
     # was accepted. It surfaces to a tool target's payload under the ``reply_to`` key. ``None`` when
     # the inbound quoted none; an ``operator``, ``send`` or ``event`` record never carries one.
     inbound_reply_to: ReplyTo | None = None
-    # The participant's BCP 47 locale the channel resolved from its native inbound (a
-    # per-message language hint), stored beside the text so the scheduled turn resolves
-    # the subject's locale for the rendering layer. ``None`` when the door supplied none
-    # (channel with no native hint, api caller that set none, every operator/event record).
+    # The participant's BCP 47 locale the channel resolved from its native inbound: the
+    # message's hint of the conversation's language. A session's reply and a parked turn's
+    # late completion carry the hint of the message they answer. ``None`` when the door
+    # supplied none (channel with no native hint, api caller that set none) and on every
+    # other operator record and every event record.
     inbound_locale: str | None = None
     # The medium's own id of the inbound message (the id a quote names), ``None`` when the door
     # supplied none.

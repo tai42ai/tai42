@@ -15,7 +15,7 @@ from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.service.unit import current_state_unit
 
 from ..conftest import REAL_POSTGRES_FIXTURES
-from .conftest import OutboxBed
+from .conftest import OutboxBed, execute
 
 pytestmark = [
     pytest.mark.integration,
@@ -90,3 +90,27 @@ async def test_a_run_elsewhere_before_any_read_after_a_save_is_counted(
 
     assert (await apply_row(marks.svc, committed)).outcome == "applied"
     assert await _counted(marks) == 3
+
+
+@pytest.mark.parametrize("staged", [False, True])
+async def test_a_repeated_op_id_does_not_run_its_program(marks: OutboxBed, staged: bool) -> None:
+    op_id = f"once:{marks.state}"
+
+    async def _mark(input_: Any) -> bool:
+        result = await marks.svc.apply_template_jq(
+            marks.state, marks.subject(), "mark", input_, op_id=op_id, origin=_ORIGIN
+        )
+        return result.applied
+
+    try:
+        assert await _mark(_INPUT) is True
+        # An input the program refuses: a repeat answers before the program is run.
+        if staged:
+            async with marks.svc.open_unit() as unit:
+                assert await _mark({}) is False
+                await unit.discard()
+        else:
+            assert await _mark({}) is False
+        assert await _counted(marks) == 1
+    finally:
+        await execute("DELETE FROM state_applied_ops WHERE op_id = %s", (op_id,))

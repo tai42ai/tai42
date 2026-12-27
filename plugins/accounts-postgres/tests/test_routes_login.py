@@ -10,12 +10,13 @@ from tai42_accounts_postgres import rate_limit, routes_login, service
 from tai42_accounts_postgres.hashing import DUMMY_HASH, HashCapacityError, hash_password
 from tai42_accounts_postgres.settings import accounts_settings
 
-from .conftest import FakeRedis, _FakeHttp, build_request, future, reimport_recording_doors, response_json
+from .conftest import _FakeHttp, build_request, future, reimport_recording_doors, response_json
+from .test_rate_limit import PipelineFakeRedis
 
 
 @pytest.fixture
 def redis_fake(monkeypatch):
-    fake = FakeRedis()
+    fake = PipelineFakeRedis()
     monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     return fake
 
@@ -327,6 +328,15 @@ async def test_trusted_proxy_gives_two_forwarded_clients_two_counters(wire, redi
     assert await redis_fake.get(_ip_key("203.0.113.5")) == "1"
     assert await redis_fake.get(_ip_key("203.0.113.6")) == "1"
     assert await redis_fake.get(_ip_key()) is None
+
+
+async def test_the_line_the_trusted_proxy_added_names_the_counted_client(wire, redis_fake, trusted_proxy):
+    _seed_user(wire, "correct-password")
+    request = build_request({"email": "a@b.c", "password": "wrong"})
+    request.scope["headers"] += [(b"x-forwarded-for", b"192.0.2.1"), (b"x-forwarded-for", b"203.0.113.5")]
+    await routes_login.login_password(request)
+    assert await redis_fake.get(_ip_key("203.0.113.5")) == "1"
+    assert await redis_fake.get(_ip_key("192.0.2.1")) is None
 
 
 async def test_invite_miss_throttle_keys_on_the_client_bucket(wire, redis_fake):

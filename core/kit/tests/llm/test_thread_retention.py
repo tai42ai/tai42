@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 
+import fakeredis
 import pytest
 
 from tai42_kit.llm.checkpoint import (
+    StoredBlob,
     ThreadRetention,
     ThreadRetentionError,
     checkpoint_park_horizon,
@@ -18,6 +20,7 @@ from tai42_kit.llm.checkpoint import (
 )
 from tai42_kit.llm.checkpoint.checkpoint import saver_view_waiting
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+from tai42_kit.llm.checkpoint.stores.redis import RedisCheckpointValueStore
 from tai42_kit.settings import reset_all_settings
 
 
@@ -175,3 +178,43 @@ async def test_every_retention_seam_takes_a_bounded_value():
     await _active(bounded)
     ledger = await checkpoint_registry().ledger("memory", None)
     assert await ledger.declared_waiting(["t"]) == {"t": 30}
+
+
+# --------------------------------------------------------------------------- #
+# A shared value on Redis lives as long as the longest-lived writer asked
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+async def redis_values() -> AsyncIterator[Callable[[int | None], RedisCheckpointValueStore]]:
+    client = fakeredis.FakeAsyncRedis()
+    yield lambda ttl: RedisCheckpointValueStore(client, ttl)
+    await client.aclose()
+
+
+async def _lives(store: RedisCheckpointValueStore, digest: str) -> tuple[int, int]:
+    client = store._client
+    return await client.ttl(store.value_key("t", digest)), await client.ttl(store.index_key("t"))
+
+
+@pytest.mark.parametrize("write", ["touch", "put"])
+async def test_a_shorter_lived_write_never_shortens_a_shared_value(redis_values, write: str):
+    digest, blob = "a" * 64, StoredBlob("json", b"1")
+    long, short = redis_values(6000), redis_values(60)
+    await long.put("t", {digest: blob})
+    if write == "touch":
+        assert await short.touch("t", [digest]) == set()
+    else:
+        await short.put("t", {digest: blob, "b" * 64: blob})
+    assert min(await _lives(long, digest)) > 5900
+
+
+@pytest.mark.parametrize("write", ["touch", "put"])
+async def test_a_longer_lived_write_lengthens_a_shared_value(redis_values, write: str):
+    digest, blob = "a" * 64, StoredBlob("json", b"1")
+    long, short = redis_values(6000), redis_values(60)
+    await short.put("t", {digest: blob})
+    assert max(await _lives(short, digest)) <= 60
+    if write == "touch":
+        assert await long.touch("t", [digest, "b" * 64]) == {"b" * 64}
+    else:
+        await long.put("t", {digest: blob})
+    assert min(await _lives(long, digest)) > 5900

@@ -21,13 +21,13 @@ from tai42_kit.interactions.park_index import (
     StepFields,
     Waiter,
     barrier_ttl_seconds,
-    entry_ttl_seconds,
 )
 from tai42_kit.interactions.park_waited import waited_deadline, waited_step
 
 from tai42_skeleton.operations.model_call.names import thread_key
 from tai42_skeleton.operations.model_call.pause.errors import PauseExpiryExceedsRetentionError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.presets.secret_refs import SecretPlace
 from tai42_skeleton.settings.model_call import model_call_settings
 
 
@@ -35,7 +35,9 @@ from tai42_skeleton.settings.model_call import model_call_settings
 class PauseIdentity:
     """What a step pauses as: what it records to be resumed on any worker, and how long its questions may wait.
 
-    ``call`` is the call's fields the rebuilt loop reads, JSON. ``run_delivery_id`` is the run its questions are stored
+    ``call`` is the call's fields the rebuilt loop reads, JSON, with ``None`` in each secret's place; ``secrets`` are
+    those places, each with the reference the secret is read by again, never its value. ``requests_made`` are the model
+    requests the call's drives made so far. ``run_delivery_id`` is the run its questions are stored
     under, ``end_record`` what the end of the call's own run is settled by. ``dispatched_under`` is the chain key the
     call was dispatched under, whoever waits for it since: the output stages of the presets it was dispatched through
     are kept for that key. ``retention_bound`` is the latest deadline a pause taken now on the thread's store can serve,
@@ -45,6 +47,8 @@ class PauseIdentity:
     provider: str
     stored_name: str
     call: dict[str, Any]
+    secrets: list[SecretPlace]
+    requests_made: int
     run_delivery_id: str | None
     end_record: RunEndRecord
     dispatched_under: str | None
@@ -156,6 +160,8 @@ async def persist_pause(
             "superstep_id": step,
             "interrupt_id": interrupt_of[interaction_id],
             "call": identity.call,
+            "secrets": identity.secrets,
+            "requests_made": identity.requests_made,
             "run_delivery_id": identity.run_delivery_id,
             "end_record": identity.end_record.model_dump(mode="json"),
             "dispatched_under": identity.dispatched_under,
@@ -168,14 +174,16 @@ async def persist_pause(
     if replaces is not None:
         own_steps.add((replaces.lease.thread_id, replaces.lease.step))
     waited_for = await _behind_calls(identity, expiries, own_steps)
+    # The step reads every entry at its last answer, however long before that one's own deadline passed.
+    held_for = barrier_ttl_seconds(expiries.values())
     await pause_index().persist(
         thread_id=identity.thread_key,
         step=step,
         entries=entries,
         expected=dict.fromkeys(deadlines),
         deadlines=expiries,
-        entry_ttl={key: entry_ttl_seconds(expiry) for key, expiry in expiries.items()},
-        barrier_ttl=barrier_ttl_seconds(expiries.values()),
+        entry_ttl=dict.fromkeys(expiries, held_for),
+        barrier_ttl=held_for,
         replaces=replaces,
         waiter=waiter,
         under=identity.dispatched_under,

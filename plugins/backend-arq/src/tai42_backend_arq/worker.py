@@ -6,9 +6,7 @@ it builds an :class:`arq.Worker` over the three worker functions
 ``recover_stalled_schedules`` startup watchdog, runs it on the serving loop, and asks
 it to drain or to stop cold. The two that run manifest code (``callback_job`` runs the
 callback, ``tool_execution`` the tool) hold the process's fork-gate job span for their
-whole run; ``task_scheduler`` runs platform code only and waits for the target it
-enqueued, so it holds none: a span there would wait on a job that waits behind the
-rebuild. Each
+whole run; ``task_scheduler`` runs platform code only, so it holds none. Each
 pass of arq's poll loop reports the worker's progress.
 
 The worker forks no child of its own, but code it runs may fork (a tool that starts a
@@ -203,8 +201,9 @@ class ArqWorkerRuntime(BackendRuntime):
             functions=[
                 # The schedule driver alone takes later pickups of its job: each one only moves
                 # its schedule on and never fires the target again (see ``task_scheduler``), so
-                # arq puts no bound on them.
-                func(task_scheduler, max_tries=sys.maxsize),
+                # arq puts no bound on them. Nobody reads its result, and a schedule held behind a
+                # long run ends one driver job a second, so none is kept.
+                func(task_scheduler, keep_result=0, max_tries=sys.maxsize),
                 _run_once(_in_job_span(callback_job)),
                 _run_once(_in_job_span(tool_execution)),
             ],
@@ -287,6 +286,11 @@ class ArqWorkerRuntime(BackendRuntime):
         # rather than through a signal, which is the host's to own.
         self.worker.handle_sig_wait_for_completion(signal.SIGTERM)
 
+    @property
+    def drain_window(self) -> float:
+        """How long arq lets in-flight jobs finish."""
+        return float(arq_settings().job_completion_wait)
+
     def request_terminate(self) -> None:
         """Request a cold stop: cancel every running job now and end the run."""
         # arq's cold handler: cancel every running job now and end the run.
@@ -303,7 +307,16 @@ class ArqWorkerRuntime(BackendRuntime):
 @click.command("arq-worker")
 @click.option("--redis-url", default=None, help="Redis URL (defaults to ARQ_REDIS_URL)")
 @click.option("--burst", is_flag=True, help="Run in burst mode")
-@click.option("--keep-result", type=int, default=3600, help="Keep result seconds")
+@click.option(
+    "--keep-result",
+    type=int,
+    default=3600,
+    help=(
+        "Seconds the result of a finished task is kept. With 0 none is kept: a callback fails, a wait for a result "
+        "finds none though the task succeeded, a cancel of a running task cannot be confirmed, and the list of "
+        "failed tasks stays empty; so 0 is for a worker whose jobs use none of these. Schedules work with it."
+    ),
+)
 @click.option(
     "--queue",
     default=None,

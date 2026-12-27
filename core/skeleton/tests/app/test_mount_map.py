@@ -29,6 +29,7 @@ from tai42_skeleton.app.mount_map import (
 )
 
 from .._fakes.async_returning import async_returning
+from ..db import _hook_editable
 
 _RESERVED = ("/api/auth",)
 
@@ -111,7 +112,6 @@ async def test_packaged_binding_uses_declaration_base_by_default(monkeypatch: py
     assert binding.item_name == "web"
     assert binding.base == "acme/one"
     assert binding.resolved_path("/ping") == "/api/acme/one/ping"
-    assert binding.forbidden is False
 
 
 async def test_route_mounts_override_the_base(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,13 +125,63 @@ async def test_route_mounts_override_the_base(monkeypatch: pytest.MonkeyPatch) -
     assert binding.resolved_path("/ping") == "/api/relays/web/ping"
 
 
-async def test_route_less_item_binds_a_forbidden_marker(monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = _channel_no_routes_spec()
-    _packaged({"acme_chan.channel": spec}, monkeypatch)
-    mapping = await build_mount_map(["acme_chan.channel"], _RESERVED, _no_overrides)
-    binding = mapping["acme_chan.channel"]
-    assert binding.forbidden is True
-    assert binding.declared_routes == ()
+def _spec_of(*items: PluginItem) -> PluginSpec:
+    return _router_spec().model_copy(update={"provides": list(items)})
+
+
+def _tool_item(module: str) -> PluginItem:
+    return PluginItem(kind=PluginItemKind.TOOL, name="probe", module=module, description="a tool")
+
+
+async def test_a_route_less_item_gets_no_binding_and_reads_no_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    _packaged(
+        {
+            "acme_chan.channel": _channel_no_routes_spec(),
+            "acme_one.tools": _spec_of(_tool_item("acme_one.tools")),
+        },
+        monkeypatch,
+    )
+
+    async def _fail() -> dict:
+        raise AssertionError("the override loader must not be called when no item declares routes")
+
+    mapping = await build_mount_map(["acme_chan.channel", "acme_one.tools"], _RESERVED, _fail)
+
+    assert mapping == {}
+
+
+async def test_a_module_a_tool_and_a_router_item_share_binds_the_declared_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    router = _router_spec(module="acme_one.shared").provides[0]
+    _packaged({"acme_one.shared": _spec_of(_tool_item("acme_one.shared"), router)}, monkeypatch)
+
+    binding = (await build_mount_map(["acme_one.shared"], _RESERVED, _no_overrides))["acme_one.shared"]
+
+    assert binding.item_name == "web"
+
+
+async def test_the_spec_of_a_package_is_read_once_for_all_its_modules() -> None:
+    modules = ["acme_one.first", "acme_one.second", "acme_one.helpers", "operator_module", "operator_module.more"]
+    read: list[str] = []
+
+    def _read(module: str) -> PluginSpec | None:
+        read.append(module)
+        if module.startswith("operator_module"):
+            return None
+        return _spec_of(
+            _tool_item("acme_one.first"), _tool_item("acme_one.second").model_copy(update={"name": "second"})
+        )
+
+    mapping = await build_mount_map(modules, _RESERVED, _no_overrides, read_spec=_read)
+
+    assert read == ["acme_one.first", "operator_module"]
+    assert mapping == {}
+
+
+async def test_a_module_no_item_names_gets_no_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    _packaged({"acme_one.helpers": _router_spec()}, monkeypatch)
+    assert await build_mount_map(["acme_one.helpers"], _RESERVED, _no_overrides) == {}
 
 
 async def test_operator_module_with_no_packaged_spec_gets_no_binding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,6 +296,18 @@ def test_reading_a_packaged_spec_imports_no_plugin_code(monkeypatch: pytest.Monk
     assert spec is not None
     assert spec.ref == "fixture/accounts"
     assert "foreign_role_plugin" not in sys.modules
+
+
+def test_a_spec_only_the_packages_loader_serves_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install = _hook_editable.lay_out(tmp_path, "meson", spec_text=_hook_editable.spec_yaml())
+    _hook_editable.activate(monkeypatch, install)
+    try:
+        spec = packaged_spec_for_module(_hook_editable.TOOLS_MODULE)
+        assert spec is not None
+        assert spec.ref == "tai42/hookprobe"
+        assert _hook_editable.TOP_LEVEL not in sys.modules
+    finally:
+        _hook_editable.forget_modules()
 
 
 def test_route_item_modules_are_the_router_and_channel_items_modules(monkeypatch: pytest.MonkeyPatch) -> None:

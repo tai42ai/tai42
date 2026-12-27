@@ -103,15 +103,24 @@ class AccountsSettings(TaiBaseSettings):
     login_backoff_threshold: int = Field(
         default=5,
         description=(
-            "Failed sign-ins in a row to one account before each further attempt must wait, with a growing wait; a "
-            "successful sign-in resets the count."
+            "Failed sign-ins in a row to one account after which each further failed one is answered with a wait, "
+            "which grows. The wait never refuses a correct password, so nobody can lock an owner out by failing on "
+            "their account; a successful sign-in resets the count."
         ),
     )
     login_backoff_cap_seconds: int = Field(
-        default=900, description="Longest wait in seconds imposed on an account after failed sign-ins."
+        default=900,
+        description=(
+            "Longest wait in seconds a failed sign-in to one account is answered with; it never refuses a correct "
+            "password."
+        ),
     )
     login_ip_max_attempts: int = Field(
-        default=30, description="Failed sign-ins one address may make within the window before it is refused."
+        default=30,
+        description=(
+            "Failed sign-ins one address may make within the window; past it each further failed one is answered "
+            "with a wait to the window's end, which never refuses a correct password."
+        ),
     )
     login_ip_window_seconds: int = Field(
         default=900, description="Length in seconds of the window the failed sign-ins of one address are counted in."

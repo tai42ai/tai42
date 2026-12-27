@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from tai42_kit.data_uri import data_uri, data_uri_type, is_data_uri, read_data_uri
@@ -44,6 +46,19 @@ def test_a_uri_of_another_scheme_declares_no_type_and_is_not_read(uri: str) -> N
 )
 def test_the_content_is_base64_only_where_that_is_the_last_parameter(uri: str, content: bytes) -> None:
     assert read_data_uri(uri).content() == content
+
+
+@pytest.mark.parametrize("content", [b"\xfb\xff\xfe image", bytes(range(256)), b"\xff", b"\xff\xef", b""])
+def test_the_content_is_the_bytes_the_sender_encoded_in_either_alphabet(content: bytes) -> None:
+    standard, url_safe = base64.b64encode(content).decode(), base64.urlsafe_b64encode(content).decode()
+    for payload in (standard, url_safe, url_safe.rstrip("="), f"{standard[:4]}\r\n{standard[4:]}"):
+        assert read_data_uri(f"data:image/png;base64,{payload}").content() == content
+
+
+@pytest.mark.parametrize("payload", ["not*base64", "eA==eA==", "e", "e%41", "\u00e9A=="])
+def test_a_payload_that_is_not_base64_is_refused(payload: str) -> None:
+    with pytest.raises(ValueError, match="data: URI payload is not base64"):
+        read_data_uri(f"data:image/png;base64,{payload}").content()
 
 
 def test_the_media_type_keeps_its_parameters() -> None:

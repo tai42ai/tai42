@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.states.errors import (
+    OutcomeWriteRefusedError,
     RegimeViolationError,
     StatePendingSaveFailedError,
     ValueValidationError,
@@ -37,15 +38,17 @@ from tai42_contract.states.models import (
 )
 from tai42_contract.states.unit import StateUnitClosedError
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.outbox.drain import outbox_apply_scope
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 
-from .conftest import FakeStatesPg
+from .conftest import FakeStatesPg, ProbeKind
 from .fake_service_store import binding_app
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -511,6 +514,7 @@ class _Counter:
 def validations(monkeypatch: pytest.MonkeyPatch) -> _Counter:
     """Count every whole-document validation, split stage / commit by the commit window."""
     from tai42_skeleton.states.service import unit as unit_mod
+    from tai42_skeleton.states.service import write_set_commit as commit_mod
     from tai42_skeleton.states.store import writes as writes_mod
 
     counter = _Counter()
@@ -524,6 +528,7 @@ def validations(monkeypatch: pytest.MonkeyPatch) -> _Counter:
         real(*args, **kwargs)
 
     monkeypatch.setattr(unit_mod, "validate_document", counted)
+    monkeypatch.setattr(commit_mod, "validate_document", counted)
     monkeypatch.setattr(writes_mod, "validate_document", counted)
     return counter
 
@@ -721,7 +726,7 @@ async def test_projected_rows_carry_each_items_paths_and_origin(pg_svc: StatesSe
         await unit.commit()
     rows = [(w["paths"], w["door"], w["actor"], w["op_id"]) for w in states_pg.writes]
     assert rows == [([["n"]], "hook", "bob", "w1"), ([["note"]], "hook", "bob", None)]
-    assert "w1" in states_pg.applied_ops
+    assert ("notes", "agent", "a", "thread", "t1", "w1") in states_pg.applied_ops
 
 
 async def test_commit_writes_on_a_callers_connection_opens_no_transaction(
@@ -759,8 +764,9 @@ async def test_a_concurrent_ledger_insert_of_a_staged_op_id_falls_back_to_replay
     await pg_svc.put_declaration(_decl())
     async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)], op_id="shared")])
-        # Another writer lands the same op_id without touching this subject's record.
-        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject("t9"), [_set("n", 9)], op_id="shared"))
+        # Another writer lands the same op_id on the subject without touching its record.
+        skipped = _set("n", 9, guard={"path": ["n"], "expected": 5})
+        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject(), [skipped], op_id="shared"))
         result = await unit.commit()
     assert cas == [False]
     assert result.results[0].applied is True  # the provisional answer; the applier reports the divergence
@@ -800,3 +806,268 @@ async def test_a_write_replayed_onto_a_recreated_state_is_admitted_by_the_new_de
         "SubjectRefusedError: subject kind 'thread' is not declared by state 'notes'"
         in states_pg.outbox[1]["last_error"]
     )
+
+
+# -- one record under two names --------------------------------------------------------------------
+
+
+def _document(pg: FakeStatesPg, key: str = "t1") -> dict[str, Any] | None:
+    row = pg.records.get(("notes", "agent", "a", "thread", key))
+    return None if row is None else row["data"]
+
+
+async def _merged(pg_svc: StatesService, old: str, new: str) -> None:
+    """Declare ``notes`` and merge the subject ``old`` into ``new``, neither holding a record."""
+    await pg_svc.put_declaration(_decl())
+    await pg_svc.fold("notes", _subject(old), _subject(new), "switch", origin=_ORIGIN)
+
+
+async def test_a_unit_writing_through_both_names_of_one_record_keeps_one_copy(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await _merged(pg_svc, "z-old", "a-new")
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject("z-old"), [_set("n", 1), _set("note", "first")])])
+        [second] = await unit.stage([_write(_subject("a-new"), [_set("n", 2)])])
+        assert second.data == {"n": 2, "note": "first"}
+        through_old = await pg_svc.read("notes", _subject("z-old"))
+        assert through_old is not None
+        assert through_old.data == {"n": 2, "note": "first"}
+        await unit.commit()
+    assert _document(states_pg, "a-new") == {"n": 2, "note": "first"}
+
+
+async def test_a_batch_writing_through_both_names_of_one_record_lands_in_the_order_written(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await _merged(pg_svc, "z-old", "a-new")
+    results = await pg_svc.apply_batch(
+        [_write(_subject("z-old"), [_set("n", 1)]), _write(_subject("a-new"), [_set("n", 2)])]
+    )
+    assert [result.data for result in results] == [{"n": 1}, {"n": 2}]
+    assert _document(states_pg, "a-new") == {"n": 2}
+
+
+async def test_names_merged_after_they_were_staged_land_in_the_order_written(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+
+    async def _merge() -> None:
+        with state_context(StateContext(door=API_TOOLS_DOOR.name, candidates=None, thread=None)):
+            await pg_svc.fold("notes", _subject("z-old"), _subject("a-new"), "switch", origin=_ORIGIN)
+
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject("z-old"), [_set("n", 1), _set("note", "first")])])
+        await unit.stage([_write(_subject("a-new"), [_set("n", 2)])])
+        await spawn_root_task(_merge())
+        await unit.commit()
+    assert _document(states_pg, "a-new") == {"n": 2, "note": "first"}
+
+
+async def test_a_save_through_a_merged_name_holds_the_survivor_with_no_record(pg_svc: StatesService) -> None:
+    await _merged(pg_svc, "old", "new")
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject("old"), [_set("n", 1)])])
+        _items, [held], _calls, _results = unit.pending_save()
+        assert held.canonical == _subject("new")
+        await unit.discard()
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject("new"), [_set("n", 1)])])
+        _items, [held], _calls, _results = unit.pending_save()
+        assert held.aliases == [_subject("old")]
+        await unit.discard()
+
+
+# -- an act that removes or moves a record between a staged write and the commit -------------------
+
+
+@pytest.mark.parametrize("act", ["erase", "clear_subject", "fold"])
+async def test_a_commit_never_writes_back_what_the_unit_removed_or_merged(
+    pg_svc: StatesService, states_pg: FakeStatesPg, act: str
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    await pg_svc.replace("notes", _subject("kept"), {"n": 7}, origin=_ORIGIN)
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject(), [_set("n", 1)])])
+        if act == "erase":
+            await pg_svc.erase("notes", _subject(), origin=_ORIGIN)
+        elif act == "clear_subject":
+            await pg_svc.clear_subject("agent", "a", "thread", "t1")
+        else:
+            await pg_svc.fold("notes", _subject(), _subject("kept"), "switch", origin=_ORIGIN)
+        view = await pg_svc.read("notes", _subject())
+        assert (None if view is None else view.data) == ({"n": 7} if act == "fold" else None)
+        await unit.commit()
+    assert _document(states_pg) is None
+    assert _document(states_pg, "kept") == {"n": 7}
+
+
+async def test_a_write_staged_after_an_erase_starts_from_no_record(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject(), [_set("n", 1)])])
+        await pg_svc.erase("notes", _subject(), origin=_ORIGIN)
+        [again] = await unit.stage([_write(_subject(), [_set("note", "new")])])
+        assert again.data == {"note": "new"}
+        await unit.commit()
+    assert _document(states_pg) == {"note": "new"}
+
+
+# -- op-ids ----------------------------------------------------------------------------------------
+
+
+async def test_one_op_id_staged_on_two_subjects_applies_on_each(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        results = await unit.stage(
+            [_write(_subject(key), [_set("n", 1)], op_id="shared") for key in ("t1", "t2", "t1")]
+        )
+        await unit.commit()
+    assert [result.applied for result in results] == [True, True, False]
+    assert _document(states_pg) == _document(states_pg, "t2") == {"n": 1}
+
+
+async def test_an_op_id_repeated_through_a_merged_name_is_a_repeat(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    await pg_svc.apply("notes", _subject("old"), [_set("n", 1)], op_id="once", origin=_ORIGIN)
+    await pg_svc.fold("notes", _subject("old"), _subject("new"), "merge", origin=_ORIGIN)
+    async with pg_svc.open_unit() as unit:
+        results = await unit.stage([_write(_subject(key), [_set("n", 2)], op_id="once") for key in ("old", "new")])
+        await unit.discard()
+    assert [result.applied for result in results] == [False, False]
+
+
+_CLOSING = StateTemplateDocument.model_validate(
+    {
+        "name": "closing",
+        "schema": {"type": "object", "properties": {"closed": {"type": "boolean"}}},
+        "template_jq": {
+            "close": {
+                "purpose": "update",
+                "writes": [["closed"]],
+                "jq": {
+                    "content": 'if .closed then error("already closed") '
+                    'else [{op: "set", path: ["closed"], value: true}] end'
+                },
+            },
+        },
+    }
+)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+async def test_a_repeated_op_id_does_not_run_its_program(
+    pg_svc: StatesService, states_pg: FakeStatesPg, staged: bool
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    await pg_svc.put_template(_CLOSING, replace=False)
+    await pg_svc.attach("notes", "closing", AttachBody(path=[]))
+
+    async def _close(op_id: str) -> bool:
+        return (await pg_svc.apply_template_jq("notes", _subject(), "close", None, op_id=op_id, origin=_ORIGIN)).applied
+
+    if staged:
+        async with pg_svc.open_unit() as unit:
+            assert await _close("once") is True
+            assert await _close("once") is False
+            await unit.commit()
+        async with pg_svc.open_unit() as unit:
+            assert await _close("once") is False
+            await unit.discard()
+    else:
+        assert await _close("once") is True
+        assert await _close("once") is False
+    with pytest.raises(ValueValidationError, match="already closed"):
+        await _close("another")
+    assert _document(states_pg) == {"closed": True}
+
+
+# -- the trace stamp -------------------------------------------------------------------------------
+
+
+async def test_a_staged_write_leaves_its_callers_ops_as_they_were(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    items = {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}
+    template = {
+        "name": "traced",
+        "schema": {"type": "object", "properties": {"items": items}},
+        "trace": {"enabled": True},
+    }
+    await pg_svc.put_declaration(_decl())
+    await pg_svc.put_template(StateTemplateDocument.model_validate(template), replace=False)
+    await pg_svc.attach("notes", "traced", AttachBody(path=[]))
+    ops = [{"op": "set_by_key", "path": ["items"], "key_field": "id", "value": {"id": "a"}}]
+    async with pg_svc.open_unit() as unit:
+        await unit.stage([_write(_subject(), ops)])
+        assert ops == [{"op": "set_by_key", "path": ["items"], "key_field": "id", "value": {"id": "a"}}]
+        await unit.commit()
+    document = _document(states_pg)
+    assert document is not None
+    assert set(document["items"][0]) == {"id", "_trace"}
+
+
+# -- deferred calls --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("on_outcome", [False, True])
+async def test_a_call_deferred_beside_a_commit_is_saved_with_it(
+    pg_svc: StatesService, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, on_outcome: bool
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    capturing, go_on = asyncio.Event(), asyncio.Event()
+    capture = probe.capture
+
+    async def _slow(target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        capturing.set()
+        await park_until(go_on)
+        return await capture(target, arguments)
+
+    monkeypatch.setattr(probe, "capture", _slow)
+    turn = StateContext(
+        door="channel:twilio",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+        thread="t1",
+        turn_id="turn-1",
+    )
+    with state_context(turn):
+        async with pg_svc.open_unit() as unit:
+            defer = unit.defer_call_on_outcome if on_outcome else unit.defer_call
+            deferring = asyncio.create_task(defer("echo", {"x": 1}))
+            await wait_reached(capturing, "the call's capture")
+            committing = asyncio.create_task(unit.commit())
+            await asyncio.sleep(0)
+            go_on.set()
+            _, result = await asyncio.gather(deferring, committing)
+            with pytest.raises(StateUnitClosedError):
+                await defer("echo", {"x": 2})
+    assert (result.outcome_calls if on_outcome else result.deferred_calls) == 1
+
+
+async def test_a_hold_on_the_reply_is_refused_in_a_deferred_call_and_kept_in_a_run_it_resumes(
+    pg_svc: StatesService, probe: ProbeKind
+) -> None:
+    turn = StateContext(
+        door="continuation",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+        thread="t1",
+        turn_id="turn-1",
+    )
+
+    async def _resumed() -> int:
+        with state_context(turn):
+            async with pg_svc.open_unit() as unit:
+                await unit.defer_call_on_outcome("echo", {})
+                held = unit._outcome.call_count()
+                await unit.discard()
+        return held
+
+    with state_context(turn), outbox_apply_scope(1, frozenset(), "claim-1"):
+        async with pg_svc.open_unit() as unit:
+            with pytest.raises(OutcomeWriteRefusedError, match="deferred call"):
+                await unit.defer_call_on_outcome("echo", {})
+            await unit.discard()
+        assert await spawn_root_task(_resumed()) == 1

@@ -24,12 +24,16 @@ from typing import Any
 import jsonschema
 from jsonschema import FormatChecker
 from jsonschema.protocols import Validator
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS, check_schema_rules, schema_validator_class
+from tai42_kit.utils.data.json_schema_util import (
+    check_schema_rules,
+    schema_validator,
+    schema_validator_class,
+)
 
 
 def answer_validator(schema: Any, validator: type[Validator], *, format_checker: FormatChecker) -> Validator:
-    """A ``validator`` for ``schema`` whose references resolve through :data:`SCHEMA_REFS`."""
-    return validator(schema, format_checker=format_checker, registry=SCHEMA_REFS)
+    """The kit's validator for ``schema`` with ``validator`` as its class and ``format_checker`` for its formats."""
+    return schema_validator(schema, validator, format_checker=format_checker)
 
 
 def answer_schema_validator(schema: dict[str, Any]) -> type[Validator]:

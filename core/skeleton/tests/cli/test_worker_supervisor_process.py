@@ -70,15 +70,17 @@ def create():
 """
 
 _DRIVER = """
+from uvicorn import Config
+
 from tai42_skeleton.cli.worker_supervisor import run_workers
 
 if __name__ == "__main__":
+    sock = Config("supervised_app:create", host="127.0.0.1", port=0).bind_socket()
     run_workers(
         "supervised_app:create",
+        sock=sock,
         workers=2,
         factory=True,
-        host="127.0.0.1",
-        port=0,
         lifespan="on",
         timeout_worker_healthcheck={timeout},
     )

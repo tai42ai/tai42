@@ -2,10 +2,10 @@
 
 :class:`SharedValuesSaver` wraps the saver a store's registration builds. Where sharing is on, a write is
 prepared by the registration (by default, by the kit's preparation for the store's channel storage),
-its large values stored in the thread's value store before the saver writes; with sharing off a write
-is the saver's own. A read resolves its references only when its decode announced one, whatever the
-switch, so a thread written with sharing on reads back with it off. Deleting a thread deletes its
-values after the saver's own delete.
+and the registration stores its large values in the thread's value store and lands the write;
+with sharing off a write is the saver's own. A read resolves its references only when its decode
+announced one, whatever the switch, so a thread written with sharing on reads back with it off. Deleting
+a thread is the registration's too: its checkpoints and its values, as one act.
 
 A store that copies every channel value into every checkpoint (``per_checkpoint``) is handed the whole
 checkpoint encoded once, its large values replaced by references; a store that keeps a channel once
@@ -16,16 +16,26 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import AsyncGenerator, AsyncIterator, Collection, Coroutine, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
 from tai42_kit.llm.checkpoint.checkpoint import PreEncodedCheckpoint, PreEncodedValue
-from tai42_kit.llm.checkpoint.chunking import resolve_references, resolve_tuple
+from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, resolve_references, resolve_tuple
 from tai42_kit.llm.checkpoint.providers import CheckpointWrite
-from tai42_kit.llm.checkpoint.reads import CheckpointRead, raise_failures
+from tai42_kit.llm.checkpoint.reads import CheckpointRead, presence_only, raise_failures
 from tai42_kit.llm.checkpoint.thread_config import config_thread_id
 
 if TYPE_CHECKING:
@@ -179,15 +189,19 @@ class SharedValuesSaver(BaseCheckpointSaver):
         return clone
 
     # -- writes --------------------------------------------------------------- #
-    def _write(self, config: RunnableConfig, threshold: int) -> CheckpointWrite:
+    def _write(self, config: RunnableConfig) -> CheckpointWrite:
         return CheckpointWrite(
             saver=self.inner,
             config=config,
             thread_id=str((config.get("configurable") or {})["thread_id"]),
             values=self.values,
             encoding=self.encoding,
-            threshold=threshold,
+            threshold=self.threshold,
         )
+
+    async def _save[T](self, write: CheckpointWrite, land: Callable[[BaseCheckpointSaver], Awaitable[T]]) -> T:
+        """``land``, with the values ``write`` references stored; a write with none is the saver's own."""
+        return await self.registration.save(write, land) if write.shared else await land(self.inner)
 
     async def aput(
         self,
@@ -196,23 +210,31 @@ class SharedValuesSaver(BaseCheckpointSaver):
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
-        """Store a checkpoint: its large values first, then the inner saver's write."""
-        if self.threshold is None:
-            return await self.inner.aput(config, checkpoint, metadata, new_versions)
-        prepared, versions = await self.registration.prepare_checkpoint(
-            self._write(config, self.threshold), checkpoint, new_versions
-        )
-        return await self.inner.aput(config, prepared, metadata, versions)
+        """Store a checkpoint and its large values."""
+
+        async def save() -> RunnableConfig:
+            write = self._write(config)
+            prepared, versions = checkpoint, new_versions
+            if self.threshold is not None:
+                prepared, versions = await self.registration.prepare_checkpoint(write, checkpoint, new_versions)
+            return await self._save(write, lambda saver: saver.aput(config, prepared, metadata, versions))
+
+        try:
+            return await save()
+        except CheckpointReferenceError:
+            # A delete took the values of a channel reused from the parent checkpoint. The parent is gone with
+            # them, so prepared again the checkpoint encodes every channel itself.
+            return await save()
 
     async def aput_writes(
         self, config: RunnableConfig, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = ""
     ) -> None:
-        """Store pending writes: their large values first, then the inner saver's write."""
-        if self.threshold is None or not writes:
-            await self.inner.aput_writes(config, writes, task_id, task_path)
-            return
-        prepared = await self.registration.prepare_writes(self._write(config, self.threshold), writes)
-        await self.inner.aput_writes(config, prepared, task_id, task_path)
+        """Store pending writes and their large values."""
+        write = self._write(config)
+        prepared = writes
+        if self.threshold is not None and writes:
+            prepared = await self.registration.prepare_writes(write, writes)
+        await self._save(write, lambda saver: saver.aput_writes(config, prepared, task_id, task_path))
 
     # -- reads ---------------------------------------------------------------- #
     def _fetch(self, thread_id: Any) -> Any:
@@ -247,7 +269,8 @@ class SharedValuesSaver(BaseCheckpointSaver):
 
         A tuple is decoded no later than it is yielded, so a reference it holds is announced no later
         than its own read step; from the first announcement on, every tuple of the read is resolved —
-        a tuple without references is walked and returned as it is.
+        a tuple without references is walked and returned as it is. A read that asks only whether a
+        checkpoint is there resolves nothing and raises for no value.
         """
         inner = cast(
             "AsyncGenerator[CheckpointTuple]", self.inner.alist(config, filter=filter, before=before, limit=limit)
@@ -260,6 +283,9 @@ class SharedValuesSaver(BaseCheckpointSaver):
                         item = await anext(inner)
                     except StopAsyncIteration:
                         return
+                if presence_only():
+                    yield item
+                    continue
                 raise_failures(read.failures, config_thread_id(item.config))
                 announced = announced or bool(read.references)
                 yield await self._resolve(item) if announced else item
@@ -280,9 +306,8 @@ class SharedValuesSaver(BaseCheckpointSaver):
 
     # -- deletes and the rest of the contract --------------------------------- #
     async def adelete_thread(self, thread_id: str) -> None:
-        """Delete every checkpoint and pending write of ``thread_id``, then its shared values."""
-        await self.inner.adelete_thread(thread_id)
-        await self.values.delete_thread(str(thread_id))
+        """Delete every checkpoint, pending write and shared value of ``thread_id`` as one act of the store."""
+        await self.registration.delete_thread(self.inner, self.values, str(thread_id))
 
     async def adelete_for_runs(self, run_ids: Any) -> None:
         """The inner saver's delete of the runs' writes."""

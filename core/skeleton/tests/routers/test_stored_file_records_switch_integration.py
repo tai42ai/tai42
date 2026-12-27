@@ -21,13 +21,11 @@ from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import Storage
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import import_mode
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
@@ -42,6 +40,7 @@ from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -51,7 +50,7 @@ async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Storage:
     """A local-filesystem provider on ``tmp_path`` as the app's content store, a live skeleton database, access off."""
     require_real_pg("the stored file records' table")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     provider = install_local_storage(monkeypatch, tmp_path)
     monkeypatch.setattr(
         instance.app,

@@ -23,7 +23,6 @@ from typing import Any, ClassVar
 import pytest
 from tai42_contract.connectors import CONNECTION_KIND
 from tai42_contract.ownership import OwnedKind, OwnedRecord
-from tai42_kit.db import apply_migrations
 from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
@@ -35,13 +34,13 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.ownership import completer, end_steps, principal_end, tells
 from tai42_skeleton.sessions.ownership import session_registration
 
 from .._env_gated_tiers import require_real_pg
 from .._fakes.caller_identity import caller_identity
 from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
+from .._platform_chains import apply_platform_chains
 from ._held import Held
 
 
@@ -250,7 +249,7 @@ async def acts_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ActsWorld
     """The world, its principals' rows written and removed after the test."""
     require_real_pg("the principal guard's advisory locks")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     tag = uuid.uuid4().hex[:8]
     world = ActsWorld(
         admin=f"admin-{tag}",

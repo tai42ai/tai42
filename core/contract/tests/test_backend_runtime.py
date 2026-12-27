@@ -102,6 +102,10 @@ def _call_run_on_loop(runtime: BackendRuntime) -> None:
     asyncio.run(runtime.run_on_loop())
 
 
+def _read_drain_window(runtime: BackendRuntime) -> None:
+    _ = runtime.drain_window
+
+
 def _call_turn_over_pool(runtime: BackendRuntime) -> None:
     asyncio.run(runtime.turn_over_pool(reason="reload_config", budget=5.0))
 
@@ -109,7 +113,8 @@ def _call_turn_over_pool(runtime: BackendRuntime) -> None:
 _UNHONORED: list[tuple[Callable[[BackendRuntime], None], str]] = [
     (_call_run_on_loop, "mode=on_loop"),
     (BackendRuntime.run_blocking, "blocking mode"),
-    (BackendRuntime.request_drain, "consumes work"),
+    (BackendRuntime.request_drain, "implements no request_drain: the host cannot ask its run body to return"),
+    (_read_drain_window, "implements no drain_window: the host cannot bound its stop"),
     (_call_turn_over_pool, "pool turnover"),
 ]
 

@@ -6,10 +6,11 @@ directly — NOT through any typed view. The store is body-opaque and
 policies, any future kind).
 
 The export is a faithful row copy of BOTH ``versioned_documents`` (soft-deleted
-ghosts included, so history survives) and ``versioned_document_versions``. Each
-row's synthetic ``id`` is carried verbatim so the ``document_id`` foreign key
-survives the round-trip; the opaque ``body`` JSON is never inspected, and is
-carried as it was written, the order of an object's members included.
+ghosts included, so history survives) and ``versioned_document_versions``. A row's
+``id`` is the exporting store's own: in the archive it only links a version to its
+document, and a restore gives every row it adds an id of the target's. The opaque
+``body`` JSON is never inspected, and is carried as it was written, the order of an
+object's members included.
 
 Registered ``secret=True`` (default-OFF in the export UI): the opaque bodies are
 secret-bearing — the ``settings_profile`` kind stores env values verbatim,
@@ -18,9 +19,11 @@ secrets included (``SettingsProfileBody.env``).
 
 from __future__ import annotations
 
+import json
+import logging
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from psycopg import AsyncCursor
@@ -30,34 +33,47 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
+from tai42_kit.backup.report import section_report
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
+from tai42_kit.clients.impl.postgres import Json, PostgresClient
 from tai42_kit.db import component_store_settings
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
 from tai42_skeleton.tools.binding_save import is_binding_refusal
-from tai42_skeleton.versioning.restore_checks import RestoreChecker, configuration_reader, restore_check_opener
+from tai42_skeleton.versioning.restore_checks import (
+    RestoreChecker,
+    RestoredLive,
+    after_restore,
+    configuration_reader,
+    is_history_only,
+    restore_check_opener,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def _empty_report() -> BackupSectionReport:
-    # ``skipped_existing`` (rows left untouched under ``skip``) is this section's own
-    # count, so it rides ``details``.
+    # ``skipped_existing`` (the documents left as they stand) is this section's own count, so
+    # it rides ``details``.
     return BackupSectionReport(details={"skipped_existing": 0})
 
 
 async def export_versioned_documents() -> dict[str, Any]:
-    """Export every document row and every version row verbatim.
+    """Export every document row and every version row verbatim, both tables as they stood at one moment.
 
-    Each keeps its synthetic ``id`` (so the version-to-document link survives) and ``created_at`` is
-    serialized. The ``body`` and ``ownership`` are carried as-is.
+    Each keeps its ``id`` (the version-to-document link) and ``created_at`` is serialized. The
+    ``body`` and ``ownership`` are carried as-is.
     """
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        read_connection(pool) as conn,
+        pool.connection() as conn,
+        conn.transaction(),
         conn.cursor() as cur,
     ):
+        await cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         await cur.execute(
             "SELECT id, kind, name, active_version, is_active, created_at, ownership "
             "FROM versioned_documents ORDER BY id"
@@ -104,19 +120,22 @@ async def _check_document(
 ) -> _Checked:
     """The document kind's restore checker over its row and active body, and the configuration it is.
 
-    A kind registering neither a checker nor a configuration reader, and a soft-deleted document
-    (history, never live), pass unchecked. An active document whose active version row is absent
-    from the backup cannot be judged and is refused. A row that does not parse as a document
-    record, a checker's or the configuration's ``ValueError`` or a states binding refusal is the
-    document's refusal; any other error propagates and fails the section.
+    A soft-deleted document (history, never live) passes unchecked, as does the body of a kind
+    registering neither a checker nor a configuration reader. An active document whose active
+    version row is absent from the backup has no text to restore and is refused. A row that does
+    not parse as a document record, a checker's or the configuration's ``ValueError`` or a states
+    binding refusal is the document's refusal; any other error propagates and fails the section.
     """
+    if not document["is_active"]:
+        return _Checked()
+    active = (document["id"], document["active_version"])
+    if active not in bodies:
+        return _Checked(refusal=f"its active version {document['active_version']} is not in the backup")
     check = checkers.get(document["kind"])
     reader = configuration_reader(document["kind"])
-    if (check is None and reader is None) or not document["is_active"]:
+    if check is None and reader is None:
         return _Checked()
-    body = bodies.get((document["id"], document["active_version"]))
-    if body is None:
-        return _Checked(refusal=f"its active version {document['active_version']} is not in the backup")
+    body = bodies[active]
     try:
         record = DocumentRecord.model_validate(document)
     except ValidationError as exc:
@@ -146,66 +165,111 @@ async def _open_checkers(stack: AsyncExitStack, documents: list[dict[str, Any]])
 async def import_versioned_documents(
     payload: dict[str, Any], mode: Literal["skip", "overwrite"] = "skip"
 ) -> BackupSectionReport:
-    """Restore document + version rows under their original ids.
+    """Restore the documents and their versions, every row under an id of this store's own.
 
-    Keyed by row ``id`` (documents counted; versions follow their document): under
-    ``overwrite`` every row is an ``ON CONFLICT (id) DO UPDATE`` (idempotent); under
-    ``skip`` an already-present id is left untouched (documents counted
-    ``skipped_existing``) while new rows still restore. Before any document is written, each
-    one's kind's restore checker (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
-    active version body, and the stored files the documents' configurations name are held, in
-    one hold, through the import's commit: a refused document and its version rows are skipped
-    and reported as ``"<kind> <name>: <reason>"``, and a check's or the hold's store or transport
-    failure fails the section. Each kind's checker is opened before this import's connection and
-    closed after its commit, so what it judges is held until the rows are stored. A check reads its
-    stores on connections of its own while this import holds one, so a restore needs two
-    connections of the database's pool at once.
-    Documents are written before versions so the ``document_id`` foreign key is satisfied;
-    afterward both ``BIGSERIAL`` sequences are advanced past the largest restored id so a later
-    insert cannot collide with a restored row.
+    A live document is matched with the live one of its kind and name, a version by its document
+    and number. A deleted document is history and never meets a live one: under both modes it is
+    added, as deleted, unless a deleted one of its kind, name and creation time stands. A standing
+    version is never changed.
+
+    Under ``skip`` a standing live document and its history are left alone. Under ``overwrite`` it
+    takes the archive's ownership, the versions whose number it lacks, and the archive's active
+    text as its active one (:func:`_overwrite`), except for a history-only kind, whose standing
+    document is left alone. The documents left alone count as ``skipped_existing``.
+
+    Before any document is written, each one's kind's restore checker
+    (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its active version body, and the
+    stored files the documents' configurations name are held, in one hold, through the import's
+    commit: a refused document and its version rows are skipped and reported as
+    ``"<kind> <name>: <reason>"``, and a check's or the hold's store or transport failure fails the
+    section. Each kind's checker is opened before this import's connection and closed after its
+    commit, so what it judges is held until the rows are stored. A check reads its stores on
+    connections of its own while this import holds one, so a restore needs two connections of the
+    database's pool at once.
+
+    Everything is written in one transaction. Once it has committed, each kind whose live document
+    was added or changed its active text runs its after-restore step, told their names in the
+    archive's order; its lines are the report's ``notes``, its failures and a step's own raise are
+    lines of ``errors``, and the next kind's step runs all the same.
+    A version row of a document the archive does not hold raises ``ValueError`` before any write.
     """
-    report = _empty_report()
     documents = payload.get("documents") or []
-    versions = payload.get("versions") or []
+    histories = _versions_by_document(documents, payload.get("versions") or [])
 
     async with AsyncExitStack() as holds:
         checkers = await _open_checkers(holds, documents)
-        await _import_rows(report, documents, versions, mode, checkers, holds)
-    return report
+        restored = await _import_rows(documents, histories, mode, checkers, holds)
+        section_report(restored.report)
+        for kind in sorted(restored.added.keys() | restored.changed.keys()):
+            run = after_restore(kind)
+            if run is not None:
+                live = RestoredLive(added=restored.added.get(kind, []), changed=restored.changed.get(kind, []))
+                try:
+                    outcome = await run(live)
+                except Exception as exc:
+                    text = error_text(exc)
+                    logger.warning("the after-restore step of kind %r failed: %s", kind, text, exc_info=True)
+                    restored.report.errors.append(f"{kind}: its after-restore step failed: {text}")
+                    continue
+                restored.report.notes.extend(outcome.notes)
+                restored.report.errors.extend(outcome.errors)
+    return restored.report
+
+
+def _versions_by_document(
+    documents: list[dict[str, Any]], versions: list[dict[str, Any]]
+) -> dict[Any, list[dict[str, Any]]]:
+    """The archive's version rows by the id of their document there; ``ValueError`` for one whose document is absent."""
+    histories: dict[Any, list[dict[str, Any]]] = {document["id"]: [] for document in documents}
+    for version in versions:
+        if version["document_id"] not in histories:
+            raise ValueError(
+                f"the backup holds version {version['version']} of a document it does not hold "
+                f"(id {version['document_id']})"
+            )
+        histories[version["document_id"]].append(version)
+    return histories
+
+
+@dataclass(frozen=True)
+class _Restored:
+    """What a restore committed: its report, and by kind the live documents it added or gave another text."""
+
+    report: BackupSectionReport
+    added: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    changed: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
 
 
 async def _import_rows(
-    report: BackupSectionReport,
     documents: list[dict[str, Any]],
-    versions: list[dict[str, Any]],
+    histories: dict[Any, list[dict[str, Any]]],
     mode: Literal["skip", "overwrite"],
     checkers: dict[str, RestoreChecker],
     holds: AsyncExitStack,
-) -> None:
-    """Write the document and version rows on one connection, committed when it closes.
+) -> _Restored:
+    """Write the document and version rows in one transaction.
 
     The hold of the files the configurations name is entered on ``holds``, which outlives the commit.
     """
+    restored = _Restored(report=_empty_report())
+    report = restored.report
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
         pool.connection() as conn,
+        conn.transaction(),
         conn.cursor() as cur,
     ):
-        # Pre-existing ids classify created vs updated; drives the counts only.
-        await cur.execute("SELECT id FROM versioned_documents")
-        existing = {row[0] for row in await cur.fetchall()}
-        await cur.execute("SELECT id FROM versioned_document_versions")
-        existing_versions = {row[0] for row in await cur.fetchall()}
+        standing = await _standing_documents(cur)
+        written = [document for document in documents if not standing.keeps(document, mode)]
+        report.details["skipped_existing"] = len(documents) - len(written)
 
-        bodies = {(version["document_id"], version["version"]): version["body"] for version in versions}
-        written: list[dict[str, Any]] = []
-        for document in documents:
-            if document["id"] in existing and mode == "skip":
-                report.details["skipped_existing"] += 1
-                continue
-            written.append(document)
+        bodies = {
+            (document_id, version["version"]): version["body"]
+            for document_id, versions in histories.items()
+            for version in versions
+        }
         checked = [await _check_document(document, bodies, checkers) for document in written]
-        # Taken before the first row lock and released after the connection's commit: the
+        # Taken before the first row lock and released after the commit: the
         # record-then-row order every hold of a role's files takes.
         file_refusals = await holds.enter_async_context(
             hold_files_shared_with_everyone_per_configuration(
@@ -216,80 +280,130 @@ async def _import_rows(
                 }
             )
         )
-        refused: set[Any] = set()
         for index, (document, verdict) in enumerate(zip(written, checked, strict=True)):
             refusal = verdict.refusal if verdict.refusal is not None else file_refusals.get(index)
             if refusal is not None:
                 report.errors.append(f"{document['kind']} {document['name']!r}: {refusal}")
                 report.skipped += 1
-                refused.add(document["id"])
                 continue
-            await cur.execute(
-                "INSERT INTO versioned_documents (id, kind, name, active_version, is_active, created_at, ownership) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (id) DO UPDATE "
-                "SET kind = EXCLUDED.kind, "
-                "    name = EXCLUDED.name, "
-                "    active_version = EXCLUDED.active_version, "
-                "    is_active = EXCLUDED.is_active, "
-                "    created_at = EXCLUDED.created_at, "
-                "    ownership = EXCLUDED.ownership",
-                (
-                    document["id"],
-                    document["kind"],
-                    document["name"],
-                    document["active_version"],
-                    document["is_active"],
-                    datetime.fromisoformat(document["created_at"]),
-                    None if document["ownership"] is None else Json(document["ownership"]),
-                ),
-            )
-            if document["id"] in existing:
-                report.updated += 1
-            else:
-                report.created += 1
-
-        for version in versions:
-            if version["document_id"] in refused:
-                # A refused document restores none of its history.
-                continue
-            if version["id"] in existing_versions and mode == "skip":
-                # An existing version row is immutable history; leave it as it stands.
-                continue
-            await cur.execute(
-                "INSERT INTO versioned_document_versions (id, document_id, version, body, tags, created_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (id) DO UPDATE "
-                "SET document_id = EXCLUDED.document_id, "
-                "    version = EXCLUDED.version, "
-                "    body = EXCLUDED.body, "
-                "    tags = EXCLUDED.tags, "
-                "    created_at = EXCLUDED.created_at",
-                (
-                    version["id"],
-                    version["document_id"],
-                    version["version"],
-                    Json(version["body"]),
-                    list(version["tags"] or []),
-                    datetime.fromisoformat(version["created_at"]),
-                ),
-            )
-
-        await _advance_sequences(cur, restored_documents=bool(documents), restored_versions=bool(versions))
+            await _write_document(cur, restored, document, histories[document["id"]], mode)
+    return restored
 
 
-async def _advance_sequences(cur: AsyncCursor[TupleRow], *, restored_documents: bool, restored_versions: bool) -> None:
-    """Advance each restored table's serial sequence past its largest id; a table nothing was restored to is left.
+@dataclass(frozen=True)
+class _Standing:
+    """The documents the store held as the restore began: the live ones by name, the deleted ones by name and birth."""
 
-    Guarded on a restore so ``setval`` never sees a NULL ``MAX(id)``.
-    """
-    if restored_documents:
+    live: frozenset[tuple[str, str]]
+    deleted: frozenset[tuple[str, str, datetime]]
+
+    def keeps(self, document: dict[str, Any], mode: Literal["skip", "overwrite"]) -> bool:
+        """Whether the restore leaves what stands for the archive's ``document`` alone."""
+        name = (document["kind"], document["name"])
+        if not document["is_active"]:
+            return (*name, datetime.fromisoformat(document["created_at"])) in self.deleted
+        return name in self.live and (mode == "skip" or is_history_only(document["kind"]))
+
+
+async def _standing_documents(cur: AsyncCursor[TupleRow]) -> _Standing:
+    await cur.execute("SELECT kind, name, is_active, created_at FROM versioned_documents")
+    rows = await cur.fetchall()
+    return _Standing(
+        live=frozenset((kind, name) for kind, name, is_active, _created_at in rows if is_active),
+        deleted=frozenset((kind, name, created_at) for kind, name, is_active, created_at in rows if not is_active),
+    )
+
+
+async def _write_document(
+    cur: AsyncCursor[TupleRow],
+    restored: _Restored,
+    document: dict[str, Any],
+    versions: list[dict[str, Any]],
+    mode: Literal["skip", "overwrite"],
+) -> None:
+    """Write the archive's ``document``: over the live one of its kind and name in overwrite mode, else as a new one."""
+    if mode == "overwrite" and document["is_active"]:
         await cur.execute(
-            "SELECT setval(pg_get_serial_sequence('versioned_documents', 'id'), "
-            "(SELECT MAX(id) FROM versioned_documents))"
+            "SELECT id, active_version, ownership FROM versioned_documents "
+            "WHERE kind = %s AND name = %s AND is_active FOR UPDATE",
+            (document["kind"], document["name"]),
         )
-    if restored_versions:
+        row = await cur.fetchone()
+        if row is not None:
+            if await _overwrite(cur, row, document, versions):
+                restored.changed.setdefault(document["kind"], []).append(document["name"])
+            restored.report.updated += 1
+            return
+    await cur.execute(
+        "INSERT INTO versioned_documents (kind, name, active_version, is_active, created_at, ownership) "
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (
+            document["kind"],
+            document["name"],
+            document["active_version"],
+            document["is_active"],
+            datetime.fromisoformat(document["created_at"]),
+            _ownership_json(document),
+        ),
+    )
+    ((document_id,),) = await cur.fetchall()
+    await _add_versions(cur, document_id, versions)
+    if document["is_active"]:
+        restored.added.setdefault(document["kind"], []).append(document["name"])
+    restored.report.created += 1
+
+
+async def _overwrite(
+    cur: AsyncCursor[TupleRow], row: TupleRow, document: dict[str, Any], versions: list[dict[str, Any]]
+) -> bool:
+    """Bring the live document ``row`` to the archive's ``document``; whether its active text changed.
+
+    The versions whose number it lacks are added. Then the archive's active text becomes the active
+    one: already so, the mark stays; standing under the archive's number, the mark moves there; that
+    number holding another text here, the text is added as the next version and the mark moves to it.
+    """
+    document_id, active_version, ownership = row
+    await cur.execute("SELECT version, body FROM versioned_document_versions WHERE document_id = %s", (document_id,))
+    texts = {version: _text(body) for version, body in await cur.fetchall()}
+    archived = {version["version"]: version for version in versions}
+    await _add_versions(cur, document_id, [version for number, version in archived.items() if number not in texts])
+
+    restored = archived[document["active_version"]]
+    text = _text(restored["body"])
+    mark = active_version
+    if texts.get(active_version) != text:
+        mark = document["active_version"]
+        if texts.get(mark, text) != text:
+            mark = max(texts.keys() | archived.keys()) + 1
+            added = {**restored, "version": mark, "created_at": datetime.now(UTC).isoformat()}
+            await _add_versions(cur, document_id, [added])
+    if mark != active_version or ownership != document["ownership"]:
         await cur.execute(
-            "SELECT setval(pg_get_serial_sequence('versioned_document_versions', 'id'), "
-            "(SELECT MAX(id) FROM versioned_document_versions))"
+            "UPDATE versioned_documents SET active_version = %s, ownership = %s WHERE id = %s",
+            (mark, _ownership_json(document), document_id),
+        )
+    return mark != active_version
+
+
+def _text(body: Any) -> str:
+    """``body`` as its JSON text: two bodies are one text only with their members in one order."""
+    return json.dumps(body)
+
+
+def _ownership_json(document: dict[str, Any]) -> Json | None:
+    return None if document["ownership"] is None else Json(document["ownership"])
+
+
+async def _add_versions(cur: AsyncCursor[TupleRow], document_id: int, versions: list[dict[str, Any]]) -> None:
+    for version in versions:
+        await cur.execute(
+            "INSERT INTO versioned_document_versions (document_id, version, body, tags, created_at) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (
+                document_id,
+                version["version"],
+                Json(version["body"]),
+                list(version["tags"] or []),
+                datetime.fromisoformat(version["created_at"]),
+            ),
         )

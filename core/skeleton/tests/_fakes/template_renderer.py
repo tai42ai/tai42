@@ -35,7 +35,7 @@ class FakeTemplateRenderer:
         self.cache_enabled = cache_enabled
         self.rendered: list[TemplatedText] = []
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         self.rendered.append(text)
         if text.id is None or self.stored is None:
             return inline_templated_text(text)

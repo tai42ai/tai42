@@ -211,6 +211,22 @@ async def test_an_exit_with_stdin_unwritten_is_a_cut_only_while_a_reader_is_left
             os.close(read_end)
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["a-reader-left", "no-reader-left"])
+async def test_input_fed_once_the_child_has_exited_is_a_cut_only_while_another_process_reads(held: bool) -> None:
+    reader = "exec 3<&0; cat <&3 & " if held else ""
+    process = await spawn("sh", "-c", f"{reader}exit 0", stdin=True)
+    try:
+        await poll_until(lambda: process.returncode is not None)
+        if held:
+            with pytest.raises(SandboxError, match=STDIN_CUT):
+                await process.feed_stdin(b"input")
+        else:
+            await process.feed_stdin(b"input")
+        assert await drain_process(process) == []
+    finally:
+        await process.kill()
+
+
 # Past the output buffer's high-water mark by less than the least a pipe holds (POSIX: ``PIPE_BUF``),
 # so once the buffer stops reading, what it left fits in the pipe and the child writes all of it
 # while nobody reads, whatever the pipe's capacity on a loaded host.

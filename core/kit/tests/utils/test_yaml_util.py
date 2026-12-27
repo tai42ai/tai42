@@ -5,14 +5,17 @@ import threading
 from pathlib import Path
 
 import pytest
+import yaml
 
 import tai42_kit.utils.data.yaml_util as yaml_util
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.yaml_util import (
     ManifestParseCache,
+    ManifestTagError,
     dump_manifest,
     load_manifest,
     merge_and_dump_manifest,
+    parse_manifest_expanded,
 )
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "manifest.yml"
@@ -224,3 +227,88 @@ def test_the_parse_cache_raises_a_bad_text_and_keeps_the_last_good_one(monkeypat
 
     assert cache.load("a: 1\n") is good
     assert parsed == ["a: 1\n", "- a\n"]
+
+
+# --- texts the runtime's YAML 1.1 read would turn into another type --------------------------------
+
+_AMBIGUOUS_TEXTS = ["NO", "no", "on", "Off", "yes", "22:30", "190:20:30.15", "010", "1_000", "=", "<<", "null", "1.5"]
+
+
+@pytest.mark.parametrize("text", _AMBIGUOUS_TEXTS)
+def test_a_written_text_reads_back_as_the_same_text(text: str) -> None:
+    document = load_manifest("kept: 1\n")
+    document["env"] = {"VALUE": text, "LIST": [text]}
+    document[text] = "key"
+
+    dumped = dump_manifest(document)
+
+    assert yaml.safe_load(dumped) == {"kept": 1, "env": {"VALUE": text, "LIST": [text]}, text: "key"}
+    assert load_manifest(dumped) == document
+
+
+def test_a_text_that_every_read_takes_as_text_stays_unquoted() -> None:
+    document = load_manifest("")
+    document.update({"a": "plain", "b": "http://host:80/x", "c": "y", "d": "12:99:x"})
+    assert dump_manifest(document) == "a: plain\nb: http://host:80/x\nc: y\nd: 12:99:x\n"
+
+
+def test_a_plain_value_written_by_hand_keeps_its_meaning() -> None:
+    source = "a: NO\nb: 'NO'\nc: on  # note\nd: 22:30\ne: !!str 22:30\non: [no, \"no\"]\n"
+    document = copy.deepcopy(load_manifest(source))
+    document["added"] = "x"
+    assert dump_manifest(document) == source + "added: x\n"
+    assert document["a"] == "NO"
+
+
+# --- a manifest that holds only comments -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "# mcp:\n#   - title: a\n",
+        "# first\n\n# second, after a blank line\n",
+        "\n  # indented\n# last line without an end",
+        "---\n# under a document start\n",
+    ],
+)
+def test_a_manifest_of_only_comments_keeps_them_through_the_first_write(source: str) -> None:
+    document = load_manifest(source)
+    assert document == {}
+    comments = [line.strip() for line in source.splitlines() if line.strip().startswith("#")]
+
+    untouched = dump_manifest(copy.deepcopy(document))
+    assert yaml.safe_load(untouched) == {}
+    assert [line.strip() for line in untouched.splitlines() if line.strip().startswith("#")] == comments
+
+    written = merge_and_dump_manifest({"default": 1}, document, {"mcp": [{"title": "b"}]})
+    assert yaml.safe_load(written) == {"default": 1, "mcp": [{"title": "b"}]}
+    assert [line.strip() for line in written.splitlines() if line.strip().startswith("#")] == comments
+    assert "mcp:\n  - title: b\n" in written
+
+
+def test_parse_manifest_expanded_gives_a_markers_value(monkeypatch):
+    monkeypatch.setenv("KEPT_VALUE", "kept")
+    assert parse_manifest_expanded("token: !ENV ${KEPT_VALUE}\nname: app\n") == {"token": "kept", "name": "app"}
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n"])
+def test_parse_manifest_expanded_of_a_text_without_a_value_is_an_empty_manifest(text):
+    assert parse_manifest_expanded(text) == {}
+
+
+def test_parse_manifest_expanded_returns_another_document_as_it_is():
+    assert parse_manifest_expanded("- a\n- b\n") == ["a", "b"]
+
+
+def test_parse_manifest_expanded_names_a_tag_fault_by_its_type_alone(monkeypatch):
+    monkeypatch.setenv("KEPT_VALUE", "kept")
+    with pytest.raises(ManifestTagError) as refused:
+        parse_manifest_expanded("limit: !ENV tag:yaml.org,2002:int ${KEPT_VALUE}\n")
+    assert str(refused.value) == "a value its YAML tag does not take (ValueError)"
+    assert refused.value.__suppress_context__
+
+
+def test_parse_manifest_expanded_passes_a_yaml_fault():
+    with pytest.raises(yaml.YAMLError):
+        parse_manifest_expanded("a: : :")

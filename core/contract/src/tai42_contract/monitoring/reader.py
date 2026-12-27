@@ -79,11 +79,15 @@ class MonitoringReader(Protocol):
         """
         ...
 
-    async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Fetch one COMPLETE trace with every observation (full input/output).
+    async def get_trace(self, trace_id: str, *, with_payloads: bool = True) -> MonitoringTrace:
+        """Fetch one COMPLETE trace with every observation.
 
         Its top-level attributes are the root record's attribution tags and metadata, its input and output, and the
         run's total cost.
+
+        ``with_payloads`` gives every observation its full input and output. Without it the reader asks its backend
+        for none, and the trace's and every observation's ``input`` and ``output`` are ``None``; everything else is
+        the same.
 
         Used for replay / evaluation / normalization. Always returns a trace or raises — never ``None``. An absent trace
         raises ``TraceNotFoundError``; a transient/backend failure (e.g. a timeout)

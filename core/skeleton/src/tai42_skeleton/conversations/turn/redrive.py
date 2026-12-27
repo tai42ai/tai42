@@ -12,7 +12,7 @@ import logging
 import time
 from uuid import uuid4
 
-from tai42_contract.conversations import ConversationRoute, door_channel
+from tai42_contract.conversations import door_channel
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
@@ -22,6 +22,7 @@ from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ToolOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.session_turn import session_took
+from tai42_skeleton.conversations.turn.standing_locales import line_wording
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -134,20 +135,6 @@ async def _owns_inbound_claim(store: ConversationRecordStore, record: Conversati
     return owner == record.message_id
 
 
-async def _route_of(record: ConversationRecord) -> ConversationRoute | None:
-    """The record's route as it stands, ``None`` where it is gone or its lookup fails — the failure logged."""
-    try:
-        return await cache.get_conversations_manager().get_route(record.route_name)
-    except Exception:
-        logger.error(
-            "conversations: could not resolve route %r for re-driven record %s",
-            record.route_name,
-            record.message_id,
-            exc_info=True,
-        )
-        return None
-
-
 async def _complete_stranded_turn(store: ConversationRecordStore, record: ConversationRecord) -> None:
     """Give an intake record the outcome its interrupted turn never produced, and deliver it.
 
@@ -160,13 +147,14 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
     a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
     and an event turn delivers nothing, its failure kept on the record and in the ERROR log. Either
     way the stored failure is announced (:func:`announce_failed_turn`), and a re-drive that lost the
-    guard announces nothing. The route is read only for the error outcome and only gives its line the
-    text: a route gone, or a lookup that fails (logged with its traceback), leaves the built-in line.
+    guard announces nothing. The route, and the conversation's languages, are read only for the error outcome and only
+    gives its line the text: a route gone, or a lookup that fails (logged with its traceback), leaves the built-in line.
     """
     taken = await session_took(record)
     outcome: _ToolOutcome
     target_action: TargetAction | None
     target: TurnTarget | None
+    locales: tuple[str, ...] = ()
     if taken is not None:
         outcome, route = taken.outcome, None
         target_action, target = "none", ("session", taken.session_id)
@@ -175,9 +163,17 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
         # again. A record gone meanwhile is the guarded transition's below to report.
         await store.take_back_turn_handed(record.message_id)
         outcome = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
-        route = await _route_of(record)
+        route, locales = await line_wording(record)
         target_action, target = None, None
-    completed = _outcome_record(record, outcome, route, target_action=target_action, target=target, unseen_pending=None)
+    completed = _outcome_record(
+        record,
+        outcome,
+        route,
+        locales=locales,
+        target_action=target_action,
+        target=target,
+        unseen_pending=None,
+    )
     landed = await store.complete_record(completed)
     if landed != 1:
         logger.warning(

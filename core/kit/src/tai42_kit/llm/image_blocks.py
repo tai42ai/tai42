@@ -3,20 +3,27 @@
 A message holds an image by its link, as a ``data:`` URI or as base64. Where a provider's own chat model would
 download a link, refuse a form its API can be given, or send one its API does not know, the image is put in the form
 that reaches the provider as it is; a link goes to a provider whose API takes one and is refused for one whose API
-does not. It is done at the model's generation hooks, the one point every message of every call passes, a stored
-thread's among them, and the messages themselves stay as they were written.
+does not. Where a tool's result takes text alone, what else it holds follows it in a user message. All of it is done
+at the model's generation hooks, the one point every message of every call passes, a stored thread's among them, and
+the messages themselves stay as they were written.
 """
 
 import base64
 import mimetypes
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 from urllib.parse import urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import BaseMessage, convert_to_openai_image_block, is_data_content_block
+from langchain_core.messages import (
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+    convert_to_openai_image_block,
+    is_data_content_block,
+)
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 
 from tai42_kit.data_uri import is_data_uri, read_data_uri
@@ -59,7 +66,7 @@ class _ImageBlocksMixin(_ChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        return super()._generate(self._in_form(messages), stop=stop, run_manager=run_manager, **kwargs)
+        return super()._generate(self._in_form(messages, kwargs), stop=stop, run_manager=run_manager, **kwargs)
 
     async def _agenerate(
         self,
@@ -68,7 +75,7 @@ class _ImageBlocksMixin(_ChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        return await super()._agenerate(self._in_form(messages), stop=stop, run_manager=run_manager, **kwargs)
+        return await super()._agenerate(self._in_form(messages, kwargs), stop=stop, run_manager=run_manager, **kwargs)
 
     def _stream(
         self,
@@ -77,7 +84,7 @@ class _ImageBlocksMixin(_ChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
-        yield from super()._stream(self._in_form(messages), stop=stop, run_manager=run_manager, **kwargs)
+        yield from super()._stream(self._in_form(messages, kwargs), stop=stop, run_manager=run_manager, **kwargs)
 
     async def _astream(
         self,
@@ -86,10 +93,13 @@ class _ImageBlocksMixin(_ChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
-        async for chunk in super()._astream(self._in_form(messages), stop=stop, run_manager=run_manager, **kwargs):
+        async for chunk in super()._astream(
+            self._in_form(messages, kwargs), stop=stop, run_manager=run_manager, **kwargs
+        ):
             yield chunk
 
-    def _in_form(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+    def _in_form(self, messages: list[BaseMessage], given: Mapping[str, Any]) -> list[BaseMessage]:
+        """``messages`` as the API takes them; ``given`` is every keyword the call carries beside ``stop``."""
         return [
             message.model_copy(
                 update={
@@ -100,6 +110,28 @@ class _ImageBlocksMixin(_ChatModel):
             else message
             for message in messages
         ]
+
+
+class _OpenAIBlocks(_ImageBlocksMixin):
+    """A tool message of the chat-completions call holds text alone; the responses call takes a tool's image in it."""
+
+    def _in_form(self, messages: list[BaseMessage], given: Mapping[str, Any]) -> list[BaseMessage]:
+        model = cast("Any", self)
+        if model._use_responses_api({**model._default_params, **given}):
+            return messages
+        return _with_tools_attachments_after(messages)
+
+
+class _AnthropicBlocks(_ImageBlocksMixin):
+    """The vendor's class reads a ``data:`` URI whose payload is base64 and refuses any other."""
+
+    @classmethod
+    def _handed(cls, block: dict[str, Any]) -> dict[str, Any]:
+        url = _url_of(block)
+        if url is None or not is_data_uri(url) or read_data_uri(url).is_base64:
+            return block
+        kept = {key: value for key, value in block.items() if key not in ("image_url", "url", "source_type")}
+        return {**kept, "type": "image" if block["type"] == "image_url" else block["type"], **_base64_of(url)}
 
 
 class _GoogleBlocks(_ImageBlocksMixin):
@@ -120,8 +152,7 @@ class _GoogleBlocks(_ImageBlocksMixin):
         if in_chat_completions_shape:
             # The vendor's class reads this one itself, with the signature Gemini gave an image it drew.
             return block
-        read = read_data_uri(url)
-        return {**kept, "base64": base64.b64encode(read.content()).decode("ascii"), "mime_type": read.mime}
+        return {**kept, **_base64_of(url)}
 
 
 class _OllamaBlocks(_ImageBlocksMixin):
@@ -154,6 +185,52 @@ class _ChatCompletionsBlocks(_ImageBlocksMixin):
         return block
 
 
+def _with_tools_attachments_after(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """``messages``, each run of tool messages holding text alone, what else they held in one user message after it.
+
+    The user message follows the whole run, since the answers to one message's tool calls stand together.
+    """
+    handed: list[BaseMessage] = []
+    attached: list[dict[str, Any]] = []
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            handed.append(_with_text_alone(message, attached))
+            continue
+        if attached:
+            handed.append(_attachments_message(attached))
+            attached = []
+        handed.append(message)
+    if attached:
+        handed.append(_attachments_message(attached))
+    return handed
+
+
+def _with_text_alone(message: ToolMessage, attached: list[dict[str, Any]]) -> ToolMessage:
+    """``message`` with each block that is no text appended to ``attached`` and named in its place."""
+    if not isinstance(message.content, list):
+        return message
+    content: list[str | dict[str, Any]] = []
+    for block in message.content:
+        if isinstance(block, dict) and block.get("type") != "text":
+            attached.append(block)
+            block = {"type": "text", "text": f"[attachment {len(attached)}, in the next user message]"}
+        content.append(block)
+    return message.model_copy(update={"content": content})
+
+
+def _attachments_message(attached: list[dict[str, Any]]) -> HumanMessage:
+    content: list[str | dict[str, Any]] = []
+    for number, block in enumerate(attached, start=1):
+        content += [{"type": "text", "text": f"[attachment {number} of the tool results]"}, block]
+    return HumanMessage(content=content)
+
+
+def _base64_of(uri: str) -> dict[str, Any]:
+    """The bytes a ``data:`` URI holds and their type, as the library's blocks carry them."""
+    read = read_data_uri(uri)
+    return {"base64": base64.b64encode(read.content()).decode("ascii"), "mime_type": read.mime}
+
+
 def _url_of(block: dict[str, Any]) -> str | None:
     """The URL a block names its file by, in the library's shape or the chat-completions one."""
     if block.get("type") == "image_url":
@@ -179,9 +256,9 @@ class _ImageIntake:
 
 
 _INTAKES: Final = {
-    "openai": _ImageIntake(hooks=None),
+    "openai": _ImageIntake(hooks=_OpenAIBlocks),
     "xai": _ImageIntake(hooks=None),
-    "anthropic": _ImageIntake(hooks=None),
+    "anthropic": _ImageIntake(hooks=_AnthropicBlocks),
     "google": _ImageIntake(hooks=_GoogleBlocks),
     "mistral": _ImageIntake(hooks=_ChatCompletionsBlocks),
     "huggingface": _ImageIntake(hooks=_ChatCompletionsBlocks),

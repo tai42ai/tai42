@@ -808,6 +808,7 @@ def _channel_route(
     initial_mode: ConversationMode = "agent",
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
+    locale: str | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
         owner="svc",
@@ -821,6 +822,7 @@ def _channel_route(
         initial_mode=initial_mode,
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
+        locale=locale,
     )
 
 
@@ -831,6 +833,7 @@ def _api_route(
     initial_mode: ConversationMode = "agent",
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
+    locale: str | None = None,
 ) -> ConversationRoute:
     return ApiConversationRoute(
         owner="svc",
@@ -845,6 +848,7 @@ def _api_route(
         initial_mode=initial_mode,
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
+        locale=locale,
     )
 
 
@@ -1035,6 +1039,7 @@ def _tool_channel_route(
     start_expr: str | None = None,
     reply_expr: str | None = None,
     reply_texts: ReplyTexts | None = None,
+    locale: str | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
         owner="svc",
@@ -1048,6 +1053,7 @@ def _tool_channel_route(
         our_identity=our_identity,
         runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
+        locale=locale,
     )
 
 
@@ -1058,6 +1064,7 @@ def _tool_api_route(
     start_expr: str | None = None,
     reply_expr: str | None = None,
     reply_texts: ReplyTexts | None = None,
+    locale: str | None = None,
 ) -> ConversationRoute:
     return ApiConversationRoute(
         owner="svc",
@@ -1072,6 +1079,7 @@ def _tool_api_route(
         callback_secret="sec-1",
         runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
+        locale=locale,
     )
 
 

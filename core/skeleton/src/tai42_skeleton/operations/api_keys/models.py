@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tai42_contract.access_control import AccessCondition
 
 # When access control is DISABLED by choice (``ACCESS_CONTROL_ENABLE=false``) the
@@ -14,6 +14,9 @@ from tai42_contract.access_control import AccessCondition
 # unconfigured — distinct from the ``-not-configured`` codes of the store gates.
 _DISABLED_CODE = "access-control-disabled"
 _DISABLED_MESSAGE = "access control is disabled: set ACCESS_CONTROL_ENABLE=true to manage keys"
+
+
+NonEmptyText = Annotated[str, Field(min_length=1)]
 
 
 class ScopeUrlAdd(BaseModel):
@@ -37,8 +40,8 @@ class ApiKeyCreate(BaseModel):
     ``kwargs``.
     """
 
-    user_id: str = Field(min_length=1)
-    description: str = Field(min_length=1)
+    user_id: NonEmptyText
+    description: NonEmptyText
     scopes: list[str]
     policy_data: dict[str, Any] | None = None
     condition: AccessCondition = None
@@ -53,13 +56,22 @@ class ApiKeyEdit(BaseModel):
     A null ``policy_data`` or ``condition`` clears that gate, and so does an empty ``policy_data``;
     an empty ``condition`` is refused. An empty ``scopes`` removes every scope. A null ``scopes`` is
     refused, and so is a null or empty ``description``. An edit that would leave neither a scope nor
-    a condition is refused.
+    a condition is refused, and so is a field that is none of these.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     description: str | None = Field(default=None, min_length=1)
     scopes: list[str] | None = None
     policy_data: dict[str, Any] | None = None
     condition: AccessCondition = None
+
+    @field_validator("description", "scopes")
+    @classmethod
+    def _refuse_null(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("must not be null; leave the field out to keep its stored value")
+        return value
 
 
 class KeyScopesModify(BaseModel):

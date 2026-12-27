@@ -163,7 +163,9 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         if response.structured_response is None:
             if answer is not None and answer.tool_calls:
                 return answer, None
-            return answer, StructuredOutputMissingError(self.tool_names)
+            # The library parses every native answer that calls no tool, so none left there is a parsed null.
+            if answer is None or self._plan.mode != "native":
+                return answer, StructuredOutputMissingError(self.tool_names)
         try:
             response.structured_response = validate_structured_output(
                 response.structured_response, self._plan.validation_schema

@@ -111,12 +111,12 @@ async def test_tokens_payload_merges_identity_and_policy(
     ]
 
 
-async def test_tokens_payload_skips_reserved_and_falsy(
+async def test_tokens_payload_lists_every_named_key_and_skips_a_blank_id(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
     provider.identities = {"__root__": "root", "": "blank", "u1": "desc"}
     payload = await management.get_all_existing_tokens_payload()
-    assert [p["user_id"] for p in payload] == ["u1"]
+    assert [p["user_id"] for p in payload] == ["__root__", "u1"]
 
 
 async def test_tokens_payload_empty_on_validator_only_deployment(pg: FakeAccessControlPg, monkeypatch) -> None:
@@ -365,6 +365,46 @@ async def test_restore_policy_body_refuses_a_condition_id_the_store_lacks(
     with pytest.raises(ValueError, match=ACL_MATCH):
         await management.restore_policy_body("u1", body)
     assert pg.policy("u1")["condition"] is None
+
+
+# -- the role a principal's policy names ----------------------------------------
+
+
+@pytest.mark.parametrize("sent", [{"team": "b"}, {"team": "b", "role": "editor"}, {"team": "b", "role": None}])
+async def test_an_edit_of_a_principal_policy_keeps_the_role_it_holds(
+    pg: FakeAccessControlPg, redis: FakeRedis, sent: dict[str, Any]
+) -> None:
+    pg.add_principal("p1")
+    pg.add_policy("p1", scopes=["*"], policy_data={"role": "viewer", "team": "a"}, condition={"content": "true"})
+
+    committed = await api_key_lifecycle.edit_user_payload("p1", policy_data=sent)
+
+    assert committed is not None
+    assert committed["policy_data"] == {"role": "viewer", "team": "b"}
+    assert pg.policy("p1")["policy_data"] == {"role": "viewer", "team": "b"}
+
+
+async def test_an_edit_of_a_principal_policy_that_holds_no_role_gives_it_none(
+    pg: FakeAccessControlPg, redis: FakeRedis
+) -> None:
+    pg.add_principal("p1")
+    pg.add_policy("p1", scopes=["*"], policy_data={"team": "a"}, condition={"content": "true"})
+
+    committed = await api_key_lifecycle.edit_user_payload("p1", policy_data={"team": "b", "role": "editor"})
+
+    assert committed is not None
+    assert committed["policy_data"] == {"team": "b"}
+
+
+async def test_an_edit_of_a_key_policy_keeps_the_data_its_client_sends(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id=OWNER)
+
+    committed = await api_key_lifecycle.edit_user_payload("u1", policy_data={"role": "a label"})
+
+    assert committed is not None
+    assert committed["policy_data"]["role"] == "a label"
 
 
 # -- a principal's condition names only a stored file shared with everyone ------
@@ -647,8 +687,9 @@ class _ReleaseFails(HeldStoredFiles):
 
 
 @_PRINCIPAL_DOORS
-async def test_a_hold_whose_release_raises_after_the_principal_write_committed_raises_after_the_bump(
+async def test_a_hold_whose_release_raises_after_the_principal_write_committed_is_logged_and_the_write_answered(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     pg: FakeAccessControlPg,
     redis: FakeRedis,
     door: Callable[[FakeAccessControlPg], Awaitable[Any]],
@@ -660,9 +701,9 @@ async def test_a_hold_whose_release_raises_after_the_principal_write_committed_r
     records.redis = redis
     _record_acl(records, "*")
 
-    with pytest.raises(ConnectionError, match="lost at its commit"):
-        await door(pg)
+    assert await door(pg) is not None
 
+    assert "lost at its commit" in caplog.text
     assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
     ((at_hold, at_release),) = records.versions
     assert at_release == at_hold + 1 == redis.policy_version()

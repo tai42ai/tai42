@@ -71,21 +71,27 @@ def _two_route_person() -> Person:
 
 
 class _FakePersonStore:
-    def __init__(self, person: Person) -> None:
+    def __init__(self, person: Person, survivor_of: str | None = None) -> None:
         self._person = person
+        self._ids = {person.person_id, survivor_of}
 
-    async def get_by_id(self, person_id: str) -> Person | None:
-        return self._person if person_id == self._person.person_id else None
+    async def get_by_id_or_survivor(self, person_id: str) -> Person | None:
+        return self._person if person_id in self._ids else None
 
 
 def _wire_two_route_manager(
-    monkeypatch, person: Person, *, chat_mode: ConversationMode, chat_b_mode: ConversationMode
+    monkeypatch,
+    person: Person,
+    *,
+    chat_mode: ConversationMode,
+    chat_b_mode: ConversationMode,
+    survivor_of: str | None = None,
 ) -> None:
     manager = FakeManager(
         _channel_route("chat", "+15550001111", initial_mode=chat_mode),
         _channel_route("chat-b", "+15550003333", initial_mode=chat_b_mode),
     )
-    serve_stores(manager, persons=_FakePersonStore(person))
+    serve_stores(manager, persons=_FakePersonStore(person, survivor_of))
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
 
 
@@ -195,6 +201,15 @@ async def test_default_mode_person_thread_is_agent_if_every_route_is_agent(fake,
     _wire_two_route_manager(monkeypatch, _two_route_person(), chat_mode="agent", chat_b_mode="agent")
     assert await default_mode(_channel_route(), _PERSON_THREAD) == "agent"
     assert await effective_mode(_channel_route(), _PERSON_THREAD) == "agent"
+
+
+async def test_default_mode_of_an_absorbed_person_s_thread_folds_its_survivor_s_routes(fake, monkeypatch) -> None:
+    _wire_two_route_manager(
+        monkeypatch, _two_route_person(), chat_mode="agent", chat_b_mode="manual", survivor_of="p-absorbed"
+    )
+    assert await default_mode(_channel_route(), "bridge:@person:p-absorbed") == "manual"
+    # A person no row stands for falls back to the named route's default.
+    assert await default_mode(_channel_route(), "bridge:@person:p-unknown") == "agent"
 
 
 async def test_person_thread_override_still_wins_over_the_folded_default(fake, monkeypatch) -> None:

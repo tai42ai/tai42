@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import SessionInput
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
@@ -30,6 +30,7 @@ from tai42_skeleton.interactions import media_claims, record_media_claims
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
+from tai42_skeleton.sessions.actor import inbox
 from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media, release_input_media
 from tai42_skeleton.states.context import state_context
 
@@ -176,11 +177,17 @@ async def test_a_retry_naming_the_upload_a_lost_settle_still_claims_finds_it_own
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
-    settle = record_media_claims.settle_media_claim
+    settle, load = record_media_claims.settle_media_claim, inbox.load_served_media
+    retried = asyncio.Event()
 
     async def lost(media: str, **kwargs: Any) -> None:
         raise ConnectionError("the worker is gone")
 
+    async def loaded_after_the_retry(*args: Any, **kwargs: Any) -> Any:
+        await park_until(retried)
+        return await load(*args, **kwargs)
+
+    monkeypatch.setattr(inbox, "load_served_media", loaded_after_the_retry)
     monkeypatch.setattr(record_media_claims, "settle_media_claim", lost)
     written = await _sent(session_id, media_id)
     assert await _owner(media_store, media_id) == (True, None, None)
@@ -189,6 +196,7 @@ async def test_a_retry_naming_the_upload_a_lost_settle_still_claims_finds_it_own
     retry = await _sent(session_id, media_id)
     assert await _owner(media_store, media_id) == (False, "input", written["input_id"])
     assert await input_names_media(retry["input_id"], media_id)
+    retried.set()
 
 
 async def test_a_retry_naming_the_upload_a_lost_write_still_claims_is_written_and_owns_it(

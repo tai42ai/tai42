@@ -49,12 +49,14 @@ async def deployment(manifest_path: str | None = None) -> AsyncIterator[Manifest
     the boot read reads that manifest. Building the process app builds the deployment's config
     manager; a config provider the deployment's config mode names but this install lacks is a
     :class:`click.ClickException` carrying its install hint, and so is a manifest that does not
-    exist, naming its path. The binding is restored on exit.
+    exist, naming its path, or that cannot be read, naming the refused fields and never a value
+    an ``!ENV`` marker gave. The binding is restored on exit.
     """
     if manifest_path is not None:
         os.environ["TAI_MANIFEST_PATH"] = manifest_path
 
     from tai42_skeleton.app import instance
+    from tai42_skeleton.manifest.refusals import InvalidManifestError
 
     try:
         app = instance.app
@@ -64,6 +66,8 @@ async def deployment(manifest_path: str | None = None) -> AsyncIterator[Manifest
         manifest = await app.lifecycle.read_boot_manifest()
     except FileNotFoundError as exc:
         raise click.ClickException(operator_message(exc)) from exc
+    except InvalidManifestError as exc:
+        raise click.ClickException(str(exc)) from None
     with tai42_app.bound(app):
         yield manifest
 

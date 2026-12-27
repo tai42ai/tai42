@@ -1071,8 +1071,8 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
 
 async def test_plain_raise_with_receiver_makes_the_record_due_now_and_propagates(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    before = int(datetime.now(UTC).timestamp() * 1000)
     async with resume_tool_app():
+        before = int(datetime.now(UTC).timestamp() * 1000)
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -1098,8 +1098,8 @@ async def test_a_cancelled_drives_record_is_due_now_with_a_receiver_alone_and_th
         await asyncio.Event().wait()
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _held)
-    before = int(datetime.now(UTC).timestamp() * 1000)
     async with resume_tool_app():
+        before = int(datetime.now(UTC).timestamp() * 1000)
         visiting = asyncio.create_task(
             visit_module.visit(
                 target_name="t",
@@ -1122,8 +1122,8 @@ async def test_a_cancelled_drives_record_is_due_now_with_a_receiver_alone_and_th
 
 async def test_a_plain_raise_with_no_receiver_leaves_the_record_at_its_own_time_and_propagates(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    before = int(datetime.now(UTC).timestamp() * 1000)
     async with resume_tool_app():
+        before = int(datetime.now(UTC).timestamp() * 1000)
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",

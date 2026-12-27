@@ -1,6 +1,6 @@
 """The error set of the templated-text render seam.
 
-``resource_manager.render_templated_text(text, locale)`` raises a :class:`TemplateRenderError`
+``resource_manager.render_templated_text(text, locales)`` raises a :class:`TemplateRenderError`
 when, and only when, the templated text as authored cannot be rendered; every other failure
 (the store, the network, an unconfigured manager, a fault in the renderer's own code)
 propagates as itself. A door that refuses an author's text catches :class:`TemplateRenderError`
@@ -24,7 +24,7 @@ class TemplateRenderError(Exception):
 
 
 class TemplateNotFoundError(TemplateRenderError):
-    """A stored id the text names is not stored: its own, one its body includes, or its variant for the locale chain."""
+    """A stored id the text names is not stored: its own, one its body includes, or a variant for its languages."""
 
 
 class TemplateNotTextError(TemplateRenderError):

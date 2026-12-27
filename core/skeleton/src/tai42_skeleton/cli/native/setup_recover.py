@@ -25,6 +25,7 @@ import click
 import psycopg
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.access_control.setup_recovery import SetupRecoveryError, recover_owner_key
@@ -38,6 +39,22 @@ def _pg_target() -> str:
     """A credential-free description of the skeleton component's bound Postgres for messages."""
     settings = component_store_settings(SKELETON_COMPONENT)
     return f"{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
+
+
+def _unreachable_store(exc: Exception) -> str:
+    """The operator text for a store connection failure, naming the store without its credentials.
+
+    A pooled client raises its driver's connection error wrapped, the driver's own as the cause.
+    """
+    fault = exc.__cause__ if isinstance(exc, ClientDisconnectedError) and exc.__cause__ is not None else exc
+    if isinstance(fault, psycopg.OperationalError):
+        return f"could not connect to Postgres {_pg_target()}: {fault}"
+    if isinstance(fault, (RedisConnectionError, RedisTimeoutError)):
+        return (
+            "could not connect to the access-control Redis (ACCESS_CONTROL_REDIS_URL, or TAI_DEFAULT_REDIS_URL "
+            f"when that is unset): {fault}"
+        )
+    return str(exc)
 
 
 @asynccontextmanager
@@ -109,13 +126,5 @@ async def _recover(
             return await recover_owner_key(setup_token, key_user_id=key_user, key_description=key_description)
     except SetupRecoveryError as exc:
         raise click.ClickException(operator_message(exc)) from exc
-    except psycopg.OperationalError as exc:
-        raise click.ClickException(
-            operator_message(exc, text=f"could not connect to Postgres {_pg_target()}: {exc}")
-        ) from exc
-    except (RedisConnectionError, RedisTimeoutError) as exc:
-        raise click.ClickException(
-            operator_message(
-                exc, text=f"could not connect to the access-control Redis (ACCESS_CONTROL_REDIS_URL): {exc}"
-            )
-        ) from exc
+    except (psycopg.OperationalError, RedisConnectionError, RedisTimeoutError, ClientDisconnectedError) as exc:
+        raise click.ClickException(operator_message(exc, text=_unreachable_store(exc))) from exc

@@ -253,5 +253,5 @@ async def test_sandbox_info_reports_the_allow_list_fact_in_force_not_the_setting
 
     await apply_reach(sandbox, dict, tick=False)
 
-    assert reach_in_force().unbuilt
+    assert [entry.error is None for entry in reach_in_force().allow_list] == [False]
     assert (await sandbox_info())["egress_allow_list"] is True

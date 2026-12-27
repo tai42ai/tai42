@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from tai42_kit.llm.tools_on_demand import TOOL_SEARCH_NAME
+from tai42_kit.llm.tools_on_demand import CALL_TOOL_NAME, TOOL_SEARCH_NAME
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
@@ -132,7 +132,7 @@ async def test_a_preset_of_presets_is_deferred_listed_in_the_prompt_s_block_and_
     llm_stub.script(
         [
             {"tool_call": {"name": TOOL_SEARCH_NAME, "arguments": {"query": preset}}},
-            {"tool_call": {"name": preset, "arguments": {}}},
+            {"tool_call": {"name": CALL_TOOL_NAME, "arguments": {"name": preset, "arguments": "{}"}}},
             {"content": "preset ran"},
         ]
     )
@@ -156,10 +156,11 @@ async def test_a_preset_of_presets_is_deferred_listed_in_the_prompt_s_block_and_
     first, second = (
         [tool["function"]["name"] for tool in request.get("tools") or []] for request in llm_stub.requests[:2]
     )
-    assert first == [TOOL_SEARCH_NAME]
+    assert first == second == [TOOL_SEARCH_NAME, CALL_TOOL_NAME]
     assert holds(sent_messages(llm_stub, 0), f"- {preset}: echoes its fixed payload")
-    assert preset in second, second
-    assert any(payload in text for text in tool_messages(sent_messages(llm_stub)))
+    searched, answered = tool_messages(sent_messages(llm_stub))
+    assert preset in searched
+    assert payload in answered
 
 
 #: The schema of a structured answer.

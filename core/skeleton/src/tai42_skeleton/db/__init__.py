@@ -24,7 +24,6 @@ from tai42_skeleton.db.discovery import (
     discover_plugin_chains,
     installed_plugin_entries,
     installed_plugin_entry,
-    skeleton_entry,
     skeleton_migrations_dir,
 )
 from tai42_skeleton.db.locks import advisory_name_lock
@@ -44,6 +43,5 @@ __all__ = [
     "installed_plugin_entries",
     "installed_plugin_entry",
     "not_configured_message",
-    "skeleton_entry",
     "skeleton_migrations_dir",
 ]

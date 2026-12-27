@@ -10,7 +10,7 @@ import pytest
 
 from tai42_skeleton.interactions import record_media_claims
 from tai42_skeleton.interactions.media_claims import MediaClaimed, media_refusal
-from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 
 
 @pytest.fixture
@@ -18,12 +18,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"held": set(), "refused": set(), "standing": set(), "outbound": set(), "calls": []}
     state["settle_fails"] = False
     state["drop_fails"] = {}
+    state["no_claims_store"] = False
 
     async def outbound(media_ids: list[str]) -> frozenset[str]:
         return frozenset(state["outbound"].intersection(media_ids))
 
     async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> MediaClaimed:
         state["calls"].append(("claim", media_id, kind, record_id, principal))
+        if state["no_claims_store"]:
+            raise NotSupportedError("no conversations store")
         if media_id in state["refused"]:
             raise media_refusal(media_id)
         if media_id in state["held"]:
@@ -88,6 +91,20 @@ async def test_a_media_the_outbound_store_holds_is_held_and_claimed_by_nothing(w
 
     with pytest.raises(BadRequestError, match=r"^media m3 is unknown, expired or not yours$"):
         async with _claimed(["m2", "m3"]):
+            pass
+
+
+async def test_with_no_conversations_store_a_media_the_outbound_store_holds_is_held_and_any_other_is_unsupported(
+    world: dict[str, Any],
+) -> None:
+    world["no_claims_store"] = True
+    world["outbound"].add("m1")
+    async with _claimed(["m1"]):
+        pass
+    assert [call[0] for call in world["calls"]] == ["claim"]
+
+    with pytest.raises(NotSupportedError, match=r"^no conversations store$"):
+        async with _claimed(["m2"]):
             pass
 
 

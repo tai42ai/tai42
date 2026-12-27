@@ -24,6 +24,7 @@ from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
 from tai42_skeleton.ownership.registry import OwnershipRegistry
+from tai42_skeleton.presets.activation_cascades import PresetActivationCascadeRegistry
 from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
 from tai42_skeleton.presets.manager import PresetManager
 from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -279,6 +280,10 @@ class ServingCore:
         # Per-base-tool preset write-validator registry, reset each start() so a
         # reload re-imports the tool modules and re-registers cleanly.
         self._write_validator_registry = PresetWriteValidatorRegistry()
+
+        # Per-base-tool preset activation-cascade registry, reset each start() so a
+        # reload re-imports the tool modules and re-registers cleanly.
+        self._activation_cascade_registry = PresetActivationCascadeRegistry()
 
         # Per-target-kind conversation-route bind-validator registry, reset each start()
         # so a reload re-imports the plugin modules and re-registers cleanly. Route

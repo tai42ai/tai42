@@ -64,9 +64,18 @@ pays on a Stripe-hosted page, and a webhook answers the ask.
 builder behind the `ask_external` extension. Attaching `ask_external` to it in the manifest binds a
 per-question `shared_secret` verifier (which authenticates the bridge to the callback door and turns
 a browser GET into a hard 404) and composes a single tool, `create_stripe_checkout_ask_external`.
-The verifier rides the attachment's author-bound `config`, so an agent can never supply or change it:
+The verifier rides the attachment's author-bound `config`, so an agent can never supply or change it.
+The manifest also loads the modules the wiring stands on: the `ask_external` extension, the built-in
+`shared_secret` verifier, and the `stripe` verifier of the payments topic, which the package
+`tai42-webhook-verifier-stripe` ships:
 
 ```yaml
+webhook_verifier_modules:
+  - tai42_webhook_verifier_stripe
+lifecycle_modules:
+  - tai42_skeleton.webhooks.builtin.shared_secret
+extensions_modules:
+  - tai42_skeleton.extensions.builtin.ask_external
 tools:
   - title: stripe-checkout
     module: tai42_tools_stripe.tools.create_stripe_checkout
@@ -145,17 +154,72 @@ webhook never arrived or whose hook run is held as failed. Its default 26-hour
 `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` (default 1.2s) so a batch does not burst the callback
 door. **Cadence and lookback are a coupled pair — state and tune them together**, never one
 number alone: at a 15-minute cadence a 26-hour lookback re-scans each paid session on ~104
-consecutive runs (every re-answer is an idempotent `already_answered` 200, but it is standing
-load). After an outage LONGER than the lookback, run `reconcile_stripe_payments` once by hand with a
+consecutive runs (every re-answer is idempotent, but it is standing load). After an outage LONGER than the lookback, run `reconcile_stripe_payments` once by hand with a
 `lookback_hours` covering the outage — that is what the 168-hour ceiling exists to allow.
 
-**Operator prerequisites.** Register the account webhook endpoint at the same API version the tools
-pin (the endpoint's own API version governs the event payload shape); register the topic hook with
-the canonical projection `expr` and a `checkout.session.completed` `condition`; connect the
-`stripe` connector (each tool call acts as the caller's own connection of it, else the deployment's
-shared one — the webhook hook and the schedule call as their owner); set
-`TAI_BRIDGE_CALLBACK_SECRET` and `TAI_PUBLIC_BASE_URL`; and schedule
-`reconcile_stripe_payments`. `STRIPE_API_BASE` is settings-overridable and is a privileged
+A run takes at least `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` for each paid session in the
+look-back, the answered ones too, so about 240 sessions fit the default job limit of 300 seconds.
+With more, raise the backend's job limit (`ARQ_TASK_TIMEOUT`, `CELERY_TASK_TIMEOUT` or
+`RQ_TASK_TIMEOUT`) above that time, or the run is cut and the sessions at the end of the list are
+never reached.
+
+The run returns a summary in which `selected` is the sum of the outcomes:
+
+- `answered` — a recovered payment.
+- `already_answered` — the question was answered before and is still held.
+- `expired` — the question is no longer held. That counts the sessions answered more than
+  `INTERACTIONS_IDLE_TTL_SECONDS` ago (one day by default) too. For `expired` to mean only payments
+  never answered, raise that setting to at least the look-back (`93600` for 26 hours).
+- `rejected` — the question's `answer_schema` refused the payment.
+- `withdrawn` — the question was withdrawn before its payment arrived.
+- `failed` — the list of sessions that met anything else, such as a refused bridge secret or an
+  unreachable door. The run raises at its end when the list is not empty.
+
+**Operator prerequisites.** In this order:
+
+1. Connect the `stripe` connector, which installing `tai42/tools-stripe` from the marketplace
+   records. Each tool call acts as the caller's own connection of it, else the deployment's shared
+   one; the webhook hook and the schedule call as their owner.
+2. Set `TAI_BRIDGE_CALLBACK_SECRET` and `TAI_PUBLIC_BASE_URL`.
+3. Bind the `stripe` verifier to the topic **before** the hook is registered: a topic with no
+   verifier takes unsigned deliveries from anyone. `secret_env` names the environment variable that
+   holds the webhook endpoint's signing secret:
+
+   ```bash
+   tai hooks set-verifier payments --verifier stripe --config '{"secret_env": "STRIPE_WEBHOOK_SECRET"}'
+   ```
+
+4. Register the topic hook, from a file `payments-hook.json`:
+
+   ```json
+   {
+     "name": "stripe-payments",
+     "topic": "payments",
+     "target_kind": "tool",
+     "target_name": "confirm_stripe_payment",
+     "condition": {
+       "content": ".type == \"checkout.session.completed\" and .data.object.metadata.tai_callback_url != null"
+     },
+     "start_expr": {
+       "content": "{event: {type: .type, id: .id, session: (.data.object | {id, payment_intent, payment_status, amount_total, currency, livemode, customer_email: (.customer_details.email? // null), metadata})}}"
+     }
+   }
+   ```
+
+   ```bash
+   tai hooks register --params-file payments-hook.json --runs-as <api key user id>
+   ```
+
+   `--runs-as` is the api key the hook fires as; leave it out where access control is off. The
+   `start_expr` builds the `event` argument of `confirm_stripe_payment`. The `condition` asks for the
+   session's `tai_callback_url`, so a payment made through a plain payment link starts no run.
+5. Register the account webhook endpoint at `<public address>/universal_webhook/payments` for
+   `checkout.session.completed`, at the same API version the tools pin (the endpoint's own API
+   version governs the event payload shape), and set its signing secret in the variable `secret_env`
+   names.
+6. Schedule `reconcile_stripe_payments`.
+
+`STRIPE_API_BASE` is settings-overridable and is a privileged
 capability — a host it points at receives the `Authorization: Bearer <key>` header, so treat env
 write as privileged.
 

@@ -60,7 +60,7 @@ class PluginSpec(BaseModel):
     compatibility range as a PEP 440 specifier set, required unless every
     provided item is kind ``mcp-server`` (such a package imports no contract),
     and a spec may not mix ``mcp-server`` with any other kind. Two items of one
-    spec never ship one connector id.
+    spec never ship one connector id, and two that serve routes never share a name.
     ``display_name`` and ``icon`` are optional marketplace display metadata;
     ``premium`` marks a paid listing.
 
@@ -239,6 +239,16 @@ class PluginSpec(BaseModel):
             if key in seen:
                 raise ValueError(f"provides has duplicate item {item.kind.value}/{item.name}")
             seen.add(key)
+        routed: dict[str, PluginItem] = {}
+        for item in value:
+            if item.routes is None:
+                continue
+            other = routed.setdefault(item.name, item)
+            if other is not item:
+                raise ValueError(
+                    f"{other.kind.value}/{other.name} and {item.kind.value}/{item.name} both serve routes under the "
+                    f"name {item.name!r}; a mount base is chosen by the item's name, so each needs its own"
+                )
         return value
 
     @field_validator("migrations")

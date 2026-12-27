@@ -35,6 +35,9 @@ async def test_restore_records_refuses_an_undeclared_kind(svc: StatesService) ->
 
 async def test_restore_aliases_delegates(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    await svc.restore_aliases("alerts", [{"alias_kind": "thread", "alias_key": "o"}], origin=_ORIGIN, overwrite=True)
+    outcome = await svc.restore_aliases(
+        "alerts", [{"alias_kind": "thread", "alias_key": "o"}], origin=_ORIGIN, overwrite=True
+    )
+    assert (outcome.skipped, outcome.refused) == (0, [])
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     assert store.restored_aliases == [{"alias_kind": "thread", "alias_key": "o"}]

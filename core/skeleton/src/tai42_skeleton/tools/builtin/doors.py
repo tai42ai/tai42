@@ -126,7 +126,8 @@ async def send_conversation_message(
         form: A structured participant submission riding with ``text``; opaque and untrusted.
         attachments: Structured media sent with ``text`` (image/document/video/audio).
         location: A geographic point shared with ``text``.
-        locale: The end user's BCP 47 language tag (e.g. ``he-IL``); ``None`` supplies none.
+        locale: The end user's BCP 47 language tag (e.g. ``he-IL``), this message's hint of the
+            conversation's language; ``None`` supplies none.
         form_tag: The caller-set opaque per-send form tag echoed back with ``form``; requires
             ``form`` and is bounded but never interpreted by the platform.
         reply_to_message_id: The platform ``message_id`` of a message this conversation

@@ -16,7 +16,8 @@ the host already runs its loop: a job hands its coroutine to that loop
 (:class:`~tai42_kit.backend.shared_loop.SharedLoop`) and waits for its result, its wait yielding to
 the host's loop. The kit resources bound to the host's loop are the host's, released by its stop.
 
-A function that returns no coroutine returns its value as rq returns it.
+A function that returns no coroutine returns its value as rq returns it. A return value rq cannot store
+fails the job.
 """
 
 from __future__ import annotations
@@ -37,13 +38,18 @@ class _LoopJob(Job, abc.ABC):
     """A job whose function's coroutine runs on the loop its class runs coroutines on."""
 
     def _execute(self) -> Any:
-        """Run the job's function; a coroutine it returns runs on the class's loop (:meth:`_run_coroutine`)."""
+        """Run the job's function; a coroutine it returns runs on the class's loop (:meth:`_run_coroutine`).
+
+        rq stores a text of its own in place of a return value its serializer refuses, and ends the job
+        as finished; the value is serialized here first, so that refusal raises and the job fails with it.
+        """
         if not self.func:
             raise ValueError("Cannot execute job: function is None")
         result = self.func(*self.args, **self.kwargs)
-        if not asyncio.iscoroutine(result):
-            return result
-        return self._run_coroutine(result)
+        if asyncio.iscoroutine(result):
+            result = self._run_coroutine(result)
+        self.serializer.dumps(result)
+        return result
 
     @abc.abstractmethod
     def _run_coroutine(self, coroutine: Coroutine[Any, Any, Any]) -> Any:

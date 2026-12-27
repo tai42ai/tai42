@@ -1,4 +1,7 @@
-"""``Acknowledged`` — what the log holds of an engine's frames, handed to a reattaching kind."""
+"""``Acknowledged`` — what the log holds of an engine's frames.
+
+Handed to a kind at its ``attach``, and read by one that joins its engine again.
+"""
 
 from __future__ import annotations
 
@@ -26,7 +29,11 @@ class AcknowledgedAsk(BaseModel):
 
 
 class Acknowledged(BaseModel):
-    """The newest ``frame_id`` the log holds, the turn it holds open and the pending asks; ``None`` where none."""
+    """What the log holds: the newest ``frame_id`` among the kind's events, the open turn and the pending asks.
+
+    ``frame_id`` and ``turn`` are ``None`` where there is none. The frame of an ask or of an engine turn's start
+    is named by ``asks`` or ``turn`` alone.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

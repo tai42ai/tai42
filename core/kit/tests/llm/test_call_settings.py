@@ -7,7 +7,9 @@ address), invokes it once and reads the request the stand-in received.
 """
 
 import asyncio
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -15,8 +17,8 @@ import httpx2
 import pytest
 from pydantic import SecretStr
 
-from tai42_kit.llm import classifier, embedding, models
-from tai42_kit.llm.call_settings import NO_KEY, settings_for_call
+from tai42_kit.llm import call_settings, classifier, embedding, models
+from tai42_kit.llm.call_settings import NO_KEY, DeploymentSettings, settings_for_call, settings_for_call_async
 from tai42_kit.llm.classifier import ClassifyRequest, NoulQuestion
 from tai42_kit.llm.settings import ClassifierSettings, EmbeddingSettings, LLMSettings
 
@@ -26,6 +28,7 @@ from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNIN
 pytestmark = [
     *VENDOR_IMPORT_WARNINGS,
     pytest.mark.filterwarnings("ignore::langchain_core._api.beta_decorator.LangChainBetaWarning"),
+    pytest.mark.usefixtures("mistral_token_count_by_length"),
 ]
 
 _DEPLOYMENT_KEY = "deployment-key"
@@ -53,6 +56,13 @@ def _host_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _HOST_KEY_VARIABLES:
         monkeypatch.setenv(name, _HOST_KEY)
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+
+
+@pytest.fixture
+def selected(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    """The deployment selects the test's ``provider`` for each kind of model."""
+    for name in ("LLM_PROVIDER_LLM", "LLM_PROVIDER_EMBEDDING", "LLM_PROVIDER_CLASSIFIER"):
+        monkeypatch.setenv(name, provider)
 
 
 def _keys_seen(seen: SeenRequest) -> set[str]:
@@ -145,6 +155,7 @@ def test_a_chat_address_under_the_librarys_own_name_is_sent_no_key_of_the_deploy
     assert _keys_seen(stub.requests[0]) == set()
 
 
+@pytest.mark.usefixtures("selected")
 @pytest.mark.parametrize("provider", list(PROVIDERS))
 def test_a_chat_call_naming_no_address_sends_the_deployments_key(stub: ProviderStub, provider: str) -> None:
     deployment = LLMSettings(
@@ -233,6 +244,7 @@ def test_an_embedding_address_under_the_librarys_own_name_is_sent_no_key_of_the_
     assert _keys_seen(stub.requests[0]) == set()
 
 
+@pytest.mark.usefixtures("selected")
 @pytest.mark.parametrize("provider", _EMBEDDING_HTTP)
 def test_an_embedding_call_naming_no_address_sends_the_deployments_key(stub: ProviderStub, provider: str) -> None:
     deployment = EmbeddingSettings(
@@ -322,6 +334,7 @@ def test_a_chat_address_with_a_blank_key_sends_no_key_of_the_deployment(
     assert _keys_seen(stub.requests[0]) == set()
 
 
+@pytest.mark.usefixtures("selected")
 @pytest.mark.parametrize(("provider", "name", "blank"), _cases(_CHAT_ADDRESSES))
 def test_a_blank_chat_address_is_no_address(stub: ProviderStub, provider: str, name: str, blank: str | None) -> None:
     deployment = LLMSettings(
@@ -412,6 +425,7 @@ def test_an_embedding_address_with_a_blank_key_sends_no_key_of_the_deployment(
     assert _keys_seen(stub.requests[0]) == set()
 
 
+@pytest.mark.usefixtures("selected")
 @pytest.mark.parametrize(("provider", "name", "blank"), _cases(_EMBEDDING_ADDRESSES))
 def test_a_blank_embedding_address_is_no_address(
     stub: ProviderStub, provider: str, name: str, blank: str | None
@@ -495,6 +509,7 @@ def test_a_call_setting_any_channel_setting_takes_no_address_or_key_of_the_deplo
     assert _DEPLOYMENT_ADDRESS not in built.values()
 
 
+@pytest.mark.usefixtures("selected")
 @pytest.mark.parametrize("provider", list(_CHAT_CHANNEL))
 def test_a_client_setting_that_moves_no_request_keeps_the_deployments_address_and_key(provider: str) -> None:
     deployment = LLMSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=_DEPLOYMENT_ADDRESS)
@@ -659,3 +674,159 @@ def test_a_google_call_turning_vertex_mode_off_under_the_hosts_vertex_mode_sends
     _chat("google", {"base_url": stub.url, "vertexai": False}).invoke("hello")
     assert stub.requests[0].headers["x-goog-api-key"] == NO_KEY
     assert _keys_seen(stub.requests[0]) == set()
+
+
+# -- a provider the deployment does not select ----------------------------------------------------------
+
+_OTHER_PROVIDERS = [
+    pytest.param(LLMSettings, "anthropic", id="chat"),
+    pytest.param(EmbeddingSettings, "mistral", id="embedding"),
+]
+
+
+@pytest.mark.parametrize("given", [{}, {"timeout": 5}], ids=["nothing", "a setting"])
+@pytest.mark.parametrize(("settings", "provider"), _OTHER_PROVIDERS)
+def test_a_call_naming_a_provider_the_deployment_does_not_select_carries_neither_its_address_nor_its_key(
+    settings: type[LLMSettings | EmbeddingSettings], provider: str, given: dict[str, Any]
+) -> None:
+    deployment = settings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=_DEPLOYMENT_ADDRESS)
+    assert settings_for_call(provider, deployment, given) == {"model": "m", **given}
+
+
+def test_a_classifier_call_naming_a_provider_the_deployment_does_not_select_carries_neither(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER_CLASSIFIER", "another")
+    deployment = ClassifierSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=_DEPLOYMENT_ADDRESS)
+    assert settings_for_call("typesafe", deployment, {}) == {"model": "m"}
+
+
+# -- a call's setting under another name of the same field ------------------------------------------------
+
+# (kind of settings, provider, the deployment's setting, the call's name of the same field)
+_OTHER_NAMES: list[Any] = [
+    pytest.param(LLMSettings, "google", {"max_tokens": 100}, {"max_output_tokens": 9}, id="google-max_output_tokens"),
+    pytest.param(LLMSettings, "openai", {"max_tokens": 100}, {"max_completion_tokens": 9}, id="openai-max_tokens"),
+    pytest.param(LLMSettings, "openai", {"timeout": 100}, {"request_timeout": 9}, id="openai-request_timeout"),
+    pytest.param(LLMSettings, "anthropic", {"max_tokens": 100}, {"max_tokens_to_sample": 9}, id="anthropic-max_tokens"),
+    pytest.param(LLMSettings, "ollama", {"max_tokens": 100}, {"num_predict": 9}, id="ollama-num_predict"),
+    pytest.param(LLMSettings, "ollama", {"reasoning_effort": "low"}, {"reasoning": "high"}, id="ollama-reasoning"),
+    pytest.param(EmbeddingSettings, "openai", {"timeout": 100}, {"request_timeout": 9}, id="embedding-request_timeout"),
+    pytest.param(LLMSettings, "openai", {"max_tokens": 100}, {"model_kwargs": {"max_tokens": 9}}, id="in-model_kwargs"),
+]
+
+
+@pytest.mark.parametrize(("settings", "provider", "configured", "given"), _OTHER_NAMES)
+def test_a_deployment_setting_gives_way_to_the_calls_own_under_another_name(
+    settings: type[LLMSettings | EmbeddingSettings], provider: str, configured: dict[str, Any], given: dict[str, Any]
+) -> None:
+    deployment = settings(model="m", **configured)
+    assert settings_for_call(provider, deployment, given) == {"model": "m", **given}
+
+
+def test_a_deployments_extra_parameter_gives_way_to_the_calls_own() -> None:
+    deployment = EmbeddingSettings(model="m", model_kwargs={"dimensions": 512, "user": "u-1"})
+    built = settings_for_call("openai", deployment, {"dimensions": 256})
+    assert built == {"model": "m", "dimensions": 256, "model_kwargs": {"user": "u-1"}}
+
+
+def test_a_google_calls_own_output_limit_is_the_one_sent(stub: ProviderStub) -> None:
+    deployment = LLMSettings(model="m", max_tokens=100)
+    given = {"base_url": stub.url, "api_key": _CALLER_KEY, "max_output_tokens": 9}
+    _chat("google", given, deployment).invoke("hello")
+    assert stub.requests[0].body["generationConfig"]["maxOutputTokens"] == 9
+
+
+# -- off the event loop -----------------------------------------------------------------------------------
+
+
+async def test_the_settings_of_a_call_are_read_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[threading.Thread] = []
+
+    def read(provider: str, selected: str, deployment: DeploymentSettings, given: Mapping[str, Any]) -> dict[str, Any]:
+        threads.append(threading.current_thread())
+        return {"model": provider, **given}
+
+    monkeypatch.setattr(call_settings, "_merged", read)
+    assert await settings_for_call_async("openai", _CHAT, {"temperature": 0.1}) == {
+        "model": "openai",
+        "temperature": 0.1,
+    }
+    [thread] = threads
+    assert thread is not threading.current_thread()
+
+
+async def test_a_provider_switch_while_the_merge_waits_for_its_thread_gives_the_call_no_key_of_the_old_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call names ``anthropic`` under a deployment that selects ``openai``; the deployment switches to
+    ``anthropic`` while the merge waits for its thread. The key belongs to the deployment the call was made under.
+    """
+    from tai42_kit.settings import reset_all_settings
+
+    def select(provider: str) -> None:
+        monkeypatch.setenv("LLM_PROVIDER_LLM", provider)
+        reset_all_settings()
+
+    hop = asyncio.to_thread
+
+    async def switching_hop(function: Callable[..., Any], *args: Any) -> Any:
+        select("anthropic")
+        return await hop(function, *args)
+
+    select("openai")
+    monkeypatch.setattr(call_settings, "asyncio", SimpleNamespace(to_thread=switching_hop))
+    merged = await settings_for_call_async("anthropic", _CHAT, {})
+    assert "api_key" not in merged
+
+
+# -- the deployment's extra parameters stay with its own address ------------------------------------------
+
+
+def test_a_call_to_its_own_address_carries_no_extra_parameter_of_the_deployment() -> None:
+    deployment = EmbeddingSettings(model="m", model_kwargs={"user": "u-1"})
+    given = {"base_url": _CALLER_ADDRESS, "api_key": _CALLER_KEY}
+    assert settings_for_call("openai", deployment, given) == {"model": "m", **given}
+    own = {**given, "model_kwargs": {"user": "u-2"}}
+    assert settings_for_call("openai", deployment, own) == {"model": "m", **own}
+
+
+# -- an Ollama key given for one of its two clients -------------------------------------------------------
+
+_CLIENTS = ("sync_client_kwargs", "async_client_kwargs")
+
+
+def _ollama_answers(model: str, given: dict[str, Any]) -> None:
+    """One call through the sync client, then one through the async client."""
+    if model == "chat":
+        built = _chat("ollama", given)
+        built.invoke("hello")
+        asyncio.run(built.ainvoke("hello"))
+    else:
+        built = _embed("ollama", given)
+        built.embed_documents(["hello"])
+        asyncio.run(built.aembed_documents(["hello"]))
+
+
+@pytest.mark.parametrize("keyed", _CLIENTS)
+@pytest.mark.parametrize("model", ["chat", "embedding"])
+def test_an_ollama_client_given_no_key_sends_the_stand_in_beside_the_one_given_a_key(
+    stub: ProviderStub, model: str, keyed: str
+) -> None:
+    header = {"headers": {"Authorization": f"Bearer {_CALLER_KEY}"}}
+    _ollama_answers(model, {"base_url": stub.url, keyed: header})
+    expected = [f"Bearer {_CALLER_KEY if client == keyed else NO_KEY}" for client in _CLIENTS]
+    assert [seen.headers["authorization"] for seen in stub.requests] == expected
+
+
+@pytest.mark.parametrize("model", ["chat", "embedding"])
+def test_an_ollama_override_of_the_headers_without_the_shared_key_sends_the_stand_in(
+    stub: ProviderStub, model: str
+) -> None:
+    given = {
+        "base_url": stub.url,
+        "client_kwargs": {"headers": {"Authorization": f"Bearer {_CALLER_KEY}"}},
+        "async_client_kwargs": {"headers": {"x-trace": "t"}},
+    }
+    _ollama_answers(model, given)
+    assert [seen.headers["authorization"] for seen in stub.requests] == [f"Bearer {_CALLER_KEY}", f"Bearer {NO_KEY}"]

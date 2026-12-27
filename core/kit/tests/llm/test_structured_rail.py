@@ -329,16 +329,36 @@ def test_a_native_answer_that_is_not_json_is_re_asked() -> None:
     assert "Native structured output expected valid JSON" in str(feedback.content)
 
 
-def test_a_native_null_is_no_answer_and_is_re_asked() -> None:
+def test_a_native_null_the_schema_refuses_is_re_asked_with_its_failure() -> None:
     model = _model(_NATIVE_TIER, answer("null"), answer('{"value": 1}'))
 
     state = _run(model, _rail(model, _SCHEMA))
 
     assert state["structured_response"] == {"value": 1}
-    assert model.sent[1][-1].content == (
-        "Error: no structured answer was returned: answer with JSON that matches the response schema\n"
-        " Please fix your mistakes."
-    )
+    feedback = model.sent[1][-1]
+    assert _is_feedback(feedback)
+    assert "None is not of type 'object'" in str(feedback.content)
+
+
+@pytest.mark.parametrize("tools", [[], [lookup]], ids=["no tool", "a tool"])
+def test_a_native_null_the_schema_allows_ends_the_run(tools: list[Any]) -> None:
+    schema = {"title": "Maybe", "anyOf": [_SCHEMA, {"type": "null"}]}
+    model = _model(_NATIVE_TIER, answer("null"))
+
+    state = _run(model, _rail(model, schema, "anthropic"), tools)
+
+    assert state["structured_response"] is None
+    assert len(model.sent) == 1
+
+
+def test_a_native_answer_calling_a_tool_is_no_null_answer() -> None:
+    schema = {"title": "Maybe", "anyOf": [_SCHEMA, {"type": "null"}]}
+    model = _model(_NATIVE_TIER, answer(tool_calls=[_call("lookup", {"q": "x"}, "t1")]), answer('{"value": 1}'))
+
+    state = _run(model, _rail(model, schema, "anthropic"), [lookup])
+
+    assert state["structured_response"] == {"value": 1}
+    assert len(model.sent) == 2
 
 
 # --- the bound -----------------------------------------------------------------------------------

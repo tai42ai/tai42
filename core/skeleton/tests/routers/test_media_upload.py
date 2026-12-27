@@ -8,7 +8,11 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import MediaKind, MediaStoreUnavailableError
 
-from tai42_skeleton.interactions.media_ingest import MediaOverCapError, MediaTypeRefusedError
+from tai42_skeleton.interactions.media_ingest import (
+    MediaOverCapError,
+    MediaTypeDisagreesError,
+    MediaTypeRefusedError,
+)
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.routers import media as router
 
@@ -64,6 +68,11 @@ async def test_a_file_is_ingested_as_the_caller_s_pending_media(ingest: dict[str
     [
         (MediaOverCapError("over", cap=10), 413, "the file exceeds the media read bound (10 bytes)"),
         (MediaTypeRefusedError("no", mime="text/html"), 415, "text/html is not an accepted media type"),
+        (
+            MediaTypeDisagreesError(declared="audio/ogg", mime="image/png"),
+            415,
+            "the file is stated as audio/ogg, but its content is image/png",
+        ),
         (MediaStoreUnavailableError("no blob provider"), 503, "no blob provider"),
         (NotSupportedError(_NO_METADATA_BACKEND), 501, _NO_METADATA_BACKEND),
     ],

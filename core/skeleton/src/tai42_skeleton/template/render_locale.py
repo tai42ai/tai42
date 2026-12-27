@@ -1,8 +1,9 @@
-"""The subject's locale in a render: the variant fallback chain, the stamped context key, ``list_format``.
+"""The conversation's languages in a render: a template's variants, the stamped context key, ``list_format``.
 
-A stored template may carry per-locale variants at ``"{template_id}@{subtags}"``; a render for a
-locale resolves the most specific stored variant down the fallback chain. The resolved locale is
-stamped onto the render context under a reserved key, which the ``list_format`` filter reads.
+A render is handed the languages to try, decided and in order. A stored template may carry a
+variant per language at ``"{template_id}@{tag}"``; the render takes the first one stored, then the
+bare id. The first language is stamped onto the render context under a reserved key, which the
+``list_format`` filter reads.
 """
 
 from collections.abc import Awaitable, Callable
@@ -47,44 +48,37 @@ def list_format(context: Any, value: Any, style: str = "standard") -> str:
     return format_list(items, style=cast(Any, style), locale=parsed)
 
 
-def locale_variant_ids(template_id: str, locale: str) -> list[str]:
-    """The ordered fallback chain of variant ids for ``template_id`` under ``locale``.
-
-    The most-specific subtag form first, each shorter form next, then the bare
-    ``template_id`` (the declared default variant). A variant lives at
-    ``"{template_id}@{subtags}"`` — e.g. ``he-IL`` yields ``id@he-IL``, ``id@he``,
-    ``id``. The locale is already canonical, so the chain is built from one spelling.
-    """
-    subs = locale.split("-")
-    ids = [f"{template_id}@{'-'.join(subs[:i])}" for i in range(len(subs), 0, -1)]
-    ids.append(template_id)
-    return ids
+def locale_variant_ids(template_id: str, locales: tuple[str, ...]) -> list[str]:
+    """The ids a render of ``template_id`` tries, in order: its variant per tag of ``locales``, then the bare id."""
+    return [*(f"{template_id}@{tag}" for tag in locales), template_id]
 
 
 async def compiled_for_locale(
-    template_id: str, locale: str | None, compiled: Callable[[str], Awaitable[CompiledTemplate]]
+    template_id: str, locales: tuple[str, ...], compiled: Callable[[str], Awaitable[CompiledTemplate]]
 ) -> CompiledTemplate:
-    """Resolve ``template_id`` to a compiled template for ``locale`` through ``compiled``.
+    """Resolve ``template_id`` to a compiled template for ``locales`` through ``compiled``.
 
     ``compiled`` resolves one id, raising :class:`~tai42_contract.template.TemplateNotFoundError`
-    when it is not stored. ``None`` locale resolves the bare id unchanged (the locale-agnostic
-    callers — hooks, authz, access-control — read the bare id). A present locale walks the fallback
-    chain and returns the first stored variant; when NONE of the chain (variants AND the bare
-    default) is stored, it raises ``TemplateNotFoundError`` naming the template and locale, never a
-    silent wrong-language render.
+    when it is not stored. ``()`` resolves the bare id unchanged (the locale-agnostic callers —
+    hooks, authz, access-control — read the bare id). Otherwise the first stored of
+    :func:`locale_variant_ids` is returned; when NONE of them is stored, it raises
+    ``TemplateNotFoundError`` naming the template and the languages, never a silent
+    wrong-language render.
     """
-    if locale is None:
+    if not locales:
         return await compiled(template_id)
-    for candidate in locale_variant_ids(template_id, locale):
+    for candidate in locale_variant_ids(template_id, locales):
         try:
             return await compiled(candidate)
         except TemplateNotFoundError:
             continue
-    raise TemplateNotFoundError(f"template {template_id!r} has no variant for locale {locale!r} and no default variant")
+    raise TemplateNotFoundError(
+        f"template {template_id!r} has no variant for any of the languages {list(locales)!r} and no default variant"
+    )
 
 
-def with_locale(context: dict[str, Any], locale: str | None) -> dict[str, Any]:
-    """The render context with the resolved ``locale`` stamped under the reserved key.
+def with_locale(context: dict[str, Any], locales: tuple[str, ...]) -> dict[str, Any]:
+    """The render context with the first of ``locales`` stamped under the reserved key, ``None`` when there is none.
 
     The ``list_format`` filter reads it — the render carries the language, the template
     never names one. A user variable colliding with the reserved key raises
@@ -94,4 +88,4 @@ def with_locale(context: dict[str, Any], locale: str | None) -> dict[str, Any]:
         raise TemplateBodyError(
             f"{LOCALE_CONTEXT_KEY!r} is a reserved render variable and cannot be a template variable"
         )
-    return {**context, LOCALE_CONTEXT_KEY: locale}
+    return {**context, LOCALE_CONTEXT_KEY: locales[0] if locales else None}

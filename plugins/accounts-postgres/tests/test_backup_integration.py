@@ -56,6 +56,30 @@ async def test_export_import_roundtrip_and_skip_only(accounts_db: PostgresConnec
     assert again.errors == []
 
 
+async def test_import_of_a_record_without_an_email_is_its_own_failure_and_its_siblings_restore(
+    accounts_db: PostgresConnectionSettings,
+) -> None:
+    def record(user_id: str, email: str | None) -> dict[str, object]:
+        return {
+            "user_id": user_id,
+            "email": email,
+            "password_hash": f"argon2${user_id}",
+            "disabled": False,
+            "created_at": "2026-01-02T03:04:05+00:00",
+        }
+
+    users = [record("usr-a", "a@a-42.example"), record("usr-b", None), record("usr-c", "c@a-42.example")]
+    report = await import_accounts({"version": 2, "users": users})
+    assert (report.created, report.skipped) == (2, 1)
+    (error,) = report.errors
+    assert error.startswith("user 'usr-b': ")
+    assert "argon2" not in error
+
+    store = UsersStore(accounts_db)
+    assert await store.get_by_user_id("usr-b") is None
+    assert await store.get_by_user_id("usr-c") is not None
+
+
 async def test_import_email_collision_is_contained_per_user(accounts_db: PostgresConnectionSettings) -> None:
     users = UsersStore(accounts_db)
     # An existing user already holds the email a payload row (with a different user_id) claims.

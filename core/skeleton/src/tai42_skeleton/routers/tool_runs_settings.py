@@ -67,7 +67,10 @@ class ToolRunsSettings(TaiBaseSettings):
     result_ttl_seconds: int = Field(
         default=86400,
         gt=0,
-        description="Seconds a background run's record, with its result or error, is kept after the run starts.",
+        description=(
+            "Seconds a background run's record, with its result or error, is kept after the run ends; "
+            "while the run goes it is always kept."
+        ),
     )
 
     liveness_ttl_seconds: int = Field(

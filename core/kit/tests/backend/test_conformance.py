@@ -198,6 +198,10 @@ def test_the_certification_thought_experiment_needs_one_class() -> None:
         def request_drain(self) -> None:
             return None
 
+        @property
+        def drain_window(self) -> float:
+            return 600.0
+
     class NewEngineBackend(ManagedBackend):
         label = "new-engine"
         runtimes: ClassVar[_Runtimes] = {"worker": NewEngineWorker}
@@ -207,6 +211,29 @@ def test_the_certification_thought_experiment_needs_one_class() -> None:
             return FakeDispatchSettings()
 
     assert check_backend_declarations(NewEngineBackend()) == []
+
+
+@pytest.mark.parametrize("mode", [ExecutionMode.on_loop, ExecutionMode.worker_thread])
+def test_a_runtime_the_host_cannot_stop_is_reported(mode: ExecutionMode) -> None:
+    class _Unstoppable(BackendRuntime):
+        name = "beat"
+        liveness = ProgressLiveness()
+
+        @classmethod
+        def from_args(cls, args: Sequence[str]) -> Self:
+            return cls()
+
+        async def run_on_loop(self) -> None:
+            return None
+
+        def run_blocking(self) -> None:
+            return None
+
+    _Unstoppable.mode = mode
+    assert check_runtime_declarations(_Unstoppable) == [
+        "_Unstoppable declares no request_drain: the host cannot ask its run body to return",
+        "_Unstoppable declares no drain_window: the host cannot bound its stop",
+    ]
 
 
 def test_a_mode_that_only_looks_like_one_is_reported() -> None:

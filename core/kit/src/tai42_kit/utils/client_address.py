@@ -16,9 +16,10 @@ statement comes in exactly two shapes, checked in this order:
 
 Anything else FAILS CLOSED to the socket address: an untrusted peer, a chain too
 short for the declared hop count, or an unparseable entry at the position the walk
-selected. Falling back is never quiet — a malformed chain would otherwise collapse
-every caller into one shared bucket, so it is reported (throttled to one line a
-minute with the suppressed count, so a hostile header cannot flood the log).
+selected. Falling back is never quiet — it would otherwise collapse every caller
+into one shared bucket unseen. A malformed chain is reported throttled to one line a
+minute with the suppressed count, and a chain from a peer no declaration trusts once
+per process, so a hostile header cannot flood the log.
 
 The returned address is normalised so one client cannot hold two identities: an
 IPv4-mapped IPv6 address (``::ffff:a.b.c.d``) unwraps to its IPv4, a ``%zone``
@@ -28,8 +29,11 @@ additionally collapses an IPv6 address to its /64, since a single host routinely
 holds a whole /64.
 
 The resolver reads two primitives — the socket peer and the raw ``X-Forwarded-For``
-header — so every caller (the app rate limiter, a channel door) resolves one
-deployment's trust statement one way, none importing another's HTTP layer.
+lines — so every caller (the app rate limiter, a channel door) resolves one
+deployment's trust statement one way, none importing another's HTTP layer. A request
+may carry the header on several lines (a proxy that adds its own line leaves the
+caller's standing): together, in the order received, they are one chain, so the entry
+nearest the socket is the last entry of the last line.
 """
 
 from __future__ import annotations
@@ -74,6 +78,16 @@ _suppressed_rejects = 0
 # warning (an ``X-Forwarded-For`` arriving while no trust is declared).
 _UNDECLARED_PROXY_WARNED = False
 
+# Once-per-process guard for its counterpart under a declared roster: an
+# ``X-Forwarded-For`` arriving from a peer the roster does not hold.
+_UNTRUSTED_PEER_WARNED = False
+
+# How the trusted-proxy roster is written in the environment, shown wherever an operator is told to set it.
+_ROSTER_FORM = 'a JSON list such as ["10.0.0.1", "10.1.0.0/16"]'
+
+# The prefix length of ``::ffff:0:0/96``, the block that carries every IPv4 address in the IPv6 form.
+_IPV4_MAPPED_PREFIX = 96
+
 
 def _bare_address(raw: str) -> str:
     """One chain entry reduced to bare address text.
@@ -111,11 +125,23 @@ def parse_address(raw: str) -> IPAddress | None:
     return ip
 
 
+def _unmapped(network: IPNetwork) -> IPNetwork:
+    """``network``, or the IPv4 network an IPv4-mapped IPv6 one names."""
+    if isinstance(network, ipaddress.IPv4Network) or network.prefixlen < _IPV4_MAPPED_PREFIX:
+        return network
+    mapped = network.network_address.ipv4_mapped
+    if mapped is None:
+        return network
+    return ipaddress.IPv4Network((mapped, network.prefixlen - _IPV4_MAPPED_PREFIX))
+
+
 def parse_trusted_networks(entries: Sequence[str]) -> list[IPNetwork]:
     """The declared trusted-proxy roster as networks.
 
     A single address and a CIDR block share one containment code path
-    (``198.51.100.7`` parses as ``198.51.100.7/32``). Raises on an entry that is
+    (``198.51.100.7`` parses as ``198.51.100.7/32``), and an IPv4 address or block in the
+    IPv6 form (``::ffff:198.51.100.7``) is the IPv4 one, as it is for a peer
+    (:func:`parse_address`). Raises on an entry that is
     neither, so a typo'd roster is refused where it is configured instead of silently
     trusting nothing.
     """
@@ -123,7 +149,7 @@ def parse_trusted_networks(entries: Sequence[str]) -> list[IPNetwork]:
     for entry in entries:
         text = entry.strip()
         try:
-            networks.append(ipaddress.ip_network(text, strict=False))
+            networks.append(_unmapped(ipaddress.ip_network(text, strict=False)))
         except ValueError as exc:
             raise ValueError(f"trusted proxy {entry!r} is neither an IP address nor a CIDR block: {exc}") from exc
     return networks
@@ -185,8 +211,30 @@ def _warn_undeclared_proxy_once() -> None:
         "client address: an X-Forwarded-For header arrived but no proxy trust is declared, so it is IGNORED "
         "and the socket peer is the client. If a reverse proxy or load balancer fronts this deployment, every "
         "client is sharing ONE bucket — declare it with TAI_RATE_LIMIT_TRUSTED_PROXIES (addresses or CIDR "
-        "blocks) or TAI_RATE_LIMIT_TRUSTED_HOPS (a hop count). If nothing fronts it, a client is spoofing the "
-        "header and ignoring it is correct."
+        "blocks, as %s) or TAI_RATE_LIMIT_TRUSTED_HOPS (a hop count). If nothing fronts it, a client is spoofing "
+        "the header and ignoring it is correct.",
+        _ROSTER_FORM,
+    )
+
+
+def _warn_untrusted_peer_once(peer: str) -> None:
+    """Report the first ``X-Forwarded-For`` that arrives from a peer the declared roster does not hold.
+
+    Either a proxy's address left the roster (every client behind it then shares the
+    proxy's bucket) or a client reached the deployment directly and wrote the header
+    itself. Once per process, as :func:`_warn_undeclared_proxy_once`.
+    """
+    global _UNTRUSTED_PEER_WARNED
+    if _UNTRUSTED_PEER_WARNED:
+        return
+    _UNTRUSTED_PEER_WARNED = True
+    logger.warning(
+        "client address: an X-Forwarded-For header arrived from %s, which TAI_RATE_LIMIT_TRUSTED_PROXIES does not "
+        "hold, so it is IGNORED and that peer is the client. If it is a proxy of this deployment, every client "
+        "behind it is sharing ONE bucket — add its address to the list (%s). If it is not, a client is spoofing "
+        "the header and ignoring it is correct.",
+        peer,
+        _ROSTER_FORM,
     )
 
 
@@ -203,7 +251,9 @@ def warn_if_proxy_trust_undeclared(log: logging.Logger, trusted_proxies: Sequenc
     log.warning(
         "rate limiting: no proxy trust declared (TAI_RATE_LIMIT_TRUSTED_PROXIES / TAI_RATE_LIMIT_TRUSTED_HOPS "
         "are unset), so X-Forwarded-For is ignored and the socket peer is the client. Correct for a directly "
-        "exposed deployment; behind a reverse proxy or load balancer it buckets EVERY client together."
+        "exposed deployment; behind a reverse proxy or load balancer it buckets EVERY client together: declare "
+        "the proxies as %s, or their number as the hop count.",
+        _ROSTER_FORM,
     )
 
 
@@ -242,7 +292,9 @@ def _address_mode_address(
     entry is trusted names no client beyond the peer, which is the socket address.
     """
     if peer is None or not _is_trusted(peer, networks):
-        if entries and not networks:
+        if entries and networks:
+            _warn_untrusted_peer_once(socket_address)
+        elif entries:
             _warn_undeclared_proxy_once()
         return socket_address
     for entry in reversed(entries):
@@ -257,20 +309,20 @@ def _address_mode_address(
 
 def resolve_client_address(
     peer: str | None,
-    forwarded_for: str,
+    forwarded_for: list[str],
     trusted_proxies: Sequence[str],
     trusted_hops: int,
 ) -> str:
     """The client address for one request.
 
     The module docstring holds the trust rules and their precedence. ``peer`` is the
-    socket address the ASGI server reports; ``forwarded_for`` is the raw
-    ``X-Forwarded-For`` header value, believed only under a declared trust statement
-    and never otherwise read.
+    socket address the ASGI server reports; ``forwarded_for`` is the value of every
+    ``X-Forwarded-For`` line of the request, in the order received, believed only under a
+    declared trust statement and never otherwise read.
     """
     peer_ip = parse_address(peer) if peer else None
     socket_address = str(peer_ip) if peer_ip is not None else (peer or UNKNOWN_CLIENT)
-    entries = [hop.strip() for hop in forwarded_for.split(",") if hop.strip()]
+    entries = [hop.strip() for line in forwarded_for for hop in line.split(",") if hop.strip()]
 
     if trusted_hops > 0:
         # The count covers the socket peer too: it is the right-most proxy in front.
@@ -307,7 +359,8 @@ class ClientTrustSettings(TaiBaseSettings):
         default_factory=list,
         description=(
             "Reverse proxies whose X-Forwarded-For header is trusted to name the client: single addresses, "
-            "CIDR blocks, or both. Empty trusts no proxy: the direct peer is the client and the header is never read."
+            f"CIDR blocks, or both, as {_ROSTER_FORM}. Empty trusts no proxy: the direct peer is the client and "
+            "the header is never read."
         ),
     )
     trusted_hops: int = Field(
@@ -338,17 +391,17 @@ def client_trust_settings() -> ClientTrustSettings:
     return ClientTrustSettings()
 
 
-def client_address(peer: str | None, forwarded_for: str) -> str:
+def client_address(peer: str | None, forwarded_for: list[str]) -> str:
     """The client address behind a request, resolved against the deployment's declared proxy trust.
 
     The single entry point: every consumer that needs to know who a request is from
-    calls THIS with the socket peer and the raw ``X-Forwarded-For``, so one
-    deployment's trust statement is read one way.
+    calls THIS with the socket peer and every ``X-Forwarded-For`` line of the request, in
+    the order received, so one deployment's trust statement is read one way.
     """
     settings = client_trust_settings()
     return resolve_client_address(peer, forwarded_for, settings.trusted_proxies, settings.trusted_hops)
 
 
-def client_bucket(peer: str | None, forwarded_for: str) -> str:
+def client_bucket(peer: str | None, forwarded_for: list[str]) -> str:
     """:func:`client_address` collapsed to its rate-limit bucket key."""
     return bucket_of(client_address(peer, forwarded_for))

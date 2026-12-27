@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+import click
 import typer
 
 from tai42_cli.commands._common import (
@@ -30,7 +31,7 @@ app = typer.Typer(
 
 _CONDITION_HELP = (
     'The authorization condition as a templated-text JSON object: inline jq under "content" OR a stored resource '
-    '"id" (exactly one), plus optional render "kwargs". Example: \'{"content": ".method == \\"GET\\""}\'.'
+    '"id" (exactly one), plus optional render "kwargs". Example: ``\'{"content": ".request.method == \\"GET\\""}\'``.'
 )
 _CONDITION_FILE_HELP = (
     "Read the condition templated-text JSON object from a file, or from stdin when the path is '-', instead of "
@@ -123,9 +124,10 @@ def edit_key(
     sends the explicit reset (``condition: null``) that drops the key's gate, distinct from
     omitting the flag entirely.
 
-    De-scoping this key (or its owner) also NARROWS what every hook and trigger link
-    bound to it as its ``runs_as`` may call at its next fire — see ``tai hooks
-    list`` for which records bind it.
+    De-scoping this key (or its owner) also NARROWS what every hook, trigger link,
+    conversation route and schedule bound to it as its ``runs_as`` may call at its
+    next run. ``tai hooks list``, ``tai hooks trigger-links``,
+    ``tai conversations list`` and ``tai schedules list`` show which records bind it.
 
     Example: ``tai keys edit alice --scope read --scope write``
     """
@@ -186,9 +188,10 @@ def modify_scopes(
 def delete_key(ctx: typer.Context, user: Annotated[str, typer.Argument(help="The key's user id.")]) -> None:
     """Revoke a key (immediate: the next request fails to auth).
 
-    Revoking also STOPS every hook and trigger link bound to this key as its
-    ``runs_as`` — their next fire is refused. Run ``tai hooks list`` and
-    ``tai hooks trigger-links`` first to see which records bind it.
+    Revoking also STOPS every hook, trigger link, conversation route and schedule
+    bound to this key as its ``runs_as`` — their next run is refused. Run
+    ``tai hooks list``, ``tai hooks trigger-links``, ``tai conversations list``
+    and ``tai schedules list`` first to see which records bind it.
 
     Example: ``tai keys delete alice``
     """
@@ -221,7 +224,7 @@ def claim_link(
     Example: ``tai keys claim-link sk-abc123 --ttl 300``
     """
     ctx_obj = app_context(ctx)
-    key = raw_key if raw_key is not None else typer.prompt("API key to share", hide_input=True)
+    key = raw_key if raw_key is not None else click.prompt("API key to share", hide_input=True, err=True)
     body: dict = {"api_key": key}
     if ttl is not None:
         body["ttl_seconds"] = ttl
@@ -240,9 +243,10 @@ def validate_condition(
         str | None, typer.Option("--sample-context", help="A JqAuthContext-shaped sample to evaluate against, as JSON.")
     ] = None,
 ) -> None:
-    r"""Compile (and optionally sample-evaluate) a jq policy condition without saving.
+    """Compile (and optionally sample-evaluate) a jq policy condition without saving.
 
-    Example: ``tai keys validate-condition --condition '{"content": ".method == \\"GET\\""}'``
+    Example:
+    ``tai keys validate-condition --condition '{"content": ".scopes != []"}'``
     """
     ctx_obj = app_context(ctx)
     body: dict = {}

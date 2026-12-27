@@ -134,13 +134,13 @@ async def test_a_message_that_answers_a_held_calls_question_is_replied_to_with_t
         monkeypatch,
         platform,
         "assistant",
-        reply_expr='"DONE:" + .status',
+        reply_expr='if ($asks | length) > 0 then $asks[0].question else "DONE:" + .status end',
         resume_expr="if ($parked | length) > 0 then {id: $parked[0].id, payload: .message} else null end",
         start_expr="if ($parked | length) > 0 then null else {input: {text: .message}} end",
     )
     platform.stores.script(step(tool_call("held", input={"text": "ask"})))
     platform.stores.script(step(ask_call(to="caller", question="which colour?")))
-    await _turn("paint it", "P1")
+    assert (await _turn("paint it", "P1")).answer == "which colour?"
     assert len(await platform.standing()) == 1
     platform.stores.script(answer("the held call's text"))
     platform.stores.script(answer("painted blue"))
@@ -150,7 +150,7 @@ async def test_a_message_that_answers_a_held_calls_question_is_replied_to_with_t
     await _settle()
 
     assert (answered.error, answered.answer) == (None, "DONE:success")
-    assert len(channel.sends) == 1
+    assert len(channel.sends) == 2
 
 
 async def test_a_turn_reads_once_whether_its_target_runs_a_model_call(

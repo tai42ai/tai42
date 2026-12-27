@@ -21,6 +21,7 @@ calendar value (by the stdlib). Every other format stays an annotation.
 from __future__ import annotations
 
 import datetime
+import itertools
 import re
 from collections.abc import Collection, Mapping
 from typing import Any
@@ -29,8 +30,12 @@ import jsonschema
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
 from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS, hidden_fields
 
-from tai42_skeleton.interactions.form_answer_rules import date_constraint_errors, effective_answer_schema
-from tai42_skeleton.interactions.form_schema import check_form_schema_rules
+from tai42_skeleton.interactions.form_answer_rules import (
+    date_constraint_errors,
+    effective_answer_schema,
+    is_replaced_choice_fault,
+)
+from tai42_skeleton.interactions.form_schema import check_form_schema_rules, form_schema_validator
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.schema_rules import answer_validator
 
@@ -130,7 +135,8 @@ def _keyword_error(field: str, error: jsonschema.ValidationError) -> FormShapeEr
 class FormShapeScan:
     """One pass of the form-shape check: the per-field errors and the faults no form field owns.
 
-    ``errors`` is one :class:`FormShapeError` per failing field in schema order; ``unowned_faults``
+    ``errors`` is one :class:`FormShapeError` per failing field in schema order, then one per missing
+    required name the form declares no property for; ``unowned_faults``
     the jsonschema faults no declared property owns — one located on the answer object itself (an
     unknown property under ``additionalProperties: false``, a root-level keyword) or under an answer
     key the schema governs only through ``additionalProperties``/``patternProperties``. The answer
@@ -154,6 +160,12 @@ def _form_schema(question: QuestionFormat) -> tuple[dict[str, Any], dict[str, An
     return payload, schema
 
 
+def _reaction_choices(payload: dict[str, Any]) -> list[str]:
+    # The fields whose choice list a reaction feeds.
+    reactions = payload.get("reactions")
+    return reactions.get("choices", []) if isinstance(reactions, dict) else []
+
+
 def _first_fault_per_field(
     faults: list[jsonschema.ValidationError], declared: Collection[str], in_scope: list[str]
 ) -> tuple[dict[str, FormShapeError], list[jsonschema.ValidationError]]:
@@ -170,6 +182,25 @@ def _first_fault_per_field(
         elif field not in first and field in in_scope:
             first[field] = _keyword_error(field, fault)
     return first, unowned
+
+
+def _schema_faults(payload: dict[str, Any], schema: dict[str, Any], values: Any) -> list[jsonschema.ValidationError]:
+    # Every jsonschema fault of ``values`` against the send's effective schema, judged by the version
+    # the schema names. The root ``required`` is the caller's, so the schema walked carries none.
+    data = payload.get("data")
+    choices = _reaction_choices(payload)
+    effective = effective_answer_schema(schema, data, choices)
+    walked = {key: value for key, value in effective.items() if key != "required"}
+    try:
+        # The same rules check the form ask ran on the schema, so a schema asked is a schema checked.
+        check_form_schema_rules(walked)
+    except ValueError as exc:
+        raise ValueError(f"question schema is invalid: {exc}") from exc
+    try:
+        validator = answer_validator(walked, form_schema_validator(walked), format_checker=FORM_FORMAT_CHECKER)
+        return [fault for fault in validator.iter_errors(values) if not is_replaced_choice_fault(fault, data, choices)]
+    except RecursionError as exc:
+        raise ValueError("answer nests too deeply to check") from exc
 
 
 def scan_form_shapes(
@@ -189,39 +220,29 @@ def scan_form_shapes(
     properties = properties if isinstance(properties, dict) else {}
     hidden = hidden_fields(properties, values)
     visible = {name: value for name, value in values.items() if name not in hidden}
-    reactions = payload.get("reactions")
-    choices = reactions.get("choices", []) if isinstance(reactions, dict) else []
-    effective = effective_answer_schema(schema, payload.get("data"), choices)
     in_scope = [str(name) for name in properties if fields is None or name in fields]
-    required = effective.get("required")
-    demanded = (
-        set()
-        if partial or not isinstance(required, list)
-        else {str(name) for name in required if name not in hidden and str(name) in in_scope}
+    required = schema.get("required")
+    demanded = [str(name) for name in required] if isinstance(required, list) and not partial else []
+    first, unowned = _first_fault_per_field(
+        _schema_faults(payload, schema, visible), [str(name) for name in properties], in_scope
     )
-    # ``required`` is judged here (one error per missing field, in schema order), so the schema
-    # jsonschema walks carries none.
-    walked = {key: value for key, value in effective.items() if key != "required"}
-    try:
-        # The same rules check the form ask ran on the schema, so a schema asked is a schema checked.
-        check_form_schema_rules(walked)
-    except ValueError as exc:
-        raise ValueError(f"question schema is invalid: {exc}") from exc
-    try:
-        validator = answer_validator(walked, jsonschema.Draft202012Validator, format_checker=FORM_FORMAT_CHECKER)
-        faults = list(validator.iter_errors(visible))
-    except RecursionError as exc:
-        raise ValueError("answer nests too deeply to check") from exc
-    first, unowned = _first_fault_per_field(faults, [str(name) for name in properties], in_scope)
     for field, kind, params in date_constraint_errors(schema, visible):
         if field in in_scope and field not in first:
             first[field] = _error(field, kind, params)
     errors: list[FormShapeError] = []
     for name in in_scope:
-        if name in demanded and name not in visible:
+        if name in visible:
+            if name in first:
+                errors.append(first[name])
+        # The one fault an absent field has is draft-03's ``required``, which stands on the property.
+        elif name not in hidden and not partial and (name in demanded or name in first):
             errors.append(_error(name, FormShapeKind.REQUIRED, {}))
-        elif name in first:
-            errors.append(first[name])
+    if fields is None:
+        errors.extend(
+            _error(name, FormShapeKind.REQUIRED, {})
+            for name in demanded
+            if name not in properties and name not in visible
+        )
     return FormShapeScan(errors, unowned)
 
 
@@ -240,8 +261,34 @@ def form_shape_errors(
     demanded nor checked) and then the platform date constraints; each failing field yields its
     FIRST broken shape in schema order. ``fields`` restricts the check to the named top-level
     properties (a step of a stepped form; a range END on it still reads its START from ``values``);
-    ``partial=True`` demands nothing (no ``required`` error) — absent fields are never checked.
+    ``partial=True`` demands nothing (no ``required`` error) — absent fields are never checked. A
+    required name the form declares no property for is demanded last, by a whole check alone.
     Pure — no store read. Raises ``ValueError`` for a non-FORM question, a question with no object
     schema, or a schema jsonschema cannot use.
     """
     return scan_form_shapes(question, values, fields=fields, partial=partial).errors
+
+
+def _hangs_on_a_condition(fault: jsonschema.ValidationError) -> bool:
+    # Whether ``fault`` comes from the ``then``/``else`` of an ``if`` over the whole answer, not from a rule
+    # inside the field's own property.
+    above = itertools.takewhile(lambda keyword: keyword != "properties", fault.absolute_schema_path)
+    return any(keyword in ("then", "else") for keyword in above)
+
+
+def prefilled_shape_errors(question: QuestionFormat) -> list[FormShapeError]:
+    """Every field a form is sent prefilled with a value its answer would be refused for, one error per field.
+
+    ``question`` is a FORM question whose payload carries the send's ``data``. Its values are judged as
+    :func:`form_shape_errors` judges an answer, for every prefilled field, one now hidden by its
+    ``visibleWhen`` included. The fields left unfilled are not judged: none is demanded, and a rule that
+    holds under an ``if`` over the whole answer waits for them.
+    """
+    payload, schema = _form_schema(question)
+    values = payload["data"]["values"]
+    faults = [fault for fault in _schema_faults(payload, schema, values) if not _hangs_on_a_condition(fault)]
+    prefilled = list(values)
+    first, _ = _first_fault_per_field(faults, prefilled, prefilled)
+    for field, kind, params in date_constraint_errors(schema, values):
+        first.setdefault(field, _error(field, kind, params))
+    return list(first.values())
