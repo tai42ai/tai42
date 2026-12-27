@@ -65,7 +65,7 @@ import copy
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import ExitStack, asynccontextmanager
-from types import SimpleNamespace
+from types import MethodType, ModuleType, SimpleNamespace
 from typing import Any
 
 import fakeredis
@@ -727,6 +727,27 @@ def _deployment_env_of_its_own() -> Iterator[None]:
     capture_deployment_env()
     yield
     reset_deployment_env()
+
+
+@pytest.fixture(autouse=True)
+def _process_app_methods_read_from_their_classes() -> None:
+    """Start each test with every method of the process app, and of each object it holds, read from its class.
+
+    ``monkeypatch.setattr(app, "start", ...)`` undone leaves the bound method on the object,
+    where it hides the class's method from every later test that patches the class.
+    """
+    seen: set[int] = set()
+    held: list[Any] = [app_instance.app]
+    while held:
+        obj = held.pop()
+        if id(obj) in seen or isinstance(obj, type | ModuleType) or not hasattr(obj, "__dict__"):
+            continue
+        seen.add(id(obj))
+        for name, value in list(vars(obj).items()):
+            if isinstance(value, MethodType) and value.__self__ is obj and hasattr(type(obj), name):
+                del vars(obj)[name]
+            else:
+                held.append(value)
 
 
 @pytest.fixture(autouse=True)

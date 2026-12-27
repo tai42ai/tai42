@@ -89,8 +89,16 @@ async def test_a_queue_name_change_restarts_the_beat_and_its_fires_land_on_the_n
     roll = changed["recycle"]
     assert roll is not None, changed
     assert roll["recycle_stopped"] is None, roll
-    [row] = [row for row in roll["recycle"] if row["name"] == beat.name]
-    assert (row["status"], row["keys"]) == ("recycled", [key]), roll
+    # The queue worker this roll restarts first joins with a roll of its own, and either roll may
+    # reach the beat first. This one names the beat it restarted under ``recycle``; one it finds
+    # restarted already confirms clean and is named under ``skipped``, its new life under ``fresh``.
+    rows = [(row["status"], row["keys"]) for row in roll["recycle"] if row["name"] == beat.name]
+    if beat.name in roll["skipped"]:
+        assert rows == [], roll
+        fresh = {life["name"]: life["generation"] for life in roll["fresh"]}
+        assert fresh.get(beat.name, 0) > beat.generation, (roll, beat)
+    else:
+        assert rows == [("recycled", [key])], roll
     assert changed["awaiting_respawn"] == [], changed
     for name, (_kind, generation) in before.items():
         stack.wait_generation_bump(name, generation, deadline=150.0)

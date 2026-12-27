@@ -232,7 +232,8 @@ def recycle_roll(recycle: RecycleReport, decision: RecycleDecision, *, self_exit
     the workers whose reload confirmed no recycle-class key off its bound value, at the reload or
     when asked once ready, left running; a worker whose restart is withheld is not among them.
     ``fresh`` is the per-kind list of NEW READY lives observed since the change began
-    (``{name, kind, generation}``) — capacity evidence, never a claimed successor and never a
+    (since its kind's roll began, for a worker not known as the change began;
+    ``{name, kind, generation}``) — capacity evidence, never a claimed successor and never a
     post-recycle generation. ``recycle_stopped`` is ``None`` when the roll ran to its end,
     else where it stopped and why ``{kind, name, detail}`` — ``name`` is ``None`` when the bus
     could not be read with no target in hand, so a body whose rows all read ``recycled`` never

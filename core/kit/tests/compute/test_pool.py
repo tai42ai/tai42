@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import gc
 import importlib
 import operator
 import os
@@ -328,11 +327,6 @@ async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to
 
 
 @pytest.mark.filterwarnings(_FORK_WARNING)
-# A send cut off by the worker's death leaves its error holding the payload's view: the interpreter's collector names
-# the buffer under it as it frees both.
-@pytest.mark.filterwarnings(
-    r"ignore:Exception ignored in. <_io\.BytesIO object:pytest.PytestUnraisableExceptionWarning"
-)
 async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_from_its_process_lives() -> None:
     pool = ComputePool(1, max_tasks=10_000)
     pool.start()
@@ -361,7 +355,6 @@ async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_
         os.close(gate_read)
     assert child.result() == 0
     pool.stop()
-    gc.collect()
 
 
 async def test_a_job_its_caller_cancels_as_the_pool_ends_is_cancelled_and_the_end_fails_the_others(

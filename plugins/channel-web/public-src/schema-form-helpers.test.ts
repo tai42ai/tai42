@@ -163,11 +163,19 @@ describe('errorsForFields', () => {
       'items[0]': 'bad',
       other: 'x',
     } as unknown as SchemaFormErrors;
-    expect(errorsForFields(errors, ['name', 'addr', 'items'])).toEqual({
+    const page = ['name', 'addr', 'items'];
+    expect(errorsForFields(errors, page, [...page, 'other'])).toEqual({
       name: 'required',
       'addr.city': 'required',
       'items[0]': 'bad',
     });
+  });
+
+  it('keeps the error of a field whose own name holds a dot or a bracket on its own page', () => {
+    const errors: SchemaFormErrors = { 'a.b': 'required', 'a[0]': 'required' };
+    const formFields = ['a', 'a.b', 'a[0]'];
+    expect(errorsForFields(errors, ['a.b', 'a[0]'], formFields)).toEqual(errors);
+    expect(errorsForFields(errors, ['a'], formFields)).toEqual({});
   });
 });
 

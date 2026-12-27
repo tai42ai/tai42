@@ -252,6 +252,7 @@ function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
     const found = errorsForFields(
       answerErrors(schema, options, answer, fieldWording),
       fieldNamesOf(page.elements),
+      resolvedPages.flatMap((shown) => fieldNamesOf(shown.elements)),
     );
     st.setErrors(found);
     return Object.keys(found).length === 0;

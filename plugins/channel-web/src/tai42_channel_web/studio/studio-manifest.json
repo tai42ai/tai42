@@ -1,7 +1,7 @@
 {
   "name": "tai42_channel_web",
   "version": "23.0.0",
-  "api_version": 6,
+  "api_version": 7,
   "entry": "tai42-channel-web-DmgUqt8X.js",
   "integrity": {
     "tai42-channel-web-DmgUqt8X.js": "sha384-q0S+CL144tk9aeiiS1u8TeV5a6rqjA4n3Q6YP4Hrf13Q36oVVq/lcIwCQmPUgDmy"

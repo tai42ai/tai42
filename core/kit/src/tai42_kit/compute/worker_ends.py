@@ -8,13 +8,31 @@ read up to date first, with no worker able to take a job meanwhile, so a job sti
 from __future__ import annotations
 
 import threading
+import traceback
 from concurrent.futures import CancelledError
 from typing import Any
 
 from pebble import ProcessPool
 from pebble.common.types import Result, ResultStatus
 from pebble.pool.base_pool import Task
-from pebble.pool.process import PoolManager
+from pebble.pool.process import PoolManager, WorkerManager
+
+
+class _CutOffSendWorkerManager(WorkerManager):
+    """The library's worker manager; the error of a send a closed pipe cuts off holds no view of the job's bytes."""
+
+    def dispatch(self, task: Task) -> None:
+        """Send ``task`` to the workers."""
+        try:
+            super().dispatch(task)
+        except Exception as error:
+            # The task keeps this error, and the error's traceback the task. A view of the job's bytes left in the
+            # traceback's frames would stop their buffer from closing as the collector frees that ring, which the
+            # interpreter reports as an ignored exception.
+            traceback.clear_frames(error.__traceback__)
+            if error.__cause__ is not None:
+                traceback.clear_frames(error.__cause__.__traceback__)
+            raise
 
 
 class _JobEndingPoolManager(PoolManager):
@@ -22,6 +40,9 @@ class _JobEndingPoolManager(PoolManager):
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
+        self.worker_manager = _CutOffSendWorkerManager(
+            self.context.workers, self.context.worker_parameters, self.worker_manager.mp_context
+        )
         # Held from a report's read until it is booked, so whoever holds it finds no report in between.
         self._reports = threading.Lock()
 

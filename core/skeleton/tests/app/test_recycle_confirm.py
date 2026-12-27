@@ -382,6 +382,21 @@ async def test_a_life_that_ends_during_the_ask_has_its_next_life_asked_and_named
     assert [(life.name, life.generation) for life in outcome.recycle.fresh] == [("serve-2", 2)]
 
 
+async def test_a_worker_that_restarted_between_the_changes_start_and_its_kinds_census_is_named_as_a_new_life() -> None:
+    fleet = _Fleet(
+        [_census_row("serve-1", generation=5), _census_row("serve-2", generation=2), _census_row("serve-3")],
+        {"serve-2": [_reply("serve-2")]},
+    )
+
+    outcome = await _roll(
+        fleet, [_reply("serve-2", OpOutcome.timed_out), _reply("serve-3")], {"serve-2": 1, "serve-3": 1}
+    )
+
+    assert outcome.recycle is not None
+    assert outcome.recycle.confirmed_clean == ["serve-2"]
+    assert [(life.name, life.generation) for life in outcome.recycle.fresh] == [("serve-2", 2)]
+
+
 async def test_an_ask_the_bus_cannot_carry_stops_the_roll_at_that_worker() -> None:
     fleet = _Fleet([_census_row("serve-1", generation=5), _census_row("serve-2")], reachable=False)
 
