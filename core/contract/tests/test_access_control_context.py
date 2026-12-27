@@ -1,6 +1,6 @@
 """Tests for the request-scoped caller-identity context: the default anonymous
 value, the set/get/reset round-trip, nested restore, and isolation across
-concurrent asyncio tasks — and the parallel secret-read capability and acting identity.
+concurrent asyncio tasks — and the parallel secret-read capability, acting identity and acting principal.
 """
 
 from __future__ import annotations
@@ -9,14 +9,17 @@ import asyncio
 
 from tai42_contract.access_control.context import (
     acting_identity,
+    acting_principal,
     caller_may_read_secrets,
     get_current_user_id,
     get_request_resource,
     reset_acting_identity,
+    reset_acting_principal,
     reset_request_resource,
     reset_request_secret_capability,
     reset_request_user_id,
     set_acting_identity,
+    set_acting_principal,
     set_request_resource,
     set_request_secret_capability,
     set_request_user_id,
@@ -136,6 +139,53 @@ def test_acting_identity_accessors_are_exported_from_the_package():
     import tai42_contract.access_control as package
 
     for name in ("acting_identity", "set_acting_identity", "reset_acting_identity"):
+        assert name in package.__all__
+        assert getattr(package, name) is globals()[name]
+
+
+def test_acting_principal_default_is_none():
+    assert acting_principal() is None
+
+
+def test_acting_principal_reset_restores_previous_value():
+    outer = set_acting_principal("outer")
+    inner = set_acting_principal(None)
+    assert acting_principal() is None
+    reset_acting_principal(inner)
+    assert acting_principal() == "outer"
+    reset_acting_principal(outer)
+    assert acting_principal() is None
+
+
+def test_acting_principal_is_apart_from_the_request_caller():
+    token = set_request_user_id("key-1")
+    assert acting_principal() is None
+    acting = set_acting_principal("alice")
+    assert (get_current_user_id(), acting_principal()) == ("key-1", "alice")
+    reset_acting_principal(acting)
+    reset_request_user_id(token)
+
+
+def test_acting_principal_is_isolated_across_tasks():
+    async def scenario() -> None:
+        seen: dict[str, str | None] = {}
+
+        async def worker(name: str) -> None:
+            set_acting_principal(name)
+            await asyncio.sleep(0)
+            seen[name] = acting_principal()
+
+        await asyncio.gather(worker("a"), worker("b"))
+        assert seen == {"a": "a", "b": "b"}
+        assert acting_principal() is None
+
+    asyncio.run(scenario())
+
+
+def test_acting_principal_accessors_are_exported_from_the_package():
+    import tai42_contract.access_control as package
+
+    for name in ("acting_principal", "set_acting_principal", "reset_acting_principal"):
         assert name in package.__all__
         assert getattr(package, name) is globals()[name]
 
