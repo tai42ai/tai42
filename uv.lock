@@ -5524,7 +5524,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-web"
-version = "23.0.0"
+version = "23.0.1"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "httpx" },
@@ -5660,7 +5660,7 @@ provides-extras = ["dev", "api-gate"]
 
 [[package]]
 name = "tai42-contract"
-version = "41.0.0"
+version = "41.0.1"
 source = { editable = "core/contract" }
 dependencies = [
     { name = "pydantic" },
@@ -5694,7 +5694,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-e2e"
-version = "41.0.0"
+version = "41.0.1"
 source = { editable = "e2e" }
 dependencies = [
     { name = "aiosqlite" },
@@ -5853,7 +5853,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-kit"
-version = "38.0.0"
+version = "38.0.1"
 source = { editable = "core/kit" }
 dependencies = [
     { name = "annotated-types" },
@@ -6279,7 +6279,7 @@ dev = [
 
 [[package]]
 name = "tai42-skeleton"
-version = "64.0.0"
+version = "64.0.1"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
@@ -6575,7 +6575,7 @@ dev = [
 
 [[package]]
 name = "tai42-toolbox"
-version = "9.0.0"
+version = "9.0.1"
 source = { editable = "plugins/toolbox" }
 dependencies = [
     { name = "fastmcp" },
