@@ -124,15 +124,20 @@ async def test_answer_lost_race_is_409(wired, monkeypatch):
     assert resp.status_code == 409
 
 
+_UNDESCRIBED = {"type": "object"}
+_EVERY_LEVEL_DESCRIBED = {"type": "object", "additionalProperties": {"$ref": "#"}}
+
+
 @pytest.mark.parametrize(
-    ("levels", "why"),
+    ("schema", "levels", "why"),
     [
-        (230, "the answer of interaction 'p1' cannot be stored and read back: "),
-        (3000, "answer nests too deeply to check"),
+        (_UNDESCRIBED, 230, "the answer of interaction 'p1' cannot be stored and read back: "),
+        (_UNDESCRIBED, 3000, "the answer of interaction 'p1' cannot be stored and read back: "),
+        (_EVERY_LEVEL_DESCRIBED, 3000, "answer nests too deeply to check"),
     ],
 )
-async def test_an_answer_nested_too_deep_is_refused_400_naming_why_and_nothing_is_recorded(wired, levels, why):
-    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": {"type": "object"}})
+async def test_an_answer_nested_too_deep_is_refused_400_naming_why_and_nothing_is_recorded(wired, schema, levels, why):
+    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": schema})
     await wired.store.add(wired.fake, req, idle_ttl=86400)
     body = b'{"answer":' + b'{"a":' * levels + b"1" + b"}" * levels + b"}"
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
