@@ -16,7 +16,7 @@ import inspect
 from datetime import datetime
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
 from tai42_contract.monitoring import (
@@ -230,8 +230,8 @@ def test_monitor_hands_the_writer_raw_secrets_and_the_writer_records_the_placeho
     writer.flush()
     (record,) = exporter.get_finished_spans()
     attributes = dict(record.attributes or {})
-    assert orjson.loads(str(attributes["gen_ai.tool.call.arguments"]))["kwargs"] == {"payload": "[secret]"}
-    assert orjson.loads(str(attributes["gen_ai.tool.call.result"])) == {"echo": "[secret]", "token": "[secret]"}
+    assert meteorjson.loads(str(attributes["gen_ai.tool.call.arguments"]))["kwargs"] == {"payload": "[secret]"}
+    assert meteorjson.loads(str(attributes["gen_ai.tool.call.result"])) == {"echo": "[secret]", "token": "[secret]"}
     text = repr(attributes)
     assert "in-secret" not in text
     assert "tok-4242-xyzzy" not in text

@@ -75,9 +75,11 @@ LLM_PROVIDERS: dict[str, LlmProvider] = {
 # (``tai42_kit.llm.classifier.get_classifier``) accepts, matched to the credential
 # template's keys. A name the operator puts in ``REAL_E2E_CLASSIFIER_PROVIDER`` must
 # be a key here; an unknown name raises rather than silently falling back. The model
-# carries the vendor's own default the operator overrides via ``REAL_E2E_CLASSIFIER_MODEL``.
+# is one the vendor documents, which the operator overrides via ``REAL_E2E_CLASSIFIER_MODEL``.
 CLASSIFIER_PROVIDERS: dict[str, ClassifierProvider] = {
     "typesafe": ClassifierProvider("typesafe", "TYPESAFE_API_KEY", "jev-latest"),
+    "openai": ClassifierProvider("openai", "OPENAI_API_KEY", "gpt-6-luna"),
+    "google": ClassifierProvider("google", "GOOGLE_API_KEY", "gemini-decision-2"),
 }
 
 

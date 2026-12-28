@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Self
 
-import orjson
+import meteorjson
 import pytest
 from fastmcp.tools.base import ToolResult
 from mcp.types import ImageContent, TextContent
@@ -219,8 +219,8 @@ def test_a_refused_key_is_named_by_itself_after_a_good_sibling() -> None:
     [
         ([1, SecretValue({"a": [0, object()]})], "$[1].a[1]"),
         (RunEnd(run_delivery_id="rd-1", result={"a": [object()]}), "$.result.a[0]"),
-        ({"a": [b"x", orjson.Fragment(b"1")]}, "$.a[1]"),
-        ([1, orjson.Fragment(b"1")], "$[1]"),
+        ({"a": [b"x", meteorjson.Fragment(b"1")]}, "$.a[1]"),
+        ([1, meteorjson.Fragment(b"1")], "$[1]"),
         ({"a": {frozenset({1}): 1}}, "$.a.frozenset({1})"),
         ({"a": [_Spelling.NO_TEXT]}, "$.a[0]"),
     ],

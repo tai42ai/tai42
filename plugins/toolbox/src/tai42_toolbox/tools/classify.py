@@ -1,7 +1,8 @@
 """The ``classify`` tool: judge JSON state against typed questions.
 
-A call needs the ``classifier`` extra and fails with an install hint when it is absent. The tool loads
-without the provider's package, so a server whose install brought no extras still starts.
+The ``classifier`` extra brings the kit's model layer and the default provider's package. The tool loads
+without a provider's package, so a server whose install brought none still starts; a call to a provider whose
+package is missing raises that package's own ``ImportError``.
 """
 
 from __future__ import annotations
@@ -64,9 +65,6 @@ async def classify(
         One answer per requested question, keyed by the question name, with the
         model, token usage, and provider request id.
     """
-    try:
-        _, classifier = await classifier_model_for_call(classifier_provider, classifier_kwargs or {})
-    except ImportError as exc:
-        raise ImportError(_MISSING_EXTRA) from exc
+    _, classifier = await classifier_model_for_call(classifier_provider, classifier_kwargs or {})
     request = ClassifyRequest(state=state, questions=questions)
     return await classifier.ainvoke(request)

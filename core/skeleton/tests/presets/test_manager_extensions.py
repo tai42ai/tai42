@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 
-import orjson
+import meteorjson
 import pytest
 from tests.app._fixtures.relocate_ext import PLATFORM_STAMPS, TOOL_NAME_ARG
 
@@ -196,7 +196,7 @@ def test_a_monitor_branch_of_an_input_schema_preset_records_only_the_supplied_ar
     # branch, under that live trace, opens no span of its own.
     (record,) = exporter.get_finished_spans()
     assert record.name == "run"
-    assert orjson.loads(str(dict(record.attributes or {})["input.value"])) == {"where": "xy"}
+    assert meteorjson.loads(str(dict(record.attributes or {})["input.value"])) == {"where": "xy"}
     assert writer.export_health().records_failed == 0
 
 

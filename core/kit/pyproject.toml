@@ -94,7 +94,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/kit/CHANGELOG.md"
 llm = [
     "langchain>=1.5.0,<2",
     "langchain-core>=1.8.2,<2",
-    "langchain-openai>=1.6.7",
+    "langchain-openai>=1.8.11",
     "langgraph>=1.2.12,<2",
     "langgraph-checkpoint>=4.4.1",
     "langgraph-checkpoint-redis>=0.5.2,<0.6",
@@ -117,7 +117,7 @@ uvicorn = ["uvicorn>=0.52.4"]
 # inside their per-provider branches. Each pulls the llm base stack.
 anthropic = ["tai42-kit[llm]", "langchain-anthropic>=1.7.5"]
 mistral = ["tai42-kit[llm]", "langchain-mistralai>=1.1"]
-google = ["tai42-kit[llm]", "langchain-google-genai>=4.4.0"]
+google = ["tai42-kit[llm]", "langchain-google-genai>=4.6.1"]
 xai = ["tai42-kit[llm]", "langchain-xai>=1.2"]
 ollama = ["tai42-kit[llm]", "langchain-ollama>=1.0"]
 huggingface = [
@@ -125,10 +125,8 @@ huggingface = [
     "langchain-huggingface>=1.2.3",
     "sentence-transformers>=5.3",
 ]
-# The classifier backend, imported lazily by the kit's classifier. It publishes
-# pre-releases only, so uv's if-necessary strategy admits it and the
-# stable-resolution guard stays green.
-typesafe = ["tai42-kit[llm]", "langchain-typesafe>=0.0.1a3,<0.1"]
+# The default classifier provider, imported lazily by the classifier factory.
+typesafe = ["tai42-kit[llm]", "langchain-typesafe>=0.1.0,<0.2"]
 
 # Checkpoint backends — imported lazily by the checkpoint's per-backend
 # builders.
@@ -137,7 +135,7 @@ langgraph-checkpoint-postgres = [
     "langgraph-checkpoint-postgres>=3.0.5",
     "psycopg[pool]>=3.3.7",
     # The kit's Postgres pools load JSON with it.
-    "orjson>=3.11.8,<4",
+    "meteorjson>=3.13.0,<4",
 ]
 langgraph-checkpoint-sqlite = [
     "tai42-kit[llm]",
@@ -146,21 +144,21 @@ langgraph-checkpoint-sqlite = [
 ]
 
 # The monitoring writer (tai42_kit.monitoring.otel): an own OpenTelemetry
-# TracerProvider exporting OTLP/HTTP to a collector, and orjson, which reads
+# TracerProvider exporting OTLP/HTTP to a collector, and meteorjson, which reads
 # the recorded values back.
 monitoring = [
     "opentelemetry-api>=1.45.1,<2",
     "opentelemetry-sdk>=1.44,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.44,<2",
-    "orjson>=3.11",
+    "meteorjson>=3.13.0,<4",
 ]
 
 # Pooled-client backends — each client submodule (tai42_kit.clients.*) imports its
 # driver at module top, so install the matching extra to use that client.
 redis = ["redis>=5"]
 curl = ["curl-cffi>=0.17.1"]
-# orjson: the Postgres client imports it directly (the pools' json loader).
-postgres = ["psycopg[binary,pool]>=3.3.7", "orjson>=3.11.8,<4"]
+# meteorjson: the Postgres client imports it directly (the pools' json loader).
+postgres = ["psycopg[binary,pool]>=3.3.7", "meteorjson>=3.13.0,<4"]
 
 # OIDC discovery + JWKS + JWT verification (the JWT module imports joserfc at module top).
 jwt = ["joserfc>=1.7.5"]

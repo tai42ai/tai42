@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 from unittest.mock import patch
 
-import orjson
+import meteorjson
 import pytest
 from arq.jobs import JobStatus
 from tai42_kit.utils.schedule_export import platform_schedule_export
@@ -46,9 +46,9 @@ def _seed_schedule(redis: Any, *, name: str, schedule: dict[str, Any], kwargs: d
     key = f"arq:schedule:{name}"
     redis._store[key] = {
         b"target": b"tool_execution",
-        b"args": orjson.dumps([]),
-        b"kwargs": orjson.dumps(kwargs),
-        b"schedule": orjson.dumps(schedule),
+        b"args": meteorjson.dumps([]),
+        b"kwargs": meteorjson.dumps(kwargs),
+        b"schedule": meteorjson.dumps(schedule),
         b"cron_or_interval": b"ignored",
         b"paused": b"true" if paused else b"false",
         b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
@@ -162,8 +162,8 @@ async def test_interval_schedule_round_trips(fake_redis) -> None:
     assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "interval_one")
-    assert orjson.loads(stored[b"schedule"]) == INTERVAL_CADENCE
-    assert orjson.loads(stored[b"kwargs"]) == {**INTERVAL_KWARGS, SCHEDULE_DOOR_ARG: "interval_one"}
+    assert meteorjson.loads(stored[b"schedule"]) == INTERVAL_CADENCE
+    assert meteorjson.loads(stored[b"kwargs"]) == {**INTERVAL_KWARGS, SCHEDULE_DOOR_ARG: "interval_one"}
     assert stored[b"paused"] == b"false"
     assert stored[b"target"] == b"tool_execution"
     assert stored[b"cron_or_interval"] == b"60"
@@ -190,7 +190,7 @@ async def test_crontab_schedule_round_trips(fake_redis) -> None:
     assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "cron_one")
-    assert orjson.loads(stored[b"kwargs"]) == {**CRONTAB_KWARGS, SCHEDULE_DOOR_ARG: "cron_one"}
+    assert meteorjson.loads(stored[b"kwargs"]) == {**CRONTAB_KWARGS, SCHEDULE_DOOR_ARG: "cron_one"}
     assert stored[b"paused"] == b"true"
     assert stored[b"cron_or_interval"] == b"0 9 * * 1"
 
@@ -259,7 +259,7 @@ async def test_import_upsert_overwrites_existing_name(fake_redis) -> None:
     assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "dup")
-    assert orjson.loads(stored[b"kwargs"]) == {
+    assert meteorjson.loads(stored[b"kwargs"]) == {
         "payload": "x",
         SCHEDULE_DOOR_ARG: "dup",
         SCHEDULE_TARGET_KIND_ARG: "tool",
@@ -285,7 +285,7 @@ async def test_import_skip_leaves_existing_untouched(fake_redis) -> None:
 
     # The original schedule is untouched — the changed re-import never applied.
     stored = _read_hash(dst, "dup")
-    assert orjson.loads(stored[b"kwargs"]) == {**INTERVAL_KWARGS, SCHEDULE_DOOR_ARG: "dup"}
+    assert meteorjson.loads(stored[b"kwargs"]) == {**INTERVAL_KWARGS, SCHEDULE_DOOR_ARG: "dup"}
     assert stored[b"job_id"] == original_job_id
 
 

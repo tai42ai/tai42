@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-import orjson
+import meteorjson
 from tai42_contract.monitoring import PROMOTED_METADATA_KEYS, MonitoringError
 
 from tai42_kit.monitoring.otel.attributes import METADATA, TRACE_METADATA, TRACE_TAGS
@@ -32,8 +32,8 @@ def decode_payload(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     try:
-        return orjson.loads(value)
-    except orjson.JSONDecodeError:
+        return meteorjson.loads(value)
+    except meteorjson.JSONDecodeError:
         return value
 
 
@@ -46,8 +46,8 @@ def decode_producer_metadata(attributes: Mapping[str, Any], record_id: str) -> d
     for key in (METADATA, *PROMOTED_METADATA_KEYS):
         if key in attributes:
             try:
-                decoded[key] = orjson.loads(attributes[key])
-            except orjson.JSONDecodeError as exc:
+                decoded[key] = meteorjson.loads(attributes[key])
+            except meteorjson.JSONDecodeError as exc:
                 raise MonitoringError(f"undecodable {key} attribute on observation {record_id}") from exc
     if METADATA in decoded and not isinstance(decoded[METADATA], Mapping):
         raise MonitoringError(f"malformed {METADATA} attribute on observation {record_id}")
@@ -79,8 +79,8 @@ def _decoded_attribute(value: Any, name: str) -> Any:
     if not isinstance(value, str):
         return value
     try:
-        return orjson.loads(value)
-    except orjson.JSONDecodeError as exc:
+        return meteorjson.loads(value)
+    except meteorjson.JSONDecodeError as exc:
         raise MonitoringError(f"undecodable {name} attribute") from exc
 
 

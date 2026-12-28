@@ -160,10 +160,10 @@ def test_missing_model_layer_raises_install_hint(force_missing_import: Callable[
         importlib.import_module("tai42_toolbox.tools.classify")
 
 
-def test_without_the_providers_package_the_tool_loads_and_a_call_raises_the_install_hint(
+def test_without_the_providers_package_the_tool_loads_and_a_call_names_the_missing_package(
     force_missing_import: Callable[[str, list[str]], None],
 ) -> None:
     force_missing_import("langchain_typesafe", ["tai42_toolbox.tools.classify", "tai42_kit.llm.classifier"])
     loaded = importlib.import_module("tai42_toolbox.tools.classify")
-    with pytest.raises(ImportError, match=r"tai42-toolbox\[classifier\]"):
+    with pytest.raises(ImportError, match="langchain_typesafe"):
         asyncio.run(loaded.classify(_STATE, _QUESTIONS))

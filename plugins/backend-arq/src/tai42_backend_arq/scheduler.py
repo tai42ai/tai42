@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
-import orjson
+import meteorjson
 from arq.constants import job_key_prefix
 from arq.jobs import Job, JobStatus
 from croniter import croniter
@@ -429,8 +429,8 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str, held: bool = F
 
     paused = read_stored_paused(schedule_name, data.get(b"paused"), settings.arq_schedule_pattern)
     target = data.get(b"target", b"").decode("utf-8")
-    args = orjson.loads(data.get(b"args", b"[]"))
-    kwargs = orjson.loads(data.get(b"kwargs", b"{}"))
+    args = meteorjson.loads(data.get(b"args", b"[]"))
+    kwargs = meteorjson.loads(data.get(b"kwargs", b"{}"))
     cron_or_interval = parse_cron_or_interval(data.get(b"cron_or_interval", b"").decode("utf-8"))
 
     now = datetime.now(UTC)

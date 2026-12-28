@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
@@ -18,9 +18,9 @@ def _seed(redis: Any, name: str = "s1", *, paused: bool = False) -> str:
     key = f"arq:schedule:{name}"
     redis._store[key] = {
         b"target": b"tool_execution",
-        b"args": orjson.dumps([]),
-        b"kwargs": orjson.dumps({arq_settings().tool_name_arg: "t", "backend_schedule_target_kind": "tool"}),
-        b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
+        b"args": meteorjson.dumps([]),
+        b"kwargs": meteorjson.dumps({arq_settings().tool_name_arg: "t", "backend_schedule_target_kind": "tool"}),
+        b"schedule": meteorjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
         b"paused": b"true" if paused else b"false",
         b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),

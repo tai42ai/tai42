@@ -1,10 +1,10 @@
 """The json/jsonb read loader of the kit's own Postgres pools.
 
 ``platform_json_loads`` returns exactly what ``json.loads`` returns for every input:
-it parses with orjson and sends to ``json.loads`` every input orjson would read
-differently. orjson turns an integer outside ``[-2**63, 2**64 - 1]`` into a float
+it parses with meteorjson and sends to ``json.loads`` every input meteorjson would read
+differently. meteorjson turns an integer outside ``[-2**63, 2**64 - 1]`` into a float
 with no error, and every such integer has at least 19 digits, so an input holding
-a run of 19 or more digits is parsed by ``json.loads``; an input orjson refuses
+a run of 19 or more digits is parsed by ``json.loads``; an input meteorjson refuses
 (``NaN``, ``1e400``, a lone surrogate escape, nesting deeper than 1024) is parsed by
 ``json.loads`` too, which returns its value or raises its own error. Writes are not
 touched: values are dumped by psycopg's default ``json.dumps``.
@@ -13,7 +13,7 @@ touched: values are dumped by psycopg's default ``json.dumps``.
 import json
 from typing import Any
 
-import orjson
+import meteorjson
 from psycopg import AsyncConnection
 from psycopg.types.json import set_json_loads
 
@@ -30,8 +30,8 @@ def platform_json_loads(data: str | bytes) -> Any:
     if may_hold_wide_int(raw):
         return json.loads(data)
     try:
-        return orjson.loads(data)
-    except orjson.JSONDecodeError:
+        return meteorjson.loads(data)
+    except meteorjson.JSONDecodeError:
         return json.loads(data)
 
 

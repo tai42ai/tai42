@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
@@ -65,9 +65,9 @@ def _seed(redis: Any, name: str, *, definition: bool = True, **overrides: bytes)
     key = f"arq:schedule:{name}"
     mapping: dict[bytes, bytes] = {
         b"target": b"tool_execution",
-        b"args": orjson.dumps(["a"]),
-        b"kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
-        b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
+        b"args": meteorjson.dumps(["a"]),
+        b"kwargs": meteorjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
+        b"schedule": meteorjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
         b"paused": b"false",
         b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
@@ -291,9 +291,9 @@ async def test_transition_with_full_definition_creates_missing_schedule(fake_red
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
     mapping = {
         "target": "tool_execution",
-        "args": orjson.dumps([]),
-        "kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
-        "schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
+        "args": meteorjson.dumps([]),
+        "kwargs": meteorjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
+        "schedule": meteorjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         "cron_or_interval": "60",
         "paused": "false",
         "ownership": SCHEDULE_OWNERSHIP_JSON,
@@ -1036,9 +1036,9 @@ async def test_backend_get_schedule_surfaces_recovery_error(fake_redis, monkeypa
 def _definition() -> dict[str, Any]:
     return {
         "target": "tool_execution",
-        "args": orjson.dumps(["a"]),
-        "kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
-        "schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
+        "args": meteorjson.dumps(["a"]),
+        "kwargs": meteorjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
+        "schedule": meteorjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         "cron_or_interval": "60",
         "paused": "false",
         "ownership": SCHEDULE_OWNERSHIP_JSON,

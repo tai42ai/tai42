@@ -39,7 +39,7 @@ dependencies = [
     # Crontab iteration for the Redis-hash scheduler.
     "croniter~=6.2.2",
     # Reads the stored job and schedule payloads.
-    "orjson~=3.11.8",
+    "meteorjson>=3.13.0,<4",
     # CLI arg parsing for the worker launch (same option surface as `arq worker`).
     "click>=8",
     # SettingsConfigDict / to_jsonable_python used directly by settings + tasks.

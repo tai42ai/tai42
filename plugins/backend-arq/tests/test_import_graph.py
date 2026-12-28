@@ -46,7 +46,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "jsonschema_specifications",
         "jwt",
         "makefun",
-        "orjson",
+        "meteorjson",
         # tai42_kit's compute pool, which runs the kit's jq evaluation in worker processes.
         "pebble",
         "pydantic",

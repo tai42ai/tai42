@@ -12,12 +12,12 @@ import importlib
 import sys
 import types
 import warnings
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Any, ClassVar
 
 import pytest
+from langchain_core import decisions
 from langchain_core.runnables import Runnable
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
-from typing_extensions import TypedDict
+from pydantic import BaseModel, ConfigDict, SecretStr
 
 from tai42_kit.llm import classifier, embedding, models
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
@@ -583,63 +583,16 @@ def test_get_embedding_async_offloads_to_thread(monkeypatch):
 
 # --- classifier factory --------------------------------------------------------
 #
-# The typesafe branch composes RunnableLambda(to-vendor) | TypeSafeClassifier |
-# RunnableLambda(to-kit), validating each kit question's JSON dump through the
-# vendor's own ``Question`` union. The fake backend below exposes a real
-# discriminated ``Question`` union (so the request adapter is genuinely
-# exercised) and a Runnable ``TypeSafeClassifier`` whose response ``model_dump``
-# yields a vendor-shaped body.
+# Every provider's branch composes RunnableLambda(to-decision-request) | <the provider's decision
+# model> | RunnableLambda(to-kit). The fake backend below stands in for the provider's class alone:
+# the questions it receives and the response it returns are LangChain's own decision types.
 
 # (provider, fake module name, class attribute the branch imports)
 _CLASSIFIER_PROVIDERS = [
     ("typesafe", "langchain_typesafe", "TypeSafeClassifier"),
+    ("openai", "langchain_openai.decisions", "OpenAIClassifier"),
+    ("google", "langchain_google_genai.classifier", "GoogleGenAIClassifier"),
 ]
-
-
-# The vendor ``Question`` union constrains instructions to text or structured
-# JSON, a ``choice`` to one-or-more labels, and a ``score`` to two-or-more levels;
-# the fakes mirror those constraints so the request adapter is exercised faithfully.
-_FakeInstructions = str | dict[str, JsonValue] | list[JsonValue]
-
-
-class _FakeNoul(BaseModel):
-    type: Literal["noul"] = "noul"
-    instructions: _FakeInstructions
-    criteria: dict[str, JsonValue] | None = None
-
-
-class _FakeChoice(BaseModel):
-    type: Literal["choice"] = "choice"
-    instructions: _FakeInstructions
-    criteria: dict[str, JsonValue] = Field(min_length=1)
-
-
-class _FakeScore(BaseModel):
-    type: Literal["score"] = "score"
-    instructions: _FakeInstructions
-    criteria: list[JsonValue] = Field(min_length=2)
-
-
-_FakeQuestion = Annotated[_FakeNoul | _FakeChoice | _FakeScore, Field(discriminator="type")]
-
-
-class _FakeClassifierRequest(TypedDict):
-    """Stand-in for the vendor request ``TypedDict`` the branch constructs."""
-
-    state: Any
-    questions: dict[str, Any]
-
-
-class _FakeClassifierResponse:
-    """Stand-in for the vendor response type the branch annotates against."""
-
-
-class _FakeResponse:
-    def __init__(self, body):
-        self._body = body
-
-    def model_dump(self, **_):
-        return self._body
 
 
 def _fake_answer(question):
@@ -665,28 +618,25 @@ def _fake_answer(question):
     }
 
 
-def _install_fake_typesafe(monkeypatch, module_name, class_name):
-    """Install a fully synthetic ``langchain_typesafe`` package with everything the branch imports.
+def _install_fake_decision_model(monkeypatch, module_name, class_name):
+    """Install ``module_name`` with ``class_name``, a fake decision model, so no provider package is needed.
 
-    The branch imports ``ClassifierRequest``, ``ClassifierResponse``, ``Question`` and
-    ``TypeSafeClassifier`` from the top-level package and ``State`` from the ``types``
-    submodule, so both modules are placed in ``sys.modules`` — the classifier tests then
-    run with no vendor package installed.
+    The returned map records the constructor's kwargs and the last request.
     """
     state = {"ctor_kwargs": {}, "request": None}
 
-    class _FakeTypeSafeClassifier(Runnable):
+    class _FakeDecisionModel(Runnable):
         def __init__(self, **kwargs):
             state["ctor_kwargs"] = kwargs
-            self.model = kwargs.get("model", "jev-latest")
+            self.model = kwargs["model"]
 
         def invoke(self, payload, config=None, **_):
             state["request"] = payload
-            return _FakeResponse(
+            return decisions.ClassifierResponse.model_validate(
                 {
-                    "model": state["ctor_kwargs"].get("model", "jev-latest"),
+                    "model": self.model,
                     "answers": {name: _fake_answer(q) for name, q in payload["questions"].items()},
-                    "usage": {"input_tokens": 3, "output_tokens": 5},
+                    "usage": state.get("usage", {"input_tokens": 3, "output_tokens": 5}),
                     "request_id": "req-fake",
                 }
             )
@@ -694,18 +644,10 @@ def _install_fake_typesafe(monkeypatch, module_name, class_name):
         async def ainvoke(self, payload, config=None, **_):
             return self.invoke(payload, config)
 
-    types_module = types.ModuleType(f"{module_name}.types")
-    monkeypatch.setattr(types_module, "State", object, raising=False)
-
-    package = types.ModuleType(module_name)
-    monkeypatch.setattr(package, "ClassifierRequest", _FakeClassifierRequest, raising=False)
-    monkeypatch.setattr(package, "ClassifierResponse", _FakeClassifierResponse, raising=False)
-    monkeypatch.setattr(package, "Question", _FakeQuestion, raising=False)
-    monkeypatch.setattr(package, "types", types_module, raising=False)
-    monkeypatch.setattr(package, class_name, _FakeTypeSafeClassifier, raising=False)
-
-    monkeypatch.setitem(sys.modules, module_name, package)
-    monkeypatch.setitem(sys.modules, f"{module_name}.types", types_module)
+    package = module_name.partition(".")[0]
+    for name in dict.fromkeys((package, module_name)):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setattr(sys.modules[module_name], class_name, _FakeDecisionModel, raising=False)
     return state
 
 
@@ -724,19 +666,19 @@ def _sample_request():
 def test_build_classifier_composes_pipeline_and_validates_request(
     monkeypatch, provider, module_name, class_name, noop_monitoring
 ):
-    state = _install_fake_typesafe(monkeypatch, module_name, class_name)
+    state = _install_fake_decision_model(monkeypatch, module_name, class_name)
     built = classifier._build_classifier(provider, model="jev-latest")
 
     response = built.invoke(_sample_request())
 
-    # The vendor received the request with state passed through and questions
-    # validated into vendor question objects (not raw dicts).
+    # The decision model received the request with state passed through and questions
+    # validated into LangChain's question objects (not raw dicts).
     assert state["request"]["state"] == {"events": ["a", "b"]}
-    assert isinstance(state["request"]["questions"]["flag"], _FakeNoul)
-    assert isinstance(state["request"]["questions"]["lane"], _FakeChoice)
-    assert isinstance(state["request"]["questions"]["severity"], _FakeScore)
+    assert isinstance(state["request"]["questions"]["flag"], decisions.Noul)
+    assert isinstance(state["request"]["questions"]["lane"], decisions.Choice)
+    assert isinstance(state["request"]["questions"]["severity"], decisions.Score)
 
-    # The vendor-shaped body is validated back into the kit contract.
+    # The response is validated back into the kit contract.
     assert isinstance(response, ClassifyResponse)
     assert response.model == "jev-latest"
     assert response.answers["flag"].type == "noul"
@@ -752,7 +694,7 @@ def test_build_classifier_composes_pipeline_and_validates_request(
 def test_build_classifier_pipeline_works_through_ainvoke(
     monkeypatch, provider, module_name, class_name, noop_monitoring
 ):
-    _install_fake_typesafe(monkeypatch, module_name, class_name)
+    _install_fake_decision_model(monkeypatch, module_name, class_name)
     built = classifier._build_classifier(provider, model="jev-latest")
 
     response = asyncio.run(built.ainvoke(_sample_request()))
@@ -766,10 +708,10 @@ def test_build_classifier_malformed_question_raises_loudly(
 ):
     from pydantic import ValidationError
 
-    _install_fake_typesafe(monkeypatch, module_name, class_name)
+    _install_fake_decision_model(monkeypatch, module_name, class_name)
     built = classifier._build_classifier(provider, model="jev-latest")
 
-    # A question whose dumped shape the vendor union cannot discriminate surfaces
+    # A question whose dumped shape the question union cannot discriminate surfaces
     # loudly through the request adapter — never a silent drop.
     bad = ClassifyRequest.model_construct(
         state="s",
@@ -779,8 +721,22 @@ def test_build_classifier_malformed_question_raises_loudly(
         built.invoke(bad)
 
 
+def test_a_response_with_no_usage_reports_none(monkeypatch, noop_monitoring):
+    state = _install_fake_decision_model(monkeypatch, "langchain_typesafe", "TypeSafeClassifier")
+    state["usage"] = None
+    response = classifier._build_classifier("typesafe", model="jev-latest").invoke(_sample_request())
+    assert response.usage == classifier.ClassifyUsage(input_tokens=None, output_tokens=None)
+
+
+def test_a_choice_label_with_no_description_reaches_the_decision_model(monkeypatch, noop_monitoring):
+    state = _install_fake_decision_model(monkeypatch, "langchain_typesafe", "TypeSafeClassifier")
+    lane = ChoiceQuestion(instructions="Which lane?", criteria={"events": None, "status": None})
+    classifier._build_classifier("typesafe", model="m").invoke(ClassifyRequest(state="s", questions={"lane": lane}))
+    assert state["request"]["questions"]["lane"].criteria == {"events": None, "status": None}
+
+
 def test_get_classifier_unwraps_secretstr_api_key(monkeypatch):
-    state = _install_fake_typesafe(monkeypatch, "langchain_typesafe", "TypeSafeClassifier")
+    state = _install_fake_decision_model(monkeypatch, "langchain_typesafe", "TypeSafeClassifier")
     classifier._cached_classifier.cache_clear()
 
     classifier.get_classifier("typesafe", model="jev-latest", api_key=SecretStr("sk-secret"))

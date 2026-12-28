@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import orjson
+import meteorjson
 import pydantic
 import pytest
 from langchain_core.messages import AIMessage
@@ -232,7 +232,7 @@ def _both_paths(value: Any, threshold: int | None = THRESHOLD) -> tuple[Any, Any
     serde = _serde(threshold)
     type_, data = serde.dumps_typed(_checkpoint({"v": value}))
     assert type_ == "json"
-    stored = orjson.loads(data)
+    stored = meteorjson.loads(data)
     from_document, failures = _document_read(serde, stored["channel_values"])
     assert failures == []
     from_write = serde.loads_typed(serde.dumps_typed(value))
@@ -296,7 +296,7 @@ def test_the_codec_kinds():
 )
 def test_each_degrading_type_is_stored_as_its_kit_envelope(value, kind):
     _serde_ = _serde()
-    stored = orjson.loads(_serde_.dumps_typed(_checkpoint({"v": value}))[1])["channel_values"]["v"]
+    stored = meteorjson.loads(_serde_.dumps_typed(_checkpoint({"v": value}))[1])["channel_values"]["v"]
     assert stored["id"] == list(KIT_ENVELOPE_ID)
     assert stored["args"][0] == kind
 
@@ -557,7 +557,7 @@ def test_a_value_nested_one_level_deeper_is_refused(hold, levels):
 
 def test_a_channel_name_json_escapes_reads_back():
     _type, data = _serde().dumps_typed(_checkpoint({'a"b': 1, "c\\": 2}))
-    assert orjson.loads(data)["channel_values"] == {'a"b': 1, "c\\": 2}
+    assert meteorjson.loads(data)["channel_values"] == {'a"b': 1, "c\\": 2}
 
 
 # --------------------------------------------------------------------------- #
@@ -678,9 +678,9 @@ def test_a_value_at_or_below_the_threshold_is_stored_inline():
     serde = _serde(threshold=10_000)
     value = {"pad": "y" * 100}
     exact = len(FaithfulRedisSerializer().dumps_typed(value)[1])
-    stored = orjson.loads(_serde(threshold=exact).dumps_typed(_checkpoint({"v": value}))[1])
+    stored = meteorjson.loads(_serde(threshold=exact).dumps_typed(_checkpoint({"v": value}))[1])
     assert stored["channel_values"]["v"] == value
-    stored = orjson.loads(serde.dumps_typed(_checkpoint({"v": value}))[1])
+    stored = meteorjson.loads(serde.dumps_typed(_checkpoint({"v": value}))[1])
     assert stored["channel_values"]["v"] == value
 
 
@@ -691,7 +691,7 @@ def test_no_threshold_never_compresses():
 
 def test_a_write_value_above_the_threshold_is_compressed():
     serde = _serde()
-    stored = orjson.loads(serde.dumps_typed({"pad": PAD})[1])
+    stored = meteorjson.loads(serde.dumps_typed({"pad": PAD})[1])
     assert stored["args"][0] == "inflate"
     assert serde.loads_typed(serde.dumps_typed({"pad": PAD})) == {"pad": PAD}
 
@@ -742,7 +742,7 @@ _CORRUPT: dict[str, dict[str, Any]] = {
     "inflate with bad base64": _env("inflate", ["json", "!!not-base64!!"]),
     "inflate of a non-zlib payload": _env("inflate", ["json", base64.b64encode(b"plain").decode()]),
     "inflate with another tag": _env("inflate", ["msgpack", base64.b64encode(zlib.compress(b"{}")).decode()]),
-    "corrupt decimal inside inflated JSON": _inflate(orjson.dumps({"d": _env("decimal", "nan-ish")})),
+    "corrupt decimal inside inflated JSON": _inflate(meteorjson.dumps({"d": _env("decimal", "nan-ish")})),
     "bad bytes": _env("bytes", ["str", "AA=="]),
     "ref with a short digest": _env("ref", ["abc", 10, []]),
     "ref with a negative size": _env("ref", ["a" * 64, -1, []]),
@@ -770,7 +770,7 @@ _CORRUPT: dict[str, dict[str, Any]] = {
 def test_an_undecodable_envelope_raises_on_the_writes_path(name):
     serde = _serde()
     with pytest.raises(CheckpointSerializationError, match="cannot be decoded"):
-        serde.loads_typed(("json", orjson.dumps({"x": _CORRUPT[name]})))
+        serde.loads_typed(("json", meteorjson.dumps({"x": _CORRUPT[name]})))
 
 
 @pytest.mark.parametrize("name", list(_CORRUPT))
@@ -783,7 +783,7 @@ def test_an_undecodable_envelope_is_collected_once_on_the_document_path(name):
 def test_a_safe_library_envelope_still_revives():
     serde = _serde()
     stored = {"lc": 2, "type": "constructor", "id": ["builtins", "set"], "args": [[1, 2]]}
-    assert serde.loads_typed(("json", orjson.dumps({"x": stored}))) == {"x": {1, 2}}
+    assert serde.loads_typed(("json", meteorjson.dumps({"x": stored}))) == {"x": {1, 2}}
 
 
 def test_an_interrupt_at_document_level_revives():
@@ -925,14 +925,14 @@ def test_the_redis_reviver_announces_a_reference():
     from tai42_kit.llm.checkpoint.envelope import reference_envelope
 
     ref = CheckpointValueRef("a" * 64, 10, ())
-    stored = orjson.dumps({"v": reference_envelope(ref), "n": 1})
+    stored = meteorjson.dumps({"v": reference_envelope(ref), "n": 1})
     with reads.CheckpointRead() as read:
         assert FaithfulRedisSerializer().loads_typed(("json", stored)) == {"v": ref, "n": 1}
     assert read.references == [ref]
 
 
 def test_the_redis_reviver_announces_nothing_for_a_value_without_references():
-    stored = orjson.dumps({"v": _env("decimal", "1.5")})
+    stored = meteorjson.dumps({"v": _env("decimal", "1.5")})
     with reads.CheckpointRead() as read:
         assert FaithfulRedisSerializer().loads_typed(("json", stored)) == {"v": Decimal("1.5")}
     assert read.references == []
@@ -1228,7 +1228,7 @@ def test_a_ref_envelope_is_read_back_as_a_reference_on_both_paths():
 
     stored = {"x": _env("ref", [_DIGEST, 10, ["cd" * 32]])}
     expected = CheckpointValueRef(_DIGEST, 10, ("cd" * 32,))
-    assert _serde().loads_typed(("json", orjson.dumps(stored))) == {"x": expected}
+    assert _serde().loads_typed(("json", meteorjson.dumps(stored))) == {"x": expected}
     from_document, failures = _document_read(_serde(), stored)
     assert failures == []
     assert from_document == {"x": expected}
@@ -1260,7 +1260,7 @@ def test_a_checkpoint_encoded_once_keeps_the_library_markers():
     }
     encoder = RedisCheckpointEncoder(RedisJsonValueEncoding(FaithfulRedisSerializer(), None))
     data = encoder.encode_checkpoint(_checkpoint(values), {}, ValueChunker(encoder.encoding, None))
-    back, failures = _document_read(_serde(), orjson.loads(data)["channel_values"])
+    back, failures = _document_read(_serde(), meteorjson.loads(data)["channel_values"])
     assert failures == []
     assert back == values
 

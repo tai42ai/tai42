@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-import orjson
+import meteorjson
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
@@ -130,7 +130,7 @@ def test_the_writer_records_a_wrapped_recipient_as_the_placeholder(otel_monitori
     writer.flush()
     send = next(s for s in exporter.get_finished_spans() if s.name == "send:sms")
     arguments = dict(send.attributes or {})["gen_ai.tool.call.arguments"]
-    assert orjson.loads(str(arguments)) == {"recipient": "[secret]"}
+    assert meteorjson.loads(str(arguments)) == {"recipient": "[secret]"}
     assert "+1555" not in str(arguments)
 
 

@@ -130,6 +130,8 @@ def test_classifier_required_cred_follows_selected_provider() -> None:
     assert s.missing_real_creds({}) == {"classifier": ["TYPESAFE_API_KEY"]}
     # the provider's key present -> nothing missing
     assert s.missing_real_creds({"TYPESAFE_API_KEY": "ts-x"}) == {}
+    for provider, key in (("openai", "OPENAI_API_KEY"), ("google", "GOOGLE_API_KEY")):
+        assert s.missing_real_creds({"REAL_E2E_CLASSIFIER_PROVIDER": provider}) == {"classifier": [key]}
 
 
 def test_storage_real_seam_requires_matching_axis() -> None:

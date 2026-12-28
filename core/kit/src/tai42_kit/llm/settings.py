@@ -345,7 +345,7 @@ class LLMProviderSettings(TaiBaseSettings):
         default="openai",
         description="Embedding model provider: openai, google, mistral, ollama or huggingface.",
     )
-    classifier: str = Field(default="typesafe", description="Classifier model provider.")
+    classifier: str = Field(default="typesafe", description="Classifier model provider: typesafe, openai or google.")
     checkpoint: str = Field(
         default="redis",
         description="Store that keeps agent checkpoints (conversation state): redis, postgres, sqlite or memory.",

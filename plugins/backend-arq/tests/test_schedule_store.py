@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, ScheduleRowError
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG
@@ -77,9 +77,9 @@ async def test_write_stores_an_interval_schedule_naming_the_tool(redis: Any) -> 
     assert stored[b"target"] == b"tool_execution"
     assert stored[b"cron_or_interval"] == b"60"
     assert stored[b"paused"] == b"false"
-    assert orjson.loads(stored[b"schedule"]) == {"kind": "interval", "every": 60.0, "relative": False}
-    assert orjson.loads(stored[b"args"]) == []
-    assert orjson.loads(stored[b"kwargs"]) == {
+    assert meteorjson.loads(stored[b"schedule"]) == {"kind": "interval", "every": 60.0, "relative": False}
+    assert meteorjson.loads(stored[b"args"]) == []
+    assert meteorjson.loads(stored[b"kwargs"]) == {
         "text": "hi",
         SCHEDULE_DOOR_ARG: "every-min",
         "backend_schedule_target_kind": "tool",
@@ -92,7 +92,7 @@ async def test_write_stores_a_crontab_schedule(redis: Any) -> None:
 
     stored = redis._store["arq:schedule:every-min"]
     assert stored[b"cron_or_interval"] == b"0 9 * * 1"
-    assert orjson.loads(stored[b"schedule"])["kind"] == "crontab"
+    assert meteorjson.loads(stored[b"schedule"])["kind"] == "crontab"
 
 
 async def test_write_stores_a_paused_record_as_paused(redis: Any) -> None:
@@ -109,7 +109,7 @@ async def test_write_keeps_the_stamped_keys_in_the_fired_kwargs(redis: Any) -> N
         _record(IntervalCadence(every=60), **{SCHEDULE_RUNS_AS_ARG: "svc-key", SCHEDULE_CONTRACT_ARG: contract})
     )
 
-    stored = orjson.loads(redis._store["arq:schedule:every-min"][b"kwargs"])
+    stored = meteorjson.loads(redis._store["arq:schedule:every-min"][b"kwargs"])
     assert stored[SCHEDULE_RUNS_AS_ARG] == "svc-key"
     assert stored[SCHEDULE_CONTRACT_ARG] == contract
 

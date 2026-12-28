@@ -34,9 +34,9 @@ _RUNTIME: Runtime[None] = Runtime()
 def test_before_model_backfills_missing_ids_and_partial_trims():
     mw = TrimmingMiddleware(max_tokens=40)
     msgs: list[AnyMessage] = [
-        HumanMessage("a " * 40),
-        AIMessage("b " * 40),
-        HumanMessage("c " * 5),
+        HumanMessage("a " * 40, id=None),
+        AIMessage("b " * 40, id=None),
+        HumanMessage("c " * 5, id=None),
     ]
     # None of these have ids yet.
     assert all(m.id is None for m in msgs)

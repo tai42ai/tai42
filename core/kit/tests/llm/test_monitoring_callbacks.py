@@ -15,7 +15,7 @@ import uuid
 from typing import Annotated, Any, TypedDict, cast
 from uuid import UUID
 
-import orjson
+import meteorjson
 import pytest
 from langchain.agents import create_agent
 from langchain_core.callbacks import BaseCallbackHandler
@@ -91,10 +91,10 @@ class _Capture(BaseCallbackHandler):
         assert span_id is not None
         self.span_of[run_id] = span_id
         self.name_of[run_id] = kwargs.get("name") or ""
-        self.inputs[span_id] = orjson.loads(encode_payload(_sends_as_dicts(inputs)))
+        self.inputs[span_id] = meteorjson.loads(encode_payload(_sends_as_dicts(inputs)))
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
-        self.outputs[self.span_of[run_id]] = orjson.loads(encode_payload(_sends_as_dicts(outputs)))
+        self.outputs[self.span_of[run_id]] = meteorjson.loads(encode_payload(_sends_as_dicts(outputs)))
 
 
 def _cfg(config: dict[str, Any]) -> RunnableConfig:
@@ -415,26 +415,18 @@ async def test_create_agent_records_rebound_messages_member_wise(writer: OtelWri
     resolved_out = await resolve_refs(first_out, reader, trace_id=model_nodes[0].trace_id)
     assert resolved_out[0]["update"]["messages"][0]["name"] == "probe-agent"
 
-    # The tool result is id-less at its tool record; the tools node's record (written after the id was
-    # assigned) holds it member-wise with the id inline and the content a reference into the tool record,
-    # and the next model input carries it as ONE reference to that member-wise form.
-    assert tools[0].output["id"] is None
+    # The tool result is inline at its tool record; the tools node's record and the next model input each
+    # carry it as ONE reference to that record.
+    in_tool_record = {"span_id": tools[0].id, "field": "output", "pointer": ""}
+    assert tools[0].output["id"] is not None
     tools_node = next(o for o in chains if o.name == "tools")
-    tool_message = tools_node.output["messages"][0]
-    uuid.UUID(tool_message["id"])
-    assert is_payload_ref(tool_message["content"])
-    assert tool_message["content"]["$tai42_ref"]["span_id"] == tools[0].id
-    second_in = model_nodes[1].input["messages"]
-    assert is_payload_ref(second_in[2])
-    assert second_in[2]["$tai42_ref"] == {"span_id": tools_node.id, "field": "output", "pointer": "/messages/0"}
+    assert tools_node.output["messages"][0]["$tai42_ref"] == in_tool_record
+    assert model_nodes[1].input["messages"][2]["$tai42_ref"] == in_tool_record
 
-    # The caller's message: inline and id-less at the root, member-wise with its uuid at the first model input.
-    root_human = root.input["messages"][0]
-    assert root_human["content"] == "start"
-    assert root_human["id"] is None
-    first_in_human = model_nodes[0].input["messages"][0]
-    assert isinstance(first_in_human["id"], str)
-    uuid.UUID(first_in_human["id"])
+    # The caller's message: inline at the root, ONE reference to it at the first model input.
+    assert root.input["messages"][0]["content"] == "start"
+    in_root_record = {"span_id": root.id, "field": "input", "pointer": "/messages/0"}
+    assert model_nodes[0].input["messages"][0]["$tai42_ref"] == in_root_record
 
     # Every later chain record carries each of those messages as ONE reference.
     for later in model_nodes[1:]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import orjson
+import meteorjson
 from tai42_contract.monitoring import RUN_VERSION_METADATA_KEY
 
 from tai42_kit.monitoring.encode import encode_payload
@@ -33,8 +33,8 @@ def test_nested_frames_merge():
     ):
         merged = merged_attributes(_encode, "r")
     assert merged[attr.TRACE_NAME] == "a"
-    assert orjson.loads(merged[attr.TRACE_TAGS]) == ["x", "y", "z"]
-    assert orjson.loads(merged[attr.TRACE_METADATA]) == {"k": 2, "j": 1}
+    assert meteorjson.loads(merged[attr.TRACE_TAGS]) == ["x", "y", "z"]
+    assert meteorjson.loads(merged[attr.TRACE_METADATA]) == {"k": 2, "j": 1}
     assert (merged[attr.USER_ID], merged[attr.SESSION_ID]) == ("u", "s")
 
 
@@ -46,7 +46,7 @@ def test_run_version_is_the_outermost_frames():
     ):
         merged = merged_attributes(_encode, "r")
     assert merged[attr.RUN_VERSION] == "4"
-    assert orjson.loads(merged[attr.TRACE_METADATA]) == {"other": 1}
+    assert meteorjson.loads(merged[attr.TRACE_METADATA]) == {"other": 1}
 
 
 def test_frames_end_with_their_block():

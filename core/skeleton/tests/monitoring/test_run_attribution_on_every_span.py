@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import orjson
+import meteorjson
 import pytest
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -67,7 +67,7 @@ def _finished(exporter: InMemorySpanExporter) -> dict[str, ReadableSpan]:
 def _assert_attributed(span: ReadableSpan) -> None:
     attributes = dict(span.attributes or {})
     assert attributes.get(attr.TRACE_NAME) == RUN_ATTRIBUTION_TRACE_NAME, (span.name, attributes)
-    tags = orjson.loads(str(attributes.get(attr.TRACE_TAGS, "[]")))
+    tags = meteorjson.loads(str(attributes.get(attr.TRACE_TAGS, "[]")))
     assert {"alpha", "beta"} <= set(tags), (span.name, attributes)
     assert attributes.get(attr.USER_ID) == "alice", (span.name, attributes)
     assert attributes.get(attr.SESSION_ID) == "thread-1", (span.name, attributes)
@@ -106,7 +106,7 @@ def test_the_run_span_of_a_preset_run_carries_the_run_attribution(exporter: InMe
     asyncio.run(run())
     run_span = _finished(exporter)[RUN_ATTRIBUTION_TRACE_NAME]
     _assert_attributed(run_span)
-    assert "preset:attributed-run" in orjson.loads(str((run_span.attributes or {})[attr.TRACE_TAGS]))
+    assert "preset:attributed-run" in meteorjson.loads(str((run_span.attributes or {})[attr.TRACE_TAGS]))
 
 
 def test_a_deferred_call_span_carries_the_run_attribution(

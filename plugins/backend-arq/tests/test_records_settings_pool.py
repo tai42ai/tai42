@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from arq import ArqRedis
 from arq.jobs import DeserializationError, SerializationError, deserialize_result, serialize_job, serialize_result
@@ -53,7 +53,7 @@ def test_read_stored_cadence_reads_a_cadence_dump() -> None:
 @pytest.mark.parametrize(
     "raw",
     [
-        orjson.dumps({"__type__": "interval", "every": 60.0, "relative": False}),
+        meteorjson.dumps({"__type__": "interval", "every": 60.0, "relative": False}),
         None,
         b"not json",
     ],
@@ -263,13 +263,13 @@ def test_malformed_failure_tag_raises_on_deserialize() -> None:
     """A failed result whose tag lacks the description fields is neither normal
     JSON nor the tagged shape: it raises instead of degrading silently (arq
     wraps the raise as ``DeserializationError``)."""
-    payload = orjson.loads(_serialize_result(False, asyncio.CancelledError()))
+    payload = meteorjson.loads(_serialize_result(False, asyncio.CancelledError()))
     payload["r"] = {UNSERIALIZABLE_KEY: True, "repr": "half a tag"}
 
     with pytest.raises(ValueError, match="missing fields \\['cancelled', 'traceback', 'type'\\]"):
-        job_deserializer(orjson.dumps(payload))
+        job_deserializer(meteorjson.dumps(payload))
     with pytest.raises(DeserializationError):
-        deserialize_result(orjson.dumps(payload), deserializer=job_deserializer)
+        deserialize_result(meteorjson.dumps(payload), deserializer=job_deserializer)
 
 
 # -- pool ---------------------------------------------------------------------------
