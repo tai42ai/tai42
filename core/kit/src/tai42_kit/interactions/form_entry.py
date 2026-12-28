@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from tai42_kit.interactions.form_times import with_times_written
+from tai42_kit.interactions.form_vocabulary import hidden_fields
 from tai42_kit.utils.data.form_text import render_form_text
 
 
@@ -21,8 +22,13 @@ def entered_form(values: Mapping[str, Any], schema: dict[str, Any] | None, time_
 
     Each time is in the spelling an answer's has
     (:func:`~tai42_kit.interactions.form_times.with_times_written`): ``schema`` names the time
-    fields and the labels, ``time_zone`` the zone of a clock time without an offset. The values are
-    not judged; with no ``schema`` they stay as they came.
+    fields and the labels, ``time_zone`` the zone of a clock time without an offset. A field the
+    written values hide (:func:`~tai42_kit.interactions.form_vocabulary.hidden_fields`) is left out.
+    The values are not judged; with no ``schema`` they stay as they came.
     """
     form = with_times_written(schema, values, time_zone)
+    properties = schema.get("properties") if schema is not None else None
+    if isinstance(properties, dict):
+        hidden = hidden_fields(properties, form)
+        form = {name: value for name, value in form.items() if name not in hidden}
     return EnteredForm(form, render_form_text(form, schema))

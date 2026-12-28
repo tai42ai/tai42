@@ -31,3 +31,24 @@ def test_values_of_no_known_schema_enter_as_they_came() -> None:
 def test_values_no_field_of_the_form_takes_enter_as_they_came() -> None:
     entered = entered_form({"at": 7, "other": "9:30"}, _SCHEMA, None)
     assert entered.form == {"at": 7, "other": "9:30"}
+
+
+def test_a_field_the_values_hide_is_in_neither_the_values_nor_the_text() -> None:
+    shown = {"visibleWhen": {"field": "at", "equals": "09:30"}}
+    schema = {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "time"},
+            "team": {"type": "string", **shown},
+            "agree": {"type": "boolean", **shown},
+        },
+    }
+    held = {"team": "blue", "agree": False, "other": "x"}
+
+    # The condition reads the time as it is written.
+    entered = entered_form({"at": "9:30", **held}, schema, None)
+    assert entered.form == {"at": "09:30", **held}
+
+    entered = entered_form({"at": "10:00", **held}, schema, None)
+    assert entered.form == {"at": "10:00", "other": "x"}
+    assert entered.text == "at: 10:00\nother: x"

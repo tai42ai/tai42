@@ -1434,3 +1434,71 @@ async def test_a_notify_forms_typed_time_is_accepted_with_two_hour_digits(
     (call,) = stub_app.conversations.accept_calls
     assert call["form"] == {"at": "09:30"}
     assert call["text"] == "At: 09:30"
+
+
+# --- a field the answers hide is not sent on ------------------------------------------------
+
+
+def _owner_form(**fields: dict[str, Any]) -> dict[str, Any]:
+    owner = {"type": "string", "title": "Owner", "enum": ["Ana", "Ben"]}
+    return {"type": "object", "properties": {"owner": owner, **fields}}
+
+
+@pytest.mark.parametrize(
+    ("owner", "form", "text"),
+    [
+        ("Ana", {"owner": "Ana", "team": "blue", "agree": False}, "Owner: Ana\nTeam: blue\nAgree: false"),
+        ("Ben", {"owner": "Ben"}, "Owner: Ben"),
+    ],
+)
+async def test_a_notify_forms_hidden_field_is_neither_in_its_values_nor_in_its_text(
+    waba_env, handler, stub_app, fake_redis: FakeRedis, owner: str, form: dict[str, Any], text: str
+):
+    shown = {"visibleWhen": {"field": "owner", "equals": "Ana"}}
+    schema = _owner_form(
+        team={"type": "string", "title": "Team", **shown}, agree={"type": "boolean", "title": "Agree", **shown}
+    )
+    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    values = {"owner": owner, "team": "blue", "agree": False}
+    labels = payload_labels(schema["properties"])
+    reply = {"flow_token": token, **{labels[name]: value for name, value in values.items()}}
+
+    await handler(signed_request(form_reply_payload(reply)))
+
+    (call,) = stub_app.conversations.accept_calls
+    assert (call["form"], call["text"]) == (form, text)
+
+
+@pytest.mark.parametrize(
+    ("owner", "note", "at", "form"),
+    [
+        (
+            "Ana",
+            "x",
+            {"at__date": "2026-07-01", "at__time": "09:30"},
+            {"owner": "Ana", "note": "x", "at": "2026-07-01T09:30:00+03:00"},
+        ),
+        ("Ana", "x", {"at__date": "", "at__time": ""}, {"owner": "Ana"}),
+        ("Ben", "", {"at__date": "2026-07-01", "at__time": "09:30"}, {"owner": "Ben"}),
+    ],
+)
+async def test_a_notify_forms_date_and_time_is_hidden_and_shows_a_field_as_one_field(
+    waba_env, handler, stub_app, fake_redis: FakeRedis, owner: str, note: str, at: dict[str, str], form: dict[str, Any]
+):
+    schema = split_schema(
+        _owner_form(
+            at={"type": "string", "format": "date-time", "visibleWhen": {"field": "owner", "equals": "Ana"}},
+            note={"type": "string", "visibleWhen": {"field": "at", "notEmpty": True}},
+        ),
+        (),
+        "Asia/Jerusalem",
+    )
+    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    labels = payload_labels(schema["properties"])
+    values = {"owner": owner, "note": note, **at}
+    reply = {"flow_token": token, **{labels[name]: value for name, value in values.items()}}
+
+    await handler(signed_request(form_reply_payload(reply)))
+
+    (call,) = stub_app.conversations.accept_calls
+    assert call["form"] == form

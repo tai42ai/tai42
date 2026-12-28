@@ -217,22 +217,28 @@ def joined_values(schema: dict[str, Any] | None, values: dict[str, Any], *, half
 
 
 def joined_schema(schema: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A split ``schema`` as the text of an answer reads it: each date-and-time field one field under its title."""
+    """A split ``schema`` as the reader of an answer takes it: each date-and-time field one field.
+
+    It keeps its title and its ``visibleWhen``, and a ``visibleWhen`` that names its date names it.
+    """
     parts = split_parts(schema)
     if schema is None or not parts:
         return schema
     dates = {date: name for name, (date, _) in parts.items()}
     times = {time for _, time in parts.values()}
-    return {
-        **schema,
-        "properties": {
-            dates.get(name, name): (
-                {"type": "string", "format": "date-time", "title": prop["title"]} if name in dates else prop
-            )
-            for name, prop in schema["properties"].items()
-            if name not in times
-        },
-    }
+    joined: dict[str, Any] = {}
+    for name, prop in schema["properties"].items():
+        if name in times:
+            continue
+        predicate = prop.get("visibleWhen") if isinstance(prop, dict) else None
+        if isinstance(predicate, dict) and predicate.get("field") in dates:
+            predicate = {**predicate, "field": dates[predicate["field"]]}
+        shown = {} if predicate is None else {"visibleWhen": predicate}
+        if name in dates:
+            joined[dates[name]] = {"type": "string", "format": "date-time", "title": prop["title"], **shown}
+        else:
+            joined[name] = {**prop, **shown} if shown else prop
+    return {**schema, "properties": joined}
 
 
 def field_of(schema: dict[str, Any], name: str) -> str:
