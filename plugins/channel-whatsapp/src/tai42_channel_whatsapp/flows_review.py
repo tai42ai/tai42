@@ -36,12 +36,13 @@ def check_review_count(title: str, count: int) -> None:
 def review_readback(
     earlier_fields: list[str],
     spec: RenderSpec,
-    shown_conditions: Mapping[str, list[str]],
     number_refs: Mapping[str, str] | None = None,
+    shown_conditions: Mapping[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """The readback of a review screen: one component per field of the screens before it, its label and value.
 
     A field is drawn under its ``shown_conditions``, so one its own screen did not show has no line.
+    Absent, no field has a condition.
 
     Each field's value rides forward as its ``__val`` carrier, but for a number keypad of ``number_refs``, which holds
     the reference it is read by in place. A choice field is its own control
@@ -59,7 +60,8 @@ def review_readback(
     for name in drawing_order(earlier_fields, spec.properties):
         if name in spec.range_merges:  # a merged END carries no value of its own
             continue
-        shown = [("", shown_conditions[name])]
+        conditions = (shown_conditions or {}).get(name, [])
+        shown = [("", conditions)]
         if is_choice_field(name, spec.properties[name], spec.option_fields):
             lines.extend(emit_field_variants(_read_only_choice(name, spec), shown))
             continue
@@ -78,7 +80,7 @@ def review_readback(
                 ]
             else:
                 readings = [(value_ref, true_text), (f"{value_ref} == false", false_text)]
-            first, *others = _visible_texts(readings) if shown_conditions[name] else [_boolean_line(readings)]
+            first, *others = _visible_texts(readings) if conditions else [_boolean_line(readings)]
             lines.extend(emit_field_variants(first, shown, others))
         else:
             line = {"type": "TextBody", "text": _readback_text(name, joined(f"{label}: ", value_ref))}

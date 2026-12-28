@@ -552,7 +552,7 @@ def _build_form_screen(
             )
         components.extend(emit_field_variants(component, variants[name], caption))
     readback = (
-        review_readback(earlier_fields, spec, _shown_conditions(index, fields_by_screen, spec), number_refs)
+        review_readback(earlier_fields, spec, number_refs, _shown_conditions(index, fields_by_screen, spec))
         if page.get("kind") == "review"
         else []
     )
