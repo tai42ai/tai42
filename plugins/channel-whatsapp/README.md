@@ -202,11 +202,12 @@ image, each static or a reaction-filled slot) render ahead of its inputs, a
 **review** page shows a generic readback of the values entered on the pages before it (a choice
 field is a line of text naming its picks; in a Flow without the data endpoint, a field that takes several picks
 or is drawn as chips and a field whose list comes with the send are instead drawn as their own control again,
-disabled, when a choice's name differs from its value, and WhatsApp keeps the first picks there when the person goes
+disabled, when a choice's name differs from its value, as is the longest list of named choices on a page that would
+pass the 100 components Meta takes counting those inside an `If`, and WhatsApp keeps the first picks there when the person goes
 back and picks others; a review of more than Meta's 50 components on a
 screen is refused before anything is sent; every other field is a line of text, and a boolean reads back
 as the sender's `true_label` / `false_label`, else *Yes* / *No*, baked into the Flow; one
-drawn as radio buttons and left unpicked reads back empty; a field its `visibleWhen` kept hidden is not on the page),
+drawn as radio buttons and left unpicked reads back empty; a field its `visibleWhen` kept hidden is not on the page, unless its conditions would pass those 100),
 and a field with
 a `visibleWhen` predicate is shown/hidden by client-side `If`s — one per value
 when it is shown for several of a controlling field's values (a single `If`

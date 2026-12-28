@@ -250,12 +250,12 @@ def review_choices(
 
 
 def _review_lists(collected: list[str], pages: list[dict[str, Any]], spec: RenderSpec) -> list[str]:
-    # The ``collected`` choice fields whose list a review page among ``pages`` needs: to draw it again, or for the
-    # data endpoint to name the picks by.
+    # The ``collected`` choice fields whose list a review page among ``pages`` needs: to draw it again, which a
+    # page without the room for a text per choice does too, or for the data endpoint to name the picks by.
     return [
         name
         for name in review_choices(collected, pages, spec.properties, spec.option_fields)
-        if spec.choice_reading(name) in (ChoiceReading.LIST, ChoiceReading.ENDPOINT_NAMES)
+        if spec.choice_reading(name) is not ChoiceReading.VALUES
     ]
 
 

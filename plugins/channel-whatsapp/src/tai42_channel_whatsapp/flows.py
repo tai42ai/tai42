@@ -139,7 +139,13 @@ from tai42_channel_whatsapp.flows_resolve import (
     resolve_pages,
     slot_datanames,
 )
-from tai42_channel_whatsapp.flows_review import FALSE_LABEL, TRUE_LABEL, check_review_count, review_readback
+from tai42_channel_whatsapp.flows_review import (
+    FALSE_LABEL,
+    TRUE_LABEL,
+    check_review_count,
+    component_count,
+    review_readback,
+)
 from tai42_channel_whatsapp.flows_screen_data import RenderSpec, later_carriers, screen_data_model
 from tai42_channel_whatsapp.flows_second_line import field_caption, range_captions
 from tai42_channel_whatsapp.flows_visibility import (
@@ -552,7 +558,13 @@ def _build_form_screen(
             )
         components.extend(emit_field_variants(component, variants[name], caption))
     readback = (
-        review_readback(earlier_fields, spec, number_refs, _shown_conditions(index, fields_by_screen, spec))
+        review_readback(
+            earlier_fields,
+            spec,
+            number_refs,
+            _shown_conditions(index, fields_by_screen, spec),
+            beside=component_count(components) + 1,  # its button
+        )
         if page.get("kind") == "review"
         else []
     )

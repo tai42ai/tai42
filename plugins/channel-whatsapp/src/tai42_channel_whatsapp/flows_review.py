@@ -23,6 +23,8 @@ FALSE_LABEL = "No"
 _TEXT_BODY_MAX_CHARS = 4096
 # Meta's cap on the components of one screen.
 _SCREEN_MAX_COMPONENTS = 50
+# Meta's cap on the same components with every one inside an ``If`` counted too, the ``If`` itself among them.
+_SCREEN_MAX_NESTED_COMPONENTS = 100
 
 
 def check_review_count(title: str, count: int) -> None:
@@ -34,11 +36,17 @@ def check_review_count(title: str, count: int) -> None:
         )
 
 
+def component_count(components: list[dict[str, Any]]) -> int:
+    """How many components Meta counts in ``components``: each one, and each inside an ``If``."""
+    return sum(1 + component_count([*node.get("then", ()), *node.get("else", ())]) for node in components)
+
+
 def review_readback(
     earlier_fields: list[str],
     spec: RenderSpec,
     number_refs: Mapping[str, str] | None = None,
     shown_conditions: Mapping[str, list[str]] | None = None,
+    beside: int = 0,
 ) -> list[dict[str, Any]]:
     """The readback of a review screen: one component per field of the screens before it, its label and value.
 
@@ -55,47 +63,64 @@ def review_readback(
     platform renders the readback from the schema labels — no per-form chrome. The components come in drawing
     order, each ``timeOf`` time right after its date. A line over Meta's ``TextBody`` cap raises
     ``ChannelInputError`` naming the field.
+
+    With the ``beside`` components the page draws of its own, the lines stay within the components Meta takes on a
+    screen: past them the longest fields first give up a text per choice for their disabled control, and then, only
+    where that is not enough, their conditions, a field without them being drawn whether or not it was shown.
     """
-    lines: list[dict[str, Any]] = []
-    for name in drawing_order(earlier_fields, spec.properties):
-        if name in spec.range_merges:  # a merged END carries no value of its own
-            continue
-        conditions = (shown_conditions or {}).get(name, [])
-        shown = [("", conditions)]
-        if is_choice_field(name, spec.properties[name], spec.option_fields):
-            first, *others = _choice_lines(name, spec, conditional=bool(conditions))
-            lines.extend(emit_field_variants(first, shown, others))
-            continue
-        label = field_label(name, spec.properties[name])
-        value_ref = earlier_ref(name, spec.names, number_refs or {})
-        if spec.properties[name].get("type") == "boolean":
-            true_word, false_word = spec.boolean_words.get(name, (TRUE_LABEL, FALSE_LABEL))
-            true_text = _readback_text(name, f"{label}: {true_word}")
-            false_text = _readback_text(name, f"{label}: {false_word}")
-            if draws_boolean_radio(spec.properties[name]):
-                # Two radios may be left unpicked, which reads back as no answer, never as the false word.
-                readings = [
-                    (f"{value_ref} == 'true'", true_text),
-                    (f"{value_ref} == 'false'", false_text),
-                    (f"{value_ref} == ''", _readback_text(name, f"{label}: ")),
-                ]
-            else:
-                readings = [(value_ref, true_text), (f"{value_ref} == false", false_text)]
-            first, *others = _visible_texts(readings) if conditions else [_boolean_line(readings)]
-            lines.extend(emit_field_variants(first, shown, others))
-        else:
-            line = {"type": "TextBody", "text": _readback_text(name, joined(f"{label}: ", value_ref))}
-            lines.extend(emit_field_variants(line, shown))
-    return lines
+
+    def drawn(name: str, *, per_choice: bool = True, conditional: bool = True) -> list[dict[str, Any]]:
+        conditions = (shown_conditions or {}).get(name, []) if conditional else []
+        first, *others = _field_lines(
+            name, spec, number_refs or {}, conditional=bool(conditions), per_choice=per_choice
+        )
+        return emit_field_variants(first, [("", conditions)], others)
+
+    # A merged END carries no value of its own.
+    lines = {
+        name: drawn(name) for name in drawing_order(earlier_fields, spec.properties) if name not in spec.range_merges
+    }
+    for conditional in (True, False):
+        for name in sorted(lines, key=lambda name: component_count(lines[name]), reverse=True):
+            if beside + sum(map(component_count, lines.values())) <= _SCREEN_MAX_NESTED_COMPONENTS:
+                break
+            lines[name] = drawn(name, per_choice=False, conditional=conditional)
+    return [line for field_lines in lines.values() for line in field_lines]
 
 
-def _choice_lines(name: str, spec: RenderSpec, *, conditional: bool) -> list[dict[str, Any]]:
-    # A choice field's components, as :func:`~tai42_channel_whatsapp.flows_readback.choice_reading` decides.
+def _field_lines(
+    name: str, spec: RenderSpec, number_refs: Mapping[str, str], *, conditional: bool, per_choice: bool
+) -> list[dict[str, Any]]:
+    # The components of one field, drawn under its conditions when it is ``conditional``.
+    if is_choice_field(name, spec.properties[name], spec.option_fields):
+        return _choice_lines(name, spec, conditional=conditional, per_choice=per_choice)
+    label = field_label(name, spec.properties[name])
+    value_ref = earlier_ref(name, spec.names, number_refs)
+    if spec.properties[name].get("type") != "boolean":
+        return [{"type": "TextBody", "text": _readback_text(name, joined(f"{label}: ", value_ref))}]
+    true_word, false_word = spec.boolean_words.get(name, (TRUE_LABEL, FALSE_LABEL))
+    true_text = _readback_text(name, f"{label}: {true_word}")
+    false_text = _readback_text(name, f"{label}: {false_word}")
+    if draws_boolean_radio(spec.properties[name]):
+        # Two radios may be left unpicked, which reads back as no answer, never as the false word.
+        readings = [
+            (f"{value_ref} == 'true'", true_text),
+            (f"{value_ref} == 'false'", false_text),
+            (f"{value_ref} == ''", _readback_text(name, f"{label}: ")),
+        ]
+    else:
+        readings = [(value_ref, true_text), (f"{value_ref} == false", false_text)]
+    return _visible_texts(readings) if conditional else [_boolean_line(readings)]
+
+
+def _choice_lines(name: str, spec: RenderSpec, *, conditional: bool, per_choice: bool) -> list[dict[str, Any]]:
+    # A choice field's components, as :func:`~tai42_channel_whatsapp.flows_readback.choice_reading` decides, its own
+    # control in place of a text ``per_choice`` where the page has no room for them.
     cname = spec.names[name]
     label = field_label(name, spec.properties[name])
     value_ref = f"${{data.{cname}__val}}"
     reading = spec.choice_reading(name)
-    if reading is ChoiceReading.LIST:
+    if reading is ChoiceReading.LIST or (reading is ChoiceReading.TEXT_PER_CHOICE and not per_choice):
         return [_read_only_choice(name, spec)]
     if reading is ChoiceReading.TEXT_PER_CHOICE:
         picked = [
