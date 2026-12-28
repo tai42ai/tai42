@@ -47,9 +47,8 @@ def test_a_field_the_values_hide_is_in_neither_the_values_nor_the_text() -> None
     }
     held = {"team": "blue", "agree": False, "other": "x"}
 
-    # The condition reads the time as it came, and the time is written after.
-    entered = entered_form({"at": "9:30", **held}, schema, None)
-    assert entered.form == {"at": "09:30", **held}
+    for at in ("9:30", "09:30"):
+        assert entered_form({"at": at, **held}, schema, None).form == {"at": "09:30", **held}
 
     entered = entered_form({"at": "10:00", **held}, schema, None)
     assert entered.form == {"at": "10:00", "other": "x"}

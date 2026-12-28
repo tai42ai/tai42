@@ -12,7 +12,13 @@ from tai42_kit.interactions.door_contract import (
     parked_entries_for_jq,
 )
 from tai42_kit.interactions.form_entry import EnteredForm, entered_form
-from tai42_kit.interactions.form_times import with_times_written, written_date_time, written_time
+from tai42_kit.interactions.form_times import (
+    form_with_times_written,
+    options_with_times_written,
+    with_times_written,
+    written_date_time,
+    written_time,
+)
 from tai42_kit.interactions.form_vocabulary import (
     DATE_CONSTRAINT_KEYS,
     FORM_WEEKDAYS,
@@ -67,9 +73,11 @@ __all__ = [
     "field_choices",
     "field_names_of",
     "find_option",
+    "form_with_times_written",
     "hidden_fields",
     "media_ingest_cap_settings",
     "offered_picks",
+    "options_with_times_written",
     "parked_entries_for_jq",
     "pin_callback_url",
     "range_end_floors",

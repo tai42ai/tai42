@@ -333,7 +333,7 @@ async def notify_user(
     any feed write.
 
     A form's moving dates (``today+N``) are written as the dates they are at this send, in the
-    notification's ``time_zone``, else UTC.
+    notification's ``time_zone``, else UTC, and the choices of a time in the one spelling an answer has.
 
     ``notification.sender_identity`` reaches the channel as set. Unset, a channel notification to
     the participant of the conversation the running work answers goes from that conversation's

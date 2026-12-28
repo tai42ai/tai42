@@ -61,7 +61,12 @@ from tai42_contract.interactions.models import takes_choice_list
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions import display_blocks_of, display_slot_text, with_times_written
+from tai42_kit.interactions import (
+    display_blocks_of,
+    display_slot_text,
+    options_with_times_written,
+    with_times_written,
+)
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.run_bound import RunBound, bounded_run
 
@@ -248,6 +253,7 @@ def _validate_update(
         update = {**update, "values": with_times_written(schema, update["values"], time_zone)}
     if update.get("options") is not None:
         _validate_update_options(update["options"], properties)
+        update = {**update, "options": options_with_times_written(schema, update["options"], time_zone)}
     if update.get("errors") is not None:
         _validate_update_errors(update["errors"], declared)
     if update.get("display") is not None:

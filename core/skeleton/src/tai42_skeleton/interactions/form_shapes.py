@@ -28,7 +28,7 @@ from typing import Any, NamedTuple, cast
 
 import jsonschema
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
-from tai42_kit.interactions import with_times_written
+from tai42_kit.interactions import options_with_times_written, with_times_written
 from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS, hidden_fields
 
 from tai42_skeleton.interactions.form_answer_rules import (
@@ -37,6 +37,7 @@ from tai42_skeleton.interactions.form_answer_rules import (
     is_choice_list_fault,
     is_replaced_choice_fault,
     required_names,
+    send_options,
 )
 from tai42_skeleton.interactions.form_left_empty import asked_faults, filled
 from tai42_skeleton.interactions.form_schema import check_form_schema_rules, form_schema_validator
@@ -164,14 +165,18 @@ class FormShapeScan:
 
 
 def _form_schema(question: QuestionFormat) -> tuple[dict[str, Any], dict[str, Any]]:
-    # The question's payload and its object schema, any moving date written; a non-FORM question or a
-    # missing schema is a caller bug.
+    # The question's payload and its object schema, their dates and times written; a non-FORM question
+    # or a missing schema is a caller bug.
     if question.answer_format is not AnswerFormat.FORM:
         raise ValueError(f"form_shape_errors needs a FORM question, got {question.answer_format.value}")
     payload = question.format_payload or {}
     schema = payload.get("schema")
     if not isinstance(schema, dict):
         raise ValueError("form_shape_errors needs a FORM question carrying an object schema")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    data = payload.get("data")
+    if isinstance(data, dict) and (options := send_options(data)):
+        written = options_with_times_written(schema, options, question.time_zone)
+        payload = {**payload, "data": {**data, "options": written}}
     return payload, with_dates_written(schema, question.time_zone)
 
 

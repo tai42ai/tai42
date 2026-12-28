@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     SubmittedEvent,
 )
 from tai42_contract.interactions.models import Wording
+from tai42_kit.interactions import form_with_times_written
 
 from tai42_channel_slack.blocks import REPLY_ACTION_PREFIX, SELECT_ACTION_PREFIX, encode_reply_value
 from tai42_channel_slack.correlation import store_correlation, store_form_record
@@ -1734,3 +1735,40 @@ async def test_view_submission_forwards_no_optional_field_left_empty(fake_redis,
 
     (call,) = channels.inbound_calls
     assert call.answer == {"full_name": "Alice"}
+
+
+@pytest.mark.parametrize(
+    ("time_format", "listed", "written"),
+    [("time", "9:30", "09:30"), ("date-time", "2026-07-01T09:30", "2026-07-01T09:30:00+02:00")],
+)
+async def test_a_listed_time_is_drawn_in_its_words_and_submitted_in_its_one_spelling(
+    fake_redis, http_script, channels, time_format: str, listed: str, written: str
+):
+    schema = form_with_times_written(
+        {
+            "type": "object",
+            "properties": {
+                "at": {"type": "string", "format": time_format, "enum": [listed]},
+                "note": {"type": "string", "visibleWhen": {"field": "at", "equals": listed}},
+            },
+        },
+        "Europe/Paris",
+    )
+    await _seed_form(fake_redis, schema, "Europe/Paris")
+    if time_format == "date-time":
+        http_script.results.append(httpx.Response(200, json={"ok": True, "user": {"tz": "Europe/Paris"}}))
+    http_script.results.append(httpx.Response(200, json={"ok": True}))
+    await slack_interactive(signed_interactive_request(_block_actions(user={"id": "U1"})))
+    blocks = json.loads(http_script.requests[-1].content)["view"]["blocks"]
+    (option,) = next(block["element"]["options"] for block in blocks if block.get("block_id") == "at")
+    assert (option["text"]["text"], option["value"]) == (listed, written)
+
+    channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
+    state = {
+        "at": {FIELD_ACTION_ID: {"type": "static_select", "selected_option": option}},
+        "note": {FIELD_ACTION_ID: {"type": "plain_text_input", "value": "x"}},
+    }
+    await slack_interactive(signed_interactive_request(_view_submission(state=state)))
+    (call,) = channels.inbound_calls
+    assert call.answer == {"at": written, "note": "x"}
+    assert call.bridge.bridge_text == f"at: {written}\nnote: x"

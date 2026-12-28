@@ -25,7 +25,6 @@ from tai42_contract.interactions import (
     check_format_payload,
 )
 from tai42_contract.time_zone import normalize_optional_time_zone
-from tai42_kit.interactions import with_times_written
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
@@ -36,7 +35,7 @@ from tai42_skeleton.interactions.form_schema import (
     validate_form_answer_schema,
 )
 from tai42_skeleton.interactions.form_shapes import prefilled_shape_errors
-from tai42_skeleton.interactions.moving_dates import with_dates_written
+from tai42_skeleton.interactions.moving_dates import data_with_times_written, with_dates_written
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
 
 from .format_args import check_format_arguments, parse_answer_format
@@ -249,12 +248,11 @@ def _answerable_form_schema(
 def _checked_prefill(
     schema: type[BaseModel] | dict[str, Any], data: Any, pages: Any, reactions: Any, time_zone: str | None
 ) -> FormData:
-    """``data`` with its prefilled times in the one spelling an answer's are judged in.
+    """``data`` with its times, prefilled and listed, in the one spelling an answer's are judged in.
 
     A prefilled value that breaks a rule its field's answer is judged by is refused; ``ValueError`` names the field.
     """
-    data = FormData.model_validate(data)
-    data = data.model_copy(update={"values": with_times_written(normalize_schema(schema), data.values, time_zone)})
+    data = data_with_times_written(normalize_schema(schema), FormData.model_validate(data), time_zone)
     payload = answer_payload(AnswerFormat.FORM, None, schema, data=data, pages=pages, reactions=reactions)
     check_format_payload(AnswerFormat.FORM, payload, durable=False)
     question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload, time_zone=time_zone)

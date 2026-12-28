@@ -13,6 +13,7 @@ from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, In
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_contract.interactions.models import AnswerWording, FormWording, Wording
 from tai42_kit.clients.testing import queued_response
+from tai42_kit.interactions import form_with_times_written
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.channel import WhatsAppChannel
@@ -21,6 +22,7 @@ from tai42_channel_whatsapp.correlation import reserve_pending
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_components import payload_labels
 from tai42_channel_whatsapp.flows_date_time import split_schema
+from tai42_channel_whatsapp.flows_send_data import build_flow_data
 from tai42_channel_whatsapp.inbound.forms import (
     _CALLBACK_REJECTION_OPAQUE,
     _FORM_REJECTION_LEAD,
@@ -1502,3 +1504,35 @@ async def test_a_notify_forms_date_and_time_is_hidden_and_shows_a_field_as_one_f
 
     (call,) = stub_app.conversations.accept_calls
     assert call["form"] == form
+
+
+@pytest.mark.parametrize(
+    ("time_format", "listed", "written"),
+    [("time", "9:30", "09:30"), ("date-time", "2026-07-01T09:30", "2026-07-01T09:30:00+02:00")],
+)
+async def test_a_listed_time_is_drawn_in_its_words_and_submitted_in_its_one_spelling(
+    waba_env, handler, stub_app, fake_redis: FakeRedis, time_format: str, listed: str, written: str
+):
+    schema = form_with_times_written(
+        {
+            "type": "object",
+            "properties": {
+                "at": {"type": "string", "format": time_format, "enum": [listed]},
+                "note": {"type": "string", "visibleWhen": {"field": "at", "equals": listed}},
+            },
+        },
+        "Europe/Paris",
+    )
+    schema = split_schema(schema, (), "Europe/Paris")
+    drawn = build_flow_data(schema, None, None)
+    (option,) = next(rows for key, rows in drawn.items() if key.endswith("ds"))
+    assert option["id"] == written
+    assert listed.startswith(option["title"].rstrip("…"))
+
+    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    labels = payload_labels(schema["properties"])
+    await handler(
+        signed_request(form_reply_payload({"flow_token": token, labels["at"]: option["id"], labels["note"]: "x"}))
+    )
+    (call,) = stub_app.conversations.accept_calls
+    assert call["form"] == {"at": written, "note": "x"}

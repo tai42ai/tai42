@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from tai42_kit.interactions.form_times import with_times_written
+from tai42_kit.interactions.form_times import form_with_times_written, with_times_written
 from tai42_kit.interactions.form_vocabulary import hidden_fields
 from tai42_kit.utils.data.form_text import render_form_text
 
@@ -23,12 +23,12 @@ def entered_form(values: Mapping[str, Any], schema: dict[str, Any] | None, time_
     Each time is in the spelling an answer's has
     (:func:`~tai42_kit.interactions.form_times.with_times_written`): ``schema`` names the time
     fields and the labels, ``time_zone`` the zone of a clock time without an offset. A field the
-    values hide (:func:`~tai42_kit.interactions.form_vocabulary.hidden_fields`) is left out: a
-    condition reads them as they came, as the form that was filled in did. The values are not
-    judged; with no ``schema`` they stay as they came.
+    values hide (:func:`~tai42_kit.interactions.form_vocabulary.hidden_fields`) is left out, the
+    times a condition compares written as the values' are. The values are not judged; with no
+    ``schema`` they stay as they came.
     """
-    properties = schema.get("properties") if schema is not None else None
-    hidden = hidden_fields(properties, values) if isinstance(properties, dict) else set()
-    shown = {name: value for name, value in values.items() if name not in hidden}
-    form = with_times_written(schema, shown, time_zone)
+    written = with_times_written(schema, values, time_zone)
+    properties = None if schema is None else form_with_times_written(schema, time_zone).get("properties")
+    hidden = hidden_fields(properties, written) if isinstance(properties, dict) else set()
+    form = {name: value for name, value in written.items() if name not in hidden}
     return EnteredForm(form, render_form_text(form, schema))
