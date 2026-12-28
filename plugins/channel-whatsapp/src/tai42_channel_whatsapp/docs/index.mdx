@@ -222,8 +222,11 @@ range end (a `format: time` field whose `timeOf` names that end) draws as a text
 right after its date — after the range picker, the start's time and then the end's time,
 when the pair draws as one control — wherever the schema declares it. WhatsApp Flows
 have no time-of-day component and no time input type, so the time is typed as `HH:MM`. A review page reads
-back the fields of the pages before it. It draws each choice field as its own control again,
-greyed and showing the picks by name, and every other field as a line of text. It reads each
+back the fields of the pages before it, each as a line of text, and leaves out a field that was
+not shown. The line of a choice field names its picks. In a form without the data endpoint, a
+field that takes several picks, is drawn as chips or gets its list with the send is instead
+drawn as its own control again, greyed, when a choice's name differs from its value; WhatsApp
+keeps the first picks there when the person goes back and picks others. It reads each
 time back right after its date too, and a yes/no field as the sender's
 `wording.form.fields[<name>].true_label` / `false_label`, else *Yes* / *No*. Those
 words are part of the published Flow, so a send with other words publishes its own Flow.
