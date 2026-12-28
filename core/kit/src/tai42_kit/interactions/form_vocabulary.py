@@ -159,7 +159,7 @@ def resolve_moving_dates(schema: dict[str, Any], today: datetime.date) -> dict[s
     if not holds(schema, lambda node: _with_dates_written(node, today) is not node):
         return schema
     fields = FormShapes(schema, lambda _: False)
-    return fields.rewritten(lambda nodes: ((node, _with_dates_written(node, today)) for node in nodes))
+    return fields.rewritten(lambda shape: ((node, _with_dates_written(node, today)) for node in shape.nodes))
 
 
 def _written_date(value: Any) -> str | None:

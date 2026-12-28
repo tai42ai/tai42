@@ -68,6 +68,11 @@ def asked_faults(
     return [fault for fault, lack in lacks if lack is None or lack.asked]
 
 
+def _shape_of(fault: ValidationError) -> int | None:
+    # Which member of a choice a ``fault`` of its context is of; the member ``false`` leaves it unsaid.
+    return int(fault.relative_schema_path[0]) if fault.relative_schema_path else None
+
+
 class _Lack(NamedTuple):
     # What a fault, or a shape's faults together, find missing: how many values under hidden fields are refused,
     # how many required fields are not given, and whether something of it is asked for.
@@ -90,6 +95,18 @@ class _Asking:
         if not self._prefill and self._reader.hides(held, shape, fault.relative_path):
             return _Lack(1, 0, asked=False) if found is None else found._replace(asked=False)
         return found
+
+    def told(self, fault: ValidationError) -> ValidationError:
+        if fault.validator not in ("oneOf", "anyOf") or not fault.context:
+            return fault
+        rule: Any = fault.validator_value
+        others = {_shape_of(inner) for inner in fault.context if inner.validator == "type" and not inner.relative_path}
+        shapes = [index for index in range(len(rule)) if index not in others]
+        if len(shapes) != 1:
+            return fault
+        found = [inner for inner in fault.context if _shape_of(inner) == shapes[0]]
+        lacks = ((inner, self.lack(inner, rule[shapes[0]], fault.instance)) for inner in found)
+        return next((self.told(inner) for inner, lack in lacks if lack is None or lack.asked), fault)
 
     def _missing(self, fault: ValidationError) -> _Lack | None:
         rule: Any = fault.validator_value
@@ -116,6 +133,15 @@ class _Asking:
             order = self._reader.shape_order(rule[index], came, refused=lack.refused, missing=lack.missing)
             fitting.append((order, lack))
         return min(fitting, key=lambda shape: shape[0])[1] if fitting else None
+
+
+def told_fault(fault: ValidationError, schema: dict[str, Any], *, prefill: bool = False) -> ValidationError:
+    """The ``fault`` of an answer to a form ``schema`` as a person is told it.
+
+    That of a choice is what the one shape of the value's type refuses; where more than one shape is of it, the
+    choice's own.
+    """
+    return _Asking(_Reader(schema), prefill=prefill).told(fault)
 
 
 def fault_place(fault: ValidationError) -> tuple[str | int, ...]:

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from tai42_contract.interactions.models.form_choices import named_choices
 
-from tai42_kit.interactions.form_fields import fields_of, holds
+from tai42_kit.interactions.form_fields import Shape, fields_of, holds
 from tai42_kit.interactions.form_values import ReadValues
 from tai42_kit.interactions.form_vocabulary import TYPED_TIME_PATTERN
 
@@ -130,27 +130,27 @@ def _list_written(node: dict[str, Any], write: _Write, *, by_name: bool) -> dict
 type _Edits = Iterator[tuple[dict[str, Any], dict[str, Any]]]
 
 
-def _lists(times: _Times, nodes: list[dict[str, Any]]) -> _Edits:
+def _lists(times: _Times, shape: Shape) -> _Edits:
     # Versions of JSON Schema before draft-06 know no ``const`` to name a choice by.
     by_name = "const" in times.dialect.VALIDATORS
-    for node in nodes:
-        yield node, _list_written(node, lambda value: times.text(value, nodes), by_name=by_name)
+    for node in shape.nodes:
+        yield node, _list_written(node, lambda value: times.text(value, shape.nodes), by_name=by_name)
 
 
-def _defaults(times: _Times, nodes: list[dict[str, Any]]) -> _Edits:
-    for node in nodes:
+def _defaults(times: _Times, shape: Shape) -> _Edits:
+    for node in shape.nodes:
         if "default" in node:
-            default = times.value(node["default"], nodes)
+            default = times.value(node["default"], shape.nodes)
             yield node, node if default == node["default"] else {**node, "default": default}
 
 
-def _conditions(times: _Times, nodes: list[dict[str, Any]]) -> _Edits:
+def _conditions(times: _Times, shape: Shape) -> _Edits:
     # A condition compares a field of its own group.
-    for prop in (prop for node in nodes for prop in fields_of(node).values()):
+    for prop in (prop for node in shape.nodes for prop in fields_of(node).values()):
         predicate = prop.get("visibleWhen") if isinstance(prop, dict) else None
         if not isinstance(predicate, Mapping) or not isinstance(predicate.get("field"), str):
             continue
-        compared = times.within(nodes, predicate["field"])
+        compared = times.within(shape.nodes, predicate["field"]) or times.within(shape.beside, predicate["field"])
         written = dict(predicate)
         if "equals" in predicate:
             written["equals"] = times.value(predicate["equals"], compared)

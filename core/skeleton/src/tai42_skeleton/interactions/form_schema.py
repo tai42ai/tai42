@@ -523,6 +523,22 @@ def _says_something(node: dict[str, Any]) -> bool:
     return not node.keys() <= _WORDS
 
 
+_LOWER_BOUNDS = frozenset({"minimum", "exclusiveMinimum", "minLength", "minItems"})
+_UPPER_BOUNDS = frozenset({"maximum", "exclusiveMaximum", "maxLength", "maxItems"})
+
+
+def _may_hide_or_list(node: dict[str, Any]) -> bool:
+    return "visibleWhen" in node or ("enum" in node and node.get("type") in (None, "array"))
+
+
+def _bounds_an_answer(schema: dict[str, Any]) -> bool:
+    # Whether the form holds a condition, a list's own choices, or bounds that can leave no answer between them.
+    return holds(schema, _may_hide_or_list) or all(
+        holds(schema, lambda node, bounds=bounds: not bounds.isdisjoint(node))
+        for bounds in (_LOWER_BOUNDS, _UPPER_BOUNDS)
+    )
+
+
 def _validate_own_choices(name: str, prop: dict[str, Any]) -> None:
     # An ``enum`` on an array itself lists whole answers, so one with no list in it admits none.
     enum = prop.get("enum")
@@ -548,6 +564,8 @@ def validate_form_answer_schema(schema: dict[str, Any], *, reaction_choices: Col
     schema is not held to the channel subset.
     """
     check_form_schema_rules(schema)
+    if not _bounds_an_answer(schema):
+        return
     for scope in FormShapes(schema, _says_something).scopes():
         for name, prop in scope.fields.items():
             if not isinstance(prop, dict):

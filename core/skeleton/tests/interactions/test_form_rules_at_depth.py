@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
+from tai42_kit.interactions.form_fields import FormShapes
 
 from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer
 from tai42_skeleton.interactions.form_schema import validate_form_answer_schema
@@ -293,26 +294,240 @@ def test_named_choices_are_judged_by_their_values_in_a_version_without_const(dep
         check_answer(question, answer({"p": "c"}))
 
 
-def _said(schema: dict[str, Any], answer: dict[str, Any]) -> str:
+def _said(schema: dict[str, Any], answer: dict[str, Any], **sent: Any) -> str:
     with pytest.raises(AnswerMismatchError) as refused:
         check_answer(_question(schema), answer)
-    request = SimpleNamespace(answer_format=AnswerFormat.FORM, format_payload={"schema": schema})
+    request = SimpleNamespace(answer_format=AnswerFormat.FORM, format_payload={"schema": schema, **sent})
     return _mismatch_text(refused.value, cast("Any", request))
 
 
 @pytest.mark.parametrize("depth", list(_DEPTHS))
 def test_a_refusal_is_led_by_the_label_of_the_field_itself(depth: str) -> None:
     form, answer, _ = _DEPTHS[depth]
+    row = {"row": "Item 2, ", "group in a row": "Item 1, ", "by place": "Item 2, "}.get(depth, "")
     sentence = "Choose a date on or after 2027-01-04"
-    assert _said(form({"d": {**_LIMITS, "title": "Day"}}), answer({"d": "2027-01-01"})) == f"Day: {sentence}"
-    assert _said(form({"d": _LIMITS}), answer({"d": "2027-01-01"})) == f"d: {sentence}"
-    if depth != "optional":
-        mail = {**_TEXT, "format": "email", "title": "Mail"}
-        assert _said(form({"m": mail}), answer({"m": "x"})).startswith("Mail: ")
+    assert _said(form({"d": {**_LIMITS, "title": "Day"}}), answer({"d": "2027-01-01"})) == f"{row}Day: {sentence}"
+    assert _said(form({"d": _LIMITS}), answer({"d": "2027-01-01"})) == f"{row}d: {sentence}"
+    mail = {**_TEXT, "format": "email", "title": "Mail"}
+    assert _said(form({"m": mail}), answer({"m": "x"})) == f"{row}Mail: Enter a valid email address"
 
 
 def test_a_missing_field_of_a_group_is_named_and_a_list_leads_for_its_items() -> None:
     group = {**_group(n={**_TEXT, "title": "Name"}, k=_TEXT), "required": ["n"], "title": "Details"}
-    assert _said(_group(g=group), {"g": {"k": "x"}}) == "Name: Not an accepted value"
+    assert _said(_group(g=group), {"g": {"k": "x"}}) == "Name: This field is required"
     days = {**_rows(_LIMITS), "title": "Days"}
-    assert _said(_group(g=_group(days=days)), {"g": {"days": ["2027-01-01"]}}).startswith("Days: ")
+    assert _said(_group(g=_group(days=days)), {"g": {"days": ["2027-01-05", "2027-01-01"]}}).startswith(
+        "Item 2, Days: "
+    )
+
+
+_LIMITED = {**_DATE, "minDate": "2027-01-04", "title": "Day"}
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {"type": "object", "allOf": [_group(d=_LIMITED)]},
+        {"$ref": "#/$defs/F", "$defs": {"F": _group(d=_LIMITED)}},
+        {"type": "object", "oneOf": [_group(d=_LIMITED), {**_group(d=_LIMITED), "required": ["x"]}]},
+    ],
+)
+def test_a_field_the_form_joins_is_its_own(form: dict[str, Any]) -> None:
+    assert _said(form, {"d": "2027-01-01"}) == "Day: Choose a date on or after 2027-01-04"
+    assert [error.field for error in form_shape_errors(_question(form), {"d": "2027-01-01"})] == ["d"]
+    if "oneOf" not in form:
+        assert _said(form, {"d": "soon"}).startswith("Day: ")
+
+
+def test_a_field_the_form_joins_is_demanded_and_hidden_as_its_own() -> None:
+    joined = {**_group(k=_TEXT, d={**_LIMITED, "visibleWhen": {"field": "k", "equals": "a"}}), "required": ["d"]}
+    form = {"type": "object", "allOf": [joined]}
+    assert check_answer(_question(form), {"k": "b", "d": "2027-01-01"}) == {"k": "b"}
+    assert _said(form, {"k": "a"}) == "Day: This field is required"
+
+
+def test_a_refusal_is_led_by_the_title_of_the_shape_the_value_has() -> None:
+    def shape(kind: str, title: str) -> dict[str, Any]:
+        return _group(kind={"const": kind}, d={**_LIMITED, "title": title})
+
+    form = _group(g={"oneOf": [shape("a", "Start"), shape("b", "End")]})
+    assert _said(form, {"g": {"kind": "a", "d": "2027-01-01"}}).startswith("Start: ")
+    assert _said(form, {"g": {"kind": "b", "d": "2027-01-01"}}).startswith("End: ")
+    open_form = _group(g={"anyOf": [shape("a", "Start"), shape("b", "End")]})
+    assert _said(open_form, {"g": {"d": "2027-01-01"}}).startswith("d: ")
+
+
+@pytest.mark.parametrize("rule", [_TIME, _LIMITED, {**_TEXT, "visibleWhen": {"field": "k", "equals": "a"}}])
+def test_a_pattern_that_is_none_is_refused_by_the_rules_of_the_schema(rule: dict[str, Any]) -> None:
+    group = {**_group(k=_TEXT, x=rule), "patternProperties": {"[": _TEXT}}
+    with pytest.raises(ValueError, match="breaks the JSON Schema rules"):
+        validate_form_answer_schema(with_dates_written(_group(g=group), None))
+    with pytest.raises(AnswerMismatchError, match="breaks the JSON Schema rules"):
+        check_answer(_question(_group(g=group)), {"g": {"k": "a"}})
+
+
+def _either(*shapes: dict[str, Any]) -> dict[str, Any]:
+    return {"anyOf": list(shapes)}
+
+
+def test_the_work_grows_with_the_shapes_of_a_group_not_with_their_combinations(monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[int] = []
+    joined = FormShapes._joined
+
+    def counted(self: FormShapes, nodes: list[dict[str, Any]]) -> Any:
+        read.append(1)
+        return joined(self, nodes)
+
+    monkeypatch.setattr(FormShapes, "_joined", counted)
+
+    def reads_of(count: int) -> int:
+        names = [f"f{place}" for place in range(count)]
+        rules = [_either(_group(**{name: _LIMITED}), _group(**{name: {"maxLength": 30}})) for name in names]
+        form = _group(g={**_group(**dict.fromkeys(names, _DATE)), "allOf": rules})
+        read.clear()
+        validate_form_answer_schema(form)
+        check_answer(_question(form), {"g": dict.fromkeys(names, "2027-01-05")})
+        return len(read)
+
+    assert reads_of(16) < 5 * reads_of(8)
+
+
+def test_a_form_no_rule_reads_is_not_walked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FormShapes, "positions", None)
+    pick = {**_TEXT, "enum": ["a", "b"]}
+    validate_form_answer_schema(_group(g=_group(t={**_TEXT, "maxLength": 3}, p=pick, n={"type": "integer"})))
+
+
+def test_the_choices_of_one_group_are_read_beside_each_other() -> None:
+    end = {**_DATE, "rangeStart": "a", "minDays": 1, "maxDays": 3}
+    first = _either({**_group(a=_DATE), "required": ["a"]}, {**_group(x=_TEXT), "required": ["x"]})
+    second = _either({**_group(b=end), "required": ["b"]}, {**_group(y=_TEXT), "required": ["y"]})
+    form = _group(g={"type": "object", "allOf": [first, second]})
+    validate_form_answer_schema(form)
+    taken = {"g": {"a": "2027-01-01", "b": "2027-01-02"}}
+    assert check_answer(_question(form), taken) == taken
+    with pytest.raises(AnswerMismatchError, match="Choose between 1 and 3 days"):
+        check_answer(_question(form), {"g": {"a": "2027-01-01", "b": "2027-01-09"}})
+
+
+def test_the_format_another_choice_of_the_group_states_is_the_fields_too() -> None:
+    split = [
+        _either({**_group(d=_DATE), "required": ["d"]}, {"required": ["x"]}),
+        _either({**_group(d={"minDate": "2027-01-04"}), "required": ["d"]}, {"required": ["y"]}),
+    ]
+    form = _group(g={"type": "object", "allOf": split})
+    validate_form_answer_schema(form)
+    with pytest.raises(AnswerMismatchError, match="on or after 2027-01-04"):
+        check_answer(_question(form), {"g": {"d": "2027-01-01"}})
+
+
+def test_a_choice_inside_a_shape_is_read_with_that_shape() -> None:
+    inner = _either(_group(b={**_DATE, "rangeStart": "a"}), _group(c=_TEXT))
+    outer = _either({**_group(a=_DATE), "allOf": [inner], "required": ["a"]}, {**_group(z=_TEXT), "required": ["z"]})
+    form = _group(g=outer)
+    validate_form_answer_schema(form)
+    assert check_answer(_question(form), {"g": {"a": "2027-01-01", "b": "2027-01-02"}})
+    nonsense = _either(_group(b={**_DATE, "rangeStart": "gone"}), _group(c=_TEXT))
+    with pytest.raises(ValueError, match="'b' rangeStart names undeclared property 'gone'"):
+        validate_form_answer_schema(_group(g=_either({**_group(a=_DATE), "allOf": [nonsense]}, _group(z=_TEXT))))
+
+
+@pytest.mark.parametrize("referred", [False, True])
+@pytest.mark.parametrize("rows", [False, True])
+def test_a_group_that_may_be_null_is_refused_for_what_is_wrong_in_it(referred: bool, rows: bool) -> None:
+    size = {"type": "integer", "maximum": 5, "title": "Size"}
+    fields = _group(
+        n={**_TEXT, "title": "Name"}, p=size, k=_TEXT, h={**_TEXT, "visibleWhen": {"field": "k", "equals": "a"}}
+    )
+    group = {**fields, "required": ["h", "n"], "title": "Group"}
+    held = {"$ref": "#/$defs/G"} if referred else group
+    optional = _either(held, {"type": "null"})
+    form = {**_group(g=_rows(optional) if rows else optional), "$defs": {"G": group}}
+
+    def answer(value: Any) -> dict[str, Any]:
+        return {"g": [value] if rows else value}
+
+    row = "Item 1, " if rows else ""
+    assert _said(form, answer({"n": "x", "p": 7})) == f"{row}Size: Enter a number of at most 5"
+    assert _said(form, answer({"p": 1})) == f"{row}Name: This field is required"
+    assert check_answer(_question(form), answer({"n": "x", "p": 1})) == answer({"n": "x", "p": 1})
+    if not rows:
+        assert _said(form, answer("text")) == "Group: Not an accepted value"
+
+
+def test_a_group_left_open_is_refused_by_its_own_title() -> None:
+    shapes = [{**_group(kind={"const": kind}, n={"type": "integer"}), "title": "Group"} for kind in "ab"]
+    form = _group(g={"oneOf": shapes})
+    assert _said(form, {"g": {"kind": "a", "n": "x"}}) == "Group: Not an accepted value"
+
+
+def test_a_field_missing_in_a_group_leaves_the_group_given() -> None:
+    form = _group(g={**_group(n=_TEXT, k=_TEXT), "required": ["n"]})
+    (error,) = form_shape_errors(_question(form), {"g": {"k": "x"}})
+    assert (error.field, error.kind, error.message) == ("g", FormShapeKind.OTHER, "This field is required")
+
+
+@pytest.mark.parametrize(
+    ("ways", "answers"),
+    [
+        (({**_TEXT, "enum": ["a", "b"]}, _rows(_TEXT)), ["a", ["x"]]),
+        ((_LIMITED, {"type": "integer"}), ["2027-01-05", 3]),
+        (({**_TEXT, "minLength": 9}, {**_TEXT, "maxLength": 3}), ["abc", "abcdefghijk"]),
+    ],
+)
+def test_a_field_another_names_is_read_as_one_shape_states_it(ways: Any, answers: list[Any]) -> None:
+    naming = _either(_group(y={**_TEXT, "visibleWhen": {"field": "x", "notEmpty": True}}), _group(z=_TEXT))
+    form = _group(g={"type": "object", "allOf": [naming, _either(*(_group(x=way) for way in ways))]})
+    validate_form_answer_schema(form)
+    for value in answers:
+        assert check_answer(_question(form), {"g": {"x": value, "y": "1"}}) == {"g": {"x": value, "y": "1"}}
+    shapes = [_group(x=way) for way in ways] + [
+        _group(k=_TEXT, y={**_TEXT, "visibleWhen": {"field": "k", "equals": "a"}})
+    ]
+    validate_form_answer_schema(_group(g={"oneOf": shapes}))
+
+
+def test_a_refusal_names_each_row_it_stands_in_outer_first() -> None:
+    rows = _rows(_group(d=_LIMITED))
+    wrong = [{}, {"d": "2027-01-01"}]
+    sentence = "Day: Choose a date on or after 2027-01-04"
+    assert _said(_group(g=_rows(_group(r=rows))), {"g": [{}, {}, {"r": wrong}]}) == f"Item 3, Item 2, {sentence}"
+    assert _said(_group(g=_group(r=rows)), {"g": {"r": wrong}}) == f"Item 2, {sentence}"
+    texts = {**_rows({**_TEXT, "maxLength": 3}), "title": "Names"}
+    assert _said(_group(g=texts), {"g": ["a", "", "long"]}) == "Item 3, Names: Enter at most 3 characters"
+
+
+def test_a_row_is_called_by_the_callers_own_word_for_it() -> None:
+    rows = _rows(_group(d=_LIMITED, r=_rows(_group(d=_LIMITED))))
+    wrong = {"d": "2027-01-01"}
+    sentence = "Day: Choose a date on or after 2027-01-04"
+
+    def said(form: dict[str, Any], answer: dict[str, Any], name: str) -> str:
+        return _said(form, answer, wording={"form": {"fields": {name: {"item_label": "Entry {n}"}}}})
+
+    assert said(_group(g=rows), {"g": [{}, wrong]}, "g") == f"Entry 2, {sentence}"
+    assert said(_group(g=rows), {"g": [{"r": [wrong]}]}, "g") == f"Entry 1, Item 1, {sentence}"
+    assert said(_group(g=_group(r=rows)), {"g": {"r": [wrong]}}, "r") == f"Item 1, {sentence}"
+
+
+def test_of_two_wrong_rows_the_first_is_named() -> None:
+    mail = {**_TEXT, "format": "email", "title": "Mail"}
+    form = _group(g=_rows(_group(m=mail, d=_LIMITED)))
+    early, wrong = {"d": "2027-01-01"}, {"m": "x"}
+    assert _said(form, {"g": [{}, early, wrong]}) == "Item 2, Day: Choose a date on or after 2027-01-04"
+    assert _said(form, {"g": [{}, wrong, early]}) == "Item 2, Mail: Enter a valid email address"
+    assert _said(form, {"g": [{**early, **wrong}]}) == "Item 1, Mail: Enter a valid email address"
+
+
+def test_a_shape_that_hides_a_field_finds_nothing_wrong_with_it() -> None:
+    def asked_when(equals: str) -> dict[str, Any]:
+        return {**_LIMITED, "visibleWhen": {"field": "k", "equals": equals}}
+
+    early = {"g": {"d": "2027-01-01"}}
+    open_shapes = _either(_group(k=_TEXT, d=asked_when("y")), _group(k=_TEXT, d=_LIMITED))
+    assert check_answer(_question(_group(g=open_shapes)), early) is not None
+    # The condition reads a field that is hidden itself.
+    hidden = {**_TEXT, "visibleWhen": {"field": "z", "equals": "1"}}
+    held = _either(_group(k=hidden, d=asked_when("y")), _group(k=hidden, d=_LIMITED))
+    with pytest.raises(AnswerMismatchError, match="on or after 2027-01-04"):
+        check_answer(_question(_group(g=held)), {"g": {"k": "y", **early["g"]}})

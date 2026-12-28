@@ -19,9 +19,17 @@ from typing import Any
 
 import jsonschema
 from tai42_contract.interactions.models import FormShapeKind, named_choices
-from tai42_kit.interactions.form_fields import FormShapes, fields_of, holds, statements
+from tai42_kit.interactions.form_fields import (
+    FormFields,
+    FormShapes,
+    Shape,
+    fields_of,
+    holds,
+    statements,
+    with_words,
+)
 from tai42_kit.interactions.form_values import FormValues
-from tai42_kit.interactions.form_vocabulary import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, FORMAT_PATTERNS
+from tai42_kit.interactions.form_vocabulary import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, FORMAT_PATTERNS, hidden_fields
 
 from tai42_skeleton.interactions.form_schema import form_schema_validator, paired_time
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
@@ -201,44 +209,67 @@ class _DateRules:
     def __init__(self, schema: dict[str, Any]) -> None:
         self._fields = FormValues(schema, _has_date_rule)
 
-    def errors(self, value: Any, schemas: list[Any]) -> list[_Refusal]:
-        # The constraints a ``value`` the ``schemas`` describe breaks, each with its place in the value.
-        return self._fields.refused(value, schemas, self._refuse)
+    def errors(self, value: Any, came: Any, schemas: list[Any], beside: list[Any]) -> list[_Refusal]:
+        # The constraints a ``value`` the ``schemas`` describe breaks, each with its place in the value. ``came`` is
+        # the value with the fields it hides, None where none is hidden.
+        reading = self._fields.reading(value, schemas, beside)
+        return self._fields.refused(value, reading, lambda _, shape: self._refuse(value, came, shape))
 
-    def _refuse(self, value: Any, nodes: list[dict[str, Any]]) -> list[_Refusal]:
+    def _refuse(self, value: Any, came: Any, shape: Shape) -> list[_Refusal]:
         if isinstance(value, dict):
-            return self._group_errors(value, nodes)
+            # A field that only another shape of the group shows is none of this one's.
+            hidden = {name for node in shape.nodes for name in hidden_fields(fields_of(node), came)} if came else set()
+            return self._group_errors({name: value[name] for name in value if name not in hidden}, came, shape)
         if isinstance(value, list):
-            items = ((place, self.errors(item, self._fields.within(nodes, place))) for place, item in enumerate(value))
+            items = (
+                (place, self.errors(item, came and came[place], *self._inside(shape, place)))
+                for place, item in enumerate(value)
+            )
             return [((place, *inner), kind, params) for place, found in items for inner, kind, params in found]
         the_date = _answer_date(value)
         if the_date is None:
             return []
-        bounds = (_date_bounds_error(stated, the_date) for stated in statements(nodes) if _prop_is_date(stated))
+        bounds = (_date_bounds_error(way, the_date) for way in _stated(shape) if _prop_is_date(way))
         return [((), *error) for error in bounds if error is not None][:1]
 
-    def _group_errors(self, group: dict[str, Any], nodes: list[dict[str, Any]]) -> list[_Refusal]:
-        declared = dict.fromkeys(name for node in nodes for name in fields_of(node) if name in group)
+    def _inside(self, shape: Shape, step: str | int) -> tuple[list[Any], list[Any]]:
+        # The schemas of what stands at ``step`` of a value of ``shape``, and those beside it.
+        return self._fields.within(shape.nodes, step), self._fields.within(shape.beside, step)
+
+    def _group_errors(self, group: dict[str, Any], came: Any, shape: Shape) -> list[_Refusal]:
+        declared = dict.fromkeys(name for node in shape.nodes for name in fields_of(node) if name in group)
         names = [*declared, *(name for name in group if name not in declared)]
-        stated = {name: self._stated(group[name], self._fields.within(nodes, name)) for name in names}
-        properties = {name: ways[0] for name, ways in stated.items() if ways}
+        properties = {name: self._first_stated(group[name], *self._inside(shape, name)) for name in names}
+
+        def refuse_range(name: str, end: Shape) -> list[_Refusal]:
+            ranges = (_range_error(name, way, group, properties) for way in _stated(end) if _prop_is_date(way))
+            broken: list[_Refusal] = [((field,), kind, params) for field, kind, params in filter(None, ranges)]
+            return broken[:1]
+
         errors: list[_Refusal] = []
         for name in names:
-            inner = self.errors(group[name], self._fields.within(nodes, name))
+            described = self._inside(shape, name)
+            inner = self.errors(group[name], came and came[name], *described)
             if inner:
                 errors.extend(((name, *place), kind, params) for place, kind, params in inner)
                 continue
-            ranges = (_range_error(name, way, group, properties) for way in stated[name] if _prop_is_date(way))
-            errors.extend([((error[0],), *error[1:]) for error in ranges if error is not None][:1])
+            reading = self._fields.reading(group[name], *described)
+            errors.extend(self._fields.refused(group[name], reading, lambda _, end, name=name: refuse_range(name, end)))
         return errors
 
-    def _stated(self, value: Any, schemas: list[Any]) -> list[dict[str, Any]]:
-        # The ways the field that holds ``value`` is stated in its shape.
-        readings = self._fields.readings(value, self._fields.parts(schemas, chosen=False))
-        return [way for reading in readings[:1] for way in statements(reading)]
+    def _first_stated(self, value: Any, schemas: list[Any], beside: list[Any]) -> dict[str, Any]:
+        # The field that holds ``value`` as it is first stated, by what stands beside it where nothing else does.
+        return next(iter(_stated(self._fields.reading(value, schemas or beside, beside).shape)), {})
 
 
-def date_refusals(schema: dict[str, Any], answer: dict[str, Any]) -> list[_Refusal]:
+def _stated(shape: Shape) -> list[dict[str, Any]]:
+    # The ways the ``shape`` of a value states it.
+    return [with_words(way, shape.beside) for way in statements(shape.nodes)]
+
+
+def date_refusals(
+    schema: dict[str, Any], answer: dict[str, Any], *, came: dict[str, Any] | None = None
+) -> list[_Refusal]:
     """Every platform date constraint ``answer`` breaks, in schema order, as ``(place, kind, params)``.
 
     For each date in the answer, at any depth: the value must fall within its field's
@@ -250,12 +281,13 @@ def date_refusals(schema: dict[str, Any], answer: dict[str, Any]) -> list[_Refus
     placed on the END's time field (``by: "time"``). A value that is not a date
     is left to the schema's own ``format`` check. ``place`` is the path of the field, or of a list's item, in
     the answer; the rest is the first broken constraint there, its :class:`FormShapeKind` and the bound it
-    names. Raises ``ValueError`` for an answer nested too deeply.
+    names. ``came`` is the answer before its hidden fields left it: where a group may have one of several shapes,
+    a field counts only for those that show it. Raises ``ValueError`` for an answer nested too deeply.
     """
     if not holds(schema, _has_date_rule):
         return []
     try:
-        return _DateRules(schema).errors(answer, [schema])
+        return _DateRules(schema).errors(answer, came, [schema], [])
     except RecursionError as exc:
         raise ValueError("answer nests too deeply to check") from exc
 
@@ -285,10 +317,12 @@ def send_options(data: Any) -> dict[str, Any]:
 
 
 def required_names(schema: dict[str, Any], properties: dict[str, Any]) -> list[str]:
-    """The required fields: the names ``schema`` lists, and in draft-03 each property that says so itself."""
-    listed = schema.get("required")
+    """The required fields: the names ``schema`` and what it joins list, and in draft-03 each property that says so."""
+    lists = [part.get("required") for part in FormFields(schema).parts([schema], chosen=False)]
     on_property = [name for name, prop in properties.items() if isinstance(prop, dict) and prop.get("required") is True]
-    return [str(name) for name in [*(listed if isinstance(listed, list) else []), *on_property]]
+    return [
+        str(name) for name in [*(name for listed in lists if isinstance(listed, list) for name in listed), *on_property]
+    ]
 
 
 def _with_keywords(field: dict[str, Any], keywords: dict[str, Any], conjunction: str) -> dict[str, Any]:
@@ -361,7 +395,7 @@ def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()
     choice_set = {str(name) for name in (choices or ())}
     if holds(schema, _names_its_choices):
         fields = FormShapes(schema, lambda _: False)
-        schema = fields.rewritten(lambda nodes: ((node, _judged_by_values(node)) for node in nodes))
+        schema = fields.rewritten(lambda shape: ((node, _judged_by_values(node)) for node in shape.nodes))
     properties = schema.get("properties")
     if not isinstance(properties, dict) or not (options or choice_set):
         return schema

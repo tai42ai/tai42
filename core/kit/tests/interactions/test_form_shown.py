@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from tai42_kit.interactions import entered_form, shown_values
-from tai42_kit.interactions.form_fields import FormFields
+from tai42_kit.interactions.form_values import FormValues
 
 _TEXT = {"type": "string"}
 
@@ -70,9 +70,29 @@ def test_values_of_a_form_that_hides_nothing_stand() -> None:
 
 
 def test_a_field_is_labelled_by_its_own_title() -> None:
-    fields = FormFields(_group(g={**_group(rows={"type": "array", "items": _HIDING, "title": "Rows"}), "title": "G"}))
-    assert fields.label(("g",)) == "G"
-    assert fields.label(("g", "rows", 0)) == "Rows"
-    assert fields.label(("g", "rows", 0, "note")) == "Note"
-    assert fields.label(("g", "rows", 0, "k")) is None
-    assert fields.label(("gone",)) is None
+    rows = {"type": "array", "items": _HIDING, "title": "Rows"}
+    fields = FormValues(_group(g={**_group(rows=rows), "title": "G"}), lambda node: "title" in node)
+    values = {"g": {"rows": [{"k": "a", "note": "x"}]}}
+    assert fields.label(values, ("g",)) == "G"
+    assert fields.label(values, ("g", "rows", 0)) == "Rows"
+    assert fields.label(values, ("g", "rows", 0, "note")) == "Note"
+    assert fields.label(values, ("g", "rows", 0, "k")) is None
+    assert fields.label(values, ("gone",)) is None
+
+
+def test_a_field_is_labelled_as_the_shape_its_value_has_titles_it() -> None:
+    def shape(kind: str, title: str) -> dict[str, Any]:
+        return _group(kind={"const": kind}, d={**_TEXT, "title": title})
+
+    fields = FormValues(_group(g={"oneOf": [shape("a", "Start"), shape("b", "End")]}), lambda n: "title" in n)
+    assert fields.label({"g": {"kind": "a", "d": "x"}}, ("g", "d")) == "Start"
+    assert fields.label({"g": {"kind": "b", "d": "x"}}, ("g", "d")) == "End"
+    assert fields.label({"g": {"d": "x"}}, ("g", "d")) is None
+
+
+def test_two_choices_of_a_group_hide_a_field_together() -> None:
+    either = [_group(a=_TEXT, more=_when("a")), _group(b=_TEXT, more=_when("a"))]
+    schema = _group(
+        g={**_group(k=_TEXT), "allOf": [{"anyOf": either}, {"anyOf": [_group(n=_when("a")), _group(m=_TEXT)]}]}
+    )
+    assert shown_values(schema, {"g": {"k": "b", "more": "x", "n": "y"}}) == {"g": {"k": "b", "n": "y"}}

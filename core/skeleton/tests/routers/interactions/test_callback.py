@@ -125,6 +125,18 @@ async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
     assert body["retry_in_place"] is True
 
 
+@pytest.mark.parametrize(("words", "row"), [({"no_items": "None"}, "Item 2"), ({"item_label": "Entry {n}"}, "Entry 2")])
+async def test_post_form_answer_refused_in_a_list_names_the_row(wired, words, row):
+    names = {"type": "array", "items": {"type": "string", "maxLength": 3}}
+    payload = {"schema": {"type": "object", "properties": {"names": names}}}
+    await _seed_form_payload(wired, format_payload={**payload, "wording": {"form": {"fields": {"names": words}}}})
+    body = b'{"answer": {"names": ["a", "long"]}}'
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+    assert resp.status_code == 400
+    assert response_json(resp)["error"] == f"{row}: Enter at most 3 characters"
+    assert response_json(resp)["field"] == "names"
+
+
 async def test_post_form_answer_reads_a_clock_time_in_the_questions_zone(wired):
     schema = {"type": "object", "properties": {"at": {"type": "string", "format": "date-time"}}}
     await _seed_form(wired, schema=schema, time_zone="Europe/Paris")

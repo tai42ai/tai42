@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import cached_property
-from typing import Any
+from typing import Any, NamedTuple
 
 from jsonschema import ValidationError
 from jsonschema.protocols import Validator
 from jsonschema.validators import extend
 
-from tai42_kit.interactions.form_fields import FormShapes, fields_of
+from tai42_kit.interactions.form_fields import FormShapes, Shape, fields_of
 from tai42_kit.interactions.form_vocabulary import hidden_fields
-from tai42_kit.utils.data.json_schema_util import check_schema_rules, schema_validator
+from tai42_kit.utils.data.json_schema_util import schema_validator
 
 
 def _shown_only(dialect: type[Validator]) -> type[Validator]:
@@ -47,48 +47,120 @@ def _agreed(value: Any, read: list[Any]) -> Any:
     return value
 
 
+class Reading(NamedTuple):
+    """How a form describes one value: the ``shape`` it surely has and, for each choice it leaves open, its shapes."""
+
+    shape: Shape
+    choices: list[list[Reading]]
+
+
+def _shapes_of(reading: Reading) -> list[Shape]:
+    # Every shape a value may have by its ``reading``.
+    shapes = [shape for choice in reading.choices for inner in choice for shape in _shapes_of(inner)]
+    return shapes or [reading.shape]
+
+
+def _first_title(nodes: list[dict[str, Any]]) -> str | None:
+    titles = (node.get("title") for node in nodes)
+    return next((title for title in titles if isinstance(title, str) and title.strip()), None)
+
+
 class FormValues(FormShapes):
     """The values of a form at any depth by the nodes of the shape each has."""
 
+    def __init__(self, root: dict[str, Any], says: Callable[[dict[str, Any]], bool]) -> None:
+        """Hold the form's ``root`` schema and what tells one shape from another."""
+        super().__init__(root, says)
+        self._readings: dict[tuple[Any, ...], tuple[Any, Reading]] = {}
+
     @cached_property
     def _validator(self) -> Validator:
-        # A form may be read before anything checked it, and a value is judged only by a schema that holds.
-        check_schema_rules(self._root, self.dialect, subject="form schema")
-        return schema_validator(self._root, self.dialect)
+        return schema_validator(self.checked_root, self.dialect)
 
     @cached_property
     def _shown_validator(self) -> Validator:
         return schema_validator(self._root, _shown_only(self.dialect))
 
-    def readings(
-        self, value: Any, nodes: list[dict[str, Any]], taken: frozenset[int] = frozenset()
-    ) -> list[list[dict[str, Any]]]:
-        """The ``nodes`` with those of each shape ``value`` may have; ``taken`` are the choices it is in.
+    def reading(
+        self, value: Any, schemas: list[Any], beside: list[Any], taken: frozenset[int] = frozenset()
+    ) -> Reading:
+        """How the ``schemas`` describe ``value``; ``beside`` what else is said of it, ``taken`` the choices it is in.
 
         A choice's shapes are those the value fits, else those it fits but for the fields they hide, else the one
         it lacks nothing but fields of (:meth:`shape_order`), else those of its type.
         """
-        nodes, apart = self._joined(nodes)
-        readings = [nodes]
-        for choice in (choice for choice in apart if id(choice) not in taken):
-            inner = taken | {id(choice)}
-            shapes = [
-                shape
-                for member in self._fitting(value, choice, inner)
-                for shape in self.readings(value, self.parts([member], chosen=False), inner)
-            ]
-            readings = [[*reading, *shape] for reading in readings for shape in shapes]
-        return readings
+        key = (id(value), taken, tuple(map(id, schemas)), tuple(map(id, beside)))
+        if key not in self._readings:
+            read = self._reading(value, self.parts(schemas, chosen=False), self.parts(beside), taken)
+            self._readings[key] = value, read
+        return self._readings[key][1]
 
-    def refused(
-        self, value: Any, schemas: list[Any], refuse: Callable[[Any, list[dict[str, Any]]], list[Any]]
-    ) -> list[Any]:
-        """What ``refuse`` finds wrong with a ``value`` the ``schemas`` describe, by the nodes of its shape.
+    def _reading(
+        self, value: Any, nodes: list[dict[str, Any]], beside: list[dict[str, Any]], taken: frozenset[int]
+    ) -> Reading:
+        choices: list[list[Any]] = []
+        while True:
+            nodes, apart = self._joined(nodes)
+            fresh = [choice for choice in apart if id(choice) not in taken]
+            if not fresh:
+                break
+            for choice in fresh:
+                fitting = self._fitting(value, choice, taken | {id(choice)})
+                if len(fitting) == 1:
+                    nodes = [*nodes, *self.parts(fitting, chosen=False)]
+                else:
+                    choices.append(fitting)
+            taken |= set(map(id, fresh))
+        open_choices = [
+            [self._reading(value, [*nodes, *self.parts([member], chosen=False)], others, taken) for member in choice]
+            for choice, others in self._each(choices, beside)
+        ]
+        return Reading(Shape(nodes, beside), open_choices)
 
-        A value that may have several shapes is refused only when it is refused in each.
+    def refused(self, value: Any, reading: Reading, refuse: Callable[[Any, Shape], list[Any]]) -> list[Any]:
+        """What ``refuse`` finds wrong with a ``value`` by its ``reading``.
+
+        A choice left open refuses the value only when each of its shapes does; what they all find counts, else
+        what the first does. The choices of a value add up.
         """
-        found = [refuse(value, nodes) for nodes in self.readings(value, self.parts(schemas, chosen=False))]
-        return found[0] if found and all(found) else []
+        if not reading.choices:
+            return refuse(value, reading.shape)
+        faults: list[Any] = []
+        for choice in reading.choices:
+            found = [self.refused(value, shape, refuse) for shape in choice]
+            if all(found):
+                shared = [fault for fault in found[0] if all(fault in each for each in found)]
+                faults.extend(fault for fault in shared or found[0] if fault not in faults)
+        return faults
+
+    def label(self, value: Any, place: Sequence[str | int]) -> str | None:
+        """The title of the field at ``place`` in the form's ``value``, an item's that of its list.
+
+        None where it states none, or where the value's shapes leave open which one holds.
+        """
+        described: list[list[Any]] = [[self._root]]
+        titles: set[str] = set()
+        for step in place:
+            shapes = [shape for schemas in described for shape in _shapes_of(self.reading(value, schemas, []))]
+            described = [self.within(shape.nodes, step) for shape in shapes]
+            if not isinstance(step, str):
+                value = value[step]
+                continue
+            is_given = isinstance(value, Mapping) and step in value
+            value = value[step] if is_given else None
+            titles = {title for schemas in described for title in self._titles(value, schemas, is_given=is_given)}
+        return titles.pop() if len(titles) == 1 else None
+
+    def _titles(self, value: Any, schemas: list[Any], *, is_given: bool) -> set[str]:
+        # The title the ``schemas`` of a field state themselves, else that of each shape its ``value`` may have.
+        own = _first_title([schema for schema in schemas if isinstance(schema, dict)])
+        if own is not None:
+            return {own}
+        if not is_given:
+            shapes = [self.parts(schemas, chosen=False)]
+        else:
+            shapes = [shape.nodes for shape in _shapes_of(self.reading(value, schemas, []))]
+        return {title for title in map(_first_title, shapes) if title is not None}
 
     def judged(self, value: Any, member: Any, taken: frozenset[int]) -> Any:
         """The ``value`` as a ``member`` of a choice of shapes is judged on."""
@@ -119,6 +191,19 @@ class FormValues(FormShapes):
         return [list(validator.evolve(schema=member).iter_errors(value)) for value, member in shapes]
 
 
+def _joint(value: Any, read: list[Any]) -> Any:
+    # ``value`` as ``read`` by each of the choices it is in: what any of them changes is changed, and a field
+    # any of them leaves out is left out.
+    if len(read) == 1:
+        return read[0]
+    if isinstance(value, Mapping):
+        kept = [name for name in value if all(name in each for each in read)]
+        return {name: _joint(value[name], [each[name] for each in read]) for name in kept}
+    if isinstance(value, list):
+        return [_joint(held, [each[place] for each in read]) for place, held in enumerate(value)]
+    return next((each for each in read if each != value), value)
+
+
 class ReadValues(FormValues):
     """Reads the values of a form at any depth, each by the shape it has once it is read."""
 
@@ -135,13 +220,19 @@ class ReadValues(FormValues):
             return value
         key = (id(value), taken, *map(id, schemas))
         if key not in self._read:
-            read = [self._read_by(value, reading) for reading in self.readings(value, nodes, taken)]
-            self._read[key] = value, _agreed(value, read)
+            self._read[key] = value, self._read_as(value, self.reading(value, schemas, [], taken))
         return self._read[key][1]
 
     def judged(self, value: Any, member: Any, taken: frozenset[int]) -> Any:
         """The ``value`` as the shape ``member`` reads it."""
         return self.value(value, [member], taken)
+
+    def _read_as(self, value: Any, reading: Reading) -> Any:
+        if not reading.choices:
+            return self._read_by(value, reading.shape.nodes)
+        return _joint(
+            value, [_agreed(value, [self._read_as(value, one) for one in choice]) for choice in reading.choices]
+        )
 
     def _read_by(self, value: Any, nodes: list[dict[str, Any]]) -> Any:
         if isinstance(value, Mapping):
