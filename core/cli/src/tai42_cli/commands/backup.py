@@ -89,6 +89,8 @@ def import_backup(
     Example: ``tai backup import backup.json --section access_control``
 
     After the report, each line a section carries for its reader is printed after the section's name.
+
+    When any selected section reports an error, the command still prints all of this and exits 1.
     """
     ctx_obj = app_context(ctx)
     document = parse_json_value(read_text_file(file, param_hint="FILE"), param_hint="FILE")
@@ -99,3 +101,5 @@ def import_backup(
         for name, report in data["sections"].items():
             for note in report["notes"]:
                 write_text(f"{name}: {note}")
+    if not data["ok"]:
+        raise typer.Exit(code=1)
