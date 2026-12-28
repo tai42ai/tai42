@@ -5187,7 +5187,7 @@ wheels = [
 
 [[package]]
 name = "tai42-accounts-postgres"
-version = "13.0.2"
+version = "13.0.3"
 source = { editable = "plugins/accounts-postgres" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -5223,7 +5223,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-agents"
-version = "20.0.2"
+version = "20.0.3"
 source = { editable = "plugins/agents" }
 dependencies = [
     { name = "pydantic" },
@@ -5263,7 +5263,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-backend-arq"
-version = "15.1.0"
+version = "15.2.0"
 source = { editable = "plugins/backend-arq" }
 dependencies = [
     { name = "arq" },
@@ -5314,7 +5314,7 @@ dev = [
 
 [[package]]
 name = "tai42-backend-celery"
-version = "15.1.0"
+version = "15.1.1"
 source = { editable = "plugins/backend-celery" }
 dependencies = [
     { name = "celery" },
@@ -5375,7 +5375,7 @@ dev = [
 
 [[package]]
 name = "tai42-backend-rq"
-version = "15.0.2"
+version = "15.0.3"
 source = { editable = "plugins/backend-rq" }
 dependencies = [
     { name = "click" },
@@ -5430,7 +5430,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-slack"
-version = "18.1.0"
+version = "18.1.1"
 source = { editable = "plugins/channel-slack" }
 dependencies = [
     { name = "httpx" },
@@ -5475,7 +5475,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-telegram"
-version = "17.1.0"
+version = "17.1.1"
 source = { editable = "plugins/channel-telegram" }
 dependencies = [
     { name = "httpx" },
@@ -5520,7 +5520,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-twilio"
-version = "15.0.2"
+version = "15.0.3"
 source = { editable = "plugins/channel-twilio" }
 dependencies = [
     { name = "httpx" },
@@ -5565,7 +5565,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-web"
-version = "23.1.0"
+version = "23.2.0"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "httpx" },
@@ -5610,7 +5610,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-whatsapp"
-version = "25.1.0"
+version = "25.2.0"
 source = { editable = "plugins/channel-whatsapp" }
 dependencies = [
     { name = "cryptography" },
@@ -5657,7 +5657,7 @@ dev = [
 
 [[package]]
 name = "tai42-cli"
-version = "34.1.0"
+version = "34.2.0"
 source = { editable = "core/cli" }
 dependencies = [
     { name = "click" },
@@ -5737,7 +5737,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-e2e"
-version = "43.1.0"
+version = "43.2.0"
 source = { editable = "e2e" }
 dependencies = [
     { name = "aiosqlite" },
@@ -5862,7 +5862,7 @@ dev = [
 
 [[package]]
 name = "tai42-identity-redis"
-version = "8.0.2"
+version = "8.0.3"
 source = { editable = "plugins/identity-redis" }
 dependencies = [
     { name = "tai42-contract" },
@@ -5896,7 +5896,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-kit"
-version = "40.0.0"
+version = "40.1.0"
 source = { editable = "core/kit" }
 dependencies = [
     { name = "annotated-types" },
@@ -6185,7 +6185,7 @@ wheels = [
 
 [[package]]
 name = "tai42-monitoring-langfuse"
-version = "10.0.2"
+version = "10.1.0"
 source = { editable = "plugins/monitoring-langfuse" }
 dependencies = [
     { name = "httpx" },
@@ -6230,7 +6230,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-docker"
-version = "6.0.2"
+version = "6.0.3"
 source = { editable = "plugins/sandbox-docker" }
 dependencies = [
     { name = "aiodocker" },
@@ -6279,7 +6279,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-local"
-version = "5.0.2"
+version = "5.0.3"
 source = { editable = "plugins/sandbox-local" }
 dependencies = [
     { name = "pydantic" },
@@ -6322,7 +6322,7 @@ dev = [
 
 [[package]]
 name = "tai42-skeleton"
-version = "66.0.0"
+version = "66.1.0"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
@@ -6487,7 +6487,7 @@ provides-extras = ["toolbox", "files", "dev"]
 
 [[package]]
 name = "tai42-storage-github"
-version = "7.0.2"
+version = "7.0.3"
 source = { editable = "plugins/storage-github" }
 dependencies = [
     { name = "httpx" },
@@ -6530,7 +6530,7 @@ dev = [
 
 [[package]]
 name = "tai42-storage-local"
-version = "9.0.2"
+version = "9.0.3"
 source = { editable = "plugins/storage-local" }
 dependencies = [
     { name = "aiofiles" },
@@ -6571,7 +6571,7 @@ dev = [
 
 [[package]]
 name = "tai42-storage-s3"
-version = "8.0.2"
+version = "8.0.3"
 source = { editable = "plugins/storage-s3" }
 dependencies = [
     { name = "aioboto3" },
@@ -6618,7 +6618,7 @@ dev = [
 
 [[package]]
 name = "tai42-toolbox"
-version = "9.1.0"
+version = "9.2.0"
 source = { editable = "plugins/toolbox" }
 dependencies = [
     { name = "fastmcp" },
@@ -6700,7 +6700,7 @@ docs = [
 
 [[package]]
 name = "tai42-tools-github"
-version = "5.0.2"
+version = "5.0.3"
 source = { editable = "plugins/tools-github" }
 dependencies = [
     { name = "pydantic" },
@@ -6736,7 +6736,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-stripe"
-version = "7.0.2"
+version = "7.0.3"
 source = { editable = "plugins/tools-stripe" }
 dependencies = [
     { name = "pydantic" },
@@ -6772,7 +6772,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-twilio"
-version = "5.0.2"
+version = "5.0.3"
 source = { editable = "plugins/tools-twilio" }
 dependencies = [
     { name = "pydantic" },
@@ -6808,7 +6808,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-whatsapp"
-version = "5.0.2"
+version = "5.0.3"
 source = { editable = "plugins/tools-whatsapp" }
 dependencies = [
     { name = "pydantic" },

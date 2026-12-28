@@ -29,7 +29,7 @@ dependencies = [
     "tai42-contract>=42.1,<43",
     # HttpxClient (pooled outbound HTTP), RedisClient (correlation store),
     # TaiBaseSettings + the settings cache registry. [redis] pulls redis-py.
-    "tai42-kit[redis]>=40.0,<41",
+    "tai42-kit[redis]>=40.1,<41",
     # Imported directly (transport error types + Basic-auth request building).
     "httpx>=0.28",
     # The inbound route imports it directly (Request/Response handler types).

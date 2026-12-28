@@ -34,7 +34,7 @@ dependencies = [
     # (prefork) or in-process job (solo/gevent), and `tai42_kit.backend`
     # (ManagedBackend + BackendDispatchSettings).
     # The release rewrites the kit floor.
-    "tai42-kit[jq]>=40.0,<41",
+    "tai42-kit[jq]>=40.1,<41",
     # The broker stack: RQ workers/queues, the recurring-job scheduler (beat),
     # and the web dashboard.
     "rq~=2.12.0",

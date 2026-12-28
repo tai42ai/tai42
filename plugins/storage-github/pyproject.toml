@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=42.1,<43",
     # Pooled clients + settings primitives (PooledClient, TaiBaseSettings, cache).
-    "tai42-kit>=40.0,<41",
+    "tai42-kit>=40.1,<41",
     "httpx>=0.28",
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=42.1,<43",
     # PooledClient + TaiBaseSettings + the settings cache registry.
-    "tai42-kit>=40.0,<41",
+    "tai42-kit>=40.1,<41",
     # The async S3 driver and its config/exception types (imported directly).
     "aioboto3>=15,<16",
     # The client's config and HTTP session classes (imported directly).
