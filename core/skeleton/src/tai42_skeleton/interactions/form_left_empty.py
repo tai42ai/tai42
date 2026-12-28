@@ -59,7 +59,7 @@ def asked_faults(
     shapes is judged as it is written, ``required`` telling them apart. Where none fits, the shape is picked among
     those refused by nothing but required fields and what stands under hidden ones: the one refusing the fewest
     values, then declaring the most of the fields that came on the object it is chosen for, then missing the
-    fewest, then the first.
+    fewest shown fields, then the first.
     Whether a missing field is hidden is said by the condition of the schema that demands it; where that one does
     not declare the field, by any that describes the object. Of a ``prefill``, what a hidden field holds is judged.
     """
@@ -75,10 +75,13 @@ def _shape_of(fault: ValidationError) -> int | None:
 
 class _Lack(NamedTuple):
     # What a fault, or a shape's faults together, find missing: how many values under hidden fields are refused,
-    # how many required fields are not given, and whether something of it is asked for.
+    # and where the required fields stand that are shown and not given. Something of it is asked for where one is.
     refused: int
-    missing: int
-    asked: bool
+    missing: frozenset[tuple[str | int, ...]]
+
+    @property
+    def asked(self) -> bool:
+        return bool(self.missing)
 
 
 class _Asking:
@@ -93,7 +96,7 @@ class _Asking:
         # another kind than a required field not given.
         found = self._missing(fault)
         if not self._prefill and self._reader.hides(held, shape, fault.relative_path):
-            return _Lack(1, 0, asked=False) if found is None else found._replace(asked=False)
+            return _Lack(1, frozenset()) if found is None else found._replace(missing=frozenset())
         return found
 
     def told(self, fault: ValidationError) -> ValidationError:
@@ -113,7 +116,8 @@ class _Asking:
         if fault.validator == "required":
             # Draft-03's stands on the property, whose name ends its path.
             names = [n for n in rule if n not in fault.instance] if isinstance(rule, list) else [fault.path[-1]]
-            return _Lack(0, 1, any(_shows(fault, str(name)) for name in names))
+            path = tuple(fault.absolute_path)
+            return _Lack(0, frozenset((*path, name) for name in names if _shows(fault, str(name))))
         if fault.validator not in ("oneOf", "anyOf"):
             return None
         of_shape: dict[int, list[_Lack | None]] = {}
@@ -128,9 +132,8 @@ class _Asking:
             missing = [lack for lack in lacks if lack is not None]
             if len(missing) < len(lacks):
                 continue
-            refused, counts, asked = zip(*missing, strict=True)
-            lack = _Lack(sum(refused), sum(counts), any(asked))
-            order = self._reader.shape_order(rule[index], came, refused=lack.refused, missing=lack.missing)
+            lack = _Lack(sum(lack.refused for lack in missing), frozenset().union(*(lack.missing for lack in missing)))
+            order = self._reader.shape_order(rule[index], came, refused=lack.refused, missing=len(lack.missing))
             fitting.append((order, lack))
         return min(fitting, key=lambda shape: shape[0])[1] if fitting else None
 

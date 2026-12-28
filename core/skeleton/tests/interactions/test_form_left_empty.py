@@ -6,10 +6,13 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
+from tai42_kit.interactions.form_fields import FormFields
 from tai42_kit.interactions.form_vocabulary import hidden_fields
 
 from tai42_skeleton.interactions import form_left_empty
 from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.form_left_empty import asked_faults
+from tai42_skeleton.interactions.form_schema import form_schema_validator
 from tai42_skeleton.interactions.form_shapes import form_shape_errors, prefilled_shape_errors
 
 _TEXT = {"type": "string"}
@@ -275,8 +278,12 @@ def _held_group(group: dict[str, Any], home: dict[str, Any], *, rows: bool) -> t
         ({"oneOf": _LONG_AND_SHORT}, {"k": "x"}),
         ({"anyOf": _LONG_AND_SHORT}, {"k": "x"}),
         ({"not": _LONG_AND_SHORT[0]}, {"k": "x"}),
-        ({"oneOf": _WAYS}, {"how": "phone"}),
-        ({"anyOf": _WAYS}, {"how": "phone"}),
+        *(
+            ({choice: _WAYS[::order]}, {"how": how})
+            for choice in ("oneOf", "anyOf")
+            for order in (1, -1)
+            for how in ("mail", "phone")
+        ),
         (_ASKING_IF, {"k": "x"}),
         (_ASKING_IF, {"k": "o", "why": "y", "more": "z"}),
     ],
@@ -291,17 +298,89 @@ def test_a_rightly_filled_group_is_taken_where_required_tells_its_shapes_apart(
 
 @pytest.mark.parametrize("rows", [False, True])
 @pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("order", [1, -1])
 @pytest.mark.parametrize(
-    "home",
-    [{"how": "mail"}, {"how": "mail", "email": ""}, {"how": "phone", "number": ""}, {"how": "phone", "note": "x"}],
+    "home", [{"how": "mail", "email": ""}, {"how": "phone", "number": ""}, {"how": "phone", "note": "x"}]
 )
 def test_a_shown_field_missing_from_the_shape_an_answer_is_in_is_refused(
-    choice: str, home: dict[str, Any], rows: bool
+    home: dict[str, Any], order: int, choice: str, rows: bool
 ) -> None:
-    schema, answer = _held_group({choice: _WAYS}, home, rows=rows)
+    schema, answer = _held_group({choice: _WAYS[::order]}, home, rows=rows)
     with pytest.raises(AnswerMismatchError) as refused:
         check_answer(_question(schema), answer)
     assert refused.value.field == "home"
+
+
+_CALL = _object({"how": _TEXT, "number": _TEXT}, required=["number"])
+_FOR_MAIL = {**_TEXT, "visibleWhen": {"field": "how", "equals": "mail"}}
+_MAIL = _object({"how": _TEXT, "address": _FOR_MAIL}, required=["address"])
+_STANDING: dict[str, Any] = {
+    "the form": (lambda way: {"type": "object", **way}, lambda values: values),
+    "a group": (lambda way: _object({"home": way}), lambda values: {"home": values}),
+    "a row": (lambda way: _object({"home": {"type": "array", "items": way}}), lambda values: {"home": [values]}),
+    "an optional group": (
+        lambda way: _object({"home": {"anyOf": [way, {"type": "null"}]}}),
+        lambda values: {"home": values},
+    ),
+}
+
+
+@pytest.mark.parametrize("where", _STANDING)
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("shapes", [[_CALL, _MAIL], [_MAIL, _CALL]], ids=["hidden last", "hidden first"])
+def test_a_hidden_field_does_not_count_as_missing_when_the_shape_is_picked(
+    shapes: list[dict[str, Any]], choice: str, where: str
+) -> None:
+    form, answer = _STANDING[where]
+    question = _question(form({choice: shapes}))
+    for values in ({"how": "other"}, {"how": "mail", "address": "a"}, {"how": "call", "number": "1"}):
+        assert check_answer(question, answer(values)) == answer(values)
+        assert prefilled_shape_errors(_prefilled(form({choice: shapes}), answer(values))) == []
+    for values in ({"how": "mail"}, {"how": "other", "number": ""}):
+        with pytest.raises(AnswerMismatchError):
+            check_answer(question, answer(values))
+
+
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("is_first", [False, True])
+def test_a_hidden_field_does_not_count_as_missing_in_a_shape_inside_a_shape(is_first: bool, choice: str) -> None:
+    other = _object({"how": _TEXT, "size": _TEXT}, required=["size"])
+    inner = {choice: [_CALL, _MAIL]}
+    question = _question(_object({"home": {choice: [inner, other] if is_first else [other, inner]}}))
+    assert check_answer(question, {"home": {"how": "other"}}) == {"home": {"how": "other"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"how": "mail"}})
+
+
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("is_first", [False, True])
+def test_a_field_missing_under_a_hidden_group_does_not_count_when_the_shape_is_picked(
+    is_first: bool, choice: str
+) -> None:
+    box = _object({"address": _TEXT}, required=["address"], visibleWhen={"field": "how", "equals": "mail"})
+    boxed = _object({"how": _TEXT, "box": box})
+    plain = _object({"how": _TEXT, "box": {"type": "object"}, "number": _TEXT}, required=["number"])
+    question = _question(_object({"home": {choice: [boxed, plain] if is_first else [plain, boxed]}}))
+    assert form_shape_errors(question, {"home": {"how": "other", "box": {}}}) == []
+    assert form_shape_errors(question, {"home": {"how": "mail", "box": {}}}) != []
+
+
+def test_each_missing_field_that_is_shown_counts_once_when_the_shape_is_picked(monkeypatch: pytest.MonkeyPatch) -> None:
+    counted: list[int] = []
+    order_of = FormFields.shape_order
+
+    def counting(self: FormFields, shape: Any, came: Any, *, refused: int, missing: int) -> tuple[int, int, int]:
+        counted.append(missing)
+        return order_of(self, shape, came, refused=refused, missing=missing)
+
+    monkeypatch.setattr(FormFields, "shape_order", counting)
+    fields = {"how": _TEXT, "a": _TEXT, "b": _TEXT, "address": _FOR_MAIL}
+    shapes = [_object(fields, required=required) for required in (["a", "b"], ["a", "address"], ["address"])]
+    answer = {"home": {"how": "other"}}
+    schema = _object({"home": {"anyOf": shapes}})
+    missing = list(form_schema_validator(schema)(schema).iter_errors(answer))
+    assert asked_faults(missing, answer, schema) == []
+    assert counted == [2, 1, 0]
 
 
 def test_the_shape_its_kind_names_does_not_ask_for_the_field_it_hides() -> None:
