@@ -3295,6 +3295,97 @@ def test_a_readback_line_over_the_text_body_cap_is_refused_at_build():
     build_form_flow(_READBACK_SCHEMA, _READBACK_PAGES, boolean_words={"agree": ("x" * 4089, "No")})
 
 
+def _review_of_conditional(
+    agree: dict, *groups: tuple[str, ...], reactions: dict | None = None, **fields: dict
+) -> dict:
+    schema = {"type": "object", "properties": {**fields, "agree": {"type": "boolean", "title": "Agree", **agree}}}
+    pages = [*_keypad_pages(*groups), {"title": "Review", "elements": [], "kind": "review"}]
+    return build_form_flow(schema, pages, reactions=reactions)[0]["screens"][-1]
+
+
+_AGREE_LINES = [
+    {"type": "TextBody", "text": "Agree: Yes", "visible": "${data.agree__val}"},
+    {"type": "TextBody", "text": "Agree: No", "visible": "`${data.agree__val} == false`"},
+]
+_SHOWN_FOR_ANA = {"visibleWhen": {"field": "owner", "equals": "Ana"}}
+
+
+@pytest.mark.parametrize(
+    ("groups", "condition"),
+    [
+        ((("owner", "agree"),), "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.agree__when_0}"),
+        ((("owner",), ("agree",)), "${screen.SCREEN_B.data.owner__val} == ${screen.SCREEN_B.data.agree__when_0}"),
+    ],
+)
+def test_a_review_page_draws_a_conditional_booleans_line_only_when_its_page_showed_it(groups, condition: str):
+    review = _review_of_conditional(_SHOWN_FOR_ANA, *groups, owner={"type": "string"})
+    assert review["layout"]["children"][1] == {"type": "If", "condition": condition, "then": _AGREE_LINES}
+
+
+@pytest.mark.parametrize(
+    ("groups", "owner"),
+    [((("owner", "agree"),), "SCREEN_A.form.owner"), ((("owner",), ("agree",)), "SCREEN_B.data.owner__val")],
+)
+def test_a_booleans_review_line_asks_whether_the_field_that_showed_it_was_filled(groups, owner: str):
+    filled = {"visibleWhen": {"field": "owner", "notEmpty": True}}
+    review = _review_of_conditional(filled, *groups, owner={"type": "string"})
+    condition = f"${{screen.{owner}}} != ''"
+    assert review["layout"]["children"][1] == {"type": "If", "condition": condition, "then": _AGREE_LINES}
+
+
+def test_the_review_line_of_a_boolean_under_radio_is_left_out_with_its_question():
+    review = _review_of_conditional(
+        {**_SHOWN_FOR_ANA, "control": "radio"}, ("owner", "agree"), owner={"type": "string"}
+    )
+    shown = review["layout"]["children"][1]
+    assert shown["condition"] == "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.agree__when_0}"
+    assert "else" not in shown
+    assert [(line["text"], line["visible"]) for line in shown["then"]] == [
+        ("Agree: Yes", "`${data.agree__val} == 'true'`"),
+        ("Agree: No", "`${data.agree__val} == 'false'`"),
+        ("Agree: ", "`${data.agree__val} == ''`"),
+    ]
+
+
+@pytest.mark.parametrize(("control", "count"), [({}, 2), ({"control": "radio"}, 3)])
+def test_the_review_line_of_a_boolean_at_the_end_of_a_chain_nests_only_its_pages_ifs(control: dict, count: int):
+    # Meta nests three Ifs at most, and refuses these comparisons joined by ``&&``.
+    review = _review_of_conditional(
+        {**control, "visibleWhen": {"field": "n", "notEmpty": True}},
+        ("owner", "team", "n", "agree"),
+        owner={"type": "string"},
+        team={"type": "string", **_SHOWN_FOR_ANA},
+        n={"type": "integer", "visibleWhen": {"field": "team", "notEmpty": True}},
+    )
+    nodes, conditions = [review["layout"]["children"][-2]], []
+    while nodes[0]["type"] == "If":
+        [node] = nodes
+        conditions.append(node["condition"])
+        nodes = node["then"]
+    n = "${screen.SCREEN_A.form.n}"
+    assert conditions == [
+        "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.team__when_0}",
+        "${screen.SCREEN_A.form.team} != ''",
+        f"({n} >= 0) || ({n} < 0)",
+    ]
+    assert [node["type"] for node in nodes] == ["TextBody"] * count
+    assert all(node["visible"] for node in nodes)
+
+
+def test_the_review_of_an_endpoint_driven_form_compares_a_number_as_its_own_page_did():
+    # The carrier of the number is a text there, and Meta refuses a comparison of two kinds.
+    review = _review_of_conditional(
+        {"visibleWhen": {"field": "n", "equals": 3}},
+        ("n", "agree"),
+        reactions={"field_changed": [], "page_advanced": ["0"], "submitted": False, "choices": []},
+        n={"type": "integer"},
+    )
+    assert review["data"]["n__val"]["type"] == "string"
+    assert review["layout"]["children"][1]["condition"] == (
+        "${screen.SCREEN_A.form.n} == ${screen.SCREEN_A.data.agree__when_0}"
+    )
+
+
 _LINED_SCHEMA = {
     "type": "object",
     "properties": {

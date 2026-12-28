@@ -147,6 +147,7 @@ from tai42_channel_whatsapp.flows_visibility import (
     emit_field_variants,
     form_case_names,
     form_ref,
+    is_split,
     screen_field_variants,
 )
 
@@ -220,6 +221,30 @@ def _number_refs(index: int, fields_by_screen: list[list[str]], spec: RenderSpec
         if name in spec.uncarried
     }
     return {**earlier, **own}
+
+
+def _shown_conditions(index: int, fields_by_screen: list[list[str]], spec: RenderSpec) -> dict[str, list[str]]:
+    """The conditions under which its own screen drew each conditional field of the screens before ``index``.
+
+    They are those of that screen's nested ``If`` nodes, outermost first, and read what those read, in place
+    (``${screen.<SCREEN>.…}``). A field drawn whatever the answers has none, nor has one drawn as several
+    per-case controls.
+    """
+    shown: dict[str, list[str]] = {}
+    earlier: list[str] = []
+    for page, fields in enumerate(fields_by_screen[:index]):
+        refs = _number_refs(page, fields_by_screen, spec)
+        for name, variants in screen_field_variants(fields, earlier, spec.properties, spec.names, refs).items():
+            conditions = variants[0][1]
+            if is_split(variants) or not conditions:
+                continue
+            own = f"${{screen.{page_screen_id(page)}."
+            shown[name] = [
+                condition.replace("${form.", f"{own}form.").replace("${data.", f"{own}data.")
+                for condition in conditions
+            ]
+        earlier = [*earlier, *fields]
+    return shown
 
 
 def _validate_object_schema(schema: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
@@ -525,7 +550,11 @@ def _build_form_screen(
                 component, name, this_fields, earlier_fields, spec.names, variants, spec.range_merges, screen_data
             )
         components.extend(emit_field_variants(component, variants[name], caption))
-    readback = review_readback(earlier_fields, spec, number_refs) if page.get("kind") == "review" else []
+    readback = (
+        review_readback(earlier_fields, spec, _shown_conditions(index, fields_by_screen, spec), number_refs)
+        if page.get("kind") == "review"
+        else []
+    )
     footer = (
         _terminal_footer(this_fields, earlier_fields, spec, variants, button_label, screen_data, number_refs)
         if is_terminal

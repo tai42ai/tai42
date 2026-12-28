@@ -203,7 +203,7 @@ image, each static or a reaction-filled slot) render ahead of its inputs, a
 field is drawn as its own control again, disabled, showing the picks by name; a review of more than Meta's 50 components on a
 screen is refused before anything is sent; every other field is a line of text, and a boolean reads back
 as the sender's `true_label` / `false_label`, else *Yes* / *No*, baked into the Flow; one
-drawn as radio buttons and left unpicked reads back empty),
+drawn as radio buttons and left unpicked reads back empty, and one whose `visibleWhen` kept it hidden has no line),
 and a field with
 a `visibleWhen` predicate is shown/hidden by client-side `If`s — one per value
 when it is shown for several of a controlling field's values (a single `If`
