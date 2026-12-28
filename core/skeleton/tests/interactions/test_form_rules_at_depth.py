@@ -531,3 +531,153 @@ def test_a_shape_that_hides_a_field_finds_nothing_wrong_with_it() -> None:
     held = _either(_group(k=hidden, d=asked_when("y")), _group(k=hidden, d=_LIMITED))
     with pytest.raises(AnswerMismatchError, match="on or after 2027-01-04"):
         check_answer(_question(_group(g=held)), {"g": {"k": "y", **early["g"]}})
+
+
+# Where a choice of two shapes stands whose first demands a field ``a`` that its condition hides.
+_ONLY_FOR_X = {**_TEXT, "visibleWhen": {"field": "k", "equals": "x"}}
+
+
+def _choosing(where: str, first: dict[str, Any], second: dict[str, Any], *, demanded: bool = True) -> dict[str, Any]:
+    demands = {"required": ["a"]} if demanded else {}
+    asking, other = {**_group(k=_TEXT, a=_ONLY_FOR_X, **first), **demands}, _group(k=_TEXT, **second)
+    if where == "beside":
+        shapes = [{**_group(**first), **demands}, _group(**second)]
+        return _group(g={**_group(k=_TEXT, a=_ONLY_FOR_X), "anyOf": shapes})
+    if where == "root":
+        return {"type": "object", "properties": {"k": _TEXT}, "anyOf": [asking, other]}
+    chosen = {"oneOf" if where == "oneOf" else "anyOf": [asking, other]}
+    return _group(g=_rows(chosen) if where == "row" else chosen)
+
+
+def _chosen(where: str, values: dict[str, Any]) -> dict[str, Any]:
+    return values if where == "root" else {"g": [values] if where == "row" else values}
+
+
+_WHERE = ["anyOf", "oneOf", "root", "row", "beside"]
+_FROM_10 = {**_DATE, "minDate": "2027-01-10"}
+_FROM_20 = {**_DATE, "minDate": "2027-01-20"}
+_UNTIL_10 = {**_DATE, "maxDate": "2027-01-10"}
+_ONE_DAY = {"from": "2027-01-15", "to": "2027-01-15", "start": "10:00", "end": "09:00"}
+
+# The fields of the first shape, those of the second, and values that only the second's rule refuses.
+_REFUSED_BY_THE_SECOND = [
+    pytest.param({"b": _FROM_10}, {"b": _FROM_20}, {"b": "2027-01-15"}, id="limit"),
+    pytest.param({"b": _DATE}, {"b": {**_DATE, "unavailableDates": ["friday"]}}, {"b": "2027-01-15"}, id="closed day"),
+    pytest.param(
+        {"from": _DATE, "to": _DATE},
+        {"from": _DATE, "to": {**_DATE, "rangeStart": "from", "maxDays": 2}},
+        {"from": "2027-01-10", "to": "2027-01-15"},
+        id="range",
+    ),
+    pytest.param({"from": _DATE, "to": _DATE, "start": _TIME, "end": _TIME}, _TIMED, _ONE_DAY, id="times"),
+    pytest.param({"b": {**_TEXT, "maxLength": 5}}, {"b": {**_TEXT, "maxLength": 3}}, {"b": "abcd"}, id="length"),
+]
+
+
+@pytest.mark.parametrize("where", _WHERE)
+@pytest.mark.parametrize(("first", "second", "values"), _REFUSED_BY_THE_SECOND)
+def test_a_shape_that_lacks_only_a_field_it_hides_takes_the_value(
+    where: str, first: dict[str, Any], second: dict[str, Any], values: dict[str, Any]
+) -> None:
+    answer = _chosen(where, {"k": "y", **values})
+    assert check_answer(_question(_choosing(where, first, second)), answer) == answer
+
+
+@pytest.mark.parametrize("where", _WHERE)
+@pytest.mark.parametrize(("first", "second", "values"), _REFUSED_BY_THE_SECOND)
+def test_a_shape_that_lacks_a_field_it_shows_does_not_take_the_value(
+    where: str, first: dict[str, Any], second: dict[str, Any], values: dict[str, Any]
+) -> None:
+    with pytest.raises(AnswerMismatchError):
+        check_answer(_question(_choosing(where, first, second)), _chosen(where, {"k": "x", **values}))
+
+
+@pytest.mark.parametrize("where", _WHERE)
+def test_a_date_no_shape_takes_is_refused_and_one_that_a_shape_takes_is_taken(where: str) -> None:
+    form = _choosing(where, {"b": _FROM_10}, {"b": _FROM_20})
+    with pytest.raises(AnswerMismatchError):
+        check_answer(_question(form), _chosen(where, {"k": "y", "b": "2027-01-05"}))
+    loose = _choosing(where, {"b": _FROM_10}, {"b": _FROM_20}, demanded=False)
+    answer = _chosen(where, {"k": "y", "b": "2027-01-15"})
+    if where == "oneOf":
+        # Two shapes of a ``oneOf`` that hold for one value refuse it, whatever their dates say.
+        with pytest.raises(AnswerMismatchError):
+            check_answer(_question(loose), answer)
+    else:
+        assert check_answer(_question(loose), answer) == answer
+
+
+@pytest.mark.parametrize("where", _WHERE)
+def test_a_const_tells_the_shape_whose_limit_counts(where: str) -> None:
+    form = _choosing(where, {"t": {"const": "one"}, "b": _FROM_10}, {"t": {"const": "two"}, "b": _FROM_20})
+    answer = _chosen(where, {"k": "y", "t": "one", "b": "2027-01-15"})
+    assert check_answer(_question(form), answer) == answer
+    with pytest.raises(AnswerMismatchError, match="on or after 2027-01-20"):
+        check_answer(_question(form), _chosen(where, {"k": "y", "t": "two", "b": "2027-01-15"}))
+
+
+@pytest.mark.parametrize("where", _WHERE)
+def test_a_field_shown_by_the_shape_that_lacks_only_what_it_hides_stays(where: str) -> None:
+    form = _choosing(where, {"c": _TEXT}, {"c": _ONLY_FOR_X})
+    answer = _chosen(where, {"k": "y", "c": "1"})
+    assert check_answer(_question(form), answer) == answer
+
+
+@pytest.mark.parametrize("where", ["group", "root", "row"])
+def test_a_field_one_choice_hides_is_not_judged_by_another(where: str) -> None:
+    # The first choice hides ``a`` or limits ``c`` to a day before the answer's, so ``a`` is hidden.
+    hides = _either(_group(a={**_DATE, "visibleWhen": {"field": "k", "equals": "x"}}), _group(c=_UNTIL_10))
+    limits = _either(_group(a=_FROM_10), _group(a=_FROM_20))
+    starts = _either(*(_group(b={**_DATE, "rangeStart": "a", "maxDays": days}) for days in (2, 3)))
+    fields = _group(k=_TEXT, a=_DATE, b=_DATE, c=_DATE)
+
+    def form(other: dict[str, Any]) -> dict[str, Any]:
+        group = {**fields, "allOf": [hides, other]}
+        return group if where == "root" else _group(g=_rows(group) if where == "row" else group)
+
+    early = {"a": "2027-01-05", "c": "2027-01-12"}
+    long = {"a": "2027-01-10", "b": "2027-01-20", "c": "2027-01-12"}
+    for other, values in ((limits, early), (starts, long)):
+        check_answer(_question(form(other)), _chosen(where, {"k": "y", **values}))
+        with pytest.raises(AnswerMismatchError):
+            check_answer(_question(form(other)), _chosen(where, {"k": "x", **values}))
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("rows", [False, True])
+def test_a_shape_lacks_nothing_where_a_group_inside_it_hides_the_field(rows: bool, inside: bool) -> None:
+    fields = _group(k=_TEXT, a=_ONLY_FOR_X)
+
+    def held(group: dict[str, Any]) -> dict[str, Any]:
+        return _group(h=_rows(group) if rows else group)
+
+    asking, other = held({**_group(b=_FROM_10), "required": ["a"]}), held(_group(b=_FROM_20))
+    if inside:
+        form = _group(g=_either({"allOf": [held(fields), asking]}, held(_group(k=_TEXT, b=_FROM_20))))
+    else:
+        form = _group(g={**held(fields), "anyOf": [asking, other]})
+
+    def answer(values: dict[str, Any]) -> dict[str, Any]:
+        return {"g": {"h": [values] if rows else values}}
+
+    right = answer({"k": "y", "b": "2027-01-15"})
+    assert check_answer(_question(form), right) == right
+    for wrong in ({"k": "y", "b": "2027-01-05"}, {"k": "x", "b": "2027-01-15"}):
+        with pytest.raises(AnswerMismatchError):
+            check_answer(_question(form), answer(wrong))
+
+
+def test_a_shape_lacks_nothing_where_a_choice_inside_it_hides_the_field() -> None:
+    asking = {**_group(k=_TEXT, a=_ONLY_FOR_X), "required": ["a"]}
+    inner = {**_group(b=_FROM_10), "anyOf": [asking, {**_group(z=_TEXT), "required": ["z"]}]}
+    answer = {"g": {"k": "y", "b": "2027-01-15"}}
+    assert check_answer(_question(_group(g=_either(inner, _group(b=_FROM_20)))), answer) == answer
+
+
+def test_a_field_whose_condition_reads_a_hidden_field_is_lacked_where_it_is_shown() -> None:
+    fields = {"m": _TEXT, "k": {**_TEXT, "visibleWhen": {"field": "m", "equals": "1"}}}
+    asking = {**_group(**fields, a=_ONLY_FOR_X, b=_FROM_10), "required": ["a"]}
+    form = _question(_group(g=_either(asking, _group(**fields, b=_FROM_20))))
+    with pytest.raises(AnswerMismatchError):
+        check_answer(form, {"g": {"m": "2", "k": "x", "b": "2027-01-15"}})
+    assert check_answer(form, {"g": {"m": "2", "k": "y", "b": "2027-01-15"}}) == {"g": {"m": "2", "b": "2027-01-15"}}

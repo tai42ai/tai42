@@ -212,13 +212,14 @@ class _DateRules:
     def errors(self, value: Any, came: Any, schemas: list[Any], beside: list[Any]) -> list[_Refusal]:
         # The constraints a ``value`` the ``schemas`` describe breaks, each with its place in the value. ``came`` is
         # the value with the fields it hides, None where none is hidden.
-        reading = self._fields.reading(value, schemas, beside)
+        reading = self._fields.reading(value, schemas, beside, came=came)
         return self._fields.refused(value, reading, lambda _, shape: self._refuse(value, came, shape))
 
     def _refuse(self, value: Any, came: Any, shape: Shape) -> list[_Refusal]:
         if isinstance(value, dict):
-            # A field that only another shape of the group shows is none of this one's.
-            hidden = {name for node in shape.nodes for name in hidden_fields(fields_of(node), came)} if came else set()
+            # A field hidden under any shape the group may have is not asked, so none judges it.
+            described = [*shape.nodes, *shape.beside]
+            hidden = {name for node in described for name in hidden_fields(fields_of(node), came)} if came else set()
             return self._group_errors({name: value[name] for name in value if name not in hidden}, came, shape)
         if isinstance(value, list):
             items = (
@@ -239,7 +240,8 @@ class _DateRules:
     def _group_errors(self, group: dict[str, Any], came: Any, shape: Shape) -> list[_Refusal]:
         declared = dict.fromkeys(name for node in shape.nodes for name in fields_of(node) if name in group)
         names = [*declared, *(name for name in group if name not in declared)]
-        properties = {name: self._first_stated(group[name], *self._inside(shape, name)) for name in names}
+        given = {name: came and came[name] for name in names}
+        properties = {name: self._first_stated(group[name], given[name], *self._inside(shape, name)) for name in names}
 
         def refuse_range(name: str, end: Shape) -> list[_Refusal]:
             ranges = (_range_error(name, way, group, properties) for way in _stated(end) if _prop_is_date(way))
@@ -249,17 +251,18 @@ class _DateRules:
         errors: list[_Refusal] = []
         for name in names:
             described = self._inside(shape, name)
-            inner = self.errors(group[name], came and came[name], *described)
+            inner = self.errors(group[name], given[name], *described)
             if inner:
                 errors.extend(((name, *place), kind, params) for place, kind, params in inner)
                 continue
-            reading = self._fields.reading(group[name], *described)
+            reading = self._fields.reading(group[name], *described, came=given[name])
             errors.extend(self._fields.refused(group[name], reading, lambda _, end, name=name: refuse_range(name, end)))
         return errors
 
-    def _first_stated(self, value: Any, schemas: list[Any], beside: list[Any]) -> dict[str, Any]:
+    def _first_stated(self, value: Any, came: Any, schemas: list[Any], beside: list[Any]) -> dict[str, Any]:
         # The field that holds ``value`` as it is first stated, by what stands beside it where nothing else does.
-        return next(iter(_stated(self._fields.reading(value, schemas or beside, beside).shape)), {})
+        reading = self._fields.reading(value, schemas or beside, beside, came=came)
+        return next(iter(_stated(reading.shape)), {})
 
 
 def _stated(shape: Shape) -> list[dict[str, Any]]:

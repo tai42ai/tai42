@@ -96,3 +96,13 @@ def test_two_choices_of_a_group_hide_a_field_together() -> None:
         g={**_group(k=_TEXT), "allOf": [{"anyOf": either}, {"anyOf": [_group(n=_when("a")), _group(m=_TEXT)]}]}
     )
     assert shown_values(schema, {"g": {"k": "b", "more": "x", "n": "y"}}) == {"g": {"k": "b", "n": "y"}}
+
+
+def test_a_shape_that_lacks_only_what_its_group_hides_is_one_the_value_may_have() -> None:
+    # The first shape demands ``more`` in ``g``, which a condition stated beside the choice hides.
+    asking = _group(g={**_group(note=_TEXT), "required": ["more"]})
+    schema = {**_group(g=_group(k=_TEXT, more=_when("a"))), "anyOf": [asking, _group(g=_group(note=_when("a")))]}
+    assert shown_values(schema, {"g": {"k": "b", "note": "x"}}) == {"g": {"k": "b", "note": "x"}}
+    # Where it is shown and not given, the shape is none of the value's.
+    lacking = {**schema, "anyOf": [asking, _group(g=_group(note=_when("b")))]}
+    assert shown_values(lacking, {"g": {"k": "a", "note": "x"}}) == {"g": {"k": "a"}}
