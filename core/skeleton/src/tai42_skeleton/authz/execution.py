@@ -63,7 +63,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz.check import check, external_caller_id
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL, CallerIdentity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL, CallerIdentity, acting_account
 from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.operations.errors import BadRequestError, PermissionDeniedError
 
@@ -108,7 +108,7 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str, version:
     # escalation guard). The isolation seam reads the principal's role beside it.
     return CallerIdentity(
         user_id=key,
-        principal=standing.owner if standing.owner is not None else key,
+        principal=acting_account(key, standing.owner),
         claims=claims,
         is_admin=standing.is_admin,
         principal_is_admin=standing.principal_is_admin,

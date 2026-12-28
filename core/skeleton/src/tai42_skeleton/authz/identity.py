@@ -25,6 +25,11 @@ from tai42_skeleton.access_control.request_scopes import (
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 
+def acting_account(user_id: str, owner: str | None) -> str:
+    """The account ``user_id`` acts as: its ``owner``, else itself."""
+    return owner if owner is not None else user_id
+
+
 @dataclass(frozen=True)
 class CallerIdentity:
     """Who is dispatching an operation.
