@@ -54,7 +54,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/sandbox-docker/C
 dev = [
     # The sandbox ledger's in-process Redis, with Lua, under every test that creates a session.
     "fakeredis[lua]>=2.21",
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-timeout>=2.3",
     # 1.4 runs the exec-attachment and engine-response suites on each loop factory their conftests name.
     "pytest-asyncio>=1.4",

@@ -40,7 +40,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/webhook-verifier
 [dependency-groups]
 # Public dev/test tooling (installed by default with `uv sync`).
 dev = [
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "ruff>=0.6",

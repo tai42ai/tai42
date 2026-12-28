@@ -45,7 +45,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/tools-whatsapp/C
 [project.optional-dependencies]
 # Public dev/test tooling.
 dev = [
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "ruff>=0.6",
