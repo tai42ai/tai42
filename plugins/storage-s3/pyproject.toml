@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-storage-s3"
-version = "8.0.2"
+version = "8.0.3"
 description = "S3 storage backend for the TAI ecosystem — text, binary, and media content over an S3 bucket."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=42.1,<43",
     # PooledClient + TaiBaseSettings + the settings cache registry.
-    "tai42-kit>=40.0,<41",
+    "tai42-kit>=40.1,<41",
     # The async S3 driver and its config/exception types (imported directly).
     "aioboto3>=15,<16",
     # The client's config and HTTP session classes (imported directly).

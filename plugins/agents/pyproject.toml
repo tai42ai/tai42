@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-agents"
-version = "20.0.2"
+version = "20.0.3"
 description = "The long-running agent kinds of the platform, each the engine of a session."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=42.1,<43",
     # Leaf helpers: the settings machinery and the sandbox support the kinds run on.
-    "tai42-kit>=40.0,<41",
+    "tai42-kit>=40.1,<41",
     # The model layer the kinds describe their declarations and settings with. Declared
     # directly rather than relied on as a transitive.
     "pydantic>=2",
@@ -61,7 +61,7 @@ dev = [
     # Test-only, never a runtime dependency (the banned-api guard below keeps it out
     # of the package): the claude_code kind's door and registration tests drive the
     # kind through the skeleton's own readers of a kind and its registration.
-    "tai42-skeleton>=66.0,<67",
+    "tai42-skeleton>=66.1,<67",
 ]
 
 [tool.setuptools]

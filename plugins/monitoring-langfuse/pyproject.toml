@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-monitoring-langfuse"
-version = "10.0.2"
+version = "10.1.0"
 description = "Langfuse monitoring backend for the TAI ecosystem — trace/span emission plus the observability read surface over Langfuse."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -29,7 +29,7 @@ dependencies = [
     "tai42-contract>=42.1,<43",
     # TaiBaseSettings + the settings cache registry, and the monitoring feature's
     # OpenTelemetry writer every record is written through (the monitoring extra).
-    "tai42-kit[monitoring]>=40.0,<41",
+    "tai42-kit[monitoring]>=40.1,<41",
     # The HTTP client the reader queries Langfuse's public REST API through.
     "httpx>=0.28",
     # Decodes the REST answers.
