@@ -125,6 +125,18 @@ def _schema_fault(answer: Any, schema: dict) -> Exception | None:
         return exc
 
 
+class FormFieldRefusedError(AnswerMismatchError):
+    """A form's field refused by its shape: ``field`` is the form's own field that is or holds it.
+
+    ``place`` is where in the answer what is refused stands.
+    """
+
+    def __init__(self, message: str, *, field: str, place: tuple[str | int, ...]) -> None:
+        """Build the error with its ``message``, the form's own ``field`` and the ``place`` refused."""
+        super().__init__(message, field=field)
+        self.place = place
+
+
 def schema_mismatch(answer: Any, schema: dict) -> tuple[str, str | None] | None:
     """Validate ``answer`` against ``schema``; return ``(message, field)`` on a validation failure, else ``None``.
 
@@ -258,7 +270,7 @@ def _check_form(question: QuestionFormat, answer: Any) -> Any:
         raise AnswerMismatchError(str(exc)) from exc
     if scan.errors:
         first = scan.errors[0]
-        raise AnswerMismatchError(first.message, field=first.field)
+        raise FormFieldRefusedError(first.message, field=first.field, place=scan.first)
     if scan.unowned_faults:
         fault = scan.unowned_faults[0]
         raise AnswerMismatchError(_schema_error_message(fault), field=_schema_error_field(fault))

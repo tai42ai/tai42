@@ -38,11 +38,12 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.interactions.form_fields import FormFields
 from tai42_kit.utils.keyset_paging import page_past
 
 from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.channels.settle import complete_owed_settle
-from tai42_skeleton.interactions.answer_check import check_answer, read_reply_text
+from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
 from tai42_skeleton.interactions.kill import kill_park
@@ -231,19 +232,17 @@ def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str
     """The 400 text for a refused answer: a FORM field's plain sentence led by that field's label.
 
     This door's error carries one message, so a FORM refusal that names its field reads
-    ``"Label: sentence"`` (the property's ``title``, else its name) — the person can tell which
+    ``"Label: sentence"`` (the ``title`` of the field itself, at any depth, else its name) — the person can tell which
     field failed and how. Any other refusal reads as the answer check worded it.
     """
     message = str(exc)
     payload = request.format_payload or {}
     schema = payload.get("schema")
-    properties = schema.get("properties") if isinstance(schema, dict) else None
-    if request.answer_format is not AnswerFormat.FORM or exc.field is None or not isinstance(properties, dict):
+    if request.answer_format is not AnswerFormat.FORM or exc.field is None or not isinstance(schema, dict):
         return message
-    prop = properties.get(exc.field)
-    title = prop.get("title") if isinstance(prop, dict) else None
-    label = title if isinstance(title, str) and title.strip() else exc.field
-    return f"{label}: {message}"
+    place = exc.place if isinstance(exc, FormFieldRefusedError) else (exc.field,)
+    named = [step for step in place if isinstance(step, str)]
+    return f"{FormFields(schema).label(place) or named[-1]}: {message}"
 
 
 def _authorize_actor(address: AskAddress) -> str:

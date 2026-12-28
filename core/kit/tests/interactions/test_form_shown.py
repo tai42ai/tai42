@@ -1,0 +1,78 @@
+"""The fields a form hides leave its values at every depth."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tai42_kit.interactions import entered_form, shown_values
+from tai42_kit.interactions.form_fields import FormFields
+
+_TEXT = {"type": "string"}
+
+
+def _group(**fields: Any) -> dict[str, Any]:
+    return {"type": "object", "properties": fields}
+
+
+def _when(value: str, prop: dict[str, Any] = _TEXT) -> dict[str, Any]:
+    return {**prop, "visibleWhen": {"field": "k", "equals": value}}
+
+
+_HIDING = _group(k=_TEXT, note={**_when("a"), "title": "Note"}, n=_TEXT)
+_SENT = {"k": "b", "note": "x", "n": "y"}
+_SHOWN = {"k": "b", "n": "y"}
+
+
+@pytest.mark.parametrize(
+    ("prop", "sent", "shown"),
+    [
+        (_HIDING, _SENT, _SHOWN),
+        ({"$ref": "#/$defs/G"}, _SENT, _SHOWN),
+        ({"allOf": [_HIDING]}, _SENT, _SHOWN),
+        ({"anyOf": [_HIDING, {"type": "null"}]}, _SENT, _SHOWN),
+        ({"type": "array", "items": _HIDING}, [_SENT, {"k": "a", "note": "x"}], [_SHOWN, {"k": "a", "note": "x"}]),
+        ({"type": "array", "prefixItems": [_TEXT, _HIDING]}, ["a", _SENT], ["a", _SHOWN]),
+        ({"type": "object", "additionalProperties": _HIDING}, {"x": _SENT}, {"x": _SHOWN}),
+        ({"type": "object", "patternProperties": {"^x": _HIDING}}, {"x": _SENT}, {"x": _SHOWN}),
+        (_group(h=_HIDING), {"h": _SENT}, {"h": _SHOWN}),
+    ],
+)
+def test_a_hidden_field_leaves_the_values_and_the_text(prop: dict[str, Any], sent: Any, shown: Any) -> None:
+    schema = {**_group(g=prop), "$defs": {"G": _HIDING}}
+    assert shown_values(schema, {"g": sent, "more": 1}) == {"g": shown, "more": 1}
+    entry = entered_form({"g": sent}, schema, None)
+    assert entry.form == {"g": shown}
+    assert entry.text == entered_form({"g": shown}, schema, None).text
+
+
+def test_a_condition_reads_the_values_of_its_group_as_they_came() -> None:
+    later = {**_TEXT, "visibleWhen": {"field": "note", "equals": "x"}}
+    schema = _group(g=_group(k=_TEXT, note=_when("a"), later=later))
+    assert shown_values(schema, {"g": {"k": "b", "note": "x", "later": "z"}}) == {"g": {"k": "b", "later": "z"}}
+
+
+def test_the_shape_a_value_has_says_what_it_hides() -> None:
+    hiding = {**_HIDING, "required": ["k", "note"]}
+    asking = {**_group(k=_TEXT, note=_TEXT, more=_TEXT), "required": ["k", "note", "more"]}
+    schema = _group(g={"oneOf": [hiding, asking]})
+    assert shown_values(schema, {"g": {"k": "b"}}) == {"g": {"k": "b"}}
+    assert shown_values(schema, {"g": {"k": "b", "note": "x", "more": "z"}}) == {
+        "g": {"k": "b", "note": "x", "more": "z"}
+    }
+
+
+def test_values_of_a_form_that_hides_nothing_stand() -> None:
+    values = {"g": {"k": "b"}}
+    assert shown_values(_group(g=_group(k=_TEXT)), values) == values
+    assert shown_values(None, values) == values
+
+
+def test_a_field_is_labelled_by_its_own_title() -> None:
+    fields = FormFields(_group(g={**_group(rows={"type": "array", "items": _HIDING, "title": "Rows"}), "title": "G"}))
+    assert fields.label(("g",)) == "G"
+    assert fields.label(("g", "rows", 0)) == "Rows"
+    assert fields.label(("g", "rows", 0, "note")) == "Note"
+    assert fields.label(("g", "rows", 0, "k")) is None
+    assert fields.label(("gone",)) is None

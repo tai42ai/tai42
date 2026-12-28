@@ -3,9 +3,8 @@
 A field nothing is filled in counts as not given: a blank text the field does not list as a choice, a
 list or an object in which nothing is filled in. A yes/no and a number are always filled in, and so is a
 null: whether it may stand is the schema's to say.
-A field its group hides was not asked for: it is not demanded, and one given stands as it came. So does
-a value whose schema is neither its field's own, nor its map's, nor the one its list gives every item: it
-counts as filled in.
+A field its group hides was not asked for: it is not demanded, and one given is not read. A value no
+schema describes counts as filled in.
 """
 
 from __future__ import annotations
@@ -119,6 +118,15 @@ class _Asking:
         return min(fitting, key=lambda shape: shape[0])[1] if fitting else None
 
 
+def fault_place(fault: ValidationError) -> tuple[str | int, ...]:
+    """Where in the answer the field of a ``fault`` stands, that of a ``required`` one the first shown and missing."""
+    path = tuple(fault.absolute_path)
+    names: Any = fault.validator_value
+    if fault.validator != "required" or not isinstance(names, list):
+        return path
+    return (*path, *[name for name in names if name not in fault.instance and _shows(fault, name)][:1])
+
+
 def filled(
     values: Mapping[str, Any], schema: dict[str, Any], sent: Mapping[str, Any] | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -163,8 +171,7 @@ class _Reader(FormFields):
         if isinstance(value, Mapping):
             return self.fields(value, parts, value)
         if isinstance(value, list):
-            items = self.within(parts, 0)
-            read = [self.read(item, items) for item in value]
+            read = [self.read(item, self.within(parts, place)) for place, item in enumerate(value)]
             return (
                 [item for item, _, _ in read],
                 [came for _, came, _ in read],

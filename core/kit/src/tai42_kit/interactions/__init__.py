@@ -12,6 +12,7 @@ from tai42_kit.interactions.door_contract import (
     parked_entries_for_jq,
 )
 from tai42_kit.interactions.form_entry import EnteredForm, entered_form
+from tai42_kit.interactions.form_shown import shown_values
 from tai42_kit.interactions.form_times import (
     form_with_times_written,
     options_with_times_written,
@@ -82,6 +83,7 @@ __all__ = [
     "pin_callback_url",
     "range_end_floors",
     "resolve_moving_dates",
+    "shown_values",
     "with_times_written",
     "written_date_time",
     "written_time",
