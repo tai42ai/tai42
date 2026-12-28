@@ -440,22 +440,33 @@ class McpProbeMixin(LifecycleState):
         """Return the tool names an MCP server was to provide that are legitimately absent.
 
         Three kinds, so ``tools.validation`` must not raise for them: the names the failed
-        MCP servers were to provide (the servers are down); the names the binder left to a
+        MCP servers were to provide (the servers are down), which are their include names and
+        the extended tools under their served prefix that their selection admits and no
+        ``tools`` entry includes; the names the binder left to a
         stored preset (the preset binds the name when the stored presets register); and the
         include names of a bound server that it did not bind for any other reason — the
         server's listing did not carry them (the advertised-tools read reports them as
         ``unadvertised``) or the binder skipped them for an unusable input schema (logged
         loudly at the bind and reported as ``unusable_schema``) — unless a ``tools`` entry
-        includes the same name. The failed-server names match by base name (``:``-extension
-        stripped), so validation is slightly under-strict for a missing tool sharing a base
-        name with a failed MCP's tool — collisions are unlikely and not crashing wins.
+        includes the same name. The failed-server names match by the name alone, so validation
+        is slightly under-strict for another server's missing tool whose name also carries a
+        failed server's prefix — collisions are unlikely and not crashing wins.
         """
         ignore: set[str] = set()
         title_map = getattr(self._manifest, "include_title_mcp_tools_map", {}) or {}
+        exclude_map = getattr(self._manifest, "exclude_title_mcp_tools_map", {}) or {}
         module_map = getattr(self._manifest, "include_module_tools_map", {}) or {}
         module_includes: set[str] = set().union(*module_map.values())
+        extended = set(getattr(self._manifest, "tool_extensions", {}) or {}) - module_includes
         for title in self._failed_mcps:
-            ignore |= set(title_map.get(title, set()))
+            include = title_map.get(title, frozenset())
+            exclude = exclude_map.get(title, frozenset())
+            ignore |= set(include)
+            ignore |= {
+                name
+                for name in extended
+                if normalized_name(title, name) == name and selection_admits(name, include, exclude)
+            }
         for names in self._mcp_preset_conflicts.values():
             ignore |= names
         for title, bound in self._mcp_bound_tools.items():

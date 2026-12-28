@@ -156,6 +156,37 @@ def test_mcp_tool_binds_with_extension_branch(monkeypatch):
     assert {"probed_ping", "probed_ping_loud"} <= tools
 
 
+# -- an MCP server that is down at the start ----------------------------------
+
+
+@pytest.mark.parametrize("include", [[], ["probed_ping"]], ids=["no-include", "tool-listed"])
+def test_an_extended_tool_of_a_down_mcp_server_binds_when_the_server_returns(monkeypatch, include: list[str]):
+    from unittest.mock import AsyncMock
+
+    from mcp.types import Tool
+
+    on_a_closed_port = TaiMCPConfig(
+        title="probed",
+        include=include,
+        extensions={"probed_ping": [["loud"]]},
+        config=MCPConfig(type="http", url="http://127.0.0.1:9/mcp"),
+    )
+    manifest = Manifest.model_validate({"extensions_modules": [_EXT_MOD], "mcp": [on_a_closed_port.model_dump()]})
+
+    async def run() -> tuple[list[str], set[str], dict]:
+        async with app.app_context(manifest):
+            failed = [row["title"] for row in app._list_failed_mcps()]
+            listing = [Tool(name="ping", inputSchema={"type": "object", "properties": {}})]
+            monkeypatch.setattr(app, "_probe_mcp", AsyncMock(return_value=listing))
+            reloaded = await app._reload_mcp("probed")
+            return failed, set(await app.tools.get_tools()), reloaded
+
+    failed, tools, reloaded = asyncio.run(run())
+    assert failed == ["probed"]
+    assert reloaded["status"] == "ok"
+    assert {"probed_ping", "probed_ping_loud"} <= tools
+
+
 # -- multiple combos ----------------------------------------------------------
 
 
