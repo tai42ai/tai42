@@ -9,6 +9,7 @@ and lays a reaction's update values over them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from tai42_kit.interactions import evaluate_visible_when
@@ -17,7 +18,7 @@ from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
 from tai42_channel_whatsapp.flows_components import component_names, split_range_values
 from tai42_channel_whatsapp.flows_endpoint import RESERVED_REACTION_KEYS
-from tai42_channel_whatsapp.flows_visibility import split_answer_cases
+from tai42_channel_whatsapp.flows_visibility import form_split_cases, shown_carrier, split_answer_cases
 from tai42_channel_whatsapp.inbound.form_geometry import screen_fields
 from tai42_channel_whatsapp.inbound.forms import coerce_value, left_empty
 
@@ -46,6 +47,29 @@ def read_split_answers(form: EndpointForm, screen: str, data: dict[str, Any]) ->
     out = {key: value for key, value in data.items() if key not in case_names}
     _ShownCases(cases, properties, data, out).read_all()
     return out
+
+
+def shown_carriers(
+    properties: dict[str, Any], names: dict[str, str], fields_by_screen: list[list[str]], data: dict[str, Any]
+) -> dict[str, bool]:
+    """Whether each per-case field of the screens was shown, by its carrier, for the values ``data`` holds.
+
+    ``data`` is what :func:`read_split_answers` returned, every value under its schema name.
+    """
+
+    def value(name: str) -> Any:
+        return coerce_value(data[name], properties.get(name)) if name in data else None
+
+    cases = form_split_cases(properties, names, fields_by_screen)
+    return {
+        shown_carrier(names[name]): any(_holds(predicates, value) for _, predicates in field_cases)
+        for name, field_cases in cases.items()
+    }
+
+
+def _holds(predicates: list[dict[str, Any]], value: Callable[[str], Any]) -> bool:
+    # Whether a case's visibility predicates all hold for the values ``value`` reads by name.
+    return all(evaluate_visible_when(p, {p["field"]: value(p["field"])}) for p in predicates)
 
 
 class _ShownCases:
@@ -80,7 +104,7 @@ class _ShownCases:
             return
         self._read.add(name)
         for case_name, predicates in self._cases[name]:
-            if all(evaluate_visible_when(p, {p["field"]: self._value(p["field"])}) for p in predicates):
+            if _holds(predicates, self._value):
                 if case_name in self._data:
                     self._out[name] = self._data[case_name]
                 return

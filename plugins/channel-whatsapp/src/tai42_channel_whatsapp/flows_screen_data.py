@@ -32,7 +32,7 @@ from tai42_channel_whatsapp.flows_dates import date_bound_decls, date_field_ends
 from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS, form_line_carrier, required_fields, shaped_fields
 from tai42_channel_whatsapp.flows_resolve import slot_keys
 from tai42_channel_whatsapp.flows_shapes import ERROR_EXAMPLE
-from tai42_channel_whatsapp.flows_visibility import compared_values
+from tai42_channel_whatsapp.flows_visibility import compared_values, form_split_cases, shown_carrier
 
 
 @dataclass(frozen=True)
@@ -116,8 +116,10 @@ def screen_data_model(
     (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`; the send injects them all there); a
     later screen declares its own and its successors' plus a ``__val`` carrier for each field collected
     earlier that is not :attr:`RenderSpec.uncarried`, and the list of each earlier choice field a review page
-    draws from here on (:func:`review_choices`). A merged range START's ``__err`` is the pair's one error
-    object (:func:`_range_error_decl`) and a merged range END declares nothing. Every screen declares, as a
+    draws from here on (:func:`review_choices`). A review page also declares whether each earlier per-case field
+    was shown (:func:`~tai42_channel_whatsapp.flows_visibility.shown_carrier`). A merged range START's ``__err``
+    is the pair's one error object (:func:`_range_error_decl`) and a merged range END declares nothing.
+    Every screen declares, as a
     string, the display slots of its own page and of every later page (the send injects them all at the entry
     screen). Every screen of an ask-less endpoint-driven form declares each shaped field's ``__invalid``, each
     field's ``__required`` the form-shape check can report missing, the form-line carriers and every date
@@ -153,18 +155,36 @@ def screen_data_model(
         }
     )
     if index > 0:
-        for name in earlier_fields:
-            if name in merged_ends or name in spec.uncarried:
-                continue
-            data_model[f"{spec.names[name]}__val"] = (
-                range_value_type_decl() if name in merged_starts else value_type_decl(spec.properties[name])
-            )
-        for name in review_choices(earlier_fields, pages[index:], spec.properties, spec.option_fields):
-            data_model[f"{spec.names[name]}__ds"] = choice_list_decl(spec.properties[name])
+        data_model.update(_earlier_field_decls(index, earlier_fields, pages, fields_by_screen, spec))
     data_model.update(_every_screen_decls(spec))
     for key in slot_keys(pages[index:], spec.slots):
         data_model[key] = {"type": "string", "__example__": ""}
     return data_model
+
+
+def _earlier_field_decls(
+    index: int,
+    earlier_fields: list[str],
+    pages: list[dict[str, Any]],
+    fields_by_screen: list[list[str]],
+    spec: RenderSpec,
+) -> dict[str, Any]:
+    # What screen ``index`` declares of the fields collected earlier: each one's ``__val``, the lists a review
+    # page draws, and on a review page whether each per-case field was shown.
+    decls: dict[str, Any] = {}
+    for name in earlier_fields:
+        if name in spec.range_merges or name in spec.uncarried:
+            continue
+        merged_start = name in spec.range_merges.values()
+        decls[f"{spec.names[name]}__val"] = (
+            range_value_type_decl() if merged_start else value_type_decl(spec.properties[name])
+        )
+    for name in review_choices(earlier_fields, pages[index:], spec.properties, spec.option_fields):
+        decls[f"{spec.names[name]}__ds"] = choice_list_decl(spec.properties[name])
+    if pages[index].get("kind") == "review":
+        for name in form_split_cases(spec.properties, spec.names, fields_by_screen[:index]):
+            decls[shown_carrier(spec.names[name])] = {"type": "boolean", "__example__": False}
+    return decls
 
 
 def _range_end(name: str, spec: RenderSpec) -> dict[str, Any] | None:

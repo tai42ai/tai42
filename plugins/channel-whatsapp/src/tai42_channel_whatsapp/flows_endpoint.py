@@ -43,7 +43,7 @@ _SELECTABLE_CONTROLS = frozenset(
 )
 
 # The per-field screen-data carriers, by suffix on the field's component name.
-CARRIER_SUFFIXES = ("__init", "__ds", "__err", "__invalid", "__required", "__val", *DATE_BOUND_SUFFIXES)
+CARRIER_SUFFIXES = ("__init", "__ds", "__err", "__invalid", "__required", "__val", "__shown", *DATE_BOUND_SUFFIXES)
 
 # The caller's form-level lines the data endpoint draws: ``error_line`` (the pop-up summary of a
 # refusal) and ``update_failed`` (the could-not-update notice). An ask reads them from its sidecar;
