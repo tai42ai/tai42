@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions import FormData
+from tai42_contract.time_zone import normalize_optional_time_zone
 from tai42_kit.interactions import (
     form_with_times_written,
     options_with_times_written,
@@ -41,6 +42,19 @@ def data_with_times_written(schema: dict[str, Any], data: FormData, time_zone: s
         "options": options_with_times_written(schema, options, time_zone),
     }
     return FormData.model_validate(written)
+
+
+def part_with_times_written(part: dict[str, Any]) -> dict[str, Any]:
+    """An unread message ``part`` with the times of its form and of the data beside it written.
+
+    A part without both, or whose ``time_zone`` is no text, is returned as it is, for its own check to judge.
+    """
+    schema, data, zone = part.get("schema"), part.get("data"), part.get("time_zone")
+    if not isinstance(schema, dict) or data is None or not isinstance(zone, str | None):
+        return part
+    zone = normalize_optional_time_zone(zone)
+    written = data_with_times_written(schema, FormData.model_validate(data), zone)
+    return {**part, "schema": form_with_times_written(schema, zone), "data": written}
 
 
 def message_with_dates_written[Message: (ChannelNotification, AnswerPart)](message: Message) -> Message:

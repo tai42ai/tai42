@@ -23,6 +23,7 @@ from tai42_skeleton.conversations.turn.outcome import (
 )
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.tool_result import _result_shape
+from tai42_skeleton.interactions.moving_dates import part_with_times_written
 from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
@@ -160,7 +161,7 @@ def _checked_reply_parts(value: list[object]) -> list[AnswerPart]:
             parts.append(_text_part(element))
         elif isinstance(element, dict):
             try:
-                parts.append(AnswerPart.model_validate(element))
+                parts.append(AnswerPart.model_validate(part_with_times_written(element)))
             except ValueError as exc:
                 raise _ReplyArrayError(
                     f"tool reply array element {index} is not a valid part: {exc}",
