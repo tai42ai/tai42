@@ -18,6 +18,7 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions import reaction_failed
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
@@ -64,8 +65,9 @@ def _reacting_req(
 
 
 def _wire_reaction(wired, fake_client_ctx, *, run=None, raises=None):
-    wired.monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    wired.monkeypatch.setattr(reaction_module, "interactions_settings", lambda: wired.settings)
+    for module in (reaction_module, reaction_failed):
+        wired.monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        wired.monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
     async def _run(**kwargs):
         if raises is not None:
@@ -197,8 +199,9 @@ _SUBMITTED_REACTIONS = {"submitted": True, "choices": ["slot"]}
 def _wire_submitted(wired, fake_client_ctx, *, returns, captured) -> None:
     # The door reaches ``enforce_submitted_check`` -> ``react`` -> ``_run_reaction`` through the
     # reaction module's own seams: point its store at the same fake and stub the handler run.
-    wired.monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    wired.monkeypatch.setattr(reaction_module, "interactions_settings", lambda: wired.settings)
+    for module in (reaction_module, reaction_failed):
+        wired.monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        wired.monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
     async def _run(**kwargs):
         captured.update(kwargs)

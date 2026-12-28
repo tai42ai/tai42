@@ -48,7 +48,13 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import caller_questions as caller_questions_module
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
-from tai42_skeleton.interactions import continuation_due, continuation_frame, park_turn_writes, run_completion
+from tai42_skeleton.interactions import (
+    continuation_due,
+    continuation_frame,
+    park_turn_writes,
+    reaction_failed,
+    run_completion,
+)
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
@@ -1236,8 +1242,9 @@ def _reacting_caller_park(store: InteractionStore, iid: str, *, reactions: dict,
 def _wire_submitted(monkeypatch, fake_client_ctx, *, returns, captured) -> None:
     # The reaction chokepoint reads its own module seams; its settings default to the SAME
     # key_prefix/redis the ``store`` fixture resolves, so react's store is the same fake.
-    monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(reaction_module, "interactions_settings", InteractionsSettings)
+    for module in (reaction_module, reaction_failed):
+        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(module, "interactions_settings", InteractionsSettings)
     monkeypatch.setattr(reaction_module, "interactions_store_configured", lambda: True)
 
     async def _run(**kwargs):

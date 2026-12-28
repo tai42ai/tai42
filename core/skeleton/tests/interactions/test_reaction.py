@@ -20,7 +20,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.utils.run_bound import bounded_run, run_bound
 
-from tai42_skeleton.interactions import InteractionStore, continuation_frame
+from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
@@ -61,8 +61,9 @@ def _configured(monkeypatch):
 @pytest.fixture
 def wired(monkeypatch, fake_redis, fake_client_ctx):
     settings = InteractionsSettings()
-    monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(reaction_module, "interactions_settings", lambda: settings)
+    for module in (reaction_module, reaction_failed):
+        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis, monkeypatch=monkeypatch)
 

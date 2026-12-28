@@ -66,7 +66,7 @@ async def mapped_reply(
             )
         except Exception:
             logger.exception("conversations: result-shape diagnostic failed")
-        return _tool_error(_reply_failure(route, exc))
+        return _tool_error(_reply_failure(route, exc), failure_kind="reply_failed")
     if parts is None:
         return _SilentOutcome()
     return _ResolvedOutcome(parts=parts)

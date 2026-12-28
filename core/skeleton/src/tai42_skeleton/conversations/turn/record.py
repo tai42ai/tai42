@@ -22,7 +22,13 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.interactions import LocationElement, MediaItem
 
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TargetAction, TurnTarget
+from tai42_skeleton.conversations.models import (
+    ConversationRecord,
+    DeliveryStatus,
+    TargetAction,
+    TurnFailureKind,
+    TurnTarget,
+)
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -50,6 +56,7 @@ def _new_record(
     answer: str | None = None,
     answer_parts: list[AnswerPart] | None = None,
     error: str | None = None,
+    failure_kind: TurnFailureKind | None = None,
     origin: Literal["client", "operator"] = "client",
     operator_send: bool = False,
     engine_originated: bool = False,
@@ -135,6 +142,7 @@ def _new_record(
         answer=answer,
         answer_parts=answer_parts,
         error=error,
+        failure_kind=failure_kind,
         created_at=now,
         updated_at=now,
     )
@@ -269,18 +277,22 @@ def _outcome_text_fields(
         )
     if isinstance(outcome, _FailedOutcome):
         error = failure_text(outcome.error)
+        kind = {"failure_kind": outcome.failure_kind}
         line = failure_line(route, outcome, participant_sent=participant_sent, locales=locales)
         if line is None:
             if outcome.leading_parts:
                 raise RuntimeError("conversations: a failure that owes no line carries parts to deliver ahead of it")
-            return _nothing_sent_fields(
-                door,
-                channel_answer_status="error",
-                api_answer_status="error",
-                detail=error,
-                reply_pending=False,
+            return (
+                _nothing_sent_fields(
+                    door,
+                    channel_answer_status="error",
+                    api_answer_status="error",
+                    detail=error,
+                    reply_pending=False,
+                )
+                | kind
             )
-        return _line_fields([*outcome.leading_parts, _text_part(line)], error)
+        return _line_fields([*outcome.leading_parts, _text_part(line)], error) | kind
     return _line_fields(outcome.parts, None)
 
 

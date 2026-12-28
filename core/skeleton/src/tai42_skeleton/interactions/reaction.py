@@ -17,6 +17,8 @@ events, with the values filled so far, to :func:`react` — the single seam that
 * validates the returned FORM UPDATE against the form's own schema (values/errors only for
   declared fields, a ``null`` value clearing its field, options only for option-bearing fields,
   display only for declared slots);
+* tells a failed handler or a refused update once per window as a platform event
+  (:func:`~tai42_skeleton.interactions.reaction_failed.tell_reaction_failed`);
 * returns the update, STATELESS: it never records an answer, resolves the interaction, or
   rewrites the stored request. The half-filled form's state lives in the channel until submit.
 
@@ -65,6 +67,7 @@ from tai42_kit.utils.run_bound import RunBound, bounded_run
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
+from tai42_skeleton.interactions.reaction_failed import ReactionFailureKind, tell_reaction_failed
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -85,6 +88,10 @@ class SubmittedCheckRejectedError(FormReactionError):
         """Carry the handler's per-field ``errors`` (field name -> message) so the door can surface them."""
         self.errors = errors
         super().__init__(f"submission rejected by the form's submitted check: {errors}")
+
+
+class _ReactionDeadlineError(FormReactionHandlerError):
+    """The handler passed the reaction deadline."""
 
 
 def _types_only_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -277,7 +284,7 @@ async def _run_reaction(
                 interaction_id,
                 deadline,
             )
-            raise FormReactionHandlerError(
+            raise _ReactionDeadlineError(
                 f"reaction handler {reaction_tool!r} exceeded the {deadline}s deadline"
             ) from exc
         logger.exception("reaction handler %r for interaction %s failed", reaction_tool, interaction_id)
@@ -365,16 +372,28 @@ async def _react(interaction_id: str, event: Any, partial_values: Any, *, extra_
         reaction_tool = request.reaction_tool
         asked_by = list(request.asked_by)
         time_zone = request.time_zone
-    # The handler runs OUTSIDE the store connection: a reaction touches no durable state.
-    update = await _run_reaction(
-        reaction_tool=reaction_tool,
-        identity=identity,
-        fingerprint=fingerprint,
-        state_ctx=state_ctx,
-        asked_by=asked_by,
-        interaction_id=interaction_id,
-        event=normalized_event,
-        values=with_times_written(schema, partial_values, time_zone),
-        deadline=interactions_settings().reaction_deadline_seconds,
-    )
-    return _validate_update(update, schema, payload, time_zone)
+    values = with_times_written(schema, partial_values, time_zone)
+    failure_kind: ReactionFailureKind = "failed"
+    try:
+        # The handler runs OUTSIDE the store connection: a reaction touches no durable state.
+        update = await _run_reaction(
+            reaction_tool=reaction_tool,
+            identity=identity,
+            fingerprint=fingerprint,
+            state_ctx=state_ctx,
+            asked_by=asked_by,
+            interaction_id=interaction_id,
+            event=normalized_event,
+            values=values,
+            deadline=interactions_settings().reaction_deadline_seconds,
+        )
+        failure_kind = "invalid_update"
+        return _validate_update(update, schema, payload, time_zone)
+    except FormReactionHandlerError as exc:
+        await tell_reaction_failed(
+            reaction_tool=reaction_tool,
+            interaction_id=interaction_id,
+            trigger=normalized_event["kind"],
+            failure_kind="timed_out" if isinstance(exc, _ReactionDeadlineError) else failure_kind,
+        )
+        raise

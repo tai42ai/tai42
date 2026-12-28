@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import (
@@ -414,8 +414,9 @@ def _wire_submitted(wired, monkeypatch, fake_client_ctx, *, returns, captured) -
     # The answer door calls ``enforce_submitted_check`` -> ``react`` -> ``_run_reaction``, all
     # read off the reaction module's own seams: point its store at the same fake and stub the
     # handler run so the returned form update is this test's.
-    monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(reaction_module, "interactions_settings", lambda: wired.settings)
+    for module in (reaction_module, reaction_failed):
+        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
     async def _run(**kwargs):
         captured.update(kwargs)

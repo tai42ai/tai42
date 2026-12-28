@@ -49,7 +49,9 @@ async def bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> Ca
     try:
         return await stack.enter_async_context(route_turn_identity(route))
     except (PermissionDeniedError, RecordDisabledError, RecordOutOfReachError) as exc:
-        return _FailedOutcome(error=f"turn denied: {error_text(exc)}", reply=None, owed="unavailable")
+        return _FailedOutcome(
+            error=f"turn denied: {error_text(exc)}", reply=None, owed="unavailable", failure_kind="denied"
+        )
     except Exception as exc:
         logger.exception("conversations: binding the turn of route %r failed", route.route_name, exc_info=exc)
         return _tool_error(f"turn error: {error_text(exc)}")
