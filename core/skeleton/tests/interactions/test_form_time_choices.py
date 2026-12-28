@@ -171,3 +171,59 @@ def test_a_list_a_reaction_sends_is_written() -> None:
     written = _validate_update(update, schema, {}, _ZONE)
     instant = "2026-07-01T09:30:00+02:00"
     assert written == {"options": {"at": [{"value": instant, "label": "Morning"}]}, "values": {"at": instant}}
+
+
+def _group(**fields: Any) -> dict[str, Any]:
+    return {"type": "object", "properties": fields}
+
+
+def _rows(item: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "array", "items": item}
+
+
+# How a form's ``fields`` stand at a depth, and how the values of that depth stand in its answer.
+_DEPTHS: dict[str, tuple[Any, Any]] = {
+    "top": (lambda fields: _group(**fields), lambda values: values),
+    "group": (lambda fields: _group(in_=_group(**fields)), lambda values: {"in_": values}),
+    "row": (lambda fields: _group(in_=_rows(_group(**fields))), lambda values: {"in_": [values, values]}),
+    "group in a row": (
+        lambda fields: _group(in_=_rows(_group(deep=_group(**fields)))),
+        lambda values: {"in_": [{"deep": values}]},
+    ),
+    "rows in a group": (
+        lambda fields: _group(in_=_group(deep=_rows(_group(**fields)))),
+        lambda values: {"in_": {"deep": [values]}},
+    ),
+    "allOf": (lambda fields: _group(in_={"allOf": [_group(**fields)]}), lambda values: {"in_": values}),
+    "$ref": (
+        lambda fields: {**_group(in_={"$ref": "#/$defs/Group"}), "$defs": {"Group": _group(**fields)}},
+        lambda values: {"in_": values},
+    ),
+    "optional": (
+        lambda fields: _group(in_={"anyOf": [_group(**fields), {"type": "null"}]}),
+        lambda values: {"in_": values},
+    ),
+}
+
+
+@pytest.mark.parametrize("depth", list(_DEPTHS))
+@pytest.mark.parametrize(("time_format", "listed", "other", "written"), _CASES)
+async def test_a_time_is_a_time_at_every_depth(
+    depth: str, time_format: str, listed: str, other: str, written: str
+) -> None:
+    form, answer = _DEPTHS[depth]
+    time = {"type": "string", "format": time_format}
+    fields = {
+        "at": {**time, "enum": [listed, other]},
+        "typed": time,
+        "note": {"type": "string", "visibleWhen": {"field": "at", "equals": listed}},
+        "text": {"type": "string", "enum": [listed]},
+    }
+    for question in (
+        await _asked(form(fields), None),
+        QuestionFormat(answer_format=AnswerFormat.FORM, format_payload={"schema": form(fields)}, time_zone=_ZONE),
+    ):
+        for given in (listed, written):
+            sent = answer({"at": given, "typed": given, "note": "x", "text": listed})
+            taken = answer({"at": written, "typed": written, "note": "x", "text": listed})
+            assert check_answer(question, sent) == taken

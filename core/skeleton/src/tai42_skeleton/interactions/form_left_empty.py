@@ -14,10 +14,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
 from jsonschema import ValidationError
+from tai42_kit.interactions.form_fields import FormFields
 from tai42_kit.interactions.form_vocabulary import hidden_fields
-from tai42_kit.utils.data.json_schema_util import referenced_schema
-
-from tai42_skeleton.interactions.form_schema import form_schema_validator
 
 
 class _Fields(dict[str, Any]):
@@ -108,16 +106,16 @@ class _Asking:
                 continue  # the shape ``false``, which nothing fits
             index = int(inner.relative_schema_path[0])
             of_shape.setdefault(index, []).append(self.lack(inner, rule[index], fault.instance))
-        came = _as_came(fault).keys()
+        came = _as_came(fault)
         fitting: list[tuple[tuple[int, int, int], _Lack]] = []
         for index, lacks in of_shape.items():
             missing = [lack for lack in lacks if lack is not None]
             if len(missing) < len(lacks):
                 continue
-            named = len(self._reader.declared_by(rule[index]) & came)
             refused, counts, asked = zip(*missing, strict=True)
             lack = _Lack(sum(refused), sum(counts), any(asked))
-            fitting.append(((lack.refused, -named, lack.missing), lack))
+            order = self._reader.shape_order(rule[index], came, refused=lack.refused, missing=lack.missing)
+            fitting.append((order, lack))
         return min(fitting, key=lambda shape: shape[0])[1] if fitting else None
 
 
@@ -133,52 +131,8 @@ def filled(
     return reader.fields(values, reader.parts([schema]), values if sent is None else sent)[:2]
 
 
-class _Reader:
+class _Reader(FormFields):
     # Reads the values of a form ``root``.
-
-    def __init__(self, root: dict[str, Any]) -> None:
-        self._root = root
-        self._read_parts: dict[tuple[int, ...], list[dict[str, Any]]] = {}
-
-    def parts(self, schemas: list[Any], *, chosen: bool = True) -> list[dict[str, Any]]:
-        # Every node of the root that says something of a value the ``schemas`` describe: each schema
-        # itself, what it refers to, the members it is joined of and, where ``chosen``, those it chooses among.
-        # A form's rows ask for the same ones, so each is read once.
-        key = (chosen, *map(id, schemas))
-        if key not in self._read_parts:
-            self._read_parts[key] = self._parts_of(schemas, ("allOf", "anyOf", "oneOf") if chosen else ("allOf",))
-        return self._read_parts[key]
-
-    def _parts_of(self, schemas: list[Any], joining: tuple[str, ...]) -> list[dict[str, Any]]:
-        parts: dict[int, dict[str, Any]] = {}
-        waiting = list(schemas)
-        while waiting:
-            node = waiting.pop()
-            if not isinstance(node, dict) or id(node) in parts:
-                continue
-            parts[id(node)] = node
-            if "$ref" in node:
-                validator = form_schema_validator(self._root)
-                waiting.append(referenced_schema(self._root, node["$ref"], validator, subject="form schema"))
-            for keyword in joining:
-                members = node.get(keyword)
-                waiting.extend(members if isinstance(members, list) else [])
-        return list(parts.values())
-
-    def within(self, parts: list[dict[str, Any]], step: str | int) -> list[Any]:
-        # The schemas the ``parts`` of a schema give the field, or the item, at ``step`` of a value.
-        if isinstance(step, int):
-            whole = [part for part in parts if "prefixItems" not in part]
-            return [part["items"] for part in whole if isinstance(part.get("items"), dict)]
-        properties = [part["properties"] for part in parts if isinstance(part.get("properties"), dict)]
-        described = [declared[step] for declared in properties if step in declared]
-        if described or any(part.get("patternProperties") for part in parts):
-            return described
-        return [part["additionalProperties"] for part in parts if "additionalProperties" in part]
-
-    def declared_by(self, shape: Any) -> set[str]:
-        # The fields a ``shape`` declares, itself or by any of its parts.
-        return {name for part in self.parts([shape]) for name in part.get("properties") or {}}
 
     def hides(self, held: Any, shape: Any, path: Iterable[str | int]) -> bool:
         # Whether ``path`` of the value ``held`` leads to or through a field hidden by the conditions of
