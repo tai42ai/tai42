@@ -227,9 +227,21 @@ def form_split_cases(
     return cases
 
 
-def shown_carrier(cname: str) -> str:
+def review_key(cname: str, word: str, properties: Mapping[str, Any]) -> str:
+    """The key a review screen's ``data`` carries the ``word`` of the field drawn as ``cname`` under.
+
+    No other key of the form is spelled like it: it ends with an underscore, which the name of a per-case control
+    never does, and takes one more while a property has its name.
+    """
+    key = f"{cname}__{word}_"
+    while key in properties:
+        key += "_"
+    return key
+
+
+def shown_carrier(cname: str, properties: Mapping[str, Any]) -> str:
     """The key a review screen's ``data`` says under whether the per-case field drawn as ``cname`` was shown."""
-    return f"{cname}__shown"
+    return review_key(cname, "shown", properties)
 
 
 def form_case_names(properties: dict[str, Any], names: dict[str, str], fields_by_screen: list[list[str]]) -> list[str]:

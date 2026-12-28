@@ -139,7 +139,9 @@ def _choice_lines(name: str, spec: RenderSpec, *, conditional: bool, per_choice:
                 "else": [{"type": "TextBody", "text": unpicked}],
             }
         ]
-    read_ref = f"${{data.{picked_carrier(cname)}}}" if reading is ChoiceReading.ENDPOINT_NAMES else value_ref
+    read_ref = (
+        f"${{data.{picked_carrier(cname, spec.properties)}}}" if reading is ChoiceReading.ENDPOINT_NAMES else value_ref
+    )
     return [{"type": "TextBody", "text": _readback_text(name, joined(f"{label}: ", read_ref))}]
 
 

@@ -2182,8 +2182,8 @@ async def test_a_step_to_a_review_page_says_which_multi_value_fields_were_shown(
         held = out["data"]
     assert out["screen"] == screens[-1]["id"]
     assert set(out["data"]) == set(screens[-1]["data"])
-    assert {key: value for key, value in out["data"].items() if key.endswith("__shown")} == {
-        f"{name}__shown": name in shown for name in ("target", "day", "note")
+    assert {key: value for key, value in out["data"].items() if key.endswith("__shown_")} == {
+        f"{name}__shown_": name in shown for name in ("target", "day", "note")
     }
     assert not [name for name in ("target", "day", "note") if name not in shown and out["data"][f"{name}__val"]]
 
@@ -3547,8 +3547,8 @@ async def test_an_advance_hands_the_review_page_the_lists_and_the_picks(
     assert out["data"]["tier__ds"] == sent["tier__ds"]
     assert out["data"]["extras__ds"] == ([{"id": "x", "title": "Renamed"}] if replaced else sent["extras__ds"])
     flow_json, _ = build_form_flow(_REVIEWED_SCHEMA, _REVIEWED_PAGES, {"extras"}, {"page_advanced": ["Ask"]})
-    assert out["data"]["tier__picked"] == "Large"
-    assert out["data"]["extras__picked"] == ("Renamed" if replaced else "Extra")
+    assert out["data"]["tier__picked_"] == "Large"
+    assert out["data"]["extras__picked_"] == ("Renamed" if replaced else "Extra")
     assert set(out["data"]) <= set(flow_json["screens"][1]["data"])
 
 
@@ -3565,4 +3565,4 @@ async def test_a_review_page_gets_the_names_of_all_the_picks_or_of_none(
     advance = {**sent, "tai42_event": "page_advanced", "tai42_page": "Ask", "tier": tier, "extras": extras}
     request, aes_key, iv = _request(_shape_exchange(advance, token="int-review-2"))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
-    assert (out["data"]["extras__picked"], out["data"]["tier__picked"]) == picked
+    assert (out["data"]["extras__picked_"], out["data"]["tier__picked_"]) == picked

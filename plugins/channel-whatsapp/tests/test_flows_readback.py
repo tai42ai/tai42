@@ -133,9 +133,9 @@ def test_the_texts_of_named_choices_stand_flat_under_the_fields_own_condition():
 @pytest.mark.parametrize("prop", [_ENUM, _NAMED, _NAMED_CHIPS, _NAMED_BOXES])
 def test_an_endpoint_driven_form_reads_every_choice_back_by_the_names_the_endpoint_writes(prop: dict[str, Any]):
     first, last = _screens(prop, reactions=_REACTIONS)
-    assert _line([first, last]) == _text("asked__picked")
-    assert last["data"]["asked__picked"] == {"type": "string", "__example__": ""}
-    assert "asked__picked" not in first["data"]
+    assert _line([first, last]) == _text("asked__picked_")
+    assert last["data"]["asked__picked_"] == {"type": "string", "__example__": ""}
+    assert "asked__picked_" not in first["data"]
 
 
 def _counted(components: list[dict[str, Any]]) -> int:

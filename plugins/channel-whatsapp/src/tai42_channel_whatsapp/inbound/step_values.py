@@ -62,7 +62,7 @@ def shown_carriers(
 
     cases = form_split_cases(properties, names, fields_by_screen)
     return {
-        shown_carrier(names[name]): any(_holds(predicates, value) for _, predicates in field_cases)
+        shown_carrier(names[name], properties): any(_holds(predicates, value) for _, predicates in field_cases)
         for name, field_cases in cases.items()
     }
 

@@ -203,10 +203,10 @@ def _earlier_field_decls(
         decls[f"{spec.names[name]}__ds"] = choice_list_decl(spec.properties[name])
     if pages[index].get("kind") == "review":
         for name in form_split_cases(spec.properties, spec.names, fields_by_screen[:index]):
-            decls[shown_carrier(spec.names[name])] = {"type": "boolean", "__example__": False}
+            decls[shown_carrier(spec.names[name], spec.properties)] = {"type": "boolean", "__example__": False}
         for name in review_choices(earlier_fields, pages[index:], spec.properties, spec.option_fields):
             if spec.choice_reading(name) is ChoiceReading.ENDPOINT_NAMES:
-                decls[picked_carrier(spec.names[name])] = {"type": "string", "__example__": ""}
+                decls[picked_carrier(spec.names[name], spec.properties)] = {"type": "string", "__example__": ""}
     return decls
 
 

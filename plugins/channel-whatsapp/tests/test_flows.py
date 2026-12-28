@@ -3405,12 +3405,12 @@ _SHOWN_FOR_TWO = {"visibleWhen": {"field": "owner", "in": ["Ana", "Ben"]}}
 
 
 @pytest.mark.parametrize(
-    ("prop", "read"), [({"type": "string"}, "asked__val"), ({"type": "string", "enum": ["a", "b"]}, "asked__picked")]
+    ("prop", "read"), [({"type": "string"}, "asked__val"), ({"type": "string", "enum": ["a", "b"]}, "asked__picked_")]
 )
 def test_the_review_of_a_field_shown_for_several_values_draws_one_line_the_endpoint_shows(prop: dict, read: str):
     line = {"type": "TextBody", "text": f"`'Asked: ' ${{data.{read}}}`"}
     assert _review_lines_of({**prop, **_SHOWN_FOR_TWO}) == [
-        {"type": "If", "condition": "${data.asked__shown}", "then": [line]}
+        {"type": "If", "condition": "${data.asked__shown_}", "then": [line]}
     ]
 
 
@@ -3427,9 +3427,9 @@ def test_only_a_review_page_declares_whether_a_field_shown_for_several_values_wa
         {"title": "Review", "elements": [], "kind": "review"},
     ]
     screens = build_form_flow({"type": "object", "properties": properties}, pages)[0]["screens"]
-    declared = [{key: decl for key, decl in s["data"].items() if key.endswith("__shown")} for s in screens]
+    declared = [{key: decl for key, decl in s["data"].items() if key.endswith("__shown_")} for s in screens]
     boolean = {"type": "boolean", "__example__": False}
-    assert declared == [{}, {}, {"team__shown": boolean, "asked__shown": boolean}]
+    assert declared == [{}, {}, {"team__shown_": boolean, "asked__shown_": boolean}]
 
 
 def test_a_review_page_counts_a_field_shown_for_many_values_once():
@@ -3442,11 +3442,28 @@ def test_a_review_page_counts_a_field_shown_for_many_values_once():
     assert len(screens[-1]["layout"]["children"]) == 13
 
 
-def test_an_endpoint_form_property_named_like_the_shown_carrier_is_refused():
-    properties = {"owner": {"type": "string"}, "team": {"type": "string", **_SHOWN_FOR_TWO}}
-    schema = {"type": "object", "properties": {**properties, "team__shown": {"type": "string"}}}
-    with pytest.raises(ChannelInputError, match=r"\['team__shown'\] collide"):
-        build_form_flow(schema)
+def _review_of_shown_for(value: str, asked: str = "asked", **fields: dict) -> dict:
+    shown = {"visibleWhen": {"field": "owner", "in": [value, "Ben"]}}
+    properties = {"owner": {"type": "string"}, **fields, asked: {"type": "string", "enum": ["a", "b"], **shown}}
+    pages = [*_keypad_pages(tuple(properties)), {"title": "Review", "elements": [], "kind": "review"}]
+    return build_form_flow({"type": "object", "properties": properties}, pages)[0]["screens"][-1]
+
+
+@pytest.mark.parametrize("word", ["Shown", "Picked"])
+def test_the_review_pages_own_keys_leave_every_word_to_the_form(word: str):
+    own = {f"asked__{word.lower()}": {"type": "string"}, f"asked__{word.lower()}_": {"type": "string"}}
+    for review in (
+        _review_of_shown_for(word),
+        _review_of_shown_for("Ana", note={"type": "string", "title": word}),
+        _review_of_shown_for("Ana", asked=word),
+    ):
+        assert review["layout"]["children"][-2]["condition"].endswith("__shown_}")
+    review = _review_of_shown_for("Ana", **own)
+    assert f"asked__{word.lower()}__" in review["data"]
+    assert not set(own) & set(review["data"])
+    drawn = review["layout"]["children"][-2]
+    keys = (drawn["condition"], drawn["then"][0]["text"])
+    assert any(f"${{data.asked__{word.lower()}__}}" in key for key in keys)
 
 
 def test_the_review_of_an_endpoint_driven_form_compares_a_number_as_its_own_page_did():

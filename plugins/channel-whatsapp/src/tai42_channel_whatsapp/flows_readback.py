@@ -15,6 +15,7 @@ from tai42_contract.interactions.models import declared_choices
 
 from tai42_channel_whatsapp.flows_choices import chips_single_pick, is_choice_field
 from tai42_channel_whatsapp.flows_second_line import shown_name
+from tai42_channel_whatsapp.flows_visibility import review_key
 
 
 class ChoiceReading(Enum):
@@ -91,9 +92,9 @@ def review_choice_values(
     }
 
 
-def picked_carrier(cname: str) -> str:
+def picked_carrier(cname: str, properties: Mapping[str, Any]) -> str:
     """The key a review screen's ``data`` carries the names of the picks of the field drawn as ``cname`` under."""
-    return f"{cname}__picked"
+    return review_key(cname, "picked", properties)
 
 
 def picked_names(value: Any, rows: Iterable[Mapping[str, Any]]) -> str:

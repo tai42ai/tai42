@@ -244,7 +244,7 @@ def _shown_conditions(index: int, fields_by_screen: list[list[str]], spec: Rende
         refs = _number_refs(page, fields_by_screen, spec)
         for name, variants in screen_field_variants(fields, earlier, spec.properties, spec.names, refs).items():
             shown[name] = (
-                [f"${{data.{shown_carrier(spec.names[name])}}}"]
+                [f"${{data.{shown_carrier(spec.names[name], spec.properties)}}}"]
                 if is_split(variants)
                 else [
                     each.replace("${form.", f"{own}form.").replace("${data.", f"{own}data.") for each in variants[0][1]

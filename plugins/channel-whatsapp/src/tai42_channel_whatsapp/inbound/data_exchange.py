@@ -759,5 +759,6 @@ async def _advance_screen(
     if later_pages[0].get("kind") == "review":
         for name in review_choices(collected, later_pages, properties, set(form.option_fields)):
             cname = names[name]
-            data_out[picked_carrier(cname)] = picked_names(data_out[f"{cname}__val"], data_out[f"{cname}__ds"])
+            names_key = picked_carrier(cname, properties)
+            data_out[names_key] = picked_names(data_out[f"{cname}__val"], data_out[f"{cname}__ds"])
     return {"screen": next_screen, "data": data_out}
