@@ -27,6 +27,8 @@ A module whose extra is missing fails loudly with the install hint, for example
 ### classify
 
 Judges JSON state against typed questions — yes/no, pick one, rate — and returns typed answers with probabilities.
+The provider is `typesafe` (the default), `openai` or `google`. The `classifier` extra brings `typesafe` and `openai`;
+`google` needs `pip install 'tai42-kit[google]'`. A call whose provider's package is missing fails naming that package.
 
 ### current_time_info
 
