@@ -3466,9 +3466,9 @@ def test_a_review_page_counts_a_field_shown_for_many_values_once():
     assert len(screens[-1]["layout"]["children"]) == 13
 
 
-def _review_of_shown_for(value: str, asked: str = "asked", **fields: dict) -> dict:
+def _review_of_shown_for(value: str, asked: str = "asked", fields: dict[str, dict] | None = None) -> dict:
     shown = {"visibleWhen": {"field": "owner", "in": [value, "Ben"]}}
-    properties = {"owner": {"type": "string"}, **fields, asked: {"type": "string", "enum": ["a", "b"], **shown}}
+    properties = {"owner": {"type": "string"}, **(fields or {}), asked: {"type": "string", "enum": ["a", "b"], **shown}}
     pages = [*_keypad_pages(tuple(properties)), {"title": "Review", "elements": [], "kind": "review"}]
     return build_form_flow({"type": "object", "properties": properties}, pages)[0]["screens"][-1]
 
@@ -3478,11 +3478,11 @@ def test_the_review_pages_own_keys_leave_every_word_to_the_form(word: str):
     own = {f"asked__{word.lower()}": {"type": "string"}, f"asked__{word.lower()}_": {"type": "string"}}
     for review in (
         _review_of_shown_for(word),
-        _review_of_shown_for("Ana", note={"type": "string", "title": word}),
+        _review_of_shown_for("Ana", fields={"note": {"type": "string", "title": word}}),
         _review_of_shown_for("Ana", asked=word),
     ):
         assert review["layout"]["children"][-2]["condition"].endswith("__shown_}")
-    review = _review_of_shown_for("Ana", **own)
+    review = _review_of_shown_for("Ana", fields=own)
     assert f"asked__{word.lower()}__" in review["data"]
     assert not set(own) & set(review["data"])
     drawn = review["layout"]["children"][-2]
