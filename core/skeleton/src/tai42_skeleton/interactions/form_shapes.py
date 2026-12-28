@@ -38,7 +38,7 @@ from tai42_skeleton.interactions.form_answer_rules import (
     is_replaced_choice_fault,
     required_names,
 )
-from tai42_skeleton.interactions.form_left_empty import filled
+from tai42_skeleton.interactions.form_left_empty import asked_faults, filled
 from tai42_skeleton.interactions.form_schema import check_form_schema_rules, form_schema_validator
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.moving_dates import with_dates_written
@@ -207,10 +207,18 @@ class _JudgedValues(NamedTuple):
     faults: list[jsonschema.ValidationError]
 
 
-def _judge(payload: dict[str, Any], schema: dict[str, Any], values: Mapping[str, Any]) -> _JudgedValues:
+def _judge(
+    payload: dict[str, Any],
+    schema: dict[str, Any],
+    values: Mapping[str, Any],
+    sent: Mapping[str, Any],
+    *,
+    prefill: bool = False,
+) -> _JudgedValues:
     # ``values`` against the send's effective schema, judged by the version the schema names: once without
     # the fields nothing is filled in, for what is missing, and once as they came. The root ``required``
-    # is the caller's, so the schema walked carries none.
+    # is the caller's, so the schema walked carries none. The conditions read what was ``sent``. Of a
+    # ``prefill``, what a hidden field holds is judged too.
     data = payload.get("data")
     choices = _reaction_choices(payload)
     effective = effective_answer_schema(schema, data, choices)
@@ -223,14 +231,15 @@ def _judge(payload: dict[str, Any], schema: dict[str, Any], values: Mapping[str,
 
     def judge(answer: Any) -> list[jsonschema.ValidationError]:
         validator = answer_validator(walked, form_schema_validator(walked), format_checker=FORM_FORMAT_CHECKER)
-        return [fault for fault in validator.iter_errors(answer) if not is_replaced_choice_fault(fault, data, choices)]
+        faults = asked_faults(validator.iter_errors(answer), answer, walked, prefill=prefill)
+        return [fault for fault in faults if not is_replaced_choice_fault(fault, data, choices)]
 
     def place(fault: jsonschema.ValidationError) -> tuple[tuple[str | int, ...], tuple[str | int, ...]]:
         return tuple(fault.absolute_path), tuple(fault.absolute_schema_path)
 
     try:
-        given = filled(values, walked)
-        missing, own = judge(given), judge(dict(values))
+        given, came = filled(values, walked, sent)
+        missing, own = judge(given), judge(came)
     except RecursionError as exc:
         raise ValueError("answer nests too deeply to check") from exc
     properties = schema.get("properties")
@@ -271,7 +280,7 @@ def scan_form_shapes(
     properties = properties if isinstance(properties, dict) else {}
     written = with_times_written(schema, values, question.time_zone)
     hidden = hidden_fields(properties, written)
-    visible, left, faults = _judge(payload, schema, {k: v for k, v in written.items() if k not in hidden})
+    visible, left, faults = _judge(payload, schema, {k: v for k, v in written.items() if k not in hidden}, written)
     demanded = [] if partial else list(dict.fromkeys([*required_names(schema, properties), *sorted(left)]))
     in_scope = [str(name) for name in properties if fields is None or name in fields]
     first, unowned = _first_fault_per_field(faults, [str(name) for name in properties], in_scope)
@@ -336,7 +345,8 @@ def prefilled_shape_errors(question: QuestionFormat) -> list[FormShapeError]:
     holds under an ``if`` over the whole answer waits for them.
     """
     payload, schema = _form_schema(question)
-    values, _, judged = _judge(payload, schema, payload["data"]["values"])
+    sent = payload["data"]["values"]
+    values, _, judged = _judge(payload, schema, sent, sent, prefill=True)
     faults = [fault for fault in judged if not _hangs_on_a_condition(fault)]
     prefilled = list(values)
     first, _ = _first_fault_per_field(faults, prefilled, prefilled)
