@@ -23,12 +23,12 @@ def entered_form(values: Mapping[str, Any], schema: dict[str, Any] | None, time_
     Each time is in the spelling an answer's has
     (:func:`~tai42_kit.interactions.form_times.with_times_written`): ``schema`` names the time
     fields and the labels, ``time_zone`` the zone of a clock time without an offset. A field the
-    written values hide (:func:`~tai42_kit.interactions.form_vocabulary.hidden_fields`) is left out.
-    The values are not judged; with no ``schema`` they stay as they came.
+    values hide (:func:`~tai42_kit.interactions.form_vocabulary.hidden_fields`) is left out: a
+    condition reads them as they came, as the form that was filled in did. The values are not
+    judged; with no ``schema`` they stay as they came.
     """
-    form = with_times_written(schema, values, time_zone)
     properties = schema.get("properties") if schema is not None else None
-    if isinstance(properties, dict):
-        hidden = hidden_fields(properties, form)
-        form = {name: value for name, value in form.items() if name not in hidden}
+    hidden = hidden_fields(properties, values) if isinstance(properties, dict) else set()
+    shown = {name: value for name, value in values.items() if name not in hidden}
+    form = with_times_written(schema, shown, time_zone)
     return EnteredForm(form, render_form_text(form, schema))
