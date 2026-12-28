@@ -88,7 +88,7 @@ def test_form_flow_one_page_is_one_dynamic_screen():
 
     flow_json, _ = build_form_flow(schema)
 
-    assert flow_json["version"] == "7.0"
+    assert flow_json["version"] == "7.1"
     assert len(flow_json["screens"]) == 1
     screen = flow_json["screens"][0]
     assert screen["id"] == "SCREEN_A"
@@ -385,6 +385,30 @@ def test_array_chips_without_max_items_defaults_the_vendor_ceiling_and_a_require
     field = _controls(build_form_flow(schema)[0])[0]
     assert field["max-selected-items"] == 20  # Meta's ceiling when no maxItems is modeled
     assert field["min-selected-items"] == 1  # a required array with no minItems floor demands one pick
+
+
+def test_chips_under_a_condition_draw_in_a_flow_version_that_takes_them_there():
+    named = [{"const": "r1", "title": "Red one"}, {"const": "b1", "title": "Blue one"}]
+    chips = {"type": "array", "items": {"type": "string", "oneOf": named}, "control": "chips"}
+    shown = {"visibleWhen": {"field": "owner", "equals": "Ana"}}
+    properties = {"owner": {"type": "string"}, "near": {**chips, **shown}, "late": {**chips, **shown}}
+    pages = [*_keypad_pages(("owner", "near"), ("late",)), {"title": "Review", "elements": [], "kind": "review"}]
+    flow_json, _ = build_form_flow({"type": "object", "properties": properties}, pages)
+    drawn = [
+        [(node["condition"], node["then"][0]["type"]) for node in _controls(flow_json, index) if node["type"] == "If"]
+        for index in range(3)
+    ]
+    near, late = "${form.owner} == ${data.near__when_0}", "${data.owner__val} == ${data.late__when_0}"
+    assert drawn == [
+        [(near, "ChipsSelector")],
+        [(late, "ChipsSelector")],
+        [
+            (near.replace("${", "${screen.SCREEN_A."), "ChipsSelector"),
+            (late.replace("${", "${screen.SCREEN_B."), "ChipsSelector"),
+        ],
+    ]
+    # Meta refuses a ChipsSelector inside an ``If`` below 7.1.
+    assert tuple(int(part) for part in flow_json["version"].split(".")) >= (7, 1)
 
 
 @pytest.mark.parametrize("count", [1, 21])
@@ -2106,19 +2130,17 @@ def test_review_page_renders_a_readback_of_every_field():
     assert review_children[-1]["on-click-action"]["name"] == "complete"
 
 
+_TWO_NAMED = {"type": "string", "oneOf": [{"const": "a", "title": "Ann"}, {"const": "b", "title": "Bob"}]}
 _REVIEW_CHOICES = {
-    "a short list": ({"type": "string", "enum": ["a", "b"]}, "RadioButtonsGroup", set()),
-    "a named list": ({"type": "string", "oneOf": [{"const": "a", "title": "Ann"}]}, "RadioButtonsGroup", set()),
-    "a dropdown": ({"type": "string", "enum": ["a", "b"], "control": "dropdown"}, "Dropdown", set()),
     "a sent list": ({"type": "string"}, "Dropdown", {"pick"}),
-    "several picks": ({"type": "array", "items": {"type": "string", "enum": ["a", "b"]}}, "CheckboxGroup", set()),
+    "several named picks": ({"type": "array", "items": _TWO_NAMED}, "CheckboxGroup", set()),
     "several picks of a sent list": ({"type": "array", "items": {"type": "string"}}, "CheckboxGroup", {"pick"}),
-    "chips": ({"type": "string", "enum": ["a", "b"], "control": "chips"}, "ChipsSelector", set()),
+    "named chips": ({**_TWO_NAMED, "control": "chips"}, "ChipsSelector", set()),
 }
 
 
 @pytest.mark.parametrize(("prop", "drawn", "option_fields"), _REVIEW_CHOICES.values(), ids=list(_REVIEW_CHOICES))
-def test_a_review_page_draws_a_choice_as_its_own_control_disabled_with_its_list_and_picks(prop, drawn, option_fields):
+def test_a_review_page_draws_a_choice_no_text_can_name_as_its_own_control_disabled(prop, drawn, option_fields):
     schema = {
         "type": "object",
         "properties": {"pick": {**prop, "title": "Pick"}, "note": {"type": "string"}},
@@ -3293,6 +3315,193 @@ def test_a_readback_line_over_the_text_body_cap_is_refused_at_build():
         build_form_flow(_READBACK_SCHEMA, _READBACK_PAGES, boolean_words={"agree": ("x" * 4090, "No")})
     # At the cap it builds: "Agree: " is 7 characters.
     build_form_flow(_READBACK_SCHEMA, _READBACK_PAGES, boolean_words={"agree": ("x" * 4089, "No")})
+
+
+def _review_of_conditional(
+    agree: dict, *groups: tuple[str, ...], reactions: dict | None = None, **fields: dict
+) -> dict:
+    schema = {"type": "object", "properties": {**fields, "agree": {"type": "boolean", "title": "Agree", **agree}}}
+    pages = [*_keypad_pages(*groups), {"title": "Review", "elements": [], "kind": "review"}]
+    return build_form_flow(schema, pages, reactions=reactions)[0]["screens"][-1]
+
+
+_AGREE_LINES = [
+    {"type": "TextBody", "text": "Agree: Yes", "visible": "${data.agree__val}"},
+    {"type": "TextBody", "text": "Agree: No", "visible": "`${data.agree__val} == false`"},
+]
+_SHOWN_FOR_ANA = {"visibleWhen": {"field": "owner", "equals": "Ana"}}
+
+
+@pytest.mark.parametrize(
+    ("groups", "condition"),
+    [
+        ((("owner", "agree"),), "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.agree__when_0}"),
+        ((("owner",), ("agree",)), "${screen.SCREEN_B.data.owner__val} == ${screen.SCREEN_B.data.agree__when_0}"),
+    ],
+)
+def test_a_review_page_draws_a_conditional_booleans_line_only_when_its_page_showed_it(groups, condition: str):
+    review = _review_of_conditional(_SHOWN_FOR_ANA, *groups, owner={"type": "string"})
+    assert review["layout"]["children"][1] == {"type": "If", "condition": condition, "then": _AGREE_LINES}
+
+
+@pytest.mark.parametrize(
+    ("groups", "owner"),
+    [((("owner", "agree"),), "SCREEN_A.form.owner"), ((("owner",), ("agree",)), "SCREEN_B.data.owner__val")],
+)
+def test_a_booleans_review_line_asks_whether_the_field_that_showed_it_was_filled(groups, owner: str):
+    filled = {"visibleWhen": {"field": "owner", "notEmpty": True}}
+    review = _review_of_conditional(filled, *groups, owner={"type": "string"})
+    condition = f"${{screen.{owner}}} != ''"
+    assert review["layout"]["children"][1] == {"type": "If", "condition": condition, "then": _AGREE_LINES}
+
+
+def test_the_review_line_of_a_boolean_under_radio_is_left_out_with_its_question():
+    review = _review_of_conditional(
+        {**_SHOWN_FOR_ANA, "control": "radio"}, ("owner", "agree"), owner={"type": "string"}
+    )
+    shown = review["layout"]["children"][1]
+    assert shown["condition"] == "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.agree__when_0}"
+    assert "else" not in shown
+    assert [(line["text"], line["visible"]) for line in shown["then"]] == [
+        ("Agree: Yes", "`${data.agree__val} == 'true'`"),
+        ("Agree: No", "`${data.agree__val} == 'false'`"),
+        ("Agree: ", "`${data.agree__val} == ''`"),
+    ]
+
+
+@pytest.mark.parametrize(("control", "count"), [({}, 2), ({"control": "radio"}, 3)])
+def test_the_review_line_of_a_boolean_at_the_end_of_a_chain_nests_only_its_pages_ifs(control: dict, count: int):
+    # Meta nests three Ifs at most, and refuses these comparisons joined by ``&&``.
+    review = _review_of_conditional(
+        {**control, "visibleWhen": {"field": "n", "notEmpty": True}},
+        ("owner", "team", "n", "agree"),
+        owner={"type": "string"},
+        team={"type": "string", **_SHOWN_FOR_ANA},
+        n={"type": "integer", "visibleWhen": {"field": "team", "notEmpty": True}},
+    )
+    nodes, conditions = [review["layout"]["children"][-2]], []
+    while nodes[0]["type"] == "If":
+        [node] = nodes
+        conditions.append(node["condition"])
+        nodes = node["then"]
+    n = "${screen.SCREEN_A.form.n}"
+    assert conditions == [
+        "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.team__when_0}",
+        "${screen.SCREEN_A.form.team} != ''",
+        f"({n} >= 0) || ({n} < 0)",
+    ]
+    assert [node["type"] for node in nodes] == ["TextBody"] * count
+    assert all(node["visible"] for node in nodes)
+
+
+_ANA = "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.asked__when_0}"
+
+
+def _review_lines_of(prop: dict, **fields: dict) -> list[dict]:
+    # The review's components of ``asked``, the last field of a one-page form whose other fields draw one each.
+    others = {"owner": {"type": "string"}, **fields}
+    schema = {"type": "object", "properties": {**others, "asked": {"title": "Asked", **prop}}}
+    pages = [*_keypad_pages((*others, "asked")), {"title": "Review", "elements": [], "kind": "review"}]
+    return build_form_flow(schema, pages)[0]["screens"][-1]["layout"]["children"][len(others) : -1]
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"type": "string"},
+        {"type": "string", "format": "date"},
+        {"type": "string", "format": "time"},
+        {"type": "integer"},
+        {"type": "string", "enum": ["a", "b"]},
+        {"type": "string", "enum": ["a", "b"], "control": "dropdown"},
+        {"type": "string", "enum": ["a", "b"], "control": "chips"},
+        {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+    ],
+)
+def test_a_review_page_draws_the_line_of_any_conditional_field_only_when_its_page_showed_it(prop: dict):
+    [always] = _review_lines_of(prop)
+    assert always["type"] != "If"
+    condition = "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.asked__when_0}"
+    assert _review_lines_of({**prop, **_SHOWN_FOR_ANA}) == [{"type": "If", "condition": condition, "then": [always]}]
+
+
+_SHOWN_FOR_TWO = {"visibleWhen": {"field": "owner", "in": ["Ana", "Ben"]}}
+
+
+@pytest.mark.parametrize(
+    ("prop", "read"), [({"type": "string"}, "asked__val"), ({"type": "string", "enum": ["a", "b"]}, "asked__picked_")]
+)
+def test_the_review_of_a_field_shown_for_several_values_draws_one_line_the_endpoint_shows(prop: dict, read: str):
+    line = {"type": "TextBody", "text": f"`'Asked: ' ${{data.{read}}}`"}
+    assert _review_lines_of({**prop, **_SHOWN_FOR_TWO}) == [
+        {"type": "If", "condition": "${data.asked__shown_}", "then": [line]}
+    ]
+
+
+def test_only_a_review_page_declares_whether_a_field_shown_for_several_values_was_shown():
+    follows = {"visibleWhen": {"field": "team", "notEmpty": True}}
+    properties = {
+        "owner": {"type": "string"},
+        "team": {"type": "string", **_SHOWN_FOR_TWO},
+        "asked": {"type": "string", **follows},
+        "later": {"type": "string", **follows},
+    }
+    pages = [
+        *_keypad_pages(("owner", "team", "asked"), ("later",)),
+        {"title": "Review", "elements": [], "kind": "review"},
+    ]
+    screens = build_form_flow({"type": "object", "properties": properties}, pages)[0]["screens"]
+    declared = [{key: decl for key, decl in s["data"].items() if key.endswith("__shown_")} for s in screens]
+    boolean = {"type": "boolean", "__example__": False}
+    assert declared == [{}, {}, {"team__shown_": boolean, "asked__shown_": boolean}]
+
+
+def test_a_review_page_counts_a_field_shown_for_many_values_once():
+    values = [f"v{n}" for n in range(39)]
+    plain = {f"f{n}": {"type": "string"} for n in range(10)}
+    asked = {"type": "string", "visibleWhen": {"field": "owner", "in": values}}
+    properties = {**plain, "owner": {"type": "string"}, "asked": asked}
+    pages = [*_keypad_pages(tuple(plain), ("owner", "asked")), {"title": "Look", "elements": [], "kind": "review"}]
+    screens = build_form_flow({"type": "object", "properties": properties}, pages)[0]["screens"]
+    assert len(screens[-1]["layout"]["children"]) == 13
+
+
+def _review_of_shown_for(value: str, asked: str = "asked", fields: dict[str, dict] | None = None) -> dict:
+    shown = {"visibleWhen": {"field": "owner", "in": [value, "Ben"]}}
+    properties = {"owner": {"type": "string"}, **(fields or {}), asked: {"type": "string", "enum": ["a", "b"], **shown}}
+    pages = [*_keypad_pages(tuple(properties)), {"title": "Review", "elements": [], "kind": "review"}]
+    return build_form_flow({"type": "object", "properties": properties}, pages)[0]["screens"][-1]
+
+
+@pytest.mark.parametrize("word", ["Shown", "Picked"])
+def test_the_review_pages_own_keys_leave_every_word_to_the_form(word: str):
+    own = {f"asked__{word.lower()}": {"type": "string"}, f"asked__{word.lower()}_": {"type": "string"}}
+    for review in (
+        _review_of_shown_for(word),
+        _review_of_shown_for("Ana", fields={"note": {"type": "string", "title": word}}),
+        _review_of_shown_for("Ana", asked=word),
+    ):
+        assert review["layout"]["children"][-2]["condition"].endswith("__shown_}")
+    review = _review_of_shown_for("Ana", fields=own)
+    assert f"asked__{word.lower()}__" in review["data"]
+    assert not set(own) & set(review["data"])
+    drawn = review["layout"]["children"][-2]
+    keys = (drawn["condition"], drawn["then"][0]["text"])
+    assert any(f"${{data.asked__{word.lower()}__}}" in key for key in keys)
+
+
+def test_the_review_of_an_endpoint_driven_form_compares_a_number_as_its_own_page_did():
+    # The carrier of the number is a text there, and Meta refuses a comparison of two kinds.
+    review = _review_of_conditional(
+        {"visibleWhen": {"field": "n", "equals": 3}},
+        ("n", "agree"),
+        reactions={"field_changed": [], "page_advanced": ["0"], "submitted": False, "choices": []},
+        n={"type": "integer"},
+    )
+    assert review["data"]["n__val"]["type"] == "string"
+    assert review["layout"]["children"][1]["condition"] == (
+        "${screen.SCREEN_A.form.n} == ${screen.SCREEN_A.data.agree__when_0}"
+    )
 
 
 _LINED_SCHEMA = {

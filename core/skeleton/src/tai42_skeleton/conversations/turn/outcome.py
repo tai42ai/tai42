@@ -19,6 +19,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.interactions import RunTerminalFailed
 
+from tai42_skeleton.conversations.models import TurnFailureKind
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
 # Client-safe text for a failed turn; the internal detail goes to the record's ``error``.
@@ -98,13 +99,14 @@ class _FailedOutcome:
     own participant-facing text (``RunTerminalFailed.reply``), ``None`` when the target gave none.
     ``owed`` is the catalogue member of the platform's line owed when the target gave none.
     ``leading_parts`` are messages delivered ahead of the failure line (an owed first-contact
-    greeting). What, if anything, the participant reads is resolved by :func:`failure_line`
-    against the route and who sent the turn, never here.
+    greeting). ``failure_kind`` is what the maker of the failure knows of it. What, if anything, the
+    participant reads is resolved by :func:`failure_line` against the route and who sent the turn, never here.
     """
 
     error: str
     reply: str | None
     owed: OwedLine = "error"
+    failure_kind: TurnFailureKind = "other"
     leading_parts: tuple[AnswerPart, ...] = ()
 
 
@@ -182,8 +184,8 @@ def failure_line(
     return None
 
 
-def _tool_error(detail: str) -> _FailedOutcome:
-    return _FailedOutcome(error=detail, reply=None)
+def _tool_error(detail: str, *, failure_kind: TurnFailureKind = "other") -> _FailedOutcome:
+    return _FailedOutcome(error=detail, reply=None, failure_kind=failure_kind)
 
 
 def _terminal_failure(exc: RunTerminalFailed) -> _FailedOutcome:
@@ -192,7 +194,7 @@ def _terminal_failure(exc: RunTerminalFailed) -> _FailedOutcome:
     It carries the target's ``reply``; the ``error`` detail is the opaque outcome rendered whole by
     :func:`failed_outcome_detail`, never read key by key.
     """
-    return _FailedOutcome(error=failed_outcome_detail(exc.outcome), reply=exc.reply)
+    return _FailedOutcome(error=failed_outcome_detail(exc.outcome), reply=exc.reply, failure_kind="run_failed")
 
 
 def _pairing_reply(text: str) -> _ResolvedOutcome:

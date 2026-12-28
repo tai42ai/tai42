@@ -531,7 +531,7 @@ def test_a_static_form_keeps_its_navigate_flow():
     )
     flow, _ = build_form_flow(schema)
     assert flow == {
-        "version": "7.0",
+        "version": "7.1",
         "screens": [
             {
                 "id": "SCREEN_A",

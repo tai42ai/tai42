@@ -6,9 +6,11 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
+from tai42_kit.interactions.form_vocabulary import hidden_fields
 
+from tai42_skeleton.interactions import form_left_empty
 from tai42_skeleton.interactions.answer_check import check_answer
-from tai42_skeleton.interactions.form_shapes import form_shape_errors
+from tai42_skeleton.interactions.form_shapes import form_shape_errors, prefilled_shape_errors
 
 _TEXT = {"type": "string"}
 _LINES = {"type": "array", "items": _TEXT}
@@ -22,6 +24,11 @@ def _object(properties: dict[str, Any], **schema: Any) -> dict[str, Any]:
 
 def _question(schema: dict[str, Any]) -> QuestionFormat:
     return QuestionFormat(answer_format=AnswerFormat.FORM, format_payload={"schema": schema})
+
+
+def _prefilled(schema: dict[str, Any], values: dict[str, Any]) -> QuestionFormat:
+    payload = {"schema": schema, "data": {"values": values, "options": {}}}
+    return QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload)
 
 
 _IF_X = {"if": {"properties": {"k": {"const": "x"}}, "required": ["k"]}, "then": {"required": ["v"]}}
@@ -45,7 +52,7 @@ _DEMANDING = {
 def test_a_field_demanded_by_any_rule_of_the_form_is_refused_when_left_empty(rule: str, prop: Any, empty: Any) -> None:
     question = _question(_object({"k": _TEXT, "v": prop}, **_DEMANDING[rule]))
     named = not rule.endswith("dependency")
-    with pytest.raises(AnswerMismatchError, match="^This field is required$" if named else "'v' is a dep") as refused:
+    with pytest.raises(AnswerMismatchError, match=r"^This field is required$" if named else "'v' is a dep") as refused:
         check_answer(question, {"k": "x", "v": empty})
     assert refused.value.field == ("v" if named else None)
     assert form_shape_errors(question, {"k": "x", "v": empty}, partial=True) == []
@@ -154,12 +161,27 @@ def _groups(group: dict[str, Any]) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("place", range(5))
 @pytest.mark.parametrize(("why", "empty"), [(_TEXT, ""), (_LINES, [])])
-def test_a_required_field_its_group_hides_stands_as_it_came(place: int, why: dict[str, Any], empty: Any) -> None:
+def test_a_required_field_its_group_hides_leaves_the_answer(place: int, why: dict[str, Any], empty: Any) -> None:
     question = _question(_groups(_hiding(why))[place])
 
     def answer(k: str) -> dict[str, Any]:
         home = {"k": k, "why": empty}
         return {"k": "o", "home": [home] if place == 4 else home}
+
+    shown = {"k": "x"}
+    assert check_answer(question, answer("x")) == {"k": "o", "home": [shown] if place == 4 else shown}
+    with pytest.raises(AnswerMismatchError) as refused:
+        check_answer(question, answer("o"))
+    assert refused.value.field == "home"
+
+
+@pytest.mark.parametrize("place", range(5))
+def test_a_required_field_its_group_hides_is_not_asked_for(place: int) -> None:
+    question = _question(_groups(_hiding(_TEXT))[place])
+
+    def answer(k: str) -> dict[str, Any]:
+        home = {"k": k}
+        return {"k": "o", "home": [{"k": "o", "why": "y"}, home] if place == 4 else home}
 
     assert check_answer(question, answer("x")) == answer("x")
     with pytest.raises(AnswerMismatchError) as refused:
@@ -167,11 +189,327 @@ def test_a_required_field_its_group_hides_stands_as_it_came(place: int, why: dic
     assert refused.value.field == "home"
 
 
+def test_a_group_in_a_group_reads_its_own_condition() -> None:
+    question = _question(_object({"home": _object({"k": _TEXT, "in": _hiding(_TEXT)}, required=["in"])}))
+    hidden = {"home": {"k": "o", "in": {"k": "x"}}}
+    assert check_answer(question, hidden) == hidden
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"k": "x", "in": {"k": "o"}}})
+
+
+@pytest.mark.parametrize("schema", ["https://json-schema.org/draft/2020-12/schema", _DRAFT("draft-07")])
+def test_a_group_that_names_its_dialect_hides_its_field(schema: str) -> None:
+    question = _question(_object({"home": {"$schema": schema, **_hiding(_TEXT)}}))
+    assert check_answer(question, {"home": {"k": "x"}}) == {"home": {"k": "x"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"k": "o"}})
+
+
+def test_a_condition_in_a_group_reads_the_values_as_they_came() -> None:
+    shown = _question(_object({"home": _hiding(_TEXT, equals="")}))
+    with pytest.raises(AnswerMismatchError):
+        check_answer(shown, {"home": {"k": "", "why": "", "n": 1}})
+    hidden = _question(_object({"home": _hiding(_TEXT, equals=None)}))
+    assert check_answer(hidden, {"home": {"k": "", "n": 1}}) == {"home": {"k": "", "n": 1}}
+
+
+def test_only_the_hidden_field_of_a_group_is_not_asked_for() -> None:
+    group = _hiding(_TEXT)
+    question = _question(_object({"home": {**group, "required": ["k", "why", "undeclared"]}}))
+    assert check_answer(question, {"home": {"k": "x", "undeclared": 1}}) == {"home": {"k": "x", "undeclared": 1}}
+    for home in ({"undeclared": 1}, {"k": "x"}):
+        with pytest.raises(AnswerMismatchError):
+            check_answer(question, {"home": home})
+
+
+def test_the_condition_of_a_group_is_read_a_fixed_number_of_times_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+
+    def counted(properties: Any, values: Any) -> set[str]:
+        reads.append(1)
+        return hidden_fields(properties, values)
+
+    monkeypatch.setattr(form_left_empty, "hidden_fields", counted)
+    question = _question(_object({"rows": {"type": "array", "items": _hiding(_TEXT)}}))
+
+    def reads_of(count: int) -> int:
+        reads.clear()
+        assert form_shape_errors(question, {"rows": [{"k": "x"} for _ in range(count)]}) == []
+        return len(reads)
+
+    # Of each row: once to read what is left empty, and in each of the two judgments once of the row and once of
+    # the form around it; and once of the form to read it.
+    assert reads_of(400) == 5 * 400 + 1
+
+
+def _way(how: str, name: str) -> dict[str, Any]:
+    field = {**_TEXT, "visibleWhen": {"field": "how", "equals": how}}
+    note = {} if name == "email" else {"note": _TEXT}
+    return _object({"how": {"type": "string", "enum": ["mail", "phone"]}, name: field, **note}, required=["how", name])
+
+
+_WAYS = [_way("mail", "email"), _way("phone", "number")]
+_LONG_AND_SHORT = [_hiding(_TEXT), _object({"k": _TEXT}, required=["k"], additionalProperties=False)]
+_ASKING_IF = {
+    **_object({"k": _TEXT, "why": {**_TEXT, "visibleWhen": {"field": "k", "equals": "o"}}, "more": _TEXT}),
+    "if": {"properties": {"why": {**_TEXT, "visibleWhen": {"field": "k", "equals": "o"}}}, "required": ["why"]},
+    "then": {"required": ["more"]},
+}
+
+
+def _held_group(group: dict[str, Any], home: dict[str, Any], *, rows: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    # A form that holds ``group`` as its field or as the rows of a list, and ``home`` given in it.
+    if rows:
+        return _object({"home": {"type": "array", "items": group}}), {"home": [home]}
+    return _object({"home": group}), {"home": home}
+
+
+@pytest.mark.parametrize("rows", [False, True])
+@pytest.mark.parametrize(
+    ("group", "home"),
+    [
+        ({"oneOf": _WAYS}, {"how": "mail", "email": "a"}),
+        ({"oneOf": _WAYS}, {"how": "phone", "number": "1"}),
+        ({"anyOf": _WAYS}, {"how": "mail", "email": "a"}),
+        ({"anyOf": _WAYS}, {"how": "phone", "number": "1"}),
+        ({"oneOf": _LONG_AND_SHORT}, {"k": "x"}),
+        ({"anyOf": _LONG_AND_SHORT}, {"k": "x"}),
+        ({"not": _LONG_AND_SHORT[0]}, {"k": "x"}),
+        ({"oneOf": _WAYS}, {"how": "phone"}),
+        ({"anyOf": _WAYS}, {"how": "phone"}),
+        (_ASKING_IF, {"k": "x"}),
+        (_ASKING_IF, {"k": "o", "why": "y", "more": "z"}),
+    ],
+)
+def test_a_rightly_filled_group_is_taken_where_required_tells_its_shapes_apart(
+    group: dict[str, Any], home: dict[str, Any], rows: bool
+) -> None:
+    schema, answer = _held_group(group, home, rows=rows)
+    assert check_answer(_question(schema), answer) == answer
+    assert prefilled_shape_errors(_prefilled(schema, answer)) == []
+
+
+@pytest.mark.parametrize("rows", [False, True])
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize(
+    "home",
+    [{"how": "mail"}, {"how": "mail", "email": ""}, {"how": "phone", "number": ""}, {"how": "phone", "note": "x"}],
+)
+def test_a_shown_field_missing_from_the_shape_an_answer_is_in_is_refused(
+    choice: str, home: dict[str, Any], rows: bool
+) -> None:
+    schema, answer = _held_group({choice: _WAYS}, home, rows=rows)
+    with pytest.raises(AnswerMismatchError) as refused:
+        check_answer(_question(schema), answer)
+    assert refused.value.field == "home"
+
+
+def test_the_shape_its_kind_names_does_not_ask_for_the_field_it_hides() -> None:
+    extra = {**_TEXT, "visibleWhen": {"field": "flag", "equals": "yes"}}
+    kinds = [
+        _object({"kind": {"const": "a"}, "n": _TEXT}, required=["kind", "n"]),
+        _object({"kind": {"const": "b"}, "flag": _TEXT, "extra": extra}, required=["kind", "extra"]),
+    ]
+    question = _question(_object({"home": {"oneOf": kinds}}))
+    hidden = {"home": {"kind": "b", "flag": "no"}}
+    assert check_answer(question, hidden) == hidden
+    for home in ({"kind": "b", "flag": "yes"}, {"kind": "a", "flag": "no"}):
+        with pytest.raises(AnswerMismatchError):
+            check_answer(question, {"home": home})
+
+
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+def test_a_choice_in_a_choice_does_not_ask_for_the_field_it_hides(choice: str) -> None:
+    def optional(group: dict[str, Any]) -> dict[str, Any]:
+        return {choice: [group, {"type": "null"}]}
+
+    group = optional(_object({"in": optional(_hiding(_TEXT))}, required=["in"]))
+    question = _question(_object({"home": group}))
+    assert check_answer(question, {"home": {"in": {"k": "x"}}}) == {"home": {"in": {"k": "x"}}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"in": {"k": "o"}}})
+
+
+def test_a_branch_of_a_condition_does_not_ask_for_the_field_it_hides() -> None:
+    v = {**_TEXT, "visibleWhen": {"field": "w", "equals": "o"}}
+    branch = {"properties": {"v": v}, "required": ["v"]}
+    question = _question(_object({"home": {**_object({"w": _TEXT}), "if": {"required": ["k"]}, "then": branch}}))
+    for home in ({"w": "o"}, {"k": "1", "w": "x"}):
+        assert check_answer(question, {"home": home}) == {"home": home}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"k": "1", "w": "o"}})
+
+
+@pytest.mark.parametrize("schema", [{}, {"$schema": _DRAFT("draft-07")}])
+def test_a_rule_beside_the_fields_does_not_ask_for_the_one_they_hide(schema: dict[str, Any]) -> None:
+    fields = _object(_hiding(_TEXT)["properties"])
+    question = _question({**schema, **_object({"home": {"allOf": [fields, {"required": ["why"]}]}})})
+    assert check_answer(question, {"home": {"k": "x"}}) == {"home": {"k": "x"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"k": "o"}})
+
+
+def test_a_required_on_the_field_itself_is_not_asked_for_where_the_group_hides_it() -> None:
+    why = {**_TEXT, "required": True, "visibleWhen": {"field": "k", "equals": "o"}}
+    question = _question({"$schema": _DRAFT("draft-03"), **_object({"home": _object({"k": _TEXT, "why": why})})})
+    assert check_answer(question, {"home": {"k": "x"}}) == {"home": {"k": "x"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"k": "o"}})
+
+
+def test_a_field_another_shape_hides_is_asked_for_in_the_shape_that_shows_it() -> None:
+    hiding = _object({"kind": {"const": "a"}, **_hiding(_TEXT)["properties"]}, required=["kind", "why"])
+    showing = _object({"kind": {"const": "b"}, "why": _TEXT}, required=["kind", "why"])
+    question = _question(_object({"home": {"oneOf": [hiding, showing]}}))
+    assert check_answer(question, {"home": {"kind": "a"}}) == {"home": {"kind": "a"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"kind": "b"}})
+
+
+def test_a_wrong_value_beside_a_hidden_field_is_refused() -> None:
+    group = _hiding(_TEXT)
+    group["properties"]["n"] = {"type": "integer"}
+    question = _question(_object({"home": {"anyOf": [group, {"type": "null"}]}}))
+    for wrong in ("", "a"):
+        with pytest.raises(AnswerMismatchError):
+            check_answer(question, {"home": {"k": "x", "n": wrong}})
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    "rule", [{"if": {"required": ["k"]}, "then": {"required": ["y"]}}, {"allOf": [{"required": ["y"]}]}]
+)
+def test_a_condition_reads_a_hidden_field_as_it_was_sent(rule: dict[str, Any], nested: bool) -> None:
+    def shown_when(field: str) -> dict[str, Any]:
+        return {**_TEXT, "visibleWhen": {"field": field, "equals": "o"}}
+
+    form = _object({"k": _TEXT, "x": shown_when("k"), "y": shown_when("x")}, **rule)
+    question = _question(_object({"home": form}) if nested else form)
+    for sent in ({"k": "x", "x": "o"}, {"k": "x", "x": "o", "y": ""}):
+        with pytest.raises(AnswerMismatchError):
+            check_answer(question, {"home": sent} if nested else sent)
+    hidden = {"k": "o", "x": "n"}
+    answer = {"home": hidden} if nested else hidden
+    assert check_answer(question, answer) == answer
+
+
+def _shown_when(field: str, value: str, prop: dict[str, Any] = _TEXT) -> dict[str, Any]:
+    return {**prop, "visibleWhen": {"field": field, "equals": value}}
+
+
+_ADDRESS_WITH_NOTE = _object({"kind": _TEXT, "note": _shown_when("kind", "other")}, required=["kind", "note"])
+_PERSON = _object({"name": _TEXT, "address": _ADDRESS_WITH_NOTE}, required=["name", "address"])
+_COMPANY = _object(
+    {"name": _TEXT, "vat": _TEXT, "address": _object({"kind": _TEXT})}, required=["name", "vat", "address"]
+)
+
+
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("referred", [False, True])
+def test_a_shape_is_chosen_by_the_fields_of_its_own_object(choice: str, referred: bool) -> None:
+    definitions = {"Person": _PERSON, "Company": _COMPANY}
+    shapes = [{"$ref": f"#/$defs/{name}"} for name in definitions] if referred else list(definitions.values())
+    question = _question(_object({"home": {choice: shapes}}, **{"$defs": definitions}))
+    for home in ({"name": "a", "address": {"kind": "home"}}, {"name": "a", "vat": "x", "address": {"kind": "home"}}):
+        assert check_answer(question, {"home": home}) == {"home": home}
+    with pytest.raises(AnswerMismatchError) as refused:
+        check_answer(question, {"home": {"name": "a", "address": {"kind": "other"}}})
+    assert refused.value.field == "home"
+
+
+def test_the_many_fields_of_an_inner_object_do_not_choose_the_shape() -> None:
+    inner = {"p": _TEXT, "q": _TEXT, "r": _TEXT, "s": _shown_when("p", "other")}
+    deep = _object({"in": _object(inner, required=["s"])}, required=["in"])
+    flat = _object({"a": _TEXT, "in": {"type": "object"}, "b": _TEXT}, required=["b"])
+    question = _question(_object({"home": {"oneOf": [deep, flat]}}))
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"a": "1", "in": {"p": "1", "q": "2", "r": "3"}}})
+
+
+_PART = _object({"k": _TEXT, "n": {"type": "integer"}, "z": _shown_when("k", "b")}, required=["z"])
+_WITH_PART = _object({"kind": _TEXT, "m": _TEXT, "y": _shown_when("m", "a", _PART)})
+
+
+@pytest.mark.parametrize("place", range(5))
+@pytest.mark.parametrize("part", [{"k": "b"}, {"k": "b", "z": 5}, {"k": "x", "n": "wrong"}, "no object"])
+def test_what_is_left_in_a_part_its_group_hides_is_not_judged(place: int, part: Any) -> None:
+    question = _question(_groups(_WITH_PART)[place])
+
+    def answer(m: str) -> dict[str, Any]:
+        home = {"kind": "a", "m": m, "y": part}
+        return {"home": [home] if place == 4 else home}
+
+    shown = {"kind": "a", "m": "b"}
+    assert check_answer(question, answer("b")) == {"home": [shown] if place == 4 else shown}
+    with pytest.raises(AnswerMismatchError) as refused:
+        check_answer(question, answer("a"))
+    assert refused.value.field == "home"
+
+
+def test_a_shape_that_refuses_nothing_goes_before_one_with_a_wrong_value_under_a_hidden_field() -> None:
+    question = _question(_groups(_WITH_PART)[3])
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"m": "b", "y": "no object"}})
+
+
+def test_a_wrong_value_is_refused_in_the_shape_that_shows_its_field() -> None:
+    number = {"type": "integer"}
+    hiding = _object({"kind": {"const": "a"}, "n": _shown_when("kind", "z", number)}, required=["kind"])
+    showing = _object({"kind": {"const": "b"}, "n": number}, required=["kind"])
+    question = _question(_object({"home": {"oneOf": [hiding, showing]}}))
+    assert check_answer(question, {"home": {"kind": "a", "n": "x"}}) == {"home": {"kind": "a"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"kind": "b", "n": "x"}})
+
+
+@pytest.mark.parametrize("choice", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_shape_that_refuses_a_value_under_its_hidden_field_comes_last(choice: str, order: int) -> None:
+    size = _shown_when("how", "box", {"type": "integer"})
+    mail = _object({"how": _TEXT, "size": size, "box": _TEXT}, required=["how", "box"])
+    note = _shown_when("how", "other")
+    van = _object({"how": _TEXT, "size": _TEXT, "note": note}, required=["how", "size", "note"])
+    question = _question(_object({"home": {choice: [mail, van][::order]}}))
+    answer = {"home": {"how": "van", "size": "big"}}
+    assert check_answer(question, answer) == answer
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"how": "other", "size": "big"}})
+
+
+def test_a_prefilled_value_of_a_hidden_field_is_judged() -> None:
+    form = _object({"m": _TEXT, "n": _shown_when("m", "a", {"type": "integer"})})
+    values = {"m": "b", "n": "x"}
+    assert [error.field for error in prefilled_shape_errors(_prefilled(form, values))] == ["n"]
+    for group in (form, {"anyOf": [form, {"type": "null"}]}):
+        nested = _prefilled(_object({"home": group}), {"home": values})
+        assert [error.field for error in prefilled_shape_errors(nested)] == ["home"]
+
+
+def test_a_shown_field_of_the_form_left_empty_is_refused_where_a_rule_demands_it() -> None:
+    fields = {"k": _TEXT, "x": _shown_when("k", "o"), "y": _shown_when("x", "o")}
+    question = _question(_object(fields, allOf=[{"required": ["y"]}]))
+    errors = form_shape_errors(question, {"k": "p", "x": "o", "y": ""})
+    assert [(error.field, error.kind) for error in errors] == [("y", FormShapeKind.REQUIRED)]
+    assert check_answer(question, {"k": "p", "x": "o", "y": "1"}) == {"k": "p", "y": "1"}
+
+
+def test_an_answer_two_shapes_take_is_refused() -> None:
+    question = _question(_object({"home": {"oneOf": [_hiding(_TEXT), _object({"k": _TEXT})]}}))
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"k": "o", "why": "y"}})
+
+
+@pytest.mark.parametrize("rows", [False, True])
+def test_a_prefilled_group_does_not_need_the_required_field_it_hides(rows: bool) -> None:
+    for k, kinds in (("x", []), ("o", [FormShapeKind.OTHER])):
+        schema, values = _held_group(_hiding(_TEXT), {"k": k}, rows=rows)
+        assert [error.kind for error in prefilled_shape_errors(_prefilled(schema, values))] == kinds
+
+
 def test_an_optional_group_with_only_a_hidden_field_in_it_demands_nothing() -> None:
     group = _hiding(_TEXT)
     question = _question(_object({"home": {**group, "required": ["k", "why"]}}))
-    answer = {"home": {"k": "", "why": "left over"}}
-    assert check_answer(question, answer) == answer
+    assert check_answer(question, {"home": {"k": "", "why": "left over"}}) == {"home": {"k": ""}}
 
 
 @pytest.mark.parametrize("predicate", [{"equals": "o", "in": ["o"]}, {"in": 5}, {"field": 7, "equals": "o"}, {"x": 1}])
@@ -248,9 +586,9 @@ def test_a_blank_choice_picked_in_a_map_or_a_row_by_place_is_an_answer(name: str
 
 
 @pytest.mark.parametrize("name", _MAPS)
-def test_a_required_field_hidden_in_a_map_or_a_row_by_place_stands_as_it_came(name: str) -> None:
+def test_a_required_field_hidden_in_a_map_or_a_row_by_place_leaves_the_answer(name: str) -> None:
     hidden = _held(name, {"k": "x", "why": ""})
-    assert check_answer(_question(_mapped(_hiding(_TEXT))[name]), hidden) == hidden
+    assert check_answer(_question(_mapped(_hiding(_TEXT))[name]), hidden) == _held(name, {"k": "x"})
 
 
 def test_a_required_text_left_empty_in_a_row_of_a_map_is_refused() -> None:
@@ -277,9 +615,6 @@ def test_a_required_text_left_empty_in_a_row_of_a_map_is_refused() -> None:
     ("prop", "value"),
     [
         (True, ""),
-        ({"type": "array", "prefixItems": [_TEXT, _TEXT]}, ["", ""]),
-        ({"type": "array", "prefixItems": [{"enum": ["", "a"]}], "items": {"type": "integer"}}, [""]),
-        ({"type": "object", "patternProperties": {"^x": _TEXT}, "additionalProperties": _TEXT}, {"x": "", "y": ""}),
         ({"type": "object"}, {"a": ""}),
         ({"type": "object", "additionalProperties": True}, {"a": {"b": ""}}),
     ],
@@ -288,7 +623,23 @@ def test_a_value_the_schema_does_not_describe_stands_as_it_came(prop: Any, value
     assert check_answer(_question(_object({"v": prop}, required=["v"])), {"v": value}) == {"v": value}
 
 
-def test_the_items_a_draft_07_list_describes_by_place_stand_as_they_came() -> None:
+@pytest.mark.parametrize(
+    ("prop", "blank"),
+    [
+        ({"type": "array", "prefixItems": [_TEXT, _TEXT]}, ["", ""]),
+        ({"type": "object", "patternProperties": {"^x": _TEXT}, "additionalProperties": _TEXT}, {"x": "", "y": ""}),
+    ],
+)
+def test_a_list_by_place_and_fields_by_a_pattern_left_empty_are_not_given(prop: Any, blank: Any) -> None:
+    with pytest.raises(AnswerMismatchError, match=r"^This field is required$"):
+        check_answer(_question(_object({"v": prop}, required=["v"])), {"v": blank})
+    offered = {"type": "array", "prefixItems": [{"enum": ["", "a"]}], "items": {"type": "integer"}}
+    assert check_answer(_question(_object({"v": offered}, required=["v"])), {"v": [""]}) == {"v": [""]}
+
+
+def test_the_items_a_draft_07_list_describes_by_place_left_empty_are_not_given() -> None:
     by_place = {"type": "array", "items": [_TEXT, _TEXT]}
     question = _question({"$schema": _DRAFT("draft-07"), **_object({"v": by_place}, required=["v"])})
-    assert check_answer(question, {"v": ["", ""]}) == {"v": ["", ""]}
+    assert check_answer(question, {"v": ["", "a"]}) == {"v": ["", "a"]}
+    with pytest.raises(AnswerMismatchError, match=r"^This field is required$"):
+        check_answer(question, {"v": ["", ""]})

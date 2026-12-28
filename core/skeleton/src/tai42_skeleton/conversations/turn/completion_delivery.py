@@ -455,7 +455,7 @@ async def deliver_tool_completion(
                 mapping_route.route_name,
                 exc_info=exc,
             )
-            outcome = _FailedOutcome(error=_resumed_tool_failure(exc), reply=None)
+            outcome = _FailedOutcome(error=_resumed_tool_failure(exc), reply=None, failure_kind="reply_failed")
         else:
             # A resumed tool reply carries the same ordered-parts shape a live tool turn does
             # (null/blank → silent, a string → one message, an array → ordered messages).
@@ -465,7 +465,7 @@ async def deliver_tool_completion(
         # detail and the line is the target's reply when the failure carries one, else what the
         # turn's sender is owed on the delivery route — never the raw internal detail.
         _announce_non_success(DELIVER_TOOL_COMPLETION_NAME, completion_id, status)
-        outcome = _FailedOutcome(error=failed_outcome_detail(result), reply=reply)
+        outcome = _FailedOutcome(error=failed_outcome_detail(result), reply=reply, failure_kind="run_failed")
     return await _mint_completion(
         route=delivery.route,
         completion_id=completion_id,

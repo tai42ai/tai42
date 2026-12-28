@@ -117,8 +117,15 @@ async def session_took(record: ConversationRecord) -> SessionTaken | None:
 def _refusal(exc: OperationError | UnservedAttachmentError) -> _FailedOutcome:
     """The failed turn of a refusal: ``rejected_unsupported_type`` for the input's content, else ``unavailable``."""
     if isinstance(exc, (InputContentRefusedError, MediaRefusedError, UnservedAttachmentError)):
-        return _FailedOutcome(error=f"input refused: {error_text(exc)}", reply=None, owed="rejected_unsupported_type")
-    return _FailedOutcome(error=f"input refused: {error_text(exc)}", reply=None, owed="unavailable")
+        return _FailedOutcome(
+            error=f"input refused: {error_text(exc)}",
+            reply=None,
+            owed="rejected_unsupported_type",
+            failure_kind="input_refused",
+        )
+    return _FailedOutcome(
+        error=f"input refused: {error_text(exc)}", reply=None, owed="unavailable", failure_kind="input_refused"
+    )
 
 
 def _session_input(text: str, attachments: list[MediaItem] | None) -> SessionInput:

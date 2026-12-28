@@ -26,6 +26,7 @@ from tai42_contract.interactions.models.form_dates import (
     days_from_today,
 )
 
+from tai42_kit.interactions.form_fields import FormShapes, holds
 from tai42_kit.utils.data.number_text import number_text
 
 __all__ = [
@@ -138,31 +139,27 @@ def _with_periods_written(entries: Any) -> list[Any] | None:
     return None if written == entries else written
 
 
-def _with_dates_written(prop: Any, today: datetime.date) -> Any:
-    if not isinstance(prop, Mapping):
-        return prop
-    moving = {key: days for key in ("minDate", "maxDate") if (days := days_from_today(prop.get(key))) is not None}
+def _with_dates_written(node: dict[str, Any], today: datetime.date) -> dict[str, Any]:
+    moving = {key: days for key in ("minDate", "maxDate") if (days := days_from_today(node.get(key))) is not None}
     written: dict[str, Any] = {key: (today + datetime.timedelta(days=days)).isoformat() for key, days in moving.items()}
-    closed = _with_periods_written(prop.get("unavailableDates"))
+    closed = _with_periods_written(node.get("unavailableDates"))
     if closed is not None:
         written["unavailableDates"] = closed
-    return {**prop, **written} if written else prop
+    return {**node, **written} if written else node
 
 
 def resolve_moving_dates(schema: dict[str, Any], today: datetime.date) -> dict[str, Any]:
     """The form ``schema`` with each moving ``minDate``/``maxDate`` and each closed period written as plain dates.
 
-    A moving date is counted from ``today``; a from-to entry of ``unavailableDates`` becomes its days, both
-    ends included. The schema itself is returned when no property carries either. Two bounds that cross once written are
-    left to the check of the date keys, which a resolved schema passes again.
+    That holds for a field at any depth. A moving date is counted from ``today``; a from-to entry of
+    ``unavailableDates`` becomes its days, both ends included. The schema itself is returned when no field
+    carries either. Two bounds that cross once written are left to the check of the date keys, which a
+    resolved schema passes again.
     """
-    properties = schema.get("properties")
-    if not isinstance(properties, Mapping):
+    if not holds(schema, lambda node: _with_dates_written(node, today) is not node):
         return schema
-    written = {name: _with_dates_written(prop, today) for name, prop in properties.items()}
-    if all(written[name] is prop for name, prop in properties.items()):
-        return schema
-    return {**schema, "properties": written}
+    fields = FormShapes(schema, lambda _: False)
+    return fields.rewritten(lambda shape: ((node, _with_dates_written(node, today)) for node in shape.nodes))
 
 
 def _written_date(value: Any) -> str | None:

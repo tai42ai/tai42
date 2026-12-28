@@ -286,3 +286,7 @@ class _StoreKeys:
         delivery makes on the channel.
         """
         return f"{self._p}delivery:over:{interaction_id}"
+
+    def reaction_failed_key(self, reaction_tool: str, failure_kind: str) -> str:
+        """The window in which further failures of ``reaction_tool`` in the way ``failure_kind`` are told no more."""
+        return f"{self._p}reaction-failed:{_seg(reaction_tool)}:{failure_kind}"

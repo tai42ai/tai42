@@ -64,8 +64,9 @@ async def _emit_turn_failed(record: ConversationRecord) -> None:
 
     The payload names the record (``message_id``) and where it sits (thread, route, door — a channel turn's
     channel named in it — participant address), who sent the turn (``inbound_kind``) and the failure detail the record
-    keeps in ``error`` — never the inbound content. Best-effort: a hooks-manager failure is logged
-    and swallowed so the event never changes the turn's stored outcome or its delivery.
+    keeps in ``error``, with the kind of the failure as its maker stated it (``failure_kind``) — never the
+    inbound content. Best-effort: a hooks-manager failure is logged and swallowed so the event never changes the
+    turn's stored outcome or its delivery.
     """
     payload = {
         "message_id": record.message_id,
@@ -75,6 +76,7 @@ async def _emit_turn_failed(record: ConversationRecord) -> None:
         "client_address": record.client_address,
         "inbound_kind": record.inbound_kind,
         "error": record.error,
+        "failure_kind": record.failure_kind,
     }
     await emit_platform_event(
         TURN_FAILED_EVENT_TOPIC,

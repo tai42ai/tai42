@@ -1490,7 +1490,7 @@ async def test_two_asks_that_differ_only_in_the_boolean_words_publish_two_flows(
     assert creates[0]["name"] != creates[1]["name"]
     assert "Agree: Si" in creates[0]["flow_json"]
     assert "Agree: Oui" in creates[1]["flow_json"]
-    assert json.loads(creates[1]["flow_json"])["version"] == "7.0"
+    assert json.loads(creates[1]["flow_json"])["version"] == "7.1"
 
 
 async def test_two_asks_with_the_same_boolean_words_reuse_one_flow(
@@ -1515,6 +1515,32 @@ async def test_two_asks_with_the_same_boolean_words_reuse_one_flow(
     )
     creates = [call for call in fake_httpx.calls if (call.get("json") or {}).get("flow_json")]
     assert len(creates) == 1
+
+
+@pytest.mark.parametrize("send", ["ask", "notify"])
+@pytest.mark.parametrize(("label", "listed"), [(None, False), ("Gold", True)])
+async def test_a_sent_list_stays_on_the_review_page_only_when_it_names_its_choices(
+    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, send: str, label: str | None, listed: bool
+):
+    import json
+
+    from tai42_contract.interactions.models import FormData, FormOption
+
+    fake_httpx.get_responses.append(flow_list_page())
+    fake_httpx.responses.extend([_flow_created("flow-1"), _published(), _accepted("wamid.1")])
+    schema = {"type": "object", "properties": {"tier": {"type": "string"}}}
+    pages = [
+        {"title": "Ask", "elements": [{"kind": "field", "name": "tier"}], "kind": "input"},
+        {"title": "Check", "elements": [], "kind": "review"},
+    ]
+    data = FormData(values={}, options={"tier": [FormOption(value="g", label=label)]})
+    if send == "ask":
+        await WhatsAppChannel().deliver(form_delivery(schema=schema, pages=pages, data=data))
+    else:
+        await WhatsAppChannel().notify(_form_notification(schema=schema, pages=pages, data=data))
+    [flow] = [call["json"]["flow_json"] for call in fake_httpx.calls if (call.get("json") or {}).get("flow_json")]
+    [drawn, _] = json.loads(flow)["screens"][-1]["layout"]["children"]
+    assert drawn["type"] == ("Dropdown" if listed else "TextBody")
 
 
 async def test_a_bad_word_property_name_collides_with_a_form_line_carrier(

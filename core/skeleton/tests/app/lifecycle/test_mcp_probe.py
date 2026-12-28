@@ -173,6 +173,32 @@ def test_missing_tools_ignore_checks_an_unusable_schema_name_a_tools_entry_also_
     assert m._missing_tools_ignore() == frozenset()
 
 
+@pytest.mark.parametrize(
+    ("down", "tools", "excused"),
+    [
+        ({"extensions": {"svc_a": [["loud"]]}}, [], {"svc_a"}),
+        ({}, [{"include": ["local"], "extensions": {"svc_a": [["loud"]]}}], {"svc_a"}),
+        ({"exclude": ["svc_a"], "extensions": {"svc_a": [["loud"]]}}, [], set()),
+        ({"include": ["svc_b"], "extensions": {"svc_a": [["loud"]]}}, [], {"svc_b"}),
+        ({"extensions": {"local": [["loud"]]}}, [], set()),
+        ({"extensions": {"svc_a": [["loud"]]}}, [{"include": ["svc_a"]}], set()),
+    ],
+    ids=["its-own", "extended-by-another-entry", "excluded", "not-in-include", "another-name", "a-tools-entry-s-own"],
+)
+def test_missing_tools_ignore_holds_the_extended_tools_a_failed_server_was_to_provide(
+    down: dict[str, Any], tools: list[dict[str, Any]], excused: set[str]
+):
+    m = _Mixin()
+    m._failed_mcps = {"svc": _failed_row()}
+    m._manifest = Manifest.model_validate(
+        {
+            "mcp": [{"title": "svc", "config": {"type": "http", "url": "http://x/mcp"}, **down}],
+            "tools": [{"title": "mod", "module": "mod", **row} for row in tools],
+        }
+    )
+    assert m._missing_tools_ignore() == excused
+
+
 def test_live_mcp_status_snapshot():
     mcp_health._HEALTH.clear()
     m = _Mixin()

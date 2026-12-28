@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from tai42_kit.interactions.form_times import with_times_written
+from tai42_kit.interactions.form_shown import shown_values
+from tai42_kit.interactions.form_times import form_with_times_written, with_times_written
 from tai42_kit.utils.data.form_text import render_form_text
 
 
@@ -21,8 +22,11 @@ def entered_form(values: Mapping[str, Any], schema: dict[str, Any] | None, time_
 
     Each time is in the spelling an answer's has
     (:func:`~tai42_kit.interactions.form_times.with_times_written`): ``schema`` names the time
-    fields and the labels, ``time_zone`` the zone of a clock time without an offset. The values are
-    not judged; with no ``schema`` they stay as they came.
+    fields and the labels, ``time_zone`` the zone of a clock time without an offset. A field the
+    values hide (:func:`~tai42_kit.interactions.form_shown.shown_values`) is left out, the
+    times a condition compares written as the values' are. The values are not judged; with no
+    ``schema`` they stay as they came.
     """
-    form = with_times_written(schema, values, time_zone)
+    written = with_times_written(schema, values, time_zone)
+    form = written if schema is None else shown_values(form_with_times_written(schema, time_zone), written)
     return EnteredForm(form, render_form_text(form, schema))

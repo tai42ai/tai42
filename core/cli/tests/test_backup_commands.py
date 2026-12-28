@@ -169,3 +169,28 @@ def test_backup_import_prints_each_section_s_notes_after_the_report(
             "versioned_documents: preset 'a' (version 3): first line",
             "versioned_documents: second line",
         ]
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_backup_import_prints_the_report_and_its_notes_then_exits_nonzero_when_a_section_errored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, json_output: bool
+) -> None:
+    backup_file = tmp_path / "backup.json"
+    backup_file.write_text("{}", encoding="utf-8")
+    answer = {
+        "ok": False,
+        "sections": {
+            "manifest": {"updated": 1, "errors": [], "notes": ["restored"]},
+            "env": {"updated": 0, "errors": ["key 'A' is refused"], "notes": []},
+        },
+    }
+    argv = ["backup", "import", str(backup_file), "--section", "manifest", "--section", "env"]
+
+    result = run_cli(monkeypatch, lambda _request: data_response(answer), argv, json_output=json_output)
+
+    assert result.exit_code == 1, result.output
+    if json_output:
+        assert json.loads(result.output) == answer
+    else:
+        assert "key 'A' is refused" in visible(result.output)
+        assert result.output.splitlines()[-1] == "manifest: restored"

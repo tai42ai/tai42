@@ -201,7 +201,8 @@ def guard_endpoint_names(
             f"form property names {collision} collide with the reserved data-endpoint markers, form-line "
             f"carriers, field carriers or display slots of this form "
             f"({sorted(RESERVED_REACTION_KEYS | line_carriers)}, "
-            f"<field>{'/<field>'.join(CARRIER_SUFFIXES)}/<field>__when_<n> and slot_<slot>)"
+            f"<field>{'/<field>'.join(CARRIER_SUFFIXES)}/<field>__when_<n> "
+            f"and slot_<slot>)"
         )
     drawn = Counter(case_names)
     repeated = sorted(case_name for case_name, count in drawn.items() if count > 1)

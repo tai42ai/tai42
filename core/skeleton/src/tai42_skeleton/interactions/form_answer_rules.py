@@ -18,8 +18,18 @@ from collections.abc import Collection, Iterator
 from typing import Any
 
 import jsonschema
-from tai42_contract.interactions.models import FormShapeKind, choice_schema, named_choices
-from tai42_kit.interactions.form_vocabulary import FORM_WEEKDAYS, FORMAT_PATTERNS
+from tai42_contract.interactions.models import FormShapeKind, named_choices
+from tai42_kit.interactions.form_fields import (
+    FormFields,
+    FormShapes,
+    Shape,
+    fields_of,
+    holds,
+    statements,
+    with_words,
+)
+from tai42_kit.interactions.form_values import FormValues
+from tai42_kit.interactions.form_vocabulary import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, FORMAT_PATTERNS, hidden_fields
 
 from tai42_skeleton.interactions.form_schema import form_schema_validator, paired_time
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
@@ -27,6 +37,9 @@ from tai42_skeleton.interactions.form_shape_words import shape_sentence
 # The two formats that carry a real calendar date, so date constraints (bounds,
 # unavailable days, a range pairing) apply to them.
 _DATE_FORMATS = ("date", "date-time")
+
+# The keys an answer's dates are judged by.
+_DATE_RULE_KEYS = frozenset(DATE_CONSTRAINT_KEYS)
 
 _DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
 _DATE_TIME_RE = re.compile(FORMAT_PATTERNS["date-time"])
@@ -86,7 +99,7 @@ def _answer_time(value: Any) -> datetime.time | None:
         return None
 
 
-#: One broken date constraint: the date field, the constraint's kind and the bound it names.
+#: One broken date constraint: the field it is keyed to, the constraint's kind and the bound it names.
 DateConstraintError = tuple[str, FormShapeKind, dict[str, Any]]
 
 
@@ -183,36 +196,109 @@ def _time_order_error(
     return end_time_name, FormShapeKind.RANGE_ORDER, {"rangeStart": start_name, "by": "time"}
 
 
-def date_constraint_errors(schema: dict[str, Any], answer: dict[str, Any]) -> Iterator[DateConstraintError]:
-    """Yield every date field of ``answer`` that breaks a platform date constraint, in schema order.
+def _has_date_rule(node: dict[str, Any]) -> bool:
+    return not _DATE_RULE_KEYS.isdisjoint(node)
 
-    For each date property present in the answer: the value must fall within its
+
+type _Refusal = tuple[tuple[str | int, ...], FormShapeKind, dict[str, Any]]
+
+
+class _DateRules:
+    # Judges the dates of an answer, group by group.
+
+    def __init__(self, schema: dict[str, Any]) -> None:
+        self._fields = FormValues(schema, _has_date_rule)
+
+    def errors(self, value: Any, came: Any, schemas: list[Any], beside: list[Any]) -> list[_Refusal]:
+        # The constraints a ``value`` the ``schemas`` describe breaks, each with its place in the value. ``came`` is
+        # the value with the fields it hides, None where none is hidden.
+        reading = self._fields.reading(value, schemas, beside, came=came)
+        return self._fields.refused(value, reading, lambda _, shape: self._refuse(value, came, shape))
+
+    def _refuse(self, value: Any, came: Any, shape: Shape) -> list[_Refusal]:
+        if isinstance(value, dict):
+            # A field hidden under any shape the group may have is not asked, so none judges it.
+            described = [*shape.nodes, *shape.beside]
+            hidden = {name for node in described for name in hidden_fields(fields_of(node), came)} if came else set()
+            return self._group_errors({name: value[name] for name in value if name not in hidden}, came, shape)
+        if isinstance(value, list):
+            items = (
+                (place, self.errors(item, came and came[place], *self._inside(shape, place)))
+                for place, item in enumerate(value)
+            )
+            return [((place, *inner), kind, params) for place, found in items for inner, kind, params in found]
+        the_date = _answer_date(value)
+        if the_date is None:
+            return []
+        bounds = (_date_bounds_error(way, the_date) for way in _stated(shape) if _prop_is_date(way))
+        return [((), *error) for error in bounds if error is not None][:1]
+
+    def _inside(self, shape: Shape, step: str | int) -> tuple[list[Any], list[Any]]:
+        # The schemas of what stands at ``step`` of a value of ``shape``, and those beside it.
+        return self._fields.within(shape.nodes, step), self._fields.within(shape.beside, step)
+
+    def _group_errors(self, group: dict[str, Any], came: Any, shape: Shape) -> list[_Refusal]:
+        declared = dict.fromkeys(name for node in shape.nodes for name in fields_of(node) if name in group)
+        names = [*declared, *(name for name in group if name not in declared)]
+        given = {name: came and came[name] for name in names}
+        properties = {name: self._first_stated(group[name], given[name], *self._inside(shape, name)) for name in names}
+
+        def refuse_range(name: str, end: Shape) -> list[_Refusal]:
+            ranges = (_range_error(name, way, group, properties) for way in _stated(end) if _prop_is_date(way))
+            broken: list[_Refusal] = [((field,), kind, params) for field, kind, params in filter(None, ranges)]
+            return broken[:1]
+
+        errors: list[_Refusal] = []
+        for name in names:
+            described = self._inside(shape, name)
+            inner = self.errors(group[name], given[name], *described)
+            if inner:
+                errors.extend(((name, *place), kind, params) for place, kind, params in inner)
+                continue
+            reading = self._fields.reading(group[name], *described, came=given[name])
+            errors.extend(self._fields.refused(group[name], reading, lambda _, end, name=name: refuse_range(name, end)))
+        return errors
+
+    def _first_stated(self, value: Any, came: Any, schemas: list[Any], beside: list[Any]) -> dict[str, Any]:
+        # The field that holds ``value`` as it is first stated, by what stands beside it where nothing else does.
+        reading = self._fields.reading(value, schemas or beside, beside, came=came)
+        return next(iter(_stated(reading.shape)), {})
+
+
+def _stated(shape: Shape) -> list[dict[str, Any]]:
+    # The ways the ``shape`` of a value states it.
+    return [with_words(way, shape.beside) for way in statements(shape.nodes)]
+
+
+def date_refusals(
+    schema: dict[str, Any], answer: dict[str, Any], *, came: dict[str, Any] | None = None
+) -> list[_Refusal]:
+    """Every platform date constraint ``answer`` breaks, in schema order, as ``(place, kind, params)``.
+
+    For each date in the answer, at any depth: the value must fall within its field's
     ``minDate``/``maxDate`` (inclusive) and off its ``unavailableDates``. For a range END
-    field (one declaring ``rangeStart``) the end must be on or after its start and the
+    field (one declaring ``rangeStart``) the end must be on or after its start in the same group and the
     inclusive day-count between them within ``minDays``/``maxDays``. Two ``date-time`` ends are
     ordered by instant (``by: "time"`` when they share a date in the START's offset); two ``date``
     ends on one date are ordered by their ``timeOf`` times when both are given, and that error is
-    keyed to the END's time field (``by: "time"``). A value that is not a date
-    is left to the schema's own ``format`` check. Each item is ``(field, kind, params)`` — the
-    first broken constraint of that field, its :class:`FormShapeKind` and the bound it names.
+    placed on the END's time field (``by: "time"``). A value that is not a date
+    is left to the schema's own ``format`` check. ``place`` is the path of the field, or of a list's item, in
+    the answer; the rest is the first broken constraint there, its :class:`FormShapeKind` and the bound it
+    names. ``came`` is the answer before its hidden fields left it: where a group may have one of several shapes,
+    a field counts only for those that show it. Raises ``ValueError`` for an answer nested too deeply.
     """
-    properties = schema.get("properties")
-    if not isinstance(properties, dict):
-        return
-    for name, prop in properties.items():
-        if not isinstance(prop, dict) or not _prop_is_date(prop):
-            continue
-        key = str(name)
-        the_date = _answer_date(answer.get(key))
-        if the_date is None:
-            continue
-        bounds = _date_bounds_error(prop, the_date)
-        if bounds is not None:
-            yield key, bounds[0], bounds[1]
-            continue
-        error = _range_error(key, prop, answer, properties)
-        if error is not None:
-            yield error
+    if not holds(schema, _has_date_rule):
+        return []
+    try:
+        return _DateRules(schema).errors(answer, came, [schema], [])
+    except RecursionError as exc:
+        raise ValueError("answer nests too deeply to check") from exc
+
+
+def date_constraint_errors(schema: dict[str, Any], answer: dict[str, Any]) -> Iterator[DateConstraintError]:
+    """The :func:`date_refusals` of ``answer`` as ``(field, kind, params)``, the form's own field that holds each."""
+    for place, kind, params in date_refusals(schema, answer):
+        yield str(place[0]), kind, params
 
 
 def date_constraint_mismatch(schema: dict[str, Any], answer: dict[str, Any]) -> tuple[str, str] | None:
@@ -234,10 +320,12 @@ def send_options(data: Any) -> dict[str, Any]:
 
 
 def required_names(schema: dict[str, Any], properties: dict[str, Any]) -> list[str]:
-    """The required fields: the names ``schema`` lists, and in draft-03 each property that says so itself."""
-    listed = schema.get("required")
+    """The required fields: the names ``schema`` and what it joins list, and in draft-03 each property that says so."""
+    lists = [part.get("required") for part in FormFields(schema).parts([schema], chosen=False)]
     on_property = [name for name, prop in properties.items() if isinstance(prop, dict) and prop.get("required") is True]
-    return [str(name) for name in [*(listed if isinstance(listed, list) else []), *on_property]]
+    return [
+        str(name) for name in [*(name for listed in lists if isinstance(listed, list) for name in listed), *on_property]
+    ]
 
 
 def _with_keywords(field: dict[str, Any], keywords: dict[str, Any], conjunction: str) -> dict[str, Any]:
@@ -281,22 +369,23 @@ def is_replaced_choice_fault(fault: jsonschema.ValidationError, data: Any, choic
     return bool(options) and fault.validator_value != [option["value"] for option in options]
 
 
-def _judged_by_values(prop: Any) -> Any:
-    # A field whose choices are named, judged by their values as an ``enum`` is: a version of JSON
+def _names_its_choices(node: dict[str, Any]) -> bool:
+    return node.get("type") == "string" and "enum" not in node and named_choices(node) is not None
+
+
+def _judged_by_values(node: dict[str, Any]) -> dict[str, Any]:
+    # A schema whose choices are named, judged by their values as an ``enum`` is: a version of JSON
     # Schema without ``const`` would read every member of the ``oneOf`` as admitting anything.
-    schema = choice_schema(prop) if isinstance(prop, dict) else None
-    named = named_choices(schema) if schema is not None and "enum" not in schema else None
-    if schema is None or named is None:
-        return prop
-    judged = {key: value for key, value in schema.items() if key != "oneOf"}
-    judged["enum"] = [choice.value for choice in named]
-    return {**prop, "items": judged} if prop.get("type") == "array" else judged
+    named = named_choices(node) if _names_its_choices(node) else None
+    if named is None:
+        return node
+    return {**{key: value for key, value in node.items() if key != "oneOf"}, "enum": [choice.value for choice in named]}
 
 
 def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()) -> dict[str, Any]:
     """Return ``schema`` shaped for answer validation: per-send option lists applied, reaction-fed choices typed-only.
 
-    A list of named choices (a ``oneOf`` of consts) is judged by its values. A per-send list
+    A list of named choices (a ``oneOf`` of consts) is judged by its values, at any depth. A per-send list
     replaces the declared one for one send, so a submitted value is
     judged against the choices the human was actually shown — EXCEPT for a field named in
     ``choices`` (a reaction may have replaced its list while the form was open): such a
@@ -307,12 +396,13 @@ def effective_answer_schema(schema: dict[str, Any], data: Any, choices: Any = ()
     """
     options = send_options(data)
     choice_set = {str(name) for name in (choices or ())}
+    if holds(schema, _names_its_choices):
+        fields = FormShapes(schema, lambda _: False)
+        schema = fields.rewritten(lambda shape: ((node, _judged_by_values(node)) for node in shape.nodes))
     properties = schema.get("properties")
-    if not isinstance(properties, dict):
+    if not isinstance(properties, dict) or not (options or choice_set):
         return schema
-    new_properties = {name: _judged_by_values(prop) for name, prop in properties.items()}
-    if not options and not choice_set and all(new_properties[name] is prop for name, prop in properties.items()):
-        return schema
+    new_properties = dict(properties)
     conjunction = "extends" if form_schema_validator(schema) is jsonschema.Draft3Validator else "allOf"
     for name, option_list in options.items():
         if name in choice_set:

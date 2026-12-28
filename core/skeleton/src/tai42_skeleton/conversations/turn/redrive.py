@@ -162,7 +162,9 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
         # A turn lost mid-dispatch cannot tell whether its target wrote the lines it was handed: they are owed
         # again. A record gone meanwhile is the guarded transition's below to report.
         await store.take_back_turn_handed(record.message_id)
-        outcome = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
+        outcome = _FailedOutcome(
+            error="turn was interrupted before it produced an answer", reply=None, failure_kind="interrupted"
+        )
         route, locales = await line_wording(record)
         target_action, target = None, None
     completed = _outcome_record(

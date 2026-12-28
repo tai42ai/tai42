@@ -28,17 +28,19 @@ from typing import Any, NamedTuple, cast
 
 import jsonschema
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
-from tai42_kit.interactions import with_times_written
+from tai42_kit.interactions import options_with_times_written, shown_values, with_times_written
+from tai42_kit.interactions.form_fields import own_fields
 from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS, hidden_fields
 
 from tai42_skeleton.interactions.form_answer_rules import (
-    date_constraint_errors,
+    date_refusals,
     effective_answer_schema,
     is_choice_list_fault,
     is_replaced_choice_fault,
     required_names,
+    send_options,
 )
-from tai42_skeleton.interactions.form_left_empty import filled
+from tai42_skeleton.interactions.form_left_empty import asked_faults, fault_place, filled, told_fault
 from tai42_skeleton.interactions.form_schema import check_form_schema_rules, form_schema_validator
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.moving_dates import with_dates_written
@@ -131,6 +133,10 @@ def _keyword_error(field: str, error: jsonschema.ValidationError) -> FormShapeEr
     if is_choice_list_fault(error):
         return _error(field, FormShapeKind.ENUM, {})
     keyword = str(error.validator)
+    if keyword == "required":
+        # The field missing is one inside ``field``, which is not itself the one left out.
+        sentence = shape_sentence(FormShapeKind.REQUIRED, {})
+        return _error(field, FormShapeKind.OTHER, {"keyword": keyword}).model_copy(update={"message": sentence})
     mapped = _KEYWORD_KINDS.get(keyword)
     if mapped is None:
         return _error(field, FormShapeKind.OTHER, {"keyword": keyword})
@@ -141,14 +147,14 @@ def _keyword_error(field: str, error: jsonschema.ValidationError) -> FormShapeEr
 class FormShapeScan:
     """One pass of the form-shape check: the answer read, its per-field errors and the faults no form field owns.
 
-    ``answer`` is what the values answer: without the fields hidden by their ``visibleWhen`` and the
-    required ones left empty, its times written.
+    ``answer`` is what the values answer: without the fields hidden by their ``visibleWhen``, at any
+    depth, and the required ones left empty, its times written.
     ``errors`` is one :class:`FormShapeError` per failing field in schema order, then one per missing
     required name the form declares no property for; ``unowned_faults``
     the jsonschema faults no declared property owns — one located on the answer object itself (an
     unknown property under ``additionalProperties: false``, a root-level keyword) or under an answer
     key the schema governs only through ``additionalProperties``/``patternProperties``. The answer
-    door refuses those too.
+    door refuses those too. ``first`` is where in the answer what the first of the ``errors`` refuses stands.
     """
 
     def __init__(
@@ -156,22 +162,29 @@ class FormShapeScan:
         answer: dict[str, Any],
         errors: list[FormShapeError],
         unowned_faults: list[jsonschema.ValidationError],
+        *,
+        first: tuple[str | int, ...] = (),
     ) -> None:
-        """Hold the ``answer``, the per-field ``errors`` and the ``unowned_faults`` of one scan."""
+        """Hold the ``answer``, the per-field ``errors``, the ``unowned_faults`` and the ``first`` error's place."""
+        self.first = first
         self.answer = answer
         self.errors = errors
         self.unowned_faults = unowned_faults
 
 
 def _form_schema(question: QuestionFormat) -> tuple[dict[str, Any], dict[str, Any]]:
-    # The question's payload and its object schema, any moving date written; a non-FORM question or a
-    # missing schema is a caller bug.
+    # The question's payload and its object schema, their dates and times written; a non-FORM question
+    # or a missing schema is a caller bug.
     if question.answer_format is not AnswerFormat.FORM:
         raise ValueError(f"form_shape_errors needs a FORM question, got {question.answer_format.value}")
     payload = question.format_payload or {}
     schema = payload.get("schema")
     if not isinstance(schema, dict):
         raise ValueError("form_shape_errors needs a FORM question carrying an object schema")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    data = payload.get("data")
+    if isinstance(data, dict) and (options := send_options(data)):
+        written = options_with_times_written(schema, options, question.time_zone)
+        payload = {**payload, "data": {**data, "options": written}}
     return payload, with_dates_written(schema, question.time_zone)
 
 
@@ -181,21 +194,40 @@ def _reaction_choices(payload: dict[str, Any]) -> list[str]:
     return reactions.get("choices", []) if isinstance(reactions, dict) else []
 
 
+class _Placed(NamedTuple):
+    # A field's shape error and where in the answer what it refuses stands.
+    error: FormShapeError
+    place: tuple[str | int, ...]
+
+
+def _in_earlier_row(place: tuple[str | int, ...], other: tuple[str | int, ...]) -> bool:
+    # Whether ``place`` stands in a row of the answer before the one ``other`` stands in.
+    apart = next(((step, than) for step, than in zip(place, other, strict=False) if step != than), None)
+    return apart is not None and isinstance(apart[0], int) and isinstance(apart[1], int) and apart[0] < apart[1]
+
+
 def _first_fault_per_field(
-    faults: list[jsonschema.ValidationError], declared: Collection[str], in_scope: list[str]
-) -> tuple[dict[str, FormShapeError], list[jsonschema.ValidationError]]:
-    # Each in-scope field's FIRST jsonschema fault as its shape error, and the faults no declared
-    # property owns (on the answer object itself, or under an undeclared answer key). A declared
-    # field outside ``in_scope`` is another step's, so its faults are that step's to report.
-    first: dict[str, FormShapeError] = {}
+    faults: list[jsonschema.ValidationError],
+    declared: Collection[str],
+    in_scope: list[str],
+    schema: dict[str, Any],
+    *,
+    prefill: bool = False,
+) -> tuple[dict[str, _Placed], list[jsonschema.ValidationError]]:
+    # Each in-scope field's FIRST jsonschema fault, that of its earliest row, as its shape error,
+    # and the faults no declared property owns (on the answer object itself, or under an undeclared
+    # answer key). A declared field outside ``in_scope`` is another step's, so its faults are that
+    # step's to report.
+    first: dict[str, _Placed] = {}
     unowned: list[jsonschema.ValidationError] = []
     for fault in faults:
         path = list(fault.absolute_path)
         field = str(path[0]) if path else None
         if field is None or field not in declared:
             unowned.append(fault)
-        elif field not in first and field in in_scope:
-            first[field] = _keyword_error(field, fault)
+        elif field in in_scope and (field not in first or _in_earlier_row(tuple(path), first[field].place)):
+            told = fault if is_choice_list_fault(fault) else told_fault(fault, schema, prefill=prefill)
+            first[field] = _Placed(_keyword_error(field, told), fault_place(told))
     return first, unowned
 
 
@@ -207,10 +239,18 @@ class _JudgedValues(NamedTuple):
     faults: list[jsonschema.ValidationError]
 
 
-def _judge(payload: dict[str, Any], schema: dict[str, Any], values: Mapping[str, Any]) -> _JudgedValues:
+def _judge(
+    payload: dict[str, Any],
+    schema: dict[str, Any],
+    values: Mapping[str, Any],
+    sent: Mapping[str, Any],
+    *,
+    prefill: bool = False,
+) -> _JudgedValues:
     # ``values`` against the send's effective schema, judged by the version the schema names: once without
     # the fields nothing is filled in, for what is missing, and once as they came. The root ``required``
-    # is the caller's, so the schema walked carries none.
+    # is the caller's, so the schema walked carries none. The conditions read what was ``sent``. Of a
+    # ``prefill``, what a hidden field holds is judged too.
     data = payload.get("data")
     choices = _reaction_choices(payload)
     effective = effective_answer_schema(schema, data, choices)
@@ -223,18 +263,18 @@ def _judge(payload: dict[str, Any], schema: dict[str, Any], values: Mapping[str,
 
     def judge(answer: Any) -> list[jsonschema.ValidationError]:
         validator = answer_validator(walked, form_schema_validator(walked), format_checker=FORM_FORMAT_CHECKER)
-        return [fault for fault in validator.iter_errors(answer) if not is_replaced_choice_fault(fault, data, choices)]
+        faults = asked_faults(validator.iter_errors(answer), answer, walked, prefill=prefill)
+        return [fault for fault in faults if not is_replaced_choice_fault(fault, data, choices)]
 
     def place(fault: jsonschema.ValidationError) -> tuple[tuple[str | int, ...], tuple[str | int, ...]]:
         return tuple(fault.absolute_path), tuple(fault.absolute_schema_path)
 
     try:
-        given = filled(values, walked)
-        missing, own = judge(given), judge(dict(values))
+        given, came = filled(values, walked, sent)
+        missing, own = judge(given), judge(came)
     except RecursionError as exc:
         raise ValueError("answer nests too deeply to check") from exc
-    properties = schema.get("properties")
-    demanded = set(required_names(schema, properties if isinstance(properties, dict) else {}))
+    demanded = set(required_names(schema, own_fields(schema)))
     for fault in missing:
         if fault.absolute_path:
             # A field not given has one fault: draft-03's ``required``, which stands on the property.
@@ -267,32 +307,36 @@ def scan_form_shapes(
     ``ValueError``.
     """
     payload, schema = _form_schema(question)
-    properties = schema.get("properties")
-    properties = properties if isinstance(properties, dict) else {}
+    properties = own_fields(schema)
     written = with_times_written(schema, values, question.time_zone)
-    hidden = hidden_fields(properties, written)
-    visible, left, faults = _judge(payload, schema, {k: v for k, v in written.items() if k not in hidden})
+    shown = shown_values(schema, written)
+    absent = {name: prop for name, prop in properties.items() if name not in written}
+    hidden = hidden_fields(absent, written) | (written.keys() - shown.keys())
+    given, left, faults = _judge(payload, schema, {k: v for k, v in written.items() if k not in hidden}, written)
+    # What a group hides is not judged, and leaves the answer once the rest of it was.
+    visible = {name: shown[name] for name in given}
     demanded = [] if partial else list(dict.fromkeys([*required_names(schema, properties), *sorted(left)]))
     in_scope = [str(name) for name in properties if fields is None or name in fields]
-    first, unowned = _first_fault_per_field(faults, [str(name) for name in properties], in_scope)
-    for field, kind, params in date_constraint_errors(schema, visible):
-        if field in in_scope and field not in first:
-            first[field] = _error(field, kind, params)
-    errors: list[FormShapeError] = []
+    first, unowned = _first_fault_per_field(faults, [str(name) for name in properties], in_scope, schema)
+    for place, kind, params in date_refusals(schema, visible, came=written):
+        field = str(place[0])
+        if field in in_scope and (field not in first or _in_earlier_row(place, first[field].place)):
+            first[field] = _Placed(_error(field, kind, params), place)
+    errors: list[_Placed] = []
     for name in in_scope:
         if name in visible:
             if name in first:
                 errors.append(first[name])
         # The one fault an absent field has is draft-03's ``required``, which stands on the property.
         elif name not in hidden and not partial and (name in demanded or name in first):
-            errors.append(_error(name, FormShapeKind.REQUIRED, {}))
+            errors.append(_Placed(_error(name, FormShapeKind.REQUIRED, {}), (name,)))
     if fields is None:
         errors.extend(
-            _error(name, FormShapeKind.REQUIRED, {})
+            _Placed(_error(name, FormShapeKind.REQUIRED, {}), (name,))
             for name in demanded
             if name not in properties and name not in visible
         )
-    return FormShapeScan(visible, errors, unowned)
+    return FormShapeScan(visible, [each.error for each in errors], unowned, first=errors[0].place if errors else ())
 
 
 def form_shape_errors(
@@ -336,10 +380,13 @@ def prefilled_shape_errors(question: QuestionFormat) -> list[FormShapeError]:
     holds under an ``if`` over the whole answer waits for them.
     """
     payload, schema = _form_schema(question)
-    values, _, judged = _judge(payload, schema, payload["data"]["values"])
+    sent = payload["data"]["values"]
+    values, _, judged = _judge(payload, schema, sent, sent, prefill=True)
     faults = [fault for fault in judged if not _hangs_on_a_condition(fault)]
     prefilled = list(values)
-    first, _ = _first_fault_per_field(faults, prefilled, prefilled)
-    for field, kind, params in date_constraint_errors(schema, values):
-        first.setdefault(field, _error(field, kind, params))
-    return list(first.values())
+    first, _ = _first_fault_per_field(faults, prefilled, prefilled, schema, prefill=True)
+    for place, kind, params in date_refusals(schema, values):
+        field = str(place[0])
+        if field not in first or _in_earlier_row(place, first[field].place):
+            first[field] = _Placed(_error(field, kind, params), place)
+    return [each.error for each in first.values()]

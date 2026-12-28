@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessCondition, JqAuthContext
 from tai42_contract.template import TemplateRenderError
-from tai42_kit.utils.data import JqProgramError
+from tai42_kit.utils.data import JqProgramError, current_user_of_record
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.policy import ConditionVerdict, PolicyEnforcer, render_condition
+from tai42_skeleton.authz.identity import acting_account
 from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.response_models.api_keys import ConditionCheckResult
@@ -53,7 +55,9 @@ async def validate_condition(
                 # The sample result is enforcement's own verdict on the sample (ALLOW only
                 # when the jq emits exactly ``True``) — a clean ``bool | null``.
                 context = validate_body(JqAuthContext, sample_context, "sample_context")
-                verdict = await PolicyEnforcer.evaluate(context.model_dump(), rendered)
+                account = acting_account(context.sub, context.identity.get(OWNER_USER_ID_CLAIM))
+                with current_user_of_record(account):
+                    verdict = await PolicyEnforcer.evaluate(context.model_dump(), rendered)
                 result = verdict is ConditionVerdict.ALLOW
         elif rendered.configured:
             # A configured condition that renders to an EMPTY string denies at

@@ -47,7 +47,7 @@ from tai42_skeleton.conversations.settings import conversations_settings
 # The answer check is the shared ``check_answer`` (the one check every door reaches). The
 # still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
 # claim helpers, imported from the operations module.
-from tai42_skeleton.interactions.answer_check import check_answer, read_reply_text
+from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import (
     EXPIRY_ANSWERED_BY,
@@ -55,6 +55,7 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     continuation_due_timing,
 )
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
+from tai42_skeleton.interactions.form_shape_words import row_labels
 from tai42_skeleton.interactions.question_format import stored_question
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
@@ -450,7 +451,10 @@ async def _claim_channel_typed(
         # ``retry_in_place`` is the door's policy signal to a correlated channel:
         # every current validation rejection is re-answerable in place (the live
         # ask stands and the participant can answer again), so it is always True here.
-        body: dict[str, Any] = {"error": str(exc), "retry_in_place": True}
+        payload = question.format_payload or {}
+        rows = row_labels(exc.place, payload.get("wording")) if isinstance(exc, FormFieldRefusedError) else []
+        error = f"{', '.join(rows)}: {exc}" if rows else str(exc)
+        body: dict[str, Any] = {"error": error, "retry_in_place": True}
         if exc.field is not None:
             body["field"] = exc.field
         return callback_json(body, 400)

@@ -36,7 +36,7 @@ from tai42_kit.llm.settings import (
     trimming_middleware_settings,
 )
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
-from tai42_kit.llm.structured_rail import structured_output_rail
+from tai42_kit.llm.structured_rail import CutOffStructuredAnswerError, structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
@@ -432,6 +432,53 @@ async def test_beside_a_structured_answer_only_a_cut_call_of_a_tool_of_the_loop_
         assert "n" in model.sent[1][-1].text
     assert call.calls == []
     assert len(model.sent) == (1 if name == "lookup" else 2)
+
+
+_CITY = {
+    "title": "Place",
+    "type": "object",
+    "properties": {"city": {"type": "string"}},
+    "required": ["city"],
+    "additionalProperties": False,
+}
+
+
+def _city_answer(tier: str, told: dict[str, Any]) -> AIMessage:
+    """An answer of ``{"city": "Ro"}`` in the way ``tier`` gives it, its end as ``told``."""
+    given = answer('{"city":"Ro"}') if tier == "native" else answer(tool_calls=[_call("Place", {"city": "Ro"}, "c1")])
+    given.response_metadata.update(told)
+    return given
+
+
+async def _city_loop(tier: str, told: dict[str, Any], **options: Any) -> tuple[StreamingScriptedChatModel, ModelLoop]:
+    profile: ModelProfile = {"structured_output": True} if tier == "native" else _TOOL_TIER
+    model = StreamingScriptedChatModel(script=[_city_answer(tier, told), answer("done")], profile=profile)
+    rail = structured_output_rail(model, _PROVIDER, _CITY, binds_tools=False)
+    assert bool(rail.tool_names) is (tier == "tool")
+    return model, await _loop(model, rail=rail, **options)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("tier", ["native", "tool"])
+@pytest.mark.parametrize("told", _CUT)
+async def test_a_structured_answer_its_length_cut_raises_though_it_fits_its_schema(
+    told: dict[str, Any], tier: str, streamed: bool
+) -> None:
+    model, loop = await _city_loop(tier, told, thread=LoopThread(InMemorySaver(), "t-1"))
+
+    with pytest.raises(CutOffStructuredAnswerError, match="structured answer was cut off by its length"):
+        await (_streamed(loop) if streamed else loop.run([HumanMessage("go")]))
+
+    assert len(model.sent) == 1
+    assert _contents(await loop.history()) == [("HumanMessage", "go")]
+
+
+@pytest.mark.parametrize("tier", ["native", "tool"])
+@pytest.mark.parametrize("told", [{}, {"finish_reason": "stop"}, {"finish_reason": "unheard_of"}])
+async def test_a_structured_answer_not_told_as_cut_is_the_answer(told: dict[str, Any], tier: str) -> None:
+    _, loop = await _city_loop(tier, told)
+
+    assert (await loop.run([HumanMessage("go")]))["structured_response"] == {"city": "Ro"}
 
 
 @pytest.mark.parametrize("text", ["", "It is x."])

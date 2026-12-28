@@ -48,7 +48,7 @@ def test_it_is_stored_as_it_came(prop: dict[str, Any], left: Any) -> None:
         ({"type": "string", "enum": ["a", "b"]}, "", "Choose one of the offered options"),
         ({"type": "string", "minLength": 3}, "", "Enter at least 3 characters"),
         ({**_LINES, "minItems": 2}, [], "Choose at least 2 options"),
-        (_HOME, {}, "Not an accepted value"),
+        (_HOME, {}, "This field is required"),
     ],
 )
 def test_the_checks_of_its_schema_hold(prop: dict[str, Any], left: Any, sentence: str) -> None:

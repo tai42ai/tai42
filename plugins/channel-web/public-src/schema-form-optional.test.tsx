@@ -18,7 +18,7 @@ const tags: JsonSchema = {
 };
 
 describe('an optional field left empty', () => {
-  it('is posted as it stands', async () => {
+  it('is left out of the answer', async () => {
     const user = userEvent.setup();
     const { onAnswer } = renderCard(
       formQuestion(
@@ -40,10 +40,10 @@ describe('an optional field left empty', () => {
     await user.click(screen.getByRole('button', { name: 'Add item' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { note: '', tags: [], lines: [''] });
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', {});
   });
 
-  it("is held by its schema's own checks", async () => {
+  it('does not hold the form, whatever its schema asks of a filled one', async () => {
     const user = userEvent.setup();
     const { onAnswer } = renderCard(
       formQuestion(form({ tags: { ...tags, minItems: 2 } }), null, null),
@@ -53,7 +53,6 @@ describe('an optional field left empty', () => {
     await user.click(screen.getByRole('checkbox', { name: 'a' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    expect(screen.getByRole('alert')).toHaveTextContent('must have at least 2 item(s)');
-    expect(onAnswer).not.toHaveBeenCalled();
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', {});
   });
 });

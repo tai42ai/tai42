@@ -71,6 +71,7 @@ from tai42_channel_whatsapp.flows_endpoint import (
     form_line_carrier,
     same_screen_floor_starts,
 )
+from tai42_channel_whatsapp.flows_readback import picked_carrier, picked_names
 from tai42_channel_whatsapp.flows_resolve import (
     form_drawing_order,
     pages_without_picture_content,
@@ -91,6 +92,7 @@ from tai42_channel_whatsapp.inbound.step_values import (
     partial_values,
     range_pair_values,
     read_split_answers,
+    shown_carriers,
 )
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
@@ -700,7 +702,9 @@ async def _advance_screen(
     reaction's value shaped for the control (a merged pair the reaction touched re-shaped over the
     pair the request carried) — with the update applied on top. Each later date-range END picker
     drawing its START's floor gets the floor the collected ``answer`` gives
-    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`).
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`). A review page also gets whether each
+    per-case field was shown (:func:`shown_carriers`) and the names of each choice field's picks
+    (:func:`~tai42_channel_whatsapp.flows_readback.picked_names`).
     """
     properties, resolved, _, range_merges = form_geometry(form)
     names = component_names(properties)
@@ -748,6 +752,13 @@ async def _advance_screen(
             data_out[f"{cname}__val"] = field_init_value(name, prop, update_values)
         else:
             data_out[f"{cname}__val"] = data[name]
+    if later_pages[0].get("kind") == "review":
+        data_out.update(shown_carriers(properties, names, fields_by_screen[: current + 1], data))
     data_out.update(_floors(form, later, answer))
     data_out.update(await _update_data(update, form, data))
+    if later_pages[0].get("kind") == "review":
+        for name in review_choices(collected, later_pages, properties, set(form.option_fields)):
+            cname = names[name]
+            names_key = picked_carrier(cname, properties)
+            data_out[names_key] = picked_names(data_out[f"{cname}__val"], data_out[f"{cname}__ds"])
     return {"screen": next_screen, "data": data_out}

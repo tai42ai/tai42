@@ -98,7 +98,9 @@ def test_a_turn_no_participant_sent_without_a_reply_gets_no_line():
 
 def test_a_terminal_failure_carries_its_reply_and_the_detail():
     failed = outcome_module._terminal_failure(RunTerminalFailed(OUTCOME, reply=_REPLY))
-    assert failed == outcome_module._FailedOutcome(error=failed_outcome_detail(OUTCOME), reply=_REPLY)
+    assert failed == outcome_module._FailedOutcome(
+        error=failed_outcome_detail(OUTCOME), reply=_REPLY, failure_kind="run_failed"
+    )
 
 
 # --- a live turn (tool route) ------------------------------------------------------------

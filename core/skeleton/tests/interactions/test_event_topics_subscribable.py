@@ -19,6 +19,7 @@ from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOP
 from tai42_skeleton.conversations.delivery_events import DELIVERY_STATUS_CHANGED_EVENT_TOPIC
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
 from tai42_skeleton.interactions.helper import DELIVERY_FAILED_EVENT_TOPIC
+from tai42_skeleton.interactions.reaction_failed import REACTION_FAILED_EVENT_TOPIC
 from tai42_skeleton.interactions.reaper import (
     ASK_EXPIRED_UNANSWERED_EVENT_TOPIC,
     KILL_ABANDONED_EVENT_TOPIC,
@@ -36,6 +37,7 @@ PLATFORM_EVENT_TOPICS = (
     TURN_FAILED_EVENT_TOPIC,
     DELIVERY_STATUS_CHANGED_EVENT_TOPIC,
     DELIVERY_FAILED_EVENT_TOPIC,
+    REACTION_FAILED_EVENT_TOPIC,
     ASK_EXPIRED_UNANSWERED_EVENT_TOPIC,
     KILL_ABANDONED_EVENT_TOPIC,
     OUTCOME_DROPPED_UNTAKEN_EVENT_TOPIC,

@@ -139,7 +139,13 @@ from tai42_channel_whatsapp.flows_resolve import (
     resolve_pages,
     slot_datanames,
 )
-from tai42_channel_whatsapp.flows_review import FALSE_LABEL, TRUE_LABEL, check_review_count, review_readback
+from tai42_channel_whatsapp.flows_review import (
+    FALSE_LABEL,
+    TRUE_LABEL,
+    check_review_count,
+    component_count,
+    review_readback,
+)
 from tai42_channel_whatsapp.flows_screen_data import RenderSpec, later_carriers, screen_data_model
 from tai42_channel_whatsapp.flows_second_line import field_caption, range_captions
 from tai42_channel_whatsapp.flows_visibility import (
@@ -147,7 +153,9 @@ from tai42_channel_whatsapp.flows_visibility import (
     emit_field_variants,
     form_case_names,
     form_ref,
+    is_split,
     screen_field_variants,
+    shown_carrier,
 )
 
 __all__ = [
@@ -162,8 +170,9 @@ __all__ = [
 ]
 
 # Flow JSON version pinned to a Cloud-API-valid release (≥ 6.2, so a TextInput takes a
-# ``pattern``). Bump this constant when a newer schema version is adopted.
-_FLOW_JSON_VERSION = "7.0"
+# ``pattern``; ≥ 7.1, so a ChipsSelector may stand inside an ``If``). Bump this constant when a
+# newer schema version is adopted.
+_FLOW_JSON_VERSION = "7.1"
 
 # The per-page screen id prefix. A screen id must be letters-and-underscores only
 # (the vendor rejects a digit in an ``id`` at publish), so the page index's decimal
@@ -220,6 +229,30 @@ def _number_refs(index: int, fields_by_screen: list[list[str]], spec: RenderSpec
         if name in spec.uncarried
     }
     return {**earlier, **own}
+
+
+def _shown_conditions(index: int, fields_by_screen: list[list[str]], spec: RenderSpec) -> dict[str, list[str]]:
+    """The conditions a review screen ``index`` draws each field of the screens before it under, outermost first.
+
+    They are those of the ``If`` nodes the field's own screen drew it under, and read what those read, in place
+    (``${screen.<SCREEN>.…}``). A field drawn as several per-case controls is shown by the data endpoint's word
+    (:func:`~tai42_channel_whatsapp.flows_visibility.shown_carrier`) instead.
+    """
+    shown: dict[str, list[str]] = {}
+    earlier: list[str] = []
+    for page, fields in enumerate(fields_by_screen[:index]):
+        own = f"${{screen.{page_screen_id(page)}."
+        refs = _number_refs(page, fields_by_screen, spec)
+        for name, variants in screen_field_variants(fields, earlier, spec.properties, spec.names, refs).items():
+            shown[name] = (
+                [f"${{data.{shown_carrier(spec.names[name], spec.properties)}}}"]
+                if is_split(variants)
+                else [
+                    each.replace("${form.", f"{own}form.").replace("${data.", f"{own}data.") for each in variants[0][1]
+                ]
+            )
+        earlier = [*earlier, *fields]
+    return shown
 
 
 def _validate_object_schema(schema: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
@@ -525,7 +558,17 @@ def _build_form_screen(
                 component, name, this_fields, earlier_fields, spec.names, variants, spec.range_merges, screen_data
             )
         components.extend(emit_field_variants(component, variants[name], caption))
-    readback = review_readback(earlier_fields, spec, number_refs) if page.get("kind") == "review" else []
+    readback = (
+        review_readback(
+            earlier_fields,
+            spec,
+            number_refs,
+            _shown_conditions(index, fields_by_screen, spec),
+            beside=component_count(components) + 1,  # its button
+        )
+        if page.get("kind") == "review"
+        else []
+    )
     footer = (
         _terminal_footer(this_fields, earlier_fields, spec, variants, button_label, screen_data, number_refs)
         if is_terminal
@@ -611,6 +654,7 @@ def build_form_flow(
     field_invalid: dict[str, str] | None = None,
     askless: bool = False,
     boolean_words: dict[str, tuple[str, str]] | None = None,
+    named_options: set[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """The ``(flow_json, key)`` for a per-send/stepped form ask — publishable Flow JSON.
 
@@ -649,6 +693,8 @@ def build_form_flow(
     form-level lines ride the form-line carriers, and every screen declares every date field's
     bound carriers. ``boolean_words`` (property name → ``(true, false)`` words) are the words a
     review page reads a boolean back with, baked into the Flow JSON (default ``Yes`` / ``No``).
+    ``named_options`` are the ``option_fields`` whose per-send list names a choice otherwise than by its value
+    (:func:`~tai42_channel_whatsapp.flows_readback.named_option_fields`), every one of them when absent.
 
     ``key`` is the hash of the ``(schema, pages, option_fields)`` and the emitted ``flow_json``
     — which folds in the reactions/display/``visibleWhen``/shape layout and which bounds each date
@@ -690,6 +736,7 @@ def build_form_flow(
         askless_endpoint=askless and endpoint,
         boolean_words=dict(boolean_words or {}),
         floor_ends=floor_ends(properties, option_fields, range_merges),
+        named_options=frozenset(option_fields if named_options is None else named_options),
     )
 
     screen_count = len(resolved_pages)

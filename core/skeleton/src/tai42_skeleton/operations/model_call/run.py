@@ -26,7 +26,7 @@ from tai42_kit.llm.model_requests import CutOffToolCallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError
 from tai42_kit.llm.runtime import validate_structured_output
 from tai42_kit.llm.stream_projection import LoopEvent
-from tai42_kit.llm.structured_rail import StructuredOutputRetriesSpentError
+from tai42_kit.llm.structured_rail import CutOffStructuredAnswerError, StructuredOutputRetriesSpentError
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.run_trace import open_run_trace
 
@@ -35,6 +35,7 @@ from tai42_skeleton.operations.model_call.errors import (
     CallerAskRefusedError,
     ProviderRefusalError,
     StepBoundReachedError,
+    StructuredOutputCutOffError,
     StructuredOutputSpentError,
     ToolCallCutOffError,
     UnsupportedToolResultError,
@@ -77,6 +78,8 @@ def _refusal(exc: BaseException, loop: ModelLoop, max_steps: int) -> BaseExcepti
         return StepBoundReachedError(max_steps)
     if isinstance(exc, StructuredOutputRetriesSpentError):
         return StructuredOutputSpentError(str(exc))
+    if isinstance(exc, CutOffStructuredAnswerError):
+        return StructuredOutputCutOffError(str(exc))
     if isinstance(exc, CutOffToolCallError):
         return ToolCallCutOffError(str(exc))
     if isinstance(exc, UsageFiguresMissingError):

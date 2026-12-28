@@ -110,7 +110,13 @@ from tai42_contract.interactions.models import (
     has_choice_control,
     named_choices,
 )
-from tai42_kit.interactions.form_vocabulary import TIME_OF_KEY, VISIBLE_WHEN_OPS, drawn_number_bounds
+from tai42_kit.interactions.form_fields import FormShapes, holds
+from tai42_kit.interactions.form_vocabulary import (
+    DATE_CONSTRAINT_KEYS,
+    TIME_OF_KEY,
+    VISIBLE_WHEN_OPS,
+    drawn_number_bounds,
+)
 from tai42_kit.utils.data.json_schema_util import check_plain_json, check_schema_rules, schema_validator_class
 
 _SCALAR_TYPES = ("string", "boolean", "integer", "number")
@@ -490,15 +496,47 @@ def check_form_schema_rules(schema: dict[str, Any]) -> None:
     evaluates holds the rules of the dialect it names, with every ``$ref``/``$dynamicRef``
     resolving inside the schema (no schema is fetched) and no cycle of references that never
     descends into the answer (:func:`~tai42_kit.utils.data.json_schema_util.check_schema_rules`).
-    No top-level property may be named ``__proto__``, the one name a form drawn in a browser
+    No property of the form or of a group in it may be named ``__proto__``, the one name a form drawn in a browser
     cannot keep (:func:`~tai42_contract.interactions.models.forms.check_form_property_names`), and
     its date keys must make sense
     (:func:`~tai42_contract.interactions.models.form_dates.check_form_date_rules`).
     A form schema passing here is one every answer can be judged against.
     """
-    check_form_property_names(schema)
-    check_form_date_rules(schema)
     check_schema_rules(schema, form_schema_validator(schema), subject="form schema")
+    if holds(schema, _has_form_rule):
+        for scope in FormShapes(schema, _says_something).scopes():
+            check_form_property_names({"properties": scope.fields})
+            check_form_date_rules({"properties": scope.fields})
+
+
+# The keys the build rules of a form's names and dates read.
+_FORM_RULE_KEYS = frozenset({*DATE_CONSTRAINT_KEYS, TIME_OF_KEY, "__proto__"})
+# What a shape may say that no rule of a field reads.
+_WORDS = frozenset({"required", "title", "description", "default", "examples"})
+
+
+def _has_form_rule(node: dict[str, Any]) -> bool:
+    return not _FORM_RULE_KEYS.isdisjoint(node)
+
+
+def _says_something(node: dict[str, Any]) -> bool:
+    return not node.keys() <= _WORDS
+
+
+_LOWER_BOUNDS = frozenset({"minimum", "exclusiveMinimum", "minLength", "minItems"})
+_UPPER_BOUNDS = frozenset({"maximum", "exclusiveMaximum", "maxLength", "maxItems"})
+
+
+def _may_hide_or_list(node: dict[str, Any]) -> bool:
+    return "visibleWhen" in node or ("enum" in node and node.get("type") in (None, "array"))
+
+
+def _bounds_an_answer(schema: dict[str, Any]) -> bool:
+    # Whether the form holds a condition, a list's own choices, or bounds that can leave no answer between them.
+    return holds(schema, _may_hide_or_list) or all(
+        holds(schema, lambda node, bounds=bounds: not bounds.isdisjoint(node))
+        for bounds in (_LOWER_BOUNDS, _UPPER_BOUNDS)
+    )
 
 
 def _validate_own_choices(name: str, prop: dict[str, Any]) -> None:
@@ -515,29 +553,30 @@ def validate_form_answer_schema(schema: dict[str, Any], *, reaction_choices: Col
     """Refuse a form schema no answer could ever be accepted against; return ``None`` when one could.
 
     The schema must hold the JSON Schema rules, its references included, carry no number that is
-    not finite and not hold itself (:func:`check_form_schema_rules`), and some answer must meet each property's bounds:
+    not finite and not hold itself (:func:`check_form_schema_rules`), and some answer must meet the bounds of each
+    property, of the form and of every group in it:
     no ``minimum``/``maximum`` (or their exclusive forms) that no value lies within, no
     ``minLength`` above ``maxLength``, no ``minItems`` above ``maxItems``. An array's own ``enum`` must
-    hold a list, except on a field named in ``reaction_choices``, whose answer is judged by its type
-    alone. A ``visibleWhen`` must name a field the form declares, and an ``in`` in it be a list.
+    hold a list, except on a field of the form itself named in ``reaction_choices``, whose answer is judged by its type
+    alone. A ``visibleWhen`` must name a field its own group declares, and an ``in`` in it be a list.
     Raises ``ValueError`` naming the property. A form delivered over a channel is held to these through
     :func:`channel_form_fields`; this is the check for a form answered in the in-app inbox, whose
     schema is not held to the channel subset.
     """
     check_form_schema_rules(schema)
-    properties = schema.get("properties")
-    if not isinstance(properties, dict):
+    if not _bounds_an_answer(schema):
         return
-    for name, prop in properties.items():
-        if not isinstance(prop, dict):
-            continue
-        _validate_answerable_bounds(str(name), prop)
-        if name not in reaction_choices:
-            _validate_own_choices(str(name), prop)
-        predicate = prop.get("visibleWhen")
-        if isinstance(predicate, dict):
-            _validate_visible_when_operands(str(name), predicate)
-            _validate_visible_when_target(str(name), predicate, properties)
+    for scope in FormShapes(schema, _says_something).scopes():
+        for name, prop in scope.fields.items():
+            if not isinstance(prop, dict):
+                continue
+            _validate_answerable_bounds(name, prop)
+            if not (scope.root and name in reaction_choices):
+                _validate_own_choices(name, prop)
+            predicate = prop.get("visibleWhen")
+            if isinstance(predicate, dict) and not scope.listed:
+                _validate_visible_when_operands(name, predicate)
+                _validate_visible_when_target(name, predicate, scope.fields)
 
 
 def validate_channel_form_schema(schema: dict) -> None:

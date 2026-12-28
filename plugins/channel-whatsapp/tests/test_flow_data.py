@@ -2152,6 +2152,42 @@ async def test_a_submit_reads_a_later_screens_split_field_from_the_earlier_contr
     }
 
 
+@pytest.mark.parametrize(
+    ("entered", "shown"),
+    [
+        ({"kind": "a", "target__a": "x", "day__a": "2026-01-05", "note__a": "n"}, {"target", "day", "note"}),
+        # Shown and left empty is shown.
+        ({"kind": "b", "target__b": ""}, {"target"}),
+        ({"kind": "c", "day__c": ""}, {"day"}),
+        ({"kind": ""}, set()),
+        # Filled, then hidden by another pick, or by none.
+        ({"kind": "c", "target__a": "x", "note__a": "n"}, {"day"}),
+        ({"kind": "", "target__a": "x", "day__a": "2026-01-05", "note__a": "n"}, set()),
+    ],
+)
+@pytest.mark.parametrize("between", [False, True])
+async def test_a_step_to_a_review_page_says_which_multi_value_fields_were_shown(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, entered: dict, shown: set, between: bool
+):
+    pages = [*_MULTI_PAGES, {"title": "Check", "elements": [], "kind": "review"}]
+    if not between:
+        pages = [{**pages[0], "elements": [*pages[0]["elements"], *pages[1]["elements"]]}, pages[2]]
+    screens = await _seed_multi(pages)
+    held = _multi_sent(pages)
+    out: dict[str, Any] = {}
+    for screen in screens[:-1]:
+        data = phone_footer_payload(screen, entered if screen is screens[0] else {}, held, undrawn="stale")
+        request, aes_key, iv = _request(_shape_exchange(data, screen=screen["id"], token=_MULTI_TOKEN))
+        out = _decrypt_response(await flow_handler(request), aes_key, iv)
+        held = out["data"]
+    assert out["screen"] == screens[-1]["id"]
+    assert set(out["data"]) == set(screens[-1]["data"])
+    assert {key: value for key, value in out["data"].items() if key.endswith("__shown_")} == {
+        f"{name}__shown_": name in shown for name in ("target", "day", "note")
+    }
+    assert not [name for name in ("target", "day", "note") if name not in shown and out["data"][f"{name}__val"]]
+
+
 async def test_a_clean_advance_forwards_a_later_fields_compared_values(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
@@ -3511,4 +3547,22 @@ async def test_an_advance_hands_the_review_page_the_lists_and_the_picks(
     assert out["data"]["tier__ds"] == sent["tier__ds"]
     assert out["data"]["extras__ds"] == ([{"id": "x", "title": "Renamed"}] if replaced else sent["extras__ds"])
     flow_json, _ = build_form_flow(_REVIEWED_SCHEMA, _REVIEWED_PAGES, {"extras"}, {"page_advanced": ["Ask"]})
+    assert out["data"]["tier__picked_"] == "Large"
+    assert out["data"]["extras__picked_"] == ("Renamed" if replaced else "Extra")
     assert set(out["data"]) <= set(flow_json["screens"][1]["data"])
+
+
+@pytest.mark.parametrize(
+    ("extras", "tier", "picked"),
+    [(["x", "y"], "s", ("Extra, Yours", "Small")), ([], "", ("", ""))],
+)
+async def test_a_review_page_gets_the_names_of_all_the_picks_or_of_none(
+    extras: list[str], tier: str, picked: tuple[str, str], flow_env, flow_handler, stub_app, fake_redis: FakeRedis
+):
+    form = EndpointForm(_REVIEWED_SCHEMA, _REVIEWED_PAGES, {"page_advanced": ["Ask"]}, ["extras"], {}, {}, {})
+    await cache_form("int-review-2", form)
+    sent = build_flow_data(_REVIEWED_SCHEMA, {}, _SENT_EXTRAS, _REVIEWED_PAGES)
+    advance = {**sent, "tai42_event": "page_advanced", "tai42_page": "Ask", "tier": tier, "extras": extras}
+    request, aes_key, iv = _request(_shape_exchange(advance, token="int-review-2"))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert (out["data"]["extras__picked_"], out["data"]["tier__picked_"]) == picked

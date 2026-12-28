@@ -235,6 +235,15 @@ class PersonThreadClosedError(UnavailableError):
         self.thread_id = thread_id
 
 
+#: The kind of a failed turn, stated by whoever makes the failure: ``denied`` (the route's key, the route or the run was
+#: refused), ``input_refused`` (its session refused the message), ``door_contract_failed`` (the route's own door
+#: programs), ``run_failed`` (the target reported a failed run), ``reply_failed`` (the result could not be made a
+#: reply), ``interrupted`` (cut off before an answer), and ``other`` for every failure whose maker knows no kind.
+TurnFailureKind = Literal[
+    "denied", "input_refused", "door_contract_failed", "run_failed", "reply_failed", "interrupted", "other"
+]
+
+
 class ConversationRecord(BaseModel):
     """One accepted message's durable record — its admission, the answer its turn produced, and its delivery state.
 
@@ -401,6 +410,9 @@ class ConversationRecord(BaseModel):
     # body all keep reading ``answer``.
     answer_parts: list[AnswerPart] | None = None
     error: str | None = None
+    # What the platform knows of a failed turn where it makes the failure. Carried from the outcome to the
+    # failed-turn event alone: never stored, and no read door serves it.
+    failure_kind: TurnFailureKind | None = Field(default=None, exclude=True)
     # The message_id of the turn that took this record's place: set (non-blank) EXACTLY on a
     # ``merged``/``superseded`` overlap outcome — the channel-door terminal ``merged``/
     # ``superseded`` states or the API-door ``merged``/``superseded`` ``answer_status`` — and

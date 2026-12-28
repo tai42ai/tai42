@@ -18,6 +18,7 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions import reaction_failed
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
@@ -64,8 +65,9 @@ def _reacting_req(
 
 
 def _wire_reaction(wired, fake_client_ctx, *, run=None, raises=None):
-    wired.monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    wired.monkeypatch.setattr(reaction_module, "interactions_settings", lambda: wired.settings)
+    for module in (reaction_module, reaction_failed):
+        wired.monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        wired.monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
     async def _run(**kwargs):
         if raises is not None:
@@ -126,6 +128,17 @@ async def test_callback_react_handler_error_is_502(wired, fake_client_ctx):
     assert response_error(resp) == "boom"
 
 
+async def test_callback_react_logs_an_invalid_update_once(wired, fake_client_ctx, caplog):
+    _wire_reaction(wired, fake_client_ctx, run={"values": {"ghost": 1}})
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+    body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
+    resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+    assert resp.status_code == 502
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == [
+        "reaction callback: handler failed for interaction r1"
+    ]
+
+
 async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wired, fake_client_ctx):
     _wire_reaction(wired, fake_client_ctx)
     await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
@@ -182,6 +195,16 @@ async def test_react_operation_handler_error_is_upstream(wired, fake_client_ctx)
         await ops.react_interaction("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
 
 
+async def test_react_operation_logs_an_invalid_update_once_without_its_text(wired, fake_client_ctx, caplog):
+    _wire_reaction(wired, fake_client_ctx, run={"values": {"name": ["typed-by-a-person"]}})
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400)
+    with pytest.raises(UpstreamError):
+        await ops.react_interaction("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    assert [(record.getMessage(), record.exc_info) for record in caplog.records if record.levelname == "ERROR"] == [
+        ("reaction handler 'react_tool' for interaction r1 failed: invalid_update", None)
+    ]
+
+
 # === the server-side submitted check on the channel-callback answer door ====
 #
 # The channel-typed callback answer door (``_claim_channel_typed``) runs the form's
@@ -197,8 +220,9 @@ _SUBMITTED_REACTIONS = {"submitted": True, "choices": ["slot"]}
 def _wire_submitted(wired, fake_client_ctx, *, returns, captured) -> None:
     # The door reaches ``enforce_submitted_check`` -> ``react`` -> ``_run_reaction`` through the
     # reaction module's own seams: point its store at the same fake and stub the handler run.
-    wired.monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
-    wired.monkeypatch.setattr(reaction_module, "interactions_settings", lambda: wired.settings)
+    for module in (reaction_module, reaction_failed):
+        wired.monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        wired.monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
     async def _run(**kwargs):
         captured.update(kwargs)

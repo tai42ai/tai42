@@ -40,6 +40,12 @@ class StructuredOutputSpentError(ModelCallEndError, ValidationRejectedError):
     code: ClassVar[str] = "structured_output_missing"
 
 
+class StructuredOutputCutOffError(ModelCallEndError, ValidationRejectedError):
+    """The model's structured answer was cut off by its length."""
+
+    code: ClassVar[str] = "structured_output_cut_off"
+
+
 class ProviderRefusalError(ModelCallEndError, UpstreamError):
     """The model's provider refused a request."""
 
@@ -174,6 +180,7 @@ __all__ = [
     "OwnRunsPauseError",
     "ProviderRefusalError",
     "StepBoundReachedError",
+    "StructuredOutputCutOffError",
     "StructuredOutputSpentError",
     "ThreadBusyError",
     "ThreadDeleteLostError",

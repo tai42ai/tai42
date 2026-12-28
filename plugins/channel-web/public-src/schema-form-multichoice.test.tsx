@@ -57,7 +57,7 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: ['a', 'c'] }));
   });
 
-  it('posts an empty list once the last checked box is unchecked', async () => {
+  it('leaves the field out once the last checked box is unchecked', async () => {
     const user = userEvent.setup();
     const { onAnswer } = renderCard(
       formQuestion(TAGS, { values: {}, options: { tags: CHOICES } }, null),
@@ -67,7 +67,7 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Beta' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { tags: [] }));
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', {}));
   });
 
   it('advances a step past checked boxes and posts them on Submit', async () => {

@@ -621,3 +621,21 @@ async def test_conversation_state_context_deposited_for_the_tool_branch(conversa
     # both branches run inside the single ``with run_attribution(...), state_context(...)`` in
     # ``_target_outcome`` — so the tool-branch capture proves the deposit for both.
     assert current_state_context() is None
+
+
+@pytest.mark.parametrize("prefilled", ["9:30", "09:30"])
+@pytest.mark.parametrize("listed", ["9:30", "09:30"])
+def test_a_reply_forms_time_is_prefilled_in_either_spelling(listed: str, prefilled: str) -> None:
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time", "enum": [listed, "14:00"]}}}
+    part = {"message": "When?", "schema": schema, "data": {"values": {"at": prefilled}}}
+    (read,) = route_reply_module._checked_reply_parts([part])
+    assert read.data is not None
+    assert read.data.values == {"at": "09:30"}
+
+
+@pytest.mark.parametrize("broken", [{"time_zone": 5}, {"time_zone": "Nowhere"}, {"data": {"values": {"at": "10:00"}}}])
+def test_a_reply_form_with_a_broken_member_is_refused_as_a_part(broken: dict[str, object]) -> None:
+    schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time", "enum": ["9:30", "14:00"]}}}
+    part = {"message": "When?", "schema": schema, "data": {"values": {"at": "9:30"}}, **broken}
+    with pytest.raises(ValueError, match="tool reply array element 0 is not a valid part"):
+        route_reply_module._checked_reply_parts([part])

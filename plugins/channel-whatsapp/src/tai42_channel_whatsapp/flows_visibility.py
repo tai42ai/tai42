@@ -215,15 +215,39 @@ def is_split(variants: Sequence[tuple[str, Any]]) -> bool:
     return any(suffix for suffix, _ in variants)
 
 
-def form_case_names(properties: dict[str, Any], names: dict[str, str], fields_by_screen: list[list[str]]) -> list[str]:
-    """The component name of every per-case control the form draws, across its screens."""
-    case_names: list[str] = []
+def form_split_cases(
+    properties: dict[str, Any], names: dict[str, str], fields_by_screen: list[list[str]]
+) -> dict[str, list[tuple[str, list[dict[str, Any]]]]]:
+    """The per-case controls (:func:`split_answer_cases`) of every field the screens draw as several."""
+    cases: dict[str, list[tuple[str, list[dict[str, Any]]]]] = {}
     earlier: list[str] = []
     for this_fields in fields_by_screen:
-        cases = split_answer_cases(this_fields, earlier, properties, names)
-        case_names.extend(case_name for field_cases in cases.values() for case_name, _ in field_cases)
+        cases.update(split_answer_cases(this_fields, earlier, properties, names))
         earlier = [*earlier, *this_fields]
-    return case_names
+    return cases
+
+
+def review_key(cname: str, word: str, properties: Mapping[str, Any]) -> str:
+    """The key a review screen's ``data`` carries the ``word`` of the field drawn as ``cname`` under.
+
+    No other key of the form is spelled like it: it ends with an underscore, which the name of a per-case control
+    never does, and takes one more while a property has its name.
+    """
+    key = f"{cname}__{word}_"
+    while key in properties:
+        key += "_"
+    return key
+
+
+def shown_carrier(cname: str, properties: Mapping[str, Any]) -> str:
+    """The key a review screen's ``data`` says under whether the per-case field drawn as ``cname`` was shown."""
+    return review_key(cname, "shown", properties)
+
+
+def form_case_names(properties: dict[str, Any], names: dict[str, str], fields_by_screen: list[list[str]]) -> list[str]:
+    """The component name of every per-case control the form draws, across its screens."""
+    cases = form_split_cases(properties, names, fields_by_screen)
+    return [case_name for field_cases in cases.values() for case_name, _ in field_cases]
 
 
 def form_splits_fields(properties: dict[str, Any], names: dict[str, str], fields_by_screen: list[list[str]]) -> bool:
@@ -288,10 +312,9 @@ def emit_field_variants(
     control inside the SAME wrapper, so they show and hide with the control; their text is identical
     across variants (the control's name is suffixed, a caption is not).
     """
-    base_name = component["name"]
     nodes: list[dict[str, Any]] = []
     for suffix, conditions in variants:
-        control = component if suffix == "" else {**copy.deepcopy(component), "name": base_name + suffix}
+        control = component if suffix == "" else {**copy.deepcopy(component), "name": component["name"] + suffix}
         group = [control, *(copy.deepcopy(caption) for caption in captions)]
         for condition in reversed(conditions):
             group = [{"type": "If", "condition": condition, "then": group}]

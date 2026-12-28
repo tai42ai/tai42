@@ -120,6 +120,21 @@ CHIPS_DS_ITEM_PROPERTIES = {"id": {"type": "string"}, "title": {"type": "string"
 CHIPS_DS_ITEM_EXAMPLE = [{"id": "a", "title": "a"}]
 
 
+def shown_name(prop: dict[str, Any], choice: dict[str, Any]) -> str:
+    """The name the control of ``prop`` shows a choice by: its label, else its value.
+
+    A chip has no second-line slot, so a chip's name ends with the choice's second line, after an em dash.
+    """
+    name = choice.get("label") or choice["value"]
+    description = _choice_second_line(choice)
+    return f"{name} \u2014 {description}" if description is not None and draws_chips(prop) else name
+
+
+def _choice_second_line(choice: dict[str, Any]) -> str | None:
+    raw = choice.get("description")
+    return raw if isinstance(raw, str) and raw.strip() else None
+
+
 def data_source_item(name: str, prop: dict[str, Any], choice: dict[str, Any]) -> dict[str, str]:
     """One ``data-source`` row for a per-send option of property ``name`` (every send and reaction door).
 
@@ -131,12 +146,10 @@ def data_source_item(name: str, prop: dict[str, Any], choice: dict[str, Any]) ->
     Meta's 300 characters — a longer one raises ``ChannelInputError`` naming the property and option.
     """
     value = choice["value"]
-    title = choice.get("label") or value
-    raw = choice.get("description")
-    description = raw if isinstance(raw, str) and raw.strip() else None
+    item: dict[str, str] = {"id": value, "title": shown_name(prop, choice)}
     if draws_chips(prop):
-        return {"id": value, "title": title if description is None else f"{title} \u2014 {description}"}
-    item: dict[str, str] = {"id": value, "title": title}
+        return item
+    description = _choice_second_line(choice)
     if description is not None:
         if len(description) > _DS_ITEM_DESCRIPTION_MAX_CHARS:
             raise ChannelInputError(

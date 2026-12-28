@@ -282,7 +282,10 @@ async def _run_tool_turn(
                 route.route_name,
                 type(exc).__name__,
             )
-            return _tool_error(f"door contract error ({type(exc).__name__})"), acts.action
+            return (
+                _tool_error(f"door contract error ({type(exc).__name__})", failure_kind="door_contract_failed"),
+                acts.action,
+            )
         try:
             face = await model_call_face(route.target_name)
             if face is None:
@@ -336,7 +339,8 @@ async def _run_tool_turn(
             logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
             return failed, _target_action(acts, receipt)
         except PermissionDeniedError as exc:
-            return _tool_error(f"turn denied: {error_text(exc)}"), _target_action(acts, receipt)
+            denied = _tool_error(f"turn denied: {error_text(exc)}", failure_kind="denied")
+            return denied, _target_action(acts, receipt)
         except Exception as exc:
             logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
             return _tool_error(f"turn error: {error_text(exc)}"), _target_action(acts, receipt)

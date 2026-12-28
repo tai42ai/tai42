@@ -61,7 +61,7 @@ async def _refused_answer(
         target = (record.target_kind, record.target_name)
     return _outcome_record(
         record,
-        _FailedOutcome(error=error, reply=None, leading_parts=leading_parts),
+        _FailedOutcome(error=error, reply=None, leading_parts=leading_parts, failure_kind="reply_failed"),
         route,
         locales=await record_locales(route, record),
         target_action=record.target_action,

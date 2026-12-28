@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from starlette.authentication import AuthenticationError
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
 
@@ -22,6 +23,8 @@ from tai42_skeleton.access_control.policy import (
     render_condition,
 )
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.api_keys import validate_condition
 
@@ -100,6 +103,24 @@ async def test_the_validator_and_the_enforcer_agree(
     # A configured condition that renders empty denies at enforcement; the validator refuses
     # to call it valid (its lock-out guard), so the author never saves a lock-out.
     assert await _validated(condition) == validated
+
+
+@pytest.mark.parametrize(
+    ("caller", "account"),
+    [
+        ({"sub": "alice"}, "alice"),
+        ({"sub": "alice-key", "identity": {OWNER_USER_ID_CLAIM: "alice"}}, "alice"),
+    ],
+    ids=["account", "owned-key"],
+)
+async def test_current_user_is_the_account_of_the_sample_not_the_one_asking(
+    caller: dict[str, Any], account: str
+) -> None:
+    condition = TemplatedText(content=f'$current_user == "{account}"')
+    asking = CallerIdentity(user_id="admin", principal="admin", key_fingerprint="")
+    with execution_identity_scope(asking):
+        answer = await validate_condition(condition=condition, sample_context={**_SAMPLE, **caller})
+    assert answer == {"ok": True, "result": True}
 
 
 async def test_an_evaluation_error_propagates_from_evaluate_and_is_typed_by_enforce() -> None:

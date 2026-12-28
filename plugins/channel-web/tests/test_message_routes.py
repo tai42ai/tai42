@@ -15,6 +15,7 @@ from tai42_contract.channels import SendOutcome
 from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
 from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
+from tai42_kit.interactions import form_with_times_written
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
@@ -1150,3 +1151,28 @@ async def test_forms_no_frame_is_appended_when_accept_refuses(web_env, stub_app,
     stub_app.conversations.accept_error = LookupError("no web route matches")
     await _handler(stub_app, _FORMS)(_form_request())
     assert TRANSCRIPT_KEY not in registered_session.streams
+
+
+@pytest.mark.parametrize(
+    ("time_format", "listed", "written"),
+    [("time", "9:30", "09:30"), ("date-time", "2026-07-01T09:30", "2026-07-01T09:30:00+02:00")],
+)
+async def test_a_listed_time_enters_in_its_one_spelling_with_the_field_it_shows(
+    web_env, stub_app, registered_session, time_format: str, listed: str, written: str
+):
+    schema = form_with_times_written(
+        {
+            "type": "object",
+            "properties": {
+                "at": {"type": "string", "format": time_format, "enum": [listed]},
+                "note": {"type": "string", "visibleWhen": {"field": "at", "equals": listed}},
+            },
+        },
+        "Europe/Paris",
+    )
+    stub_app.conversations.accept_result = "turn-1"
+    _seed_form(registered_session, schema=schema, time_zone="Europe/Paris")
+    pick = schema["properties"]["at"]["oneOf"][0]["const"]
+    await _handler(stub_app, _FORMS)(_form_request(values={"at": pick, "note": "x"}))
+    (call,) = stub_app.conversations.accept_calls
+    assert call["form"] == {"at": written, "note": "x"}

@@ -86,6 +86,7 @@ async def test_a_failed_message_turn_emits_the_event_once(conversations_env, mon
             "client_address": "+15550002222",
             "inbound_kind": "message",
             "error": failed_outcome_detail(OUTCOME),
+            "failure_kind": "run_failed",
         }
     ]
 
@@ -127,6 +128,7 @@ async def test_a_failed_event_turn_is_logged_with_its_record_and_emits_the_event
             "client_address": "+15550002222",
             "inbound_kind": "event",
             "error": failed_outcome_detail(OUTCOME),
+            "failure_kind": "run_failed",
         }
     ]
 
@@ -168,6 +170,7 @@ async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(conversati
             "client_address": "+15550002222",
             "inbound_kind": "message",
             "error": "turn was interrupted before it produced an answer",
+            "failure_kind": "interrupted",
         }
     ]
 
@@ -226,6 +229,7 @@ async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(convers
             "client_address": "+15550002222",
             "inbound_kind": "event",
             "error": failed_outcome_detail(OUTCOME),
+            "failure_kind": "run_failed",
         }
     ]
 
