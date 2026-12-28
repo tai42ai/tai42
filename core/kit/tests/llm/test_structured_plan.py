@@ -308,11 +308,10 @@ _DEEP_CHAIN = _nested(x={"$ref": "#/$defs/d0"}) | {
 }
 _UNINLINABLE_REFS = [
     _nested(x={"$ref": "#A"}) | {"$defs": {"a": {"$anchor": "A", "type": "string"}}},
-    _nested(x={"$ref": "#/$defs/a~1b"}) | {"$defs": {"a/b": {"type": "string"}}},
     _nested(**{"$ref": {"type": "string"}}),
     _DEEP_CHAIN,
 ]
-_UNINLINABLE_IDS = ["to an anchor", "through an escaped name", "a property named $ref", "a chain too deep"]
+_UNINLINABLE_IDS = ["to an anchor", "a property named $ref", "a chain too deep"]
 
 
 @pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)

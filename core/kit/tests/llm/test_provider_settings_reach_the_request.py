@@ -13,7 +13,14 @@ import pytest
 
 from tai42_kit.llm import classifier, embedding, models
 
-from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
+from ._provider_stub import (
+    CLASSIFIER_PROVIDERS,
+    EMBEDDING_PROVIDERS,
+    PROVIDERS,
+    VENDOR_IMPORT_WARNINGS,
+    ProviderStub,
+    build_against,
+)
 
 pytestmark = [*VENDOR_IMPORT_WARNINGS, pytest.mark.usefixtures("mistral_token_count_by_length")]
 
@@ -236,7 +243,7 @@ _BUILDS: dict[str, tuple[Mapping[str, Any], Callable[..., Any], Callable[[str, P
     "classifier": (
         classifier._CLASSIFIER_BUILDS,
         classifier._build_classifier,
-        lambda _provider, stub: {"base_url": stub.url, "api_key": "k"},
+        lambda provider, stub: CLASSIFIER_PROVIDERS[provider][0](stub.url),
     ),
 }
 

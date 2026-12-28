@@ -10,7 +10,7 @@ from tai42_kit.llm.classifier import ClassifyRequest, ClassifyResponse, NoulAnsw
 from tai42_kit.llm.replay import ModelCallNotRecordedError, replayed_classifier
 
 from ._model_replay import files, read_json, set_replay
-from .test_model_factory import _install_fake_typesafe
+from .test_model_factory import _install_fake_decision_model
 
 _REQUEST = ClassifyRequest(state={"events": ["a"]}, questions={"flag": NoulQuestion(instructions="Is this an alert?")})
 
@@ -68,7 +68,7 @@ def test_a_call_with_no_recording_fails_loudly(monkeypatch, tmp_path, call):
 
 
 def test_the_built_classifier_answers_from_its_recording(monkeypatch, tmp_path, noop_monitoring):
-    _install_fake_typesafe(monkeypatch, "langchain_typesafe", "TypeSafeClassifier")
+    _install_fake_decision_model(monkeypatch, "langchain_typesafe", "TypeSafeClassifier")
     set_replay(monkeypatch, "record", tmp_path)
     recorded = classifier._build_classifier("typesafe", model="m").invoke(_REQUEST)
     set_replay(monkeypatch, "replay", tmp_path)

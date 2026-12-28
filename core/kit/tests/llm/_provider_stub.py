@@ -106,6 +106,21 @@ def _classifier_reply(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _decisions_reply(request: dict[str, Any]) -> dict[str, Any]:
+    """The reply of ``/decisions``: OpenAI lists its questions, Google keys them by name."""
+    questions = request["questions"]
+    if isinstance(questions, list):
+        return {
+            "model": request["model"],
+            "answers": [{"name": q["name"], "type": "predicate", "probability": 0.5} for q in questions],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        }
+    return {
+        "answers": dict.fromkeys(questions, _NOUL_ANSWER),
+        "usage": {"total_input_tokens": 1, "total_output_tokens": 1, "total_tokens": 2},
+    }
+
+
 @dataclass
 class SeenRequest:
     """A request the stand-in received."""
@@ -151,6 +166,8 @@ class ProviderStub:
                     reply = _OLLAMA_EMBEDDING_REPLY
                 elif self.path.endswith("/v1/systemone"):
                     reply = _classifier_reply(json.loads(raw))
+                elif self.path.endswith("/decisions"):
+                    reply = _decisions_reply(json.loads(raw))
                 elif self.path.endswith("/chat/completions"):
                     reply = _OPENAI_REPLY
                 elif self.path.endswith("/responses"):
@@ -234,6 +251,14 @@ EMBEDDING_PROVIDERS: dict[str, tuple[Any, tuple[str, str] | None]] = {
     # A local sentence-transformers model: no HTTP client, so every connection setting but the hub token
     # (``api_key``, see the dedicated test) is refused.
     "huggingface": (lambda url: {}, None),
+}
+
+
+# provider -> (the kwargs that point it at the stub, the credential header the stub sees)
+CLASSIFIER_PROVIDERS: dict[str, tuple[Any, tuple[str, str] | None]] = {
+    "typesafe": (lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
+    "openai": (lambda url: {"base_url": f"{url}/v1", "api_key": "k"}, ("authorization", "Bearer k")),
+    "google": (lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
 }
 
 

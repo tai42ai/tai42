@@ -11,9 +11,10 @@ one answer per question, token usage, and the provider's request id.
 These pydantic models ARE the platform's classifier contract.
 :func:`get_classifier` and :func:`get_classifier_async` build a cached,
 provider-keyed runnable that accepts a :class:`ClassifyRequest` and returns a
-:class:`ClassifyResponse`; each provider adapts this contract to its own wire
-shape behind the factory. The models take no vendor import, so the contract can
-be read and constructed without any provider package installed.
+:class:`ClassifyResponse`. Every provider is a LangChain decision model, and the
+kit maps its contract to that one shared type for all of them. The models take no
+provider import, so the contract can be read and constructed without any provider
+package installed.
 
 Every set a request declares is enforced by the factory's runnable on every
 call, whatever the provider: one answer per question name, of the question's
@@ -25,6 +26,7 @@ so a caller never receives an answer it did not declare.
 import asyncio
 from typing import Annotated, Any, Literal, cast
 
+from langchain_core.decisions import ClassifierRequest, ClassifierResponse, Question, State
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from tai42_contract.app import tai42_app
@@ -311,24 +313,13 @@ def classifier_build(provider: str) -> ProviderBuild[Runnable[ClassifyRequest, C
     return provider_build(_CLASSIFIER_BUILDS, provider, "classifier")
 
 
-def _typesafe_class() -> type[Any]:
-    from langchain_typesafe import TypeSafeClassifier
-
-    return TypeSafeClassifier
-
-
-def _build_typesafe_classifier(cls: type[Any], kwargs: dict[str, Any]) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    from langchain_typesafe import ClassifierRequest, ClassifierResponse, Question
-    from langchain_typesafe.types import State
-
-    # Built once per build and captured by the request lambda. Validating each kit question's JSON dump through
-    # the vendor's own question union produces the vendor question objects and raises loudly on a malformed
-    # question.
+def _decision_pipeline(decision_model: Any) -> Runnable[ClassifyRequest, ClassifyResponse]:
+    """The kit's contract over ``decision_model``, a LangChain decision model of any provider."""
     questions_adapter: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
 
-    def _to_vendor_request(request: ClassifyRequest) -> ClassifierRequest:
-        # The contract's ``state`` is any JSON value; the vendor's ``State`` is narrower (no bare non-string
-        # scalar at the root) and rejects an unsupported root value loudly at call time.
+    def _to_decision_request(request: ClassifyRequest) -> ClassifierRequest:
+        # The contract's ``state`` is any JSON value; a decision model's ``State`` is narrower (no bare non-string
+        # scalar at the root), and the provider refuses a root value it does not support.
         return ClassifierRequest(
             state=cast(State, request.state),
             questions=questions_adapter.validate_python(
@@ -340,19 +331,52 @@ def _build_typesafe_classifier(cls: type[Any], kwargs: dict[str, Any]) -> Runnab
         )
 
     def _to_kit_response(response: ClassifierResponse) -> ClassifyResponse:
-        return ClassifyResponse.model_validate(response.model_dump(mode="json"))
+        # A decision model that reports no usage answers ``None`` for it.
+        unreported = {"usage"} if response.usage is None else None
+        return ClassifyResponse.model_validate(response.model_dump(mode="json", exclude=unreported))
 
-    classifier = cls(**kwargs)
-    pipeline = RunnableLambda(_to_vendor_request) | classifier | RunnableLambda(_to_kit_response)
+    pipeline = RunnableLambda(_to_decision_request) | decision_model | RunnableLambda(_to_kit_response)
     return _monitored_classifier(
-        replayed_classifier(pipeline, model=model_label(classifier), response_type=ClassifyResponse)
+        replayed_classifier(pipeline, model=model_label(decision_model), response_type=ClassifyResponse)
     )
+
+
+def _build_decision_classifier(cls: type[Any], kwargs: dict[str, Any]) -> Runnable[ClassifyRequest, ClassifyResponse]:
+    return _decision_pipeline(cls(**kwargs))
+
+
+def _typesafe_class() -> type[Any]:
+    from langchain_typesafe import TypeSafeClassifier  # pyright: ignore[reportMissingImports]
+
+    return TypeSafeClassifier
+
+
+def _openai_class() -> type[Any]:
+    from langchain_openai.decisions import OpenAIClassifier
+
+    return OpenAIClassifier
+
+
+def _google_class() -> type[Any]:
+    from langchain_google_genai.classifier import GoogleGenAIClassifier  # pyright: ignore[reportMissingImports]
+
+    return GoogleGenAIClassifier
 
 
 _CLASSIFIER_BUILDS: dict[str, ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]] = {
     "typesafe": ProviderBuild(
         _typesafe_class,
         lambda cls: Connection(declared(cls, "base_url", "client", "async_client"), declared(cls, "api_key")),
-        _build_typesafe_classifier,
+        _build_decision_classifier,
+    ),
+    "openai": ProviderBuild(
+        _openai_class,
+        lambda cls: Connection(declared(cls, "base_url", "http_client", "http_async_client"), declared(cls, "api_key")),
+        _build_decision_classifier,
+    ),
+    "google": ProviderBuild(
+        _google_class,
+        lambda cls: Connection(declared(cls, "base_url", "client"), declared(cls, "api_key")),
+        _build_decision_classifier,
     ),
 }

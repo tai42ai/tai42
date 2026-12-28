@@ -19,12 +19,19 @@ from pydantic import SecretStr
 
 from tai42_kit.llm import call_settings, classifier, embedding, models
 from tai42_kit.llm.call_settings import NO_KEY, DeploymentSettings, settings_for_call, settings_for_call_async
-from tai42_kit.llm.classifier import ClassifyRequest, NoulQuestion
+from tai42_kit.llm.classifier import ClassifyRequest, ClassifyResponse, NoulAnswer, NoulQuestion
 from tai42_kit.llm.settings import ClassifierSettings, EmbeddingSettings, LLMSettings
 
-from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, SeenRequest
+from ._provider_stub import (
+    CLASSIFIER_PROVIDERS,
+    EMBEDDING_PROVIDERS,
+    PROVIDERS,
+    VENDOR_IMPORT_WARNINGS,
+    ProviderStub,
+    SeenRequest,
+)
 
-# ``TypeSafeClassifier`` is marked ``@beta`` by the vendor and warns on construction.
+# The providers' classifiers are marked ``@beta`` and warn on construction.
 pytestmark = [
     *VENDOR_IMPORT_WARNINGS,
     pytest.mark.filterwarnings("ignore::langchain_core._api.beta_decorator.LangChainBetaWarning"),
@@ -273,29 +280,39 @@ _CLASSIFIER = ClassifierSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY))
 _REQUEST = ClassifyRequest(state={"events": ["a"]}, questions={"flag": NoulQuestion(instructions="An alert?")})
 
 
-def _classify(given: dict[str, Any], deployment: ClassifierSettings = _CLASSIFIER) -> Any:
-    return classifier.get_classifier("typesafe", **settings_for_call("typesafe", deployment, given)).invoke(_REQUEST)
+def _classify(
+    given: dict[str, Any], deployment: ClassifierSettings = _CLASSIFIER, provider: str = "typesafe"
+) -> ClassifyResponse:
+    return classifier.get_classifier(provider, **settings_for_call(provider, deployment, given)).invoke(_REQUEST)
 
 
-@pytest.mark.usefixtures("noop_monitoring")
-def test_a_classifier_call_naming_an_address_and_no_key_sends_no_key_of_the_deployment(stub: ProviderStub) -> None:
-    response = _classify({"base_url": stub.url})
-    assert response.answers["flag"].noul == 0.5
+@pytest.mark.usefixtures("noop_monitoring", "selected")
+@pytest.mark.parametrize("provider", list(CLASSIFIER_PROVIDERS))
+def test_a_classifier_call_naming_an_address_and_no_key_sends_no_key_of_the_deployment(
+    stub: ProviderStub, provider: str
+) -> None:
+    response = _classify(_address(CLASSIFIER_PROVIDERS, provider, stub), provider=provider)
+    assert response.answers["flag"] == NoulAnswer(type="noul", noul=0.5)
     assert len(stub.requests) == 1
     assert _keys_seen(stub.requests[0]) == set()
 
 
-@pytest.mark.usefixtures("noop_monitoring")
-def test_a_classifier_callers_own_key_reaches_its_address(stub: ProviderStub) -> None:
-    _classify({"base_url": stub.url, "api_key": _CALLER_KEY})
-    assert stub.requests[0].headers["authorization"] == f"Bearer {_CALLER_KEY}"
+@pytest.mark.usefixtures("noop_monitoring", "selected")
+@pytest.mark.parametrize("provider", list(CLASSIFIER_PROVIDERS))
+def test_a_classifier_callers_own_key_reaches_its_address(stub: ProviderStub, provider: str) -> None:
+    _classify({**_address(CLASSIFIER_PROVIDERS, provider, stub), "api_key": _CALLER_KEY}, provider=provider)
+    header = CLASSIFIER_PROVIDERS[provider][1]
+    assert header is not None
+    assert _CALLER_KEY in stub.requests[0].headers[header[0]]
     assert _keys_seen(stub.requests[0]) == set()
 
 
-@pytest.mark.usefixtures("noop_monitoring")
-def test_a_classifier_call_naming_no_address_sends_the_deployments_key(stub: ProviderStub) -> None:
-    deployment = ClassifierSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=stub.url)
-    _classify({}, deployment)
+@pytest.mark.usefixtures("noop_monitoring", "selected")
+@pytest.mark.parametrize("provider", list(CLASSIFIER_PROVIDERS))
+def test_a_classifier_call_naming_no_address_sends_the_deployments_key(stub: ProviderStub, provider: str) -> None:
+    address = _flat_address(CLASSIFIER_PROVIDERS, provider, stub)
+    deployment = ClassifierSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=address)
+    _classify({}, deployment, provider)
     assert _keys_seen(stub.requests[0]) == {_DEPLOYMENT_KEY}
 
 
@@ -480,7 +497,12 @@ _EMBEDDING_CHANNEL = {
     "google": ["base_url", "client_args"],
     "ollama": ["base_url", "client_kwargs", "sync_client_kwargs", "async_client_kwargs"],
 }
-_CLASSIFIER_CHANNEL = {"typesafe": ["base_url", "client", "async_client"]}
+# provider -> every setting that decides where its classifier's request goes
+_CLASSIFIER_CHANNEL = {
+    "typesafe": ["base_url", "client", "async_client"],
+    "openai": ["base_url", "http_client", "http_async_client"],
+    "google": ["base_url", "client"],
+}
 
 
 def _channel_cases() -> list[Any]:

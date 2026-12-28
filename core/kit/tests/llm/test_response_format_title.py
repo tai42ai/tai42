@@ -136,14 +136,12 @@ def _ref_chain(length: int) -> dict[str, Any]:
     "schema",
     [
         _object("T", x={"$ref": "#A"}) | {"$defs": {"a": {"$anchor": "A", "type": "string"}}},
-        _object("T", x={"$ref": "#/$defs/a~1b"}) | {"$defs": {"a/b": {"type": "string"}}},
         _object("T", **{"$ref": {"type": "string"}}),
         _object("T", x={"enum": [{"$ref": 5}]}),
         _ref_chain(1000),
     ],
     ids=[
         "to an anchor",
-        "through an escaped name",
         "a property named $ref",
         "a $ref key of a value",
         "a chain too deep",
@@ -164,6 +162,12 @@ def test_the_resolved_shape_inlines_every_ref_and_leaves_the_authored_dict_as_it
 
     assert resolved["properties"]["x"] == _object("X")
     assert schema["properties"]["x"] == {"$ref": "#/$defs/X"}
+
+
+def test_a_ref_through_an_escaped_name_is_inlined() -> None:
+    schema = _object("T", x={"$ref": "#/$defs/a~1b"}) | {"$defs": {"a/b": {"type": "string"}}}
+
+    assert resolved_response_format(schema)["properties"]["x"] == {"type": "string"}
 
 
 def test_every_one_of_variant_titled_passes() -> None:

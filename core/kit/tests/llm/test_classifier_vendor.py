@@ -1,7 +1,7 @@
 """Proofs of the classifier factory against the real ``langchain_typesafe`` package.
 
-These tests run only where the ``typesafe`` extra is installed. They prove that the
-vendor ``Question`` union accepts the kit questions' JSON dump and rejects a malformed
+These tests run only where the ``typesafe`` extra is installed. They prove that
+LangChain's ``Question`` union accepts the kit questions' JSON dump and rejects a malformed
 one, that the vendor constructor rejects an unknown keyword, that the factory's
 composition round-trips through both ``invoke`` and ``ainvoke`` against an injected
 mock transport and re-coerces the score legend to integer keys, and that an
@@ -11,7 +11,7 @@ unsupported root state raises the vendor's ``TypeError`` at call time.
 import asyncio
 
 import pytest
-from langchain_typesafe import Question
+from langchain_core.decisions import Question
 from pydantic import TypeAdapter, ValidationError
 
 from tai42_kit.llm import classifier
@@ -31,7 +31,7 @@ from .typesafe_vendor_stub import sample_classify_request, vendor_clients
 pytestmark = pytest.mark.filterwarnings("ignore::langchain_core._api.beta_decorator.LangChainBetaWarning")
 
 
-def test_vendor_question_union_accepts_kit_dumps_and_rejects_malformed():
+def test_question_union_accepts_kit_dumps_and_rejects_malformed():
     adapter: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
     dumped = {
         name: question.model_dump(mode="json", exclude_none=True)
@@ -45,7 +45,7 @@ def test_vendor_question_union_accepts_kit_dumps_and_rejects_malformed():
         "severity": "Score",
     }
 
-    # A score with a single level violates the vendor's ``min_length=2`` rubric and
+    # A score with a single level violates the union's ``min_length=2`` rubric and
     # surfaces loudly rather than being silently accepted.
     with pytest.raises(ValidationError):
         adapter.validate_python({"bad": {"type": "score", "instructions": "x", "criteria": ["only-one"]}})
