@@ -234,6 +234,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
         kind: 'result',
         result: { answer: { at: '2026-07-01T09:30:00+03:00', agree: true }, reply_to: null, params: null },
       });
+      await expect(page.getByRole('heading', { name: 'תודה' })).toBeVisible();
       await readsFromTheRight('h1', 'body > p');
     });
   });
