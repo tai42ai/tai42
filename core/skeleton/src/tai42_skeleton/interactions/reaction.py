@@ -319,25 +319,38 @@ async def enforce_submitted_check(
     if reactions_raw is None or not FormReactions.model_validate(reactions_raw).submitted:
         return
     update = await _react(
-        interaction_id, SubmittedEvent(), answer if isinstance(answer, dict) else {}, extra_fields=True
+        interaction_id,
+        SubmittedEvent(),
+        answer if isinstance(answer, dict) else {},
+        extra_fields=True,
+        log_invalid_update=True,
     )
     errors = update.get("errors")
     if errors:
         raise SubmittedCheckRejectedError(errors)
 
 
-async def react(interaction_id: str, event: Any, partial_values: Any) -> dict[str, Any]:
+async def react(
+    interaction_id: str, event: Any, partial_values: Any, *, log_invalid_update: bool = False
+) -> dict[str, Any]:
     """Run the open form's reaction for ``event`` with the values filled so far; return its FORM UPDATE.
 
     Raises :class:`FormReactionClosedError` when the interaction is not an open reacting form,
     :class:`FormReactionRequestError` for a malformed event / partial values, and
     :class:`FormReactionHandlerError` when the handler raises, times out, or returns an invalid
     update. STATELESS — the durable record is never touched.
+
+    ``log_invalid_update`` logs an invalid update here, for a door that does not log the error itself; a
+    handler that raises or times out is always logged.
     """
-    return await _react(interaction_id, event, partial_values, extra_fields=False)
+    return await _react(
+        interaction_id, event, partial_values, extra_fields=False, log_invalid_update=log_invalid_update
+    )
 
 
-async def _react(interaction_id: str, event: Any, partial_values: Any, *, extra_fields: bool) -> dict[str, Any]:
+async def _react(
+    interaction_id: str, event: Any, partial_values: Any, *, extra_fields: bool, log_invalid_update: bool
+) -> dict[str, Any]:
     # ``extra_fields`` admits values under names the form does not declare: a submitted answer already
     # passed the form's own schema, which decides them; mid-form values are declared fields alone.
     if not interactions_store_configured():
@@ -390,6 +403,10 @@ async def _react(interaction_id: str, event: Any, partial_values: Any, *, extra_
         failure_kind = "invalid_update"
         return _validate_update(update, schema, payload, time_zone)
     except FormReactionHandlerError as exc:
+        if log_invalid_update and failure_kind == "invalid_update":
+            logger.error(  # noqa: TRY400 the error's text can repeat what a person typed, so no traceback
+                "reaction handler %r for interaction %s failed: %s", reaction_tool, interaction_id, failure_kind
+            )
         await tell_reaction_failed(
             reaction_tool=reaction_tool,
             interaction_id=interaction_id,
