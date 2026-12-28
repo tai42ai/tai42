@@ -11,7 +11,7 @@
   "plugins/channel-slack": "18.1.0",
   "plugins/channel-telegram": "17.1.0",
   "plugins/channel-twilio": "15.0.2",
-  "plugins/channel-web": "23.0.3",
+  "plugins/channel-web": "23.1.0",
   "plugins/channel-whatsapp": "25.1.0",
   "plugins/connector-atlassian": "5.0.0",
   "plugins/connector-github": "4.0.0",
@@ -31,6 +31,6 @@
   "plugins/tools-whatsapp": "5.0.2",
   "plugins/webhook-verifier-github": "4.0.2",
   "plugins/webhook-verifier-stripe": "4.0.2",
-  "e2e": "43.0.0",
+  "e2e": "43.1.0",
   "e2e/playwright-target": "2.0.0"
 }
