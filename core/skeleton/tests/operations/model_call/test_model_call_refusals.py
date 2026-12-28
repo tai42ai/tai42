@@ -17,6 +17,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import (
     CallerAskRefusedError,
     ProviderRefusalError,
+    StructuredOutputCutOffError,
     ToolCallCutOffError,
 )
 from tai42_skeleton.operations.model_call.input import Attachment, ModelCallArguments
@@ -287,6 +288,20 @@ async def test_an_answer_its_length_cut_inside_a_tool_call_ends_the_call_with_a_
     assert (raised.value.status, raised.value.code) == (422, "tool_call_cut_off")
     assert "'clock'" in raised.value.message
     assert rig.lines() == [("human", "hi")]
+
+
+async def test_a_structured_answer_its_length_cut_ends_the_call_with_a_refusal_that_says_so(rig: Rig) -> None:
+    cut_off = call("Place", city="Ro")
+    cut_off.response_metadata["finish_reason"] = "length"
+    model = rig.script(cut_off)
+    place = {"title": "Place", "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+
+    with pytest.raises(StructuredOutputCutOffError) as raised:
+        await rig.call(input={"text": "hi"}, response_format=place)
+
+    assert (raised.value.status, raised.value.code) == (422, "structured_output_cut_off")
+    assert "cut off by its length" in raised.value.message
+    assert len(model.sent) == 1
 
 
 class _ProviderAnswerError(Exception):

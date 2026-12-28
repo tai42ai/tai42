@@ -11,10 +11,11 @@ The rail judges every answer that ends the loop: a structured answer is validate
 authored schema (:func:`~tai42_kit.llm.runtime.validate_structured_output`) and stored as
 validated; a structured answer that does not parse or does not validate, and a final answer
 with none, is fed back to the model and re-asked, up to ``LLM_LOOP_STRUCTURED_OUTPUT_RETRIES``
-re-prompts over the whole run. An answer that calls tools continues the loop unjudged. A failed
-attempt and its feedback stay inside the model step and never reach the loop's messages nor its
-stream: the rail's model calls stream no tokens, and a step's kept answer reaches the stream whole
-once the step ends.
+re-prompts over the whole run. A structured answer that validates raises
+:class:`CutOffStructuredAnswerError` where the provider says its length cut it off. An answer
+that calls tools continues the loop unjudged. A failed attempt and its feedback stay inside the
+model step and never reach the loop's messages nor its stream: the rail's model calls stream no
+tokens, and a step's kept answer reaches the stream whole once the step ends.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.constants import TAG_NOSTREAM
 
+from tai42_kit.llm.model_requests import cut_by_length
 from tai42_kit.llm.models import native_structured_output_kwargs
 from tai42_kit.llm.runtime import validate_structured_output
 from tai42_kit.llm.settings import llm_loop_settings
@@ -38,6 +40,7 @@ from tai42_kit.llm.structured import StructuredOutputPlan, plan_structured_outpu
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
 __all__ = [
+    "CutOffStructuredAnswerError",
     "NativeStructuredOutputStrategy",
     "StructuredOutputMissingError",
     "StructuredOutputRailMiddleware",
@@ -46,6 +49,14 @@ __all__ = [
 ]
 
 _VALIDATION_ERRORS = (JsonSchemaValidationError, pydantic.ValidationError)
+
+
+class CutOffStructuredAnswerError(Exception):
+    """A structured answer was cut off by its length; what came of it matches the schema and is still no answer."""
+
+    def __init__(self) -> None:
+        """Say what cut it."""
+        super().__init__("the model's structured answer was cut off by its length")
 
 
 class StructuredOutputMissingError(Exception):
@@ -158,7 +169,10 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         return held[1]
 
     def _judge(self, response: ModelResponse) -> tuple[AIMessage | None, Exception | None]:
-        """``(answer, failure)`` for ``response``: no failure where it passes, its structured answer then validated."""
+        """``(answer, failure)`` for ``response``: no failure where it passes, its structured answer then validated.
+
+        Raises :class:`CutOffStructuredAnswerError` where a structured answer validates and its length cut it off.
+        """
         answer = _last_answer(response.result)
         if response.structured_response is None:
             if answer is not None and answer.tool_calls:
@@ -172,6 +186,9 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
             )
         except _VALIDATION_ERRORS as failure:
             return answer, failure
+        # The library completes a streamed answer that was cut, so what came of it can match the schema.
+        if answer is not None and cut_by_length(answer):
+            raise CutOffStructuredAnswerError
         return answer, None
 
     async def awrap_model_call(
@@ -182,7 +199,7 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         """Run the model step, re-asking it in place until its answer passes or the re-prompts are spent.
 
         Raises :class:`StructuredOutputRetriesSpentError` from the last failure once a failure
-        comes with no re-prompt left.
+        comes with no re-prompt left, and :class:`CutOffStructuredAnswerError` at once.
         """
         current = request.override(model=self._held_model(request.model))
         while True:

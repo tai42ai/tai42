@@ -15,7 +15,7 @@ from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddlewar
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage
 
-__all__ = ["CutOffToolCallError", "ModelRequestsMiddleware", "StepBound"]
+__all__ = ["CutOffToolCallError", "ModelRequestsMiddleware", "StepBound", "cut_by_length"]
 
 #: The statuses a provider answers where it refuses what the request holds, not who asks nor when.
 _REQUEST_REFUSED = frozenset({400, 413, 422})
@@ -92,7 +92,7 @@ class ModelRequestsMiddleware(AgentMiddleware):
         return response
 
 
-def _cut_by_length(answer: AIMessage) -> bool:
+def cut_by_length(answer: AIMessage) -> bool:
     """Whether the provider says a length limit ended ``answer``, wherever its adapter keeps the reason."""
     told = answer.response_metadata
     incomplete = told.get("incomplete_details") or {}
@@ -107,7 +107,7 @@ def _cut_by_length(answer: AIMessage) -> bool:
 
 def _refuse_cut_off(response: ModelResponse, answer_tools: Collection[str]) -> None:
     for answer in response.result:
-        if not isinstance(answer, AIMessage) or not _cut_by_length(answer):
+        if not isinstance(answer, AIMessage) or not cut_by_length(answer):
             continue
         # The library completes a streamed call that was cut, so it reads as a whole one.
         names = [call["name"] or "" for call in (*answer.tool_calls, *answer.invalid_tool_calls)]
