@@ -88,7 +88,7 @@ def test_form_flow_one_page_is_one_dynamic_screen():
 
     flow_json, _ = build_form_flow(schema)
 
-    assert flow_json["version"] == "7.0"
+    assert flow_json["version"] == "7.1"
     assert len(flow_json["screens"]) == 1
     screen = flow_json["screens"][0]
     assert screen["id"] == "SCREEN_A"
@@ -385,6 +385,30 @@ def test_array_chips_without_max_items_defaults_the_vendor_ceiling_and_a_require
     field = _controls(build_form_flow(schema)[0])[0]
     assert field["max-selected-items"] == 20  # Meta's ceiling when no maxItems is modeled
     assert field["min-selected-items"] == 1  # a required array with no minItems floor demands one pick
+
+
+def test_chips_under_a_condition_draw_in_a_flow_version_that_takes_them_there():
+    named = [{"const": "r1", "title": "Red one"}, {"const": "b1", "title": "Blue one"}]
+    chips = {"type": "array", "items": {"type": "string", "oneOf": named}, "control": "chips"}
+    shown = {"visibleWhen": {"field": "owner", "equals": "Ana"}}
+    properties = {"owner": {"type": "string"}, "near": {**chips, **shown}, "late": {**chips, **shown}}
+    pages = [*_keypad_pages(("owner", "near"), ("late",)), {"title": "Review", "elements": [], "kind": "review"}]
+    flow_json, _ = build_form_flow({"type": "object", "properties": properties}, pages)
+    drawn = [
+        [(node["condition"], node["then"][0]["type"]) for node in _controls(flow_json, index) if node["type"] == "If"]
+        for index in range(3)
+    ]
+    near, late = "${form.owner} == ${data.near__when_0}", "${data.owner__val} == ${data.late__when_0}"
+    assert drawn == [
+        [(near, "ChipsSelector")],
+        [(late, "ChipsSelector")],
+        [
+            (near.replace("${", "${screen.SCREEN_A."), "ChipsSelector"),
+            (late.replace("${", "${screen.SCREEN_B."), "ChipsSelector"),
+        ],
+    ]
+    # Meta refuses a ChipsSelector inside an ``If`` below 7.1.
+    assert tuple(int(part) for part in flow_json["version"].split(".")) >= (7, 1)
 
 
 @pytest.mark.parametrize("count", [1, 21])

@@ -1490,7 +1490,7 @@ async def test_two_asks_that_differ_only_in_the_boolean_words_publish_two_flows(
     assert creates[0]["name"] != creates[1]["name"]
     assert "Agree: Si" in creates[0]["flow_json"]
     assert "Agree: Oui" in creates[1]["flow_json"]
-    assert json.loads(creates[1]["flow_json"])["version"] == "7.0"
+    assert json.loads(creates[1]["flow_json"])["version"] == "7.1"
 
 
 async def test_two_asks_with_the_same_boolean_words_reuse_one_flow(

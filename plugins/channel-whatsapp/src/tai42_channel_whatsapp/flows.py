@@ -170,8 +170,9 @@ __all__ = [
 ]
 
 # Flow JSON version pinned to a Cloud-API-valid release (≥ 6.2, so a TextInput takes a
-# ``pattern``). Bump this constant when a newer schema version is adopted.
-_FLOW_JSON_VERSION = "7.0"
+# ``pattern``; ≥ 7.1, so a ChipsSelector may stand inside an ``If``). Bump this constant when a
+# newer schema version is adopted.
+_FLOW_JSON_VERSION = "7.1"
 
 # The per-page screen id prefix. A screen id must be letters-and-underscores only
 # (the vendor rejects a digit in an ``id`` at publish), so the page index's decimal
