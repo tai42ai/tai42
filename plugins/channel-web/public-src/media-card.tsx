@@ -57,7 +57,7 @@ export interface MediaCardProps {
 export function MediaCard({ item, onSend, locked }: MediaCardProps): ReactElement {
   return (
     <div className="tcw-row tcw-row--out tcw-row--start">
-      <div className="tcw-media">
+      <div className="tcw-media" dir="auto">
         {item.header !== null ? <MediaElement element={item.header} /> : null}
         {item.text !== '' ? <Markdown markdown={item.text} className="tcw-prose" /> : null}
         {item.media !== null ? <MediaItems media={item.media} /> : null}
@@ -84,7 +84,7 @@ export function MediaCard({ item, onSend, locked }: MediaCardProps): ReactElemen
  * renders identically to a card's; every url is pre-vetted by the stream reducer. */
 export function MediaItems({ media }: { readonly media: readonly MediaItem[] }): ReactElement {
   return (
-    <div className="tcw-media-items">
+    <div className="tcw-media-items" dir="auto">
       {media.map((element, index) => (
         <MediaElement key={`${element.kind}-${index}-${element.url}`} element={element} />
       ))}

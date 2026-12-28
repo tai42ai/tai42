@@ -23,7 +23,7 @@ from tai42_contract.interactions import (
 from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
-from tai42_kit.utils.data.form_text import render_form_text
+from tai42_kit.interactions import entered_form
 
 from tai42_channel_web.channel import _media_frame_item
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
@@ -405,19 +405,19 @@ async def web_form_submit(request: Request) -> Response:
     # The same accountable cap key as the messages door: the network bucket, never
     # the resettable visitor id.
     cap_key = _client_bucket(request)
-    text = render_form_text(body.values, record.schema)
+    entered = entered_form(body.values, record.schema, record.time_zone)
     return await _bridge_inbound_message(
         request,
         record.identity,
         address,
         cap_key,
-        text,
+        entered.text,
         body.client_message_id,
         registration.params or None,
         "form values render to a blank message",
         # A form submission answers its form; it names no earlier message.
         reply_to_medium_message_id=None,
-        form=body.values,
+        form=entered.form,
         # The caller-set opaque per-send tag rides the SERVER-side record, never the client
         # body — a client-supplied form_tag is not a FormSubmissionBody field and is ignored.
         form_tag=record.form_tag,

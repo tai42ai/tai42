@@ -42,7 +42,6 @@ const UNAVAILABLE_LINE = 'This form is no longer available.';
 const SUBMIT_LABEL = 'Send';
 const SENDING_LABEL = 'Sending the form';
 const BACK_LABEL = 'Back';
-const FIELD_PLACEHOLDER = 'Choose an option';
 
 const EMPTY_FIELDS: Readonly<Record<string, FieldWording>> = {};
 
@@ -130,7 +129,7 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
   const status = resolveFormStatus(item.wording?.status);
   return (
     <div className="tcw-row tcw-row--out tcw-row--start">
-      <div className="tcw-form">
+      <div className="tcw-form" dir="auto">
         <div className="tcw-question-head">
           {item.text !== '' ? <Markdown markdown={item.text} className="tcw-prose" /> : null}
           {sent && !gone ? <Badge variant="success">{status.sent}</Badge> : null}
@@ -158,7 +157,6 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
             sendingLabel={status.sending}
             backLabel={form.back}
             fieldWording={form.fields}
-            fieldPlaceholder={FIELD_PLACEHOLDER}
             updateFailedLine={form.updateFailed}
             stepProgressLine={form.stepProgress}
           />

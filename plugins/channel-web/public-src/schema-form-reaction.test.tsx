@@ -143,12 +143,12 @@ describe('SchemaFormAnswer reactions', () => {
       ),
     );
 
-    expect(screen.getByRole('option', { name: 'Red' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeInTheDocument();
     await user.type(screen.getByRole('textbox'), 'x');
 
     // The reaction's choice list REPLACES the send's: Green in, Red gone.
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Green' })).toBeInTheDocument());
-    expect(screen.queryByRole('option', { name: 'Red' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    expect(screen.queryByRole('radio', { name: 'Red' })).not.toBeInTheDocument();
   });
 
   it('clears a picked choice the replaced list no longer offers, so the visitor picks again', async () => {
@@ -171,18 +171,18 @@ describe('SchemaFormAnswer reactions', () => {
       ),
     );
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Colour' }), 'r');
+    await user.click(screen.getByRole('radio', { name: 'Red' }));
     await user.type(screen.getByRole('textbox', { name: 'Qty' }), 'x');
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Green' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
 
-    // Red is gone from the list, so the select is back on its placeholder, not on Red.
-    expect(screen.getByRole('combobox', { name: 'Colour' })).toHaveValue('');
+    // Red is gone from the list, so nothing is picked.
+    expect(screen.getByRole('radio', { name: 'Green' })).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Answer' }));
     await waitFor(() => expect(screen.getByText('"colour" is required')).toBeInTheDocument());
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Colour' }), 'g');
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', colour: 'g' }));
@@ -208,8 +208,8 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.type(screen.getByRole('textbox'), 'x');
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Green' })).toBeInTheDocument());
-    await user.selectOptions(screen.getByRole('combobox'), 'g');
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { qty: 'x', colour: 'g' }));
@@ -339,8 +339,8 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.type(screen.getByRole('textbox'), 'x');
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Green' })).toBeInTheDocument());
-    await user.selectOptions(screen.getByRole('combobox'), 'g');
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument());
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     expect(await screen.findByRole('textbox', { name: 'Note' })).toBeInTheDocument();
@@ -482,10 +482,14 @@ describe('SchemaFormAnswer reactions', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await waitFor(() => expect(screen.getByText(/Step 2 of 2 . Two/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent('Step 2 of 2 · Two'),
+    );
     await user.click(screen.getByRole('button', { name: 'Submit' }));
 
-    await waitFor(() => expect(screen.getByText(/Step 1 of 2 . One/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One'),
+    );
     expect(screen.getByText('"first" is required')).toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
@@ -549,7 +553,9 @@ describe('SchemaFormAnswer reactions', () => {
     };
     expect(body.event).toEqual({ kind: 'page_advanced', page: 'One' });
     // The step turned, and the reaction's value landed on the next step's field.
-    await waitFor(() => expect(screen.getByText(/Step 2 of 2 . Two/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent('Step 2 of 2 · Two'),
+    );
     expect(screen.getByRole('textbox')).toHaveValue('filled');
   });
 
@@ -590,8 +596,8 @@ describe('SchemaFormAnswer reactions', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     await waitFor(() => expect(screen.getByText('"colour" is required')).toBeInTheDocument());
-    expect(screen.getByText(/Step 1 of 2 . One/)).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Green' })).toBeInTheDocument();
+    expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One');
+    expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
   });
 
   it('surfaces a failed reaction loudly and does not apply a stale value', async () => {
@@ -711,7 +717,7 @@ describe('SchemaFormAnswer reactions', () => {
       }),
     );
     await waitFor(() => expect(screen.getByTestId('form-slot-total')).toHaveTextContent('newer'));
-    expect(screen.getByRole('option', { name: 'Newer' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Newer' })).toBeInTheDocument();
 
     // The OLDER response lands LATER and must be DISCARDED — a superseded round-trip
     // never overwrites the latest the visitor already sees.
@@ -723,9 +729,9 @@ describe('SchemaFormAnswer reactions', () => {
     );
     await flushMicrotasks();
     expect(screen.getByTestId('form-slot-total')).toHaveTextContent('newer');
-    expect(screen.getByRole('option', { name: 'Newer' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Newer' })).toBeInTheDocument();
     expect(screen.queryByText('older')).not.toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Older' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Older' })).not.toBeInTheDocument();
   });
 });
 

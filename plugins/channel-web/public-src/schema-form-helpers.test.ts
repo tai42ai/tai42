@@ -135,20 +135,6 @@ describe('singleFieldSchema', () => {
     });
   });
 
-  it('drops a non-natively-rendered string format but keeps a date format', () => {
-    const schema = {
-      type: 'object',
-      properties: {
-        when: { type: 'string', format: 'date-time' },
-        day: { type: 'string', format: 'date' },
-      },
-    } as unknown as JsonSchema;
-    expect(singleFieldSchema(schema, 'when').properties).toEqual({ when: { type: 'string' } });
-    expect(singleFieldSchema(schema, 'day').properties).toEqual({
-      day: { type: 'string', format: 'date' },
-    });
-  });
-
   it('yields empty properties when the field is absent', () => {
     const schema = { type: 'object', properties: {} } as unknown as JsonSchema;
     expect(singleFieldSchema(schema, 'missing').properties).toEqual({});
@@ -215,6 +201,7 @@ describe('toSdkFieldWording', () => {
         noItems: 'No tags yet',
       },
       kind: { choiceLabel: 'Pick a kind' },
+      agree: { trueLabel: 'Agreed', falseLabel: 'Declined' },
     });
   });
 

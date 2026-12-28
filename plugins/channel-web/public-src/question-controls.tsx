@@ -34,8 +34,6 @@ export const SELECT_GROUP_LABEL = 'Choose an option';
 const FORM_SUBMIT_LABEL = 'Answer';
 /** The button that returns to a stepped form's previous step. */
 const FORM_BACK_LABEL = 'Back';
-/** The placeholder of a form field's per-send option picker. */
-export const FIELD_PLACEHOLDER = 'Choose an option';
 
 interface ControlsProps {
   readonly question: QuestionItem;
@@ -234,7 +232,6 @@ function FormAnswer({
       sendingLabel={question.wording?.status?.sending ?? SENDING_LABEL}
       backLabel={form.back}
       fieldWording={form.fields}
-      fieldPlaceholder={FIELD_PLACEHOLDER}
       updateFailedLine={form.updateFailed}
       stepProgressLine={form.stepProgress}
     />

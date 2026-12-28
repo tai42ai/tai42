@@ -6,15 +6,15 @@
  * shape, and the step-focus hook. No JSX — the presentational pieces live in
  * `schema-form-answer`.
  */
-import type { FieldWords, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type { FieldWords, FormAnswerCheck, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
+  checkFormAnswer,
   defaultValueForSchema,
   displayBlocksOf,
   elementDrawingOrder,
   errorPathField,
   fieldDrawingOrder,
   schemaWithSendOptions,
-  validateAgainstSchema,
 } from '@tai42/studio-sdk';
 import type { RefObject } from 'react';
 import { useEffect, useRef } from 'react';
@@ -66,14 +66,15 @@ export function imageSlotsOf(pages: readonly FormPage[]): ReadonlySet<string> {
   return slots;
 }
 
-/** The answer's errors, judged against the schema with `options` as its fields' choices. */
-export function answerErrors(
+/** The answer the `filled` form gives and its errors, a required field left empty among them,
+ * judged against the schema with `options` as its fields' choices. */
+export function checkAnswer(
   schema: JsonSchema,
   options: Readonly<Record<string, readonly FormOptionData[]>>,
-  answer: unknown,
+  filled: unknown,
   fieldWording: SdkFieldWording,
-): SchemaFormErrors {
-  return validateAgainstSchema(schemaWithSendOptions(schema, options), answer, { fieldWording });
+): FormAnswerCheck {
+  return checkFormAnswer(schemaWithSendOptions(schema, options), filled, { fieldWording });
 }
 
 /** The initial form value: the schema's defaults overlaid with any prefilled
@@ -84,27 +85,6 @@ export function initialFormValue(schema: JsonSchema, formData: FormPrefill | nul
   return formData !== null ? { ...start, ...formData.values } : start;
 }
 
-/** The one string `format` this door renders with a native control: `date` maps to
- * `<input type="date">` (its ISO value posts unchanged). `time` and `date-time` render
- * as plain text — the native `time` / `datetime-local` controls cannot emit the value
- * shapes the answer door requires (a `date-time` needs an RFC 3339 offset). */
-const NATIVELY_RENDERED_FORMATS = new Set(['date']);
-
-/** A property normalised for this door: a string `format` the door does not render
- * natively is dropped, so the SDK renders a plain text input rather than its native
- * time / datetime-local control. Every other property passes through unchanged. */
-function widgetProperty(prop: JsonSchema): JsonSchema {
-  if (
-    prop.type === 'string' &&
-    typeof prop.format === 'string' &&
-    !NATIVELY_RENDERED_FORMATS.has(prop.format)
-  ) {
-    const { format: _format, ...rest } = prop;
-    return rest;
-  }
-  return prop;
-}
-
 /** A one-property object schema, so a single field renders through `SchemaForm`
  * with the same control and validation path it has in the whole form. */
 export function singleFieldSchema(schema: JsonSchema, field: string): JsonSchema {
@@ -112,7 +92,7 @@ export function singleFieldSchema(schema: JsonSchema, field: string): JsonSchema
   const required = (schema.required ?? []).includes(field) ? [field] : [];
   return {
     type: 'object',
-    properties: prop !== undefined ? { [field]: widgetProperty(prop) } : {},
+    properties: prop !== undefined ? { [field]: prop } : {},
     required,
   };
 }
@@ -122,17 +102,19 @@ export type SdkFieldWording = Readonly<Record<string, FieldWords>>;
 
 /** The parsed per-field wording as the SDK's `fieldWording` record, keyed by property
  * name, carrying only the words the caller set. `SchemaForm` reads `choiceLabel` (an
- * unset one leaves the `enum` select its default placeholder) and a list field's
- * `addItem` / `removeItem` / `itemLabel` / `noItems`; `validateAgainstSchema` reads
- * `invalid` and `required` (an unset one leaves the SDK's own message). The yes/no
- * labels are drawn by the widget's own readback, not handed to the SDK. Each entry is an
- * own key, so a field named after a built-in object member keeps its words. */
+ * unset one leaves the choice select its default placeholder), a yes/no field's
+ * `trueLabel` / `falseLabel` and a list field's `addItem` / `removeItem` / `itemLabel` /
+ * `noItems`; `validateAgainstSchema` reads `invalid` and `required` (an unset one leaves
+ * the SDK's own message). Each entry is an own key, so a field named after a built-in
+ * object member keeps its words. */
 export function toSdkFieldWording(fields: Readonly<Record<string, FieldWording>>): SdkFieldWording {
   const entries: [string, FieldWords][] = [];
   for (const [name, field] of Object.entries(fields)) {
     const words: { -readonly [K in keyof FieldWords]: FieldWords[K] } = {};
     if (field.choiceLabel !== null) words.choiceLabel = field.choiceLabel;
     if (field.invalid !== null) words.invalid = field.invalid;
+    if (field.trueLabel !== null) words.trueLabel = field.trueLabel;
+    if (field.falseLabel !== null) words.falseLabel = field.falseLabel;
     if (field.required !== null) words.required = field.required;
     if (field.addItem !== null) words.addItem = field.addItem;
     if (field.removeItem !== null) words.removeItem = field.removeItem;

@@ -179,8 +179,8 @@ def test_render_refusal_is_a_self_contained_page_carrying_its_code():
 
     assert html.startswith("<!doctype html>")
     assert "<title>No entry</title>" in html
-    assert "<h1>No entry</h1>" in html
-    assert "<p>Nothing to see here.</p>" in html
+    assert '<h1 dir="auto">No entry</h1>' in html
+    assert '<p dir="auto">Nothing to see here.</p>' in html
     assert f'<meta name="{REFUSAL_CODE_META}" content="some_code">' in html
     # Nothing to fetch, nothing to run, and no inline style — REFUSAL_CSP allows none
     # of the three, so a refusal page that needed one would render unstyled anyway.

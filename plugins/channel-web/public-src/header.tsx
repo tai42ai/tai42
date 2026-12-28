@@ -34,7 +34,9 @@ export function Header({
             every flap. */}
         <span className={connected ? 'tcw-light tcw-light--on' : 'tcw-light'} aria-hidden="true" />
         <span className="tai-visually-hidden">{connected ? 'Connected' : 'Not connected'}</span>
-        <h1 className="tcw-title">{title}</h1>
+        <h1 className="tcw-title" dir="auto">
+          {title}
+        </h1>
       </div>
       <Button type="button" variant="ghost" onClick={onNewConversation} disabled={disabled}>
         New conversation

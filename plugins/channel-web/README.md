@@ -477,14 +477,15 @@ unknown token.
 - `POST /api/channels/web/forms/{token}` — body `{values}`, optionally
   `client_message_id` → `{message_id}`; submit an ask-less form card (a `chat.form`
   transcript entry). The token names the card's stored record — key
-  `channel:web:form:{token}`, holding the transcript pair, the form's schema and its
-  prompt, written by `notify` with a TTL of the transcript TTL, so a card is
+  `channel:web:form:{token}`, holding the transcript pair, the form's schema, its
+  prompt and its time zone, written by `notify` with a TTL of the transcript TTL, so a card is
   submittable exactly as long as it can replay. The record must belong to the
   caller's own conversation; a foreign, expired and never-minted token all answer
   ONE uniform `404` (no oracle). `values` must be a non-empty JSON object passing
   the same transport bound as a form answer (finite numbers, at most 32 KiB
   serialized) and is **never validated against the form's schema** — participant-shaped
-  data, bridged verbatim as the turn's structured `form` while the door renders the
+  data, bridged as the turn's structured `form` with each time in one spelling (`09:30`, a
+  `date-time` with its offset), every other value as it came, while the door renders the
   `label: value` text every consumer sees from the STORED schema's titles
   (server-trusted labels; client values are untrusted data). The record is READ,
   never claimed: a form may be submitted repeatedly, each submission its own participant
@@ -533,7 +534,8 @@ the `form` entry carries the interaction's answer schema, which the page renders
 schema-driven form widget (the visitor's answer posts back as a JSON object through
 this plugin's own answer door) — a field's **second line** (its schema `description`)
 drawn as a hint under the field, and a per-send option's **second line** (its
-`description`) shown with the option — and only the `external` entry carries the
+`description`) shown with the option; a `format: date-time` field is the browser's own
+date and time picker and answers with the browser's offset — and only the `external` entry carries the
 interaction's `callback_url`, because only its widget opens one. A `notify` also carries
 the full rich-card vocabulary, appended as one `chat.media` entry the page renders as a card:
 media items rendered by kind (an `image` inline, a `document` as a download card labelled by

@@ -214,8 +214,8 @@ async def test_a_routes_own_words_are_stored_drawn_on_its_refusal_pages_and_clea
     assert missing.status_code == 403
     assert _refusal_code(missing.text) == "entry_refused"
     assert "<title>Members only</title>" in missing.text
-    assert "<h1>Members only</h1>" in missing.text
-    assert "<p>Ask for a fresh link to join.</p>" in missing.text
+    assert '<h1 dir="auto">Members only</h1>' in missing.text
+    assert '<p dir="auto">Ask for a fresh link to join.</p>' in missing.text
     assert missing.text == wrong.text, "the route's refusal page must stay byte-identical (no oracle)"
 
     admitted = await get_chat_page(base, identity, query={"tai_entry": code})

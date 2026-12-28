@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -59,9 +59,9 @@ describe('SchemaFormAnswer', () => {
     );
 
     // Labels are shown; the values ride the submission.
-    expect(screen.getByRole('option', { name: 'Red' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Blue' })).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole('combobox'), 'b');
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Blue' })).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Blue' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     await waitFor(() => expect(onAnswered).toHaveBeenCalled());
@@ -82,7 +82,7 @@ describe('SchemaFormAnswer', () => {
       ),
     );
 
-    await user.selectOptions(screen.getByRole('combobox'), 'g');
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g' }));
@@ -119,7 +119,7 @@ describe('SchemaFormAnswer', () => {
       ),
     );
 
-    await user.selectOptions(screen.getByRole('combobox'), 'g');
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.type(await screen.findByRole('textbox', { name: 'Note' }), 'hi');
     await user.click(screen.getByRole('button', { name: 'Submit' }));
@@ -179,8 +179,7 @@ describe('SchemaFormAnswer', () => {
       ),
     );
 
-    // A native <option> has no second-line slot, so the description rides the option text.
-    expect(screen.getByRole('option', { name: 'Red — Warm tone' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Red — Warm tone' })).toBeInTheDocument();
   });
 
   it('renders an option with no second line as just its label', () => {
@@ -196,10 +195,10 @@ describe('SchemaFormAnswer', () => {
       ),
     );
 
-    expect(screen.getByRole('option', { name: 'Red' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeInTheDocument();
   });
 
-  it('draws a field hint under the option-select label from the schema description', () => {
+  it('draws the hint of a field whose choices are sent from the schema description', () => {
     const schema: JsonSchema = {
       type: 'object',
       properties: { colour: { type: 'string', title: 'Colour', description: 'Pick a tone' } },
@@ -233,7 +232,7 @@ describe('SchemaFormAnswer', () => {
     // A whitespace-only second line is dropped on both surfaces: no hint paragraph, and the
     // option text is the bare label with no trailing em dash.
     expect(document.querySelector('.tai-field-hint')).toBeNull();
-    expect(screen.getByRole('option', { name: 'Red' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeInTheDocument();
   });
 
   it('renders a format:date property as a native date input and posts the ISO value', async () => {
@@ -275,7 +274,8 @@ describe('SchemaFormAnswer', () => {
     expect(toInput).toHaveAttribute('min', '2024-04-02');
   });
 
-  it('renders time and date-time properties as plain text, not native pickers', () => {
+  it('renders time and date-time properties as native pickers and posts an instant with its offset', async () => {
+    vi.stubEnv('TZ', 'Asia/Jerusalem');
     const schema: JsonSchema = {
       type: 'object',
       properties: {
@@ -283,13 +283,54 @@ describe('SchemaFormAnswer', () => {
         stamp: { type: 'string', format: 'date-time', title: 'Stamp' },
       },
     };
-    renderCard(formQuestion(schema, null, null));
+    const { onAnswer } = renderCard(formQuestion(schema, null, null));
 
-    // Neither native picker is rendered: the value shapes they emit do not conform.
-    expect(document.querySelector('input[type="time"]')).toBeNull();
-    expect(document.querySelector('input[type="datetime-local"]')).toBeNull();
-    // Both fields render as text controls.
-    expect(document.querySelectorAll('input[type="text"]').length).toBe(2);
+    expect(screen.getByLabelText('At')).toHaveAttribute('type', 'time');
+    const stamp = screen.getByLabelText('Stamp');
+    expect(stamp).toHaveAttribute('type', 'datetime-local');
+    fireEvent.change(screen.getByLabelText('At'), { target: { value: '08:15' } });
+    fireEvent.change(stamp, { target: { value: '2026-07-01T09:30' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Answer' }));
+
+    await waitFor(() =>
+      expect(onAnswer).toHaveBeenCalledWith('int-1', {
+        at: '08:15',
+        stamp: '2026-07-01T09:30:00+03:00',
+      }),
+    );
+    vi.unstubAllEnvs();
+  });
+
+  it('draws a long sent list as a select and a short one as radios, each choice by its name', () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: {
+        size: { type: 'string', title: 'Size' },
+        colour: { type: 'string', title: 'Colour' },
+      },
+    };
+    const long = [1, 2, 3, 4, 5, 6].map((n) => ({ value: `v${n}`, label: `Name ${n}` }));
+    renderCard(
+      formQuestion(
+        schema,
+        { values: { size: 'v2' }, options: { size: long, colour: [{ value: 'r', label: 'Red' }] } },
+        null,
+      ),
+    );
+
+    expect(screen.getByRole('combobox', { name: 'Size' })).toHaveTextContent('Name 2');
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeInTheDocument();
+  });
+
+  it('keeps a long sent list as radios where the field asks for them', () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: { size: { type: 'string', title: 'Size', control: 'radio' } },
+    };
+    const long = [1, 2, 3, 4, 5, 6].map((n) => ({ value: `v${n}`, label: `Name ${n}` }));
+    renderCard(formQuestion(schema, { values: {}, options: { size: long } }, null));
+
+    expect(screen.getAllByRole('radio')).toHaveLength(6);
   });
 
   it('steps through pages and submits the union of every step', async () => {
@@ -315,12 +356,16 @@ describe('SchemaFormAnswer', () => {
     const { onAnswer, onAnswered } = renderCard(formQuestion(schema, null, pages));
 
     // Step 1: the progress line and only the first page's field.
-    expect(screen.getByText(/Step 1 of 2 . Your name/)).toBeInTheDocument();
+    expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent(
+      'Step 1 of 2 · Your name',
+    );
     await user.type(screen.getByRole('textbox'), 'Ada');
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     // Step 2: progress advances, Back appears, the button becomes Submit.
-    expect(screen.getByText(/Step 2 of 2 . Your note/)).toBeInTheDocument();
+    expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent(
+      'Step 2 of 2 · Your note',
+    );
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Submit' }));

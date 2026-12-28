@@ -59,9 +59,13 @@ export function Bubble({
     <div className={rowClass}>
       <div className={bubbleClass}>
         {direction === 'out' ? (
-          <Markdown markdown={text} className="tcw-prose" />
+          <div dir="auto">
+            <Markdown markdown={text} className="tcw-prose" />
+          </div>
         ) : (
-          <p className="tcw-text">{text}</p>
+          <p className="tcw-text" dir="auto">
+            {text}
+          </p>
         )}
         {status === 'sending' || status === 'sent' ? (
           <span className="tcw-status">

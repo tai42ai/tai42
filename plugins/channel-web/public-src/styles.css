@@ -446,63 +446,6 @@
   gap: var(--tai-space-2);
 }
 
-/* A per-send option field: its label above a native select or a checkbox group. */
-.tcw-form-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tai-space-1);
-}
-
-/* A checkbox group's fieldset spaces like any other field: the browser's own border,
-   padding and margin are dropped, and its legend (which sits outside the flex box)
-   takes the field gap itself. */
-fieldset.tcw-form-field {
-  min-width: 0;
-  margin: 0;
-  border: 0;
-  padding: 0;
-}
-
-fieldset.tcw-form-field > legend {
-  margin-bottom: var(--tai-space-1);
-  padding: 0;
-}
-
-.tcw-form-field-label {
-  color: var(--tai-color-heading);
-  font-size: var(--tai-text-sm);
-  font-weight: 600;
-}
-
-.tcw-form-field-error {
-  color: var(--tai-color-err-text);
-  font-size: var(--tai-text-sm);
-}
-
-/* The per-send option control — a native select themed by the widget's tokens so
-   it reads as one class of thing with the schema form's own inputs in both
-   themes. */
-.tcw-select {
-  padding: var(--tai-space-2) var(--tai-space-3);
-  border-radius: var(--tai-radius-lg);
-  border: 1px solid var(--tai-color-border);
-  background: var(--tai-color-surface);
-  color: var(--tai-color-text);
-  font: inherit;
-}
-
-.tcw-select:disabled {
-  background: var(--tai-color-surface-disabled);
-  color: var(--tai-color-text-disabled);
-  border-color: var(--tai-color-border-disabled);
-  cursor: not-allowed;
-}
-
-.tcw-select:focus-visible {
-  outline: 2px solid var(--tai-color-focus-ring);
-  outline-offset: 1px;
-}
-
 /* -- Display blocks + review step ------------------------------------------- */
 
 .tcw-form-display-heading {

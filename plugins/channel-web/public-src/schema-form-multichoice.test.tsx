@@ -144,7 +144,8 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     const group = screen.getByRole('group', { name: 'Tags' });
-    expect(within(group).getByRole('alert')).toHaveTextContent('must have at least 1 item(s)');
+    expect(screen.getByRole('alert')).toHaveTextContent('"tags" is required');
+    expect(group).toHaveAccessibleDescription('"tags" is required');
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
@@ -216,9 +217,8 @@ describe('SchemaFormAnswer multi-choice field', () => {
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     const group = await screen.findByRole('group', { name: 'Tags' });
-    await waitFor(() =>
-      expect(within(group).getByRole('alert')).toHaveTextContent('must have at least 2 item(s)'),
-    );
+    await waitFor(() => expect(group).toHaveAccessibleDescription('must have at least 2 item(s)'));
+    expect(screen.getByRole('alert')).toHaveTextContent('must have at least 2 item(s)');
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });

@@ -35,11 +35,4 @@ describe('the chat page stylesheet', () => {
     const notice = /\.tcw-unavailable \{[^}]*\}/.exec(css)?.[0] ?? '';
     expect(notice).toMatch(/color: var\(--tai-color-text-muted\)/);
   });
-
-  it('paints its native select from the surface + text + border tokens', () => {
-    const select = /\.tcw-select \{[^}]*\}/.exec(css)?.[0] ?? '';
-    expect(select).toMatch(/background: var\(--tai-color-surface\)/);
-    expect(select).toMatch(/color: var\(--tai-color-text\)/);
-    expect(select).toMatch(/border: 1px solid var\(--tai-color-border\)/);
-  });
 });

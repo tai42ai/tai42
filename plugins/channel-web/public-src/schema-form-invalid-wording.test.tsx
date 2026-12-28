@@ -123,7 +123,7 @@ describe("a form field's declared invalid sentence", () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
-    expect(screen.getByText(/Step 1 of 2 . Contact/)).toBeInTheDocument();
+    expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · Contact');
   });
 
   it('shows on a reacting form and holds the submit reaction', async () => {
