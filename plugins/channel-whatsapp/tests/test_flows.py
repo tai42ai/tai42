@@ -3372,6 +3372,97 @@ def test_the_review_line_of_a_boolean_at_the_end_of_a_chain_nests_only_its_pages
     assert all(node["visible"] for node in nodes)
 
 
+_ANA = "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.asked__when_0}"
+
+
+def _review_lines_of(prop: dict, **fields: dict) -> list[dict]:
+    # The review's components of ``asked``, the last field of a one-page form whose other fields draw one each.
+    others = {"owner": {"type": "string"}, **fields}
+    schema = {"type": "object", "properties": {**others, "asked": {"title": "Asked", **prop}}}
+    pages = [*_keypad_pages((*others, "asked")), {"title": "Review", "elements": [], "kind": "review"}]
+    return build_form_flow(schema, pages)[0]["screens"][-1]["layout"]["children"][len(others) : -1]
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"type": "string"},
+        {"type": "string", "format": "date"},
+        {"type": "string", "format": "time"},
+        {"type": "integer"},
+        {"type": "string", "enum": ["a", "b"]},
+        {"type": "string", "enum": ["a", "b"], "control": "dropdown"},
+        {"type": "string", "enum": ["a", "b"], "control": "chips"},
+        {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+    ],
+)
+def test_a_review_page_draws_the_line_of_any_conditional_field_only_when_its_page_showed_it(prop: dict):
+    [always] = _review_lines_of(prop)
+    assert always["type"] != "If"
+    condition = "${screen.SCREEN_A.form.owner} == ${screen.SCREEN_A.data.asked__when_0}"
+    assert _review_lines_of({**prop, **_SHOWN_FOR_ANA}) == [{"type": "If", "condition": condition, "then": [always]}]
+
+
+_SHOWN_FOR_TWO = {"visibleWhen": {"field": "owner", "in": ["Ana", "Ben"]}}
+
+
+@pytest.mark.parametrize("prop", [{"type": "string"}, {"type": "string", "enum": ["a", "b"]}])
+def test_the_review_of_a_field_shown_for_several_values_draws_a_line_per_value(prop: dict):
+    [always] = _review_lines_of(prop)
+    # Meta takes a component name once per screen.
+    named = [{"name": f"asked__{value}"} if "name" in always else {} for value in ("ana", "ben")]
+    assert _review_lines_of({**prop, **_SHOWN_FOR_TWO}) == [
+        {
+            "type": "If",
+            "condition": f"${{screen.SCREEN_A.form.owner}} == ${{screen.SCREEN_A.data.asked__when_{index}}}",
+            "then": [{**always, **name}],
+        }
+        for index, name in enumerate(named)
+    ]
+
+
+def test_the_review_of_a_chain_shown_for_several_values_reads_each_values_own_controls():
+    [always] = _review_lines_of({"type": "string"})
+    schema = {
+        "type": "object",
+        "properties": {
+            "owner": {"type": "string"},
+            "team": {"type": "string", **_SHOWN_FOR_TWO},
+            "asked": {"type": "string", "title": "Asked", "visibleWhen": {"field": "team", "notEmpty": True}},
+        },
+    }
+    pages = [*_keypad_pages(("owner", "team", "asked")), {"title": "Review", "elements": [], "kind": "review"}]
+    children = build_form_flow(schema, pages)[0]["screens"][-1]["layout"]["children"]
+    assert [
+        (outer["condition"], inner["condition"], inner["then"]) for outer in children[3:-1] for inner in outer["then"]
+    ] == [
+        (
+            f"${{screen.SCREEN_A.form.owner}} == ${{screen.SCREEN_A.data.team__when_{index}}}",
+            f"${{screen.SCREEN_A.form.team__{value}}} != ''",
+            [always],
+        )
+        for index, value in enumerate(("ana", "ben"))
+    ]
+
+
+def test_a_review_page_counts_a_line_per_value_of_a_field_shown_for_several():
+    # The owner, 46 fields and the button are 48; the field shown for two values makes 50, for three 51.
+    def build(*values: str) -> dict:
+        plain = {f"f{n}": {"type": "string"} for n in range(46)}
+        asked = {"type": "string", "visibleWhen": {"field": "owner", "in": list(values)}}
+        properties = {"owner": {"type": "string"}, **plain, "asked": asked}
+        names = list(properties)
+        pages = [
+            *_keypad_pages(tuple(names[1:-1]), (names[0], names[-1])),
+            {"title": "Look", "elements": [], "kind": "review"},
+        ]
+        return build_form_flow({"type": "object", "properties": properties}, pages)[0]
+
+    assert len(build("Ana", "Ben")["screens"][-1]["layout"]["children"]) == 50
+    with pytest.raises(ChannelInputError, match=r"form page 'Look': the review draws 51 components.*at most 50"):
+        build("Ana", "Ben", "Cam")
+
+
 def test_the_review_of_an_endpoint_driven_form_compares_a_number_as_its_own_page_did():
     # The carrier of the number is a text there, and Meta refuses a comparison of two kinds.
     review = _review_of_conditional(

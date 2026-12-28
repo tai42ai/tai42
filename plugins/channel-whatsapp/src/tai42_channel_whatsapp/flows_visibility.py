@@ -279,7 +279,7 @@ def _guard_split_value_type(name: str, prop: dict[str, Any], variants: list[_Var
 def emit_field_variants(
     component: dict[str, Any], variants: list[_Variant], captions: Sequence[dict[str, Any]] = ()
 ) -> list[dict[str, Any]]:
-    """A control's render nodes: one per variant, the control (uniquely renamed) under its nested ``If``s.
+    """A component's render nodes: one per variant, the component (a control uniquely renamed) under its nested ``If``s.
 
     An unconditional single variant returns the control itself. A conditional variant wraps the
     control — renamed with the variant suffix when it is one of several — in an ``If`` per condition,
@@ -288,10 +288,11 @@ def emit_field_variants(
     control inside the SAME wrapper, so they show and hide with the control; their text is identical
     across variants (the control's name is suffixed, a caption is not).
     """
-    base_name = component["name"]
     nodes: list[dict[str, Any]] = []
     for suffix, conditions in variants:
-        control = component if suffix == "" else {**copy.deepcopy(component), "name": base_name + suffix}
+        control = copy.deepcopy(component) if suffix else component
+        if suffix and "name" in control:
+            control["name"] += suffix
         group = [control, *(copy.deepcopy(caption) for caption in captions)]
         for condition in reversed(conditions):
             group = [{"type": "If", "condition": condition, "then": group}]

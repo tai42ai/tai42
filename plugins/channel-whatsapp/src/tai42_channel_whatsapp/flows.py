@@ -147,7 +147,6 @@ from tai42_channel_whatsapp.flows_visibility import (
     emit_field_variants,
     form_case_names,
     form_ref,
-    is_split,
     screen_field_variants,
 )
 
@@ -223,25 +222,22 @@ def _number_refs(index: int, fields_by_screen: list[list[str]], spec: RenderSpec
     return {**earlier, **own}
 
 
-def _shown_conditions(index: int, fields_by_screen: list[list[str]], spec: RenderSpec) -> dict[str, list[str]]:
-    """The conditions under which its own screen drew each conditional field of the screens before ``index``.
+def _shown_variants(
+    index: int, fields_by_screen: list[list[str]], spec: RenderSpec
+) -> dict[str, list[tuple[str, list[str]]]]:
+    """The render variants (:func:`screen_field_variants`) each field of the screens before ``index`` was drawn in.
 
-    They are those of that screen's nested ``If`` nodes, outermost first, and read what those read, in place
-    (``${screen.<SCREEN>.…}``). A field drawn whatever the answers has none, nor has one drawn as several
-    per-case controls.
+    Their conditions read what the field's own screen read, in place (``${screen.<SCREEN>.…}``).
     """
-    shown: dict[str, list[str]] = {}
+    shown: dict[str, list[tuple[str, list[str]]]] = {}
     earlier: list[str] = []
     for page, fields in enumerate(fields_by_screen[:index]):
+        own = f"${{screen.{page_screen_id(page)}."
         refs = _number_refs(page, fields_by_screen, spec)
         for name, variants in screen_field_variants(fields, earlier, spec.properties, spec.names, refs).items():
-            conditions = variants[0][1]
-            if is_split(variants) or not conditions:
-                continue
-            own = f"${{screen.{page_screen_id(page)}."
             shown[name] = [
-                condition.replace("${form.", f"{own}form.").replace("${data.", f"{own}data.")
-                for condition in conditions
+                (suffix, [each.replace("${form.", f"{own}form.").replace("${data.", f"{own}data.") for each in drawn])
+                for suffix, drawn in variants
             ]
         earlier = [*earlier, *fields]
     return shown
@@ -551,7 +547,7 @@ def _build_form_screen(
             )
         components.extend(emit_field_variants(component, variants[name], caption))
     readback = (
-        review_readback(earlier_fields, spec, _shown_conditions(index, fields_by_screen, spec), number_refs)
+        review_readback(earlier_fields, spec, _shown_variants(index, fields_by_screen, spec), number_refs)
         if page.get("kind") == "review"
         else []
     )
