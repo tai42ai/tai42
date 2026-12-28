@@ -3547,4 +3547,22 @@ async def test_an_advance_hands_the_review_page_the_lists_and_the_picks(
     assert out["data"]["tier__ds"] == sent["tier__ds"]
     assert out["data"]["extras__ds"] == ([{"id": "x", "title": "Renamed"}] if replaced else sent["extras__ds"])
     flow_json, _ = build_form_flow(_REVIEWED_SCHEMA, _REVIEWED_PAGES, {"extras"}, {"page_advanced": ["Ask"]})
+    assert out["data"]["tier__picked"] == "Large"
+    assert out["data"]["extras__picked"] == ("Renamed" if replaced else "Extra")
     assert set(out["data"]) <= set(flow_json["screens"][1]["data"])
+
+
+@pytest.mark.parametrize(
+    ("extras", "tier", "picked"),
+    [(["x", "y"], "s", ("Extra, Yours", "Small")), ([], "", ("", ""))],
+)
+async def test_a_review_page_gets_the_names_of_all_the_picks_or_of_none(
+    extras: list[str], tier: str, picked: tuple[str, str], flow_env, flow_handler, stub_app, fake_redis: FakeRedis
+):
+    form = EndpointForm(_REVIEWED_SCHEMA, _REVIEWED_PAGES, {"page_advanced": ["Ask"]}, ["extras"], {}, {}, {})
+    await cache_form("int-review-2", form)
+    sent = build_flow_data(_REVIEWED_SCHEMA, {}, _SENT_EXTRAS, _REVIEWED_PAGES)
+    advance = {**sent, "tai42_event": "page_advanced", "tai42_page": "Ask", "tier": tier, "extras": extras}
+    request, aes_key, iv = _request(_shape_exchange(advance, token="int-review-2"))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert (out["data"]["extras__picked"], out["data"]["tier__picked"]) == picked

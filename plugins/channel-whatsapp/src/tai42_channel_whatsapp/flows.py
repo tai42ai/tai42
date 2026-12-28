@@ -641,6 +641,7 @@ def build_form_flow(
     field_invalid: dict[str, str] | None = None,
     askless: bool = False,
     boolean_words: dict[str, tuple[str, str]] | None = None,
+    named_options: set[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """The ``(flow_json, key)`` for a per-send/stepped form ask — publishable Flow JSON.
 
@@ -679,6 +680,8 @@ def build_form_flow(
     form-level lines ride the form-line carriers, and every screen declares every date field's
     bound carriers. ``boolean_words`` (property name → ``(true, false)`` words) are the words a
     review page reads a boolean back with, baked into the Flow JSON (default ``Yes`` / ``No``).
+    ``named_options`` are the ``option_fields`` whose per-send list names a choice otherwise than by its value
+    (:func:`~tai42_channel_whatsapp.flows_readback.named_option_fields`), every one of them when absent.
 
     ``key`` is the hash of the ``(schema, pages, option_fields)`` and the emitted ``flow_json``
     — which folds in the reactions/display/``visibleWhen``/shape layout and which bounds each date
@@ -720,6 +723,7 @@ def build_form_flow(
         askless_endpoint=askless and endpoint,
         boolean_words=dict(boolean_words or {}),
         floor_ends=floor_ends(properties, option_fields, range_merges),
+        named_options=frozenset(option_fields if named_options is None else named_options),
     )
 
     screen_count = len(resolved_pages)

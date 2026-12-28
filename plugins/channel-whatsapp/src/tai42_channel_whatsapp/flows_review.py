@@ -10,7 +10,8 @@ from tai42_kit.interactions import drawing_order
 
 from tai42_channel_whatsapp.flows_choices import draws_boolean_radio, is_choice_field
 from tai42_channel_whatsapp.flows_components import field_control, field_label
-from tai42_channel_whatsapp.flows_expressions import joined
+from tai42_channel_whatsapp.flows_expressions import fixed, joined
+from tai42_channel_whatsapp.flows_readback import ChoiceReading, choice_value_key, declared_names, picked_carrier
 from tai42_channel_whatsapp.flows_screen_data import RenderSpec
 from tai42_channel_whatsapp.flows_visibility import earlier_ref, emit_field_variants
 
@@ -45,9 +46,8 @@ def review_readback(
     Absent, no field has a condition.
 
     Each field's value rides forward as its ``__val`` carrier, but for a number keypad of ``number_refs``, which holds
-    the reference it is read by in place. A choice field is its own control
-    drawn again, disabled, with the list and the picks the person had: only a selection control
-    knows the names of its picks. Any other field is a text line joining its label and its
+    the reference it is read by in place. A choice field reads its picks by the names the person saw
+    (:func:`_choice_lines`). Any other field is a text line joining its label and its
     value. A boolean's line is instead an ``If`` on its value choosing one of two literal
     ``TextBody`` lines, the label with the caller's
     ``true_label`` / ``false_label`` (else ``Yes`` / ``No``) baked into the Flow JSON, or under
@@ -63,7 +63,8 @@ def review_readback(
         conditions = (shown_conditions or {}).get(name, [])
         shown = [("", conditions)]
         if is_choice_field(name, spec.properties[name], spec.option_fields):
-            lines.extend(emit_field_variants(_read_only_choice(name, spec), shown))
+            first, *others = _choice_lines(name, spec, conditional=bool(conditions))
+            lines.extend(emit_field_variants(first, shown, others))
             continue
         label = field_label(name, spec.properties[name])
         value_ref = earlier_ref(name, spec.names, number_refs or {})
@@ -88,6 +89,39 @@ def review_readback(
     return lines
 
 
+def _choice_lines(name: str, spec: RenderSpec, *, conditional: bool) -> list[dict[str, Any]]:
+    # A choice field's components, as :func:`~tai42_channel_whatsapp.flows_readback.choice_reading` decides.
+    cname = spec.names[name]
+    label = field_label(name, spec.properties[name])
+    value_ref = f"${{data.{cname}__val}}"
+    reading = spec.choice_reading(name)
+    if reading is ChoiceReading.LIST:
+        return [_read_only_choice(name, spec)]
+    if reading is ChoiceReading.TEXT_PER_CHOICE:
+        picked = [
+            (f"{value_ref} == ${{data.{choice_value_key(cname, index)}}}", _fixed_line(name, f"{label}: {shown}"))
+            for index, (_, shown) in enumerate(declared_names(spec.properties[name]))
+        ]
+        unpicked = _fixed_line(name, f"{label}: ")
+        if conditional:
+            # The field's own conditions may take all three ``If`` components Meta nests.
+            return _visible_texts([*picked, (f"{value_ref} == ''", unpicked)])
+        return [
+            {
+                "type": "If",
+                "condition": f"{value_ref} != ''",
+                "then": _visible_texts(picked),
+                "else": [{"type": "TextBody", "text": unpicked}],
+            }
+        ]
+    read_ref = f"${{data.{picked_carrier(cname)}}}" if reading is ChoiceReading.ENDPOINT_NAMES else value_ref
+    return [{"type": "TextBody", "text": _readback_text(name, joined(f"{label}: ", read_ref))}]
+
+
+def _fixed_line(name: str, text: str) -> str:
+    return _readback_text(name, fixed(text))
+
+
 def _boolean_line(readings: list[tuple[str, str]]) -> dict[str, Any]:
     # A boolean's line: the text of the first of its ``readings`` (a test of its value, a text) that holds,
     # the last one's when no other does.
@@ -99,8 +133,8 @@ def _boolean_line(readings: list[tuple[str, str]]) -> dict[str, Any]:
 
 
 def _visible_texts(readings: list[tuple[str, str]]) -> list[dict[str, Any]]:
-    # The texts of a conditional boolean, each shown by its own ``visible``: its conditions may take all three
-    # ``If`` components Meta nests. An expression stands between backticks, a lone reference does not.
+    # Texts each shown by its own ``visible``, as the conditions of a field may take all three ``If`` components
+    # Meta nests. An expression stands between backticks, a lone reference does not.
     return [
         {"type": "TextBody", "text": text, "visible": f"`{test}`" if " " in test else test} for test, text in readings
     ]

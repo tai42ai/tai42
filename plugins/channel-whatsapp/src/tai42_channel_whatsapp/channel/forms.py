@@ -39,6 +39,7 @@ from tai42_channel_whatsapp.flows_components import component_names, field_contr
 from tai42_channel_whatsapp.flows_data_budget import require_screen_data_fits
 from tai42_channel_whatsapp.flows_dates import schema_without_date_bound_values
 from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS
+from tai42_channel_whatsapp.flows_readback import named_option_fields
 from tai42_channel_whatsapp.flows_resolve import pages_without_picture_content, pages_without_slot_content
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
 from tai42_channel_whatsapp.flows_shapes import ERROR_MESSAGE_MAX_CHARS
@@ -359,6 +360,7 @@ async def send_form_ask_flow(
         form_submit,
         field_invalid=field_invalid,
         boolean_words=boolean_words,
+        named_options=named_option_fields(schema.get("properties") or {}, options),
     )
     flow_data = build_flow_data(schema, values, options, pages, reactions=reactions)
     settings = whatsapp_settings()
@@ -453,6 +455,7 @@ async def deliver_form(
         form_submit,
         field_invalid=field_invalid,
         boolean_words=boolean_words,
+        named_options=named_option_fields(delivery.schema.get("properties") or {}, options),
     )
     # Only a form this channel can render has its pictures fetched. Picture links and stored-media
     # references become embedded picture data here, so the pending ask stores what every re-send
@@ -598,6 +601,7 @@ async def send_form_notification(
         field_invalid=field_invalid,
         askless=True,
         boolean_words=form_boolean_words(form),
+        named_options=named_option_fields(notification.schema.get("properties") or {}, options),
     )
     # The Flow is built from the pages as given first, so a form this channel cannot render is
     # refused before any picture is fetched; the Flow sent draws the embedded pictures.

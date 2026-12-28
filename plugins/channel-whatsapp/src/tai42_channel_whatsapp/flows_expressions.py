@@ -16,5 +16,13 @@ def joined(text: str, reference: str) -> str:
     backticks, whose members a blank joins (Flow JSON ≥ 6.0). A backtick of ``text`` is escaped, and
     a ``${`` of it is parted over two strings, so it opens no reference.
     """
-    fixed = quoted(text).replace("`", "\\`").replace("${", "$' '{")
-    return f"`{fixed} {reference}`"
+    return f"`{_expression_text(text)} {reference}`"
+
+
+def fixed(text: str) -> str:
+    """A component's text that reads ``text`` as written, whatever characters it holds."""
+    return f"`{_expression_text(text)}`"
+
+
+def _expression_text(text: str) -> str:
+    return quoted(text).replace("`", "\\`").replace("${", "$' '{")

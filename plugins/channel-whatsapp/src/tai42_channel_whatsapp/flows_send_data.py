@@ -48,6 +48,7 @@ from tai42_channel_whatsapp.flows_endpoint import (
     required_fields,
     shaped_fields,
 )
+from tai42_channel_whatsapp.flows_readback import review_choice_values
 from tai42_channel_whatsapp.flows_resolve import form_range_merges, resolve_pages, slot_datanames, slot_start_data
 from tai42_channel_whatsapp.flows_second_line import data_source_item, data_source_rows
 from tai42_channel_whatsapp.flows_visibility import compared_values
@@ -97,7 +98,8 @@ def build_flow_data(
     ``visibleWhen`` names (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`) is carried as written,
     spelled as its controlling field's control holds it
     (:func:`~tai42_channel_whatsapp.flows_components.compared_as_held`; ``reactions``, those the Flow was built
-    with, takes part in that). Every display slot
+    with, takes part in that), as is every choice value a review page compares with
+    (:func:`~tai42_channel_whatsapp.flows_readback.review_choice_values`). Every display slot
     of the form (the entry screen declares them all, as it does every field's carriers) carries
     its start value (:func:`slot_start_data`).
     Raises ``ChannelInputError``.
@@ -170,6 +172,7 @@ def build_flow_data(
             for key, named in compared.items()
         }
     )
+    data.update(review_choice_values(resolved_pages, properties, names, endpoint=endpoint, option_fields=option_fields))
     data.update(slot_start_data(resolved_pages, slot_datanames(resolved_pages)))
     return data
 

@@ -2106,19 +2106,17 @@ def test_review_page_renders_a_readback_of_every_field():
     assert review_children[-1]["on-click-action"]["name"] == "complete"
 
 
+_TWO_NAMED = {"type": "string", "oneOf": [{"const": "a", "title": "Ann"}, {"const": "b", "title": "Bob"}]}
 _REVIEW_CHOICES = {
-    "a short list": ({"type": "string", "enum": ["a", "b"]}, "RadioButtonsGroup", set()),
-    "a named list": ({"type": "string", "oneOf": [{"const": "a", "title": "Ann"}]}, "RadioButtonsGroup", set()),
-    "a dropdown": ({"type": "string", "enum": ["a", "b"], "control": "dropdown"}, "Dropdown", set()),
     "a sent list": ({"type": "string"}, "Dropdown", {"pick"}),
-    "several picks": ({"type": "array", "items": {"type": "string", "enum": ["a", "b"]}}, "CheckboxGroup", set()),
+    "several named picks": ({"type": "array", "items": _TWO_NAMED}, "CheckboxGroup", set()),
     "several picks of a sent list": ({"type": "array", "items": {"type": "string"}}, "CheckboxGroup", {"pick"}),
-    "chips": ({"type": "string", "enum": ["a", "b"], "control": "chips"}, "ChipsSelector", set()),
+    "named chips": ({**_TWO_NAMED, "control": "chips"}, "ChipsSelector", set()),
 }
 
 
 @pytest.mark.parametrize(("prop", "drawn", "option_fields"), _REVIEW_CHOICES.values(), ids=list(_REVIEW_CHOICES))
-def test_a_review_page_draws_a_choice_as_its_own_control_disabled_with_its_list_and_picks(prop, drawn, option_fields):
+def test_a_review_page_draws_a_choice_no_text_can_name_as_its_own_control_disabled(prop, drawn, option_fields):
     schema = {
         "type": "object",
         "properties": {"pick": {**prop, "title": "Pick"}, "note": {"type": "string"}},
@@ -3406,11 +3404,13 @@ def test_a_review_page_draws_the_line_of_any_conditional_field_only_when_its_pag
 _SHOWN_FOR_TWO = {"visibleWhen": {"field": "owner", "in": ["Ana", "Ben"]}}
 
 
-@pytest.mark.parametrize("prop", [{"type": "string"}, {"type": "string", "enum": ["a", "b"]}])
-def test_the_review_of_a_field_shown_for_several_values_draws_one_line_the_endpoint_shows(prop: dict):
-    [always] = _review_lines_of(prop)
+@pytest.mark.parametrize(
+    ("prop", "read"), [({"type": "string"}, "asked__val"), ({"type": "string", "enum": ["a", "b"]}, "asked__picked")]
+)
+def test_the_review_of_a_field_shown_for_several_values_draws_one_line_the_endpoint_shows(prop: dict, read: str):
+    line = {"type": "TextBody", "text": f"`'Asked: ' ${{data.{read}}}`"}
     assert _review_lines_of({**prop, **_SHOWN_FOR_TWO}) == [
-        {"type": "If", "condition": "${data.asked__shown}", "then": [always]}
+        {"type": "If", "condition": "${data.asked__shown}", "then": [line]}
     ]
 
 

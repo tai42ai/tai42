@@ -30,6 +30,7 @@ from tai42_channel_whatsapp.flows_components import (
 )
 from tai42_channel_whatsapp.flows_dates import date_bound_decls, date_field_ends
 from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS, form_line_carrier, required_fields, shaped_fields
+from tai42_channel_whatsapp.flows_readback import ChoiceReading, choice_reading, picked_carrier, review_choice_values
 from tai42_channel_whatsapp.flows_resolve import slot_keys
 from tai42_channel_whatsapp.flows_shapes import ERROR_EXAMPLE
 from tai42_channel_whatsapp.flows_visibility import compared_values, form_split_cases, shown_carrier
@@ -51,7 +52,8 @@ class RenderSpec:
     ``boolean_words`` maps a boolean field to the
     ``(true, false)`` words its review readback draws, for the fields whose caller set at least one.
     ``floor_ends`` are the date-range ENDs whose picker draws the floor their START gives
-    (:func:`~tai42_channel_whatsapp.flows_dates.floor_ends`).
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_ends`). ``named_options`` are the ``option_fields``
+    whose per-send list names a choice otherwise than by its value.
     """
 
     properties: dict[str, Any]
@@ -72,6 +74,7 @@ class RenderSpec:
     askless_endpoint: bool
     boolean_words: dict[str, tuple[str, str]]
     floor_ends: frozenset[str]
+    named_options: frozenset[str] = frozenset()
 
     @cached_property
     def number_keypads(self) -> frozenset[str]:
@@ -85,6 +88,16 @@ class RenderSpec:
         A reaction may replace a value collected on an earlier screen, so an endpoint-driven form carries each one.
         """
         return frozenset() if self.endpoint else self.number_keypads
+
+    def choice_reading(self, name: str) -> ChoiceReading:
+        """How a review page reads the choice field ``name`` back."""
+        return choice_reading(
+            name,
+            self.properties[name],
+            endpoint=self.endpoint,
+            option_fields=self.option_fields,
+            named_options=set(self.named_options),
+        )
 
 
 def _error_decl() -> dict[str, Any]:
@@ -116,9 +129,13 @@ def screen_data_model(
     (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`; the send injects them all there); a
     later screen declares its own and its successors' plus a ``__val`` carrier for each field collected
     earlier that is not :attr:`RenderSpec.uncarried`, and the list of each earlier choice field a review page
-    draws from here on (:func:`review_choices`). A review page also declares whether each earlier per-case field
-    was shown (:func:`~tai42_channel_whatsapp.flows_visibility.shown_carrier`). A merged range START's ``__err``
-    is the pair's one error object (:func:`_range_error_decl`) and a merged range END declares nothing.
+    reads from here on (:func:`_review_lists`). Every screen up to a review page declares the choice values the page
+    compares with (:func:`~tai42_channel_whatsapp.flows_readback.review_choice_values`). A review page also declares
+    whether each earlier per-case field was shown
+    (:func:`~tai42_channel_whatsapp.flows_visibility.shown_carrier`), and the names of each earlier choice field's
+    picks where the endpoint writes them (:func:`~tai42_channel_whatsapp.flows_readback.picked_carrier`).
+    A merged range START's ``__err`` is the pair's one error object (:func:`_range_error_decl`) and a merged
+    range END declares nothing.
     Every screen declares, as a
     string, the display slots of its own page and of every later page (the send injects them all at the entry
     screen). Every screen of an ask-less endpoint-driven form declares each shaped field's ``__invalid``, each
@@ -156,6 +173,9 @@ def screen_data_model(
     )
     if index > 0:
         data_model.update(_earlier_field_decls(index, earlier_fields, pages, fields_by_screen, spec))
+    data_model.update(
+        {key: {"type": "string", "__example__": ""} for key in _review_choice_values(pages[index:], spec)}
+    )
     data_model.update(_every_screen_decls(spec))
     for key in slot_keys(pages[index:], spec.slots):
         data_model[key] = {"type": "string", "__example__": ""}
@@ -170,7 +190,7 @@ def _earlier_field_decls(
     spec: RenderSpec,
 ) -> dict[str, Any]:
     # What screen ``index`` declares of the fields collected earlier: each one's ``__val``, the lists a review
-    # page draws, and on a review page whether each per-case field was shown.
+    # page reads, and on a review page whether each per-case field was shown and the names of the picks.
     decls: dict[str, Any] = {}
     for name in earlier_fields:
         if name in spec.range_merges or name in spec.uncarried:
@@ -179,11 +199,14 @@ def _earlier_field_decls(
         decls[f"{spec.names[name]}__val"] = (
             range_value_type_decl() if merged_start else value_type_decl(spec.properties[name])
         )
-    for name in review_choices(earlier_fields, pages[index:], spec.properties, spec.option_fields):
+    for name in _review_lists(earlier_fields, pages[index:], spec):
         decls[f"{spec.names[name]}__ds"] = choice_list_decl(spec.properties[name])
     if pages[index].get("kind") == "review":
         for name in form_split_cases(spec.properties, spec.names, fields_by_screen[:index]):
             decls[shown_carrier(spec.names[name])] = {"type": "boolean", "__example__": False}
+        for name in review_choices(earlier_fields, pages[index:], spec.properties, spec.option_fields):
+            if spec.choice_reading(name) is ChoiceReading.ENDPOINT_NAMES:
+                decls[picked_carrier(spec.names[name])] = {"type": "string", "__example__": ""}
     return decls
 
 
@@ -220,10 +243,26 @@ def _every_screen_decls(spec: RenderSpec) -> dict[str, Any]:
 def review_choices(
     collected: list[str], pages: list[dict[str, Any]], properties: dict[str, Any], option_fields: set[str]
 ) -> list[str]:
-    """The ``collected`` choice fields whose list a review page among ``pages`` draws again."""
+    """The ``collected`` choice fields a review page among ``pages`` reads back."""
     if not any(page.get("kind") == "review" for page in pages):
         return []
     return [name for name in collected if is_choice_field(name, properties[name], option_fields)]
+
+
+def _review_lists(collected: list[str], pages: list[dict[str, Any]], spec: RenderSpec) -> list[str]:
+    # The ``collected`` choice fields whose list a review page among ``pages`` needs: to draw it again, or for the
+    # data endpoint to name the picks by.
+    return [
+        name
+        for name in review_choices(collected, pages, spec.properties, spec.option_fields)
+        if spec.choice_reading(name) in (ChoiceReading.LIST, ChoiceReading.ENDPOINT_NAMES)
+    ]
+
+
+def _review_choice_values(pages: list[dict[str, Any]], spec: RenderSpec) -> dict[str, str]:
+    return review_choice_values(
+        pages, spec.properties, spec.names, endpoint=spec.endpoint, option_fields=spec.option_fields
+    )
 
 
 def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], spec: RenderSpec) -> dict[str, str]:
@@ -231,7 +270,8 @@ def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], s
 
     Each later (unrendered) field's init/ds, bound carriers and ``__err`` (a merged START's the
     pair's, a merged END none), the values its condition compares with, the list of each other choice
-    field a review page among ``later_pages`` draws, and the display slot of each block on them.
+    field a review page among ``later_pages`` reads, the choice values it compares with, and the display slot
+    of each block on them.
     """
     merged_ends = set(spec.range_merges)
     forward: dict[str, str] = {}
@@ -251,9 +291,8 @@ def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], s
             forward[f"{spec.names[name]}__err"] = f"${{data.{spec.names[name]}__err}}"
     compared = compared_values((name for name in later_fields if name not in merged_ends), spec.properties, spec.names)
     collected = [name for name in spec.properties if name not in later_fields]
-    lists = [
-        f"{spec.names[name]}__ds"
-        for name in review_choices(collected, later_pages, spec.properties, spec.option_fields)
-    ]
-    forward.update({key: f"${{data.{key}}}" for key in [*compared, *lists, *slot_keys(later_pages, spec.slots)]})
+    lists = [f"{spec.names[name]}__ds" for name in _review_lists(collected, later_pages, spec)]
+    choice_values = _review_choice_values(later_pages, spec)
+    keys = [*compared, *lists, *choice_values, *slot_keys(later_pages, spec.slots)]
+    forward.update({key: f"${{data.{key}}}" for key in keys})
     return forward
