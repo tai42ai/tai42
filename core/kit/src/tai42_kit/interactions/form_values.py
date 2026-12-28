@@ -10,14 +10,24 @@ from jsonschema import ValidationError
 from jsonschema.protocols import Validator
 from jsonschema.validators import extend
 
-from tai42_kit.interactions.form_fields import FormShapes, Shape, fields_of
+from tai42_kit.interactions.form_fields import FormShapes, Shape, fields_of, holds
 from tai42_kit.interactions.form_vocabulary import hidden_fields
 from tai42_kit.utils.data.json_schema_util import schema_validator
+
+
+class _Group(dict[str, Any]):
+    # A group's values, those that ``came`` for it, and the fields that what surely describes it hides.
+    def __init__(self, values: Mapping[str, Any], came: Mapping[str, Any], hidden: set[str]) -> None:
+        super().__init__(values)
+        self.came = came
+        self.hidden = hidden
 
 
 def _shown_only(dialect: type[Validator]) -> type[Validator]:
     # The ``dialect`` asking nothing of the fields a group's own conditions hide.
     def hidden(schema: Any, instance: Any) -> set[str]:
+        if isinstance(instance, _Group):
+            return instance.hidden | hidden_fields(fields_of(schema), instance.came)
         return hidden_fields(fields_of(schema), instance) if isinstance(instance, Mapping) else set()
 
     def properties(validator: Validator, declared: Any, instance: Any, schema: Any) -> Iterator[ValidationError]:
@@ -74,29 +84,38 @@ class FormValues(FormShapes):
         self._readings: dict[tuple[Any, ...], tuple[Any, Reading]] = {}
 
     @cached_property
-    def _validator(self) -> Validator:
-        return schema_validator(self.checked_root, self.dialect)
+    def _hides(self) -> bool:
+        return holds(self._root, lambda node: "visibleWhen" in node)
 
     @cached_property
-    def _shown_validator(self) -> Validator:
-        return schema_validator(self._root, _shown_only(self.dialect))
+    def _validator(self) -> Validator:
+        return schema_validator(self.checked_root, _shown_only(self.dialect))
 
     def reading(
-        self, value: Any, schemas: list[Any], beside: list[Any], taken: frozenset[int] = frozenset()
+        self,
+        value: Any,
+        schemas: list[Any],
+        beside: list[Any],
+        taken: frozenset[int] = frozenset(),
+        *,
+        came: Any = None,
     ) -> Reading:
         """How the ``schemas`` describe ``value``; ``beside`` what else is said of it, ``taken`` the choices it is in.
 
-        A choice's shapes are those the value fits, else those it fits but for the fields they hide, else the one
-        it lacks nothing but fields of (:meth:`shape_order`), else those of its type.
+        ``came`` is the value before its hidden fields left it, None where it is the value itself.
+
+        A choice's shapes are those the value fits once the fields its group hides are neither demanded nor read,
+        else the one it lacks nothing but shown fields of (:meth:`shape_order`), else those of its type.
         """
-        key = (id(value), taken, tuple(map(id, schemas)), tuple(map(id, beside)))
+        came = value if came is None else came
+        key = (id(value), id(came), taken, tuple(map(id, schemas)), tuple(map(id, beside)))
         if key not in self._readings:
-            read = self._reading(value, self.parts(schemas, chosen=False), self.parts(beside), taken)
-            self._readings[key] = value, read
+            read = self._reading(value, came, self.parts(schemas, chosen=False), self.parts(beside), taken)
+            self._readings[key] = (value, came), read
         return self._readings[key][1]
 
     def _reading(
-        self, value: Any, nodes: list[dict[str, Any]], beside: list[dict[str, Any]], taken: frozenset[int]
+        self, value: Any, came: Any, nodes: list[dict[str, Any]], beside: list[dict[str, Any]], taken: frozenset[int]
     ) -> Reading:
         choices: list[list[Any]] = []
         while True:
@@ -105,14 +124,17 @@ class FormValues(FormShapes):
             if not fresh:
                 break
             for choice in fresh:
-                fitting = self._fitting(value, choice, taken | {id(choice)})
+                fitting = self._fitting(value, came, nodes, choice, taken | {id(choice)})
                 if len(fitting) == 1:
                     nodes = [*nodes, *self.parts(fitting, chosen=False)]
                 else:
                     choices.append(fitting)
             taken |= set(map(id, fresh))
         open_choices = [
-            [self._reading(value, [*nodes, *self.parts([member], chosen=False)], others, taken) for member in choice]
+            [
+                self._reading(value, came, [*nodes, *self.parts([member], chosen=False)], others, taken)
+                for member in choice
+            ]
             for choice, others in self._each(choices, beside)
         ]
         return Reading(Shape(nodes, beside), open_choices)
@@ -166,11 +188,10 @@ class FormValues(FormShapes):
         """The ``value`` as a ``member`` of a choice of shapes is judged on."""
         return value
 
-    def _fitting(self, value: Any, choice: list[Any], taken: frozenset[int]) -> list[Any]:
-        judged = [self.judged(value, member, taken) for member in choice]
-        faults = self._faults(judged, choice, self._validator)
-        if all(faults):
-            faults = self._faults(judged, choice, self._shown_validator)
+    def _fitting(
+        self, value: Any, came: Any, nodes: list[dict[str, Any]], choice: list[Any], taken: frozenset[int]
+    ) -> list[Any]:
+        faults = [self._faults(value, came, nodes, member, taken) for member in choice]
         fitting = [member for member, found in zip(choice, faults, strict=True) if not found]
         if fitting:
             return fitting
@@ -186,9 +207,24 @@ class FormValues(FormShapes):
         ]
         return [choice[place] for _, place in sorted(lacking)[:1]] or typed or choice
 
-    def _faults(self, judged: list[Any], choice: list[Any], validator: Validator) -> list[list[ValidationError]]:
-        shapes = zip(judged, choice, strict=True)
-        return [list(validator.evolve(schema=member).iter_errors(value)) for value, member in shapes]
+    def _faults(
+        self, value: Any, came: Any, nodes: list[dict[str, Any]], member: Any, taken: frozenset[int]
+    ) -> list[ValidationError]:
+        # What a ``member`` of a choice refuses of a ``value`` that the ``nodes`` describe whatever its shape.
+        judged = self.judged(value, member, taken)
+        if self._hides:
+            judged = self._grouped(judged, came, [*nodes, *self.parts([member], chosen=False)])
+        return list(self._validator.evolve(schema=member).iter_errors(judged))
+
+    def _grouped(self, judged: Any, came: Any, nodes: list[dict[str, Any]]) -> Any:
+        # The ``judged`` value that ``came``, described by ``nodes``, with each group in it a :class:`_Group`.
+        def inside(step: str | int) -> Any:
+            return self._grouped(judged[step], came[step], self.parts(self.within(nodes, step), chosen=False))
+
+        if isinstance(came, Mapping):
+            hidden = {name for node in nodes for name in hidden_fields(fields_of(node), came)}
+            return _Group({name: inside(name) for name in judged}, came, hidden)
+        return [inside(place) for place in range(len(came))] if isinstance(came, list) else judged
 
 
 def _joint(value: Any, read: list[Any]) -> Any:
