@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from langgraph.checkpoint.redis.jsonplus_redis import JsonPlusRedisSerializer
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -314,7 +314,7 @@ def test_each_byte_is_encoded_once_per_nesting_level_above_the_threshold(monkeyp
     # from the bytes measured, the channel is encoded again around its reference, and the checkpoint
     # text reuses the channel's encoding.
     assert calls == ["probe", "probe", "probe"]
-    stored = orjson.loads(data)["channel_values"]["v"]["doc"]
+    stored = meteorjson.loads(data)["channel_values"]["v"]["doc"]
     assert envelope_reference(stored) is not None
 
 
@@ -324,7 +324,7 @@ def test_a_channel_reused_from_the_parent_is_not_walked_or_encoded(monkeypatch):
     stored = {"kept": [1, 2, 3]}
     checkpoint = _checkpoint({"v": {"probe": Send("probe", 1)}, "kept": object()})
     data = encoder.encode_checkpoint(checkpoint, {"kept": stored}, ValueChunker(encoder.encoding, THRESHOLD))
-    assert orjson.loads(data)["channel_values"]["kept"] == stored
+    assert meteorjson.loads(data)["channel_values"]["kept"] == stored
     assert calls == ["probe"]
 
 

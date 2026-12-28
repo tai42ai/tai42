@@ -7,7 +7,7 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix, job_key_prefix, result_key_prefix
 from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError, serialize_result
@@ -830,9 +830,9 @@ def _seed_schedule(redis: Any, name: str = "s1", paused: bool = False) -> str:
     key = f"arq:schedule:{name}"
     redis._store[key] = {
         b"target": b"tool_execution",
-        b"args": orjson.dumps([]),
-        b"kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
-        b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
+        b"args": meteorjson.dumps([]),
+        b"kwargs": meteorjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
+        b"schedule": meteorjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
         b"paused": b"true" if paused else b"false",
         b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
@@ -875,7 +875,7 @@ async def test_list_schedules(fake_redis, bind_pool) -> None:
     ]
 
 
-_OLD_FORMAT = orjson.dumps({"__type__": "interval", "every": 60.0, "relative": False})
+_OLD_FORMAT = meteorjson.dumps({"__type__": "interval", "every": 60.0, "relative": False})
 
 
 async def test_an_un_reset_store_is_loud_on_list_export_and_get(fake_redis, bind_pool) -> None:

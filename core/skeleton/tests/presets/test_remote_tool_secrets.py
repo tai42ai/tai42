@@ -12,7 +12,7 @@ import asyncio
 from collections.abc import Iterator
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from pydantic import ValidationError
@@ -118,7 +118,7 @@ def test_a_baked_reference_goes_out_plain_and_is_recorded_masked(
 
     assert client.sent == [sent]
     recorded_input = _remote_call_input(backend)
-    assert orjson.loads(encode_payload(recorded_input)) == recorded
+    assert meteorjson.loads(encode_payload(recorded_input)) == recorded
     assert _RESOLVED not in encode_payload(recorded_input)
 
 
@@ -129,7 +129,7 @@ def test_a_baked_reference_through_a_branch_goes_out_plain_and_is_recorded_maske
     _run_preset(_TYPED_TOKEN, {"token": _MARKER}, client, extensions=[["monitor"]], run="baked_monitor")
 
     assert client.sent == [{"token": _RESOLVED}]
-    assert orjson.loads(encode_payload(_remote_call_input(backend))) == {"token": "[secret]"}
+    assert meteorjson.loads(encode_payload(_remote_call_input(backend))) == {"token": "[secret]"}
     assert all(_RESOLVED not in encode_payload(span["input"]) for span in backend.writer.spans)
 
 

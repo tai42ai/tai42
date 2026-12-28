@@ -28,7 +28,7 @@ Its only tai-* dependencies are `tai42-contract` (the `Monitoring` /
 `MonitoringWriter` / `MonitoringReader` protocols, the neutral data models, and
 the `tai42_app` handle) and `tai42-kit[monitoring]` (the OpenTelemetry writer,
 `TaiBaseSettings` and the settings cache). Beyond those it depends on `httpx`,
-`orjson`, and `pydantic` / `pydantic-settings`.
+`meteorjson`, and `pydantic` / `pydantic-settings`.
 
 ## Install
 

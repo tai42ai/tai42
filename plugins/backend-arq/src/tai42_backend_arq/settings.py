@@ -25,7 +25,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-import orjson
+import meteorjson
 from arq.constants import default_queue_name
 from pydantic import Field
 from pydantic_core import to_jsonable_python
@@ -125,7 +125,7 @@ def job_deserializer(data: bytes) -> Any:
     :class:`TaskFailedError` otherwise); a malformed tag raises. A tagged
     description inside a successful result is left as the mapping itself.
     """
-    payload = orjson.loads(data)
+    payload = meteorjson.loads(data)
     if _is_result_payload(payload) and not payload["s"] and _is_tagged(payload["r"]):
         payload["r"] = _revive_failure(payload["r"])
     return payload

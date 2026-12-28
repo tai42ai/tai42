@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Annotated, Any
 
-import orjson
+import meteorjson
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.prompt_values import ChatPromptValue
@@ -29,7 +29,7 @@ _RESERVED_MESSAGE = 'reserved prefix "$tai42_"'
 
 
 def _round_trip(value: Any) -> Any:
-    return orjson.loads(encode_payload(value))
+    return meteorjson.loads(encode_payload(value))
 
 
 class _Holder(BaseModel):

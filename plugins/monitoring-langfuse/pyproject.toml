@@ -33,7 +33,7 @@ dependencies = [
     # The HTTP client the reader queries Langfuse's public REST API through.
     "httpx>=0.28",
     # Decodes the REST answers.
-    "orjson>=3.11",
+    "meteorjson>=3.13.0,<4",
     # SecretStr for the Langfuse secret key and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

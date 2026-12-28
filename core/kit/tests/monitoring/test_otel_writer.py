@@ -11,7 +11,7 @@ import weakref
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from opentelemetry import trace as otel_trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -166,7 +166,7 @@ def test_promoted_metadata_keys_are_own_attributes(writer: OtelWriter, exporter:
     a = attrs(only(writer, exporter))
     assert a[STEP_ROLE_METADATA_KEY] == '"grouping"'
     assert a[TIMING_METADATA_KEY] == '"absent"'
-    assert orjson.loads(a[attr.METADATA]) == {"k": 1}
+    assert meteorjson.loads(a[attr.METADATA]) == {"k": 1}
 
 
 def test_metadata_is_one_attribute_merged_key_wise(writer: OtelWriter, exporter: InMemorySpanExporter):
@@ -174,7 +174,7 @@ def test_metadata_is_one_attribute_merged_key_wise(writer: OtelWriter, exporter:
         span.update(metadata={"b": 2})
         writer.update_current_span(metadata={"c": 3})
     a = attrs(only(writer, exporter))
-    assert orjson.loads(a[attr.METADATA]) == {"a": 1, "b": 2, "c": 3}
+    assert meteorjson.loads(a[attr.METADATA]) == {"a": 1, "b": 2, "c": 3}
     assert not [k for k in a if k.startswith("tai42.metadata.")]
 
 
@@ -195,8 +195,8 @@ def test_attribution_scope(writer: OtelWriter, exporter: InMemorySpanExporter):
         writer.open_span(name="n", kind=SpanKind.CHAIN).end()
     a = attrs(only(writer, exporter))
     assert a[attr.TRACE_NAME] == "inner"
-    assert orjson.loads(a[attr.TRACE_TAGS]) == ["a", "b", "c"]
-    assert orjson.loads(a[attr.TRACE_METADATA]) == {"x": 2}
+    assert meteorjson.loads(a[attr.TRACE_TAGS]) == ["a", "b", "c"]
+    assert meteorjson.loads(a[attr.TRACE_METADATA]) == {"x": 2}
     assert (a[attr.USER_ID], a[attr.SESSION_ID]) == ("u1", "s1")
     assert a[attr.RUN_VERSION] == "3"
 
@@ -206,7 +206,7 @@ def test_attribution_stamps_the_current_span_at_entry(writer: OtelWriter, export
         pass
     a = attrs(only(writer, exporter))
     assert a[attr.TRACE_NAME] == "event: t"
-    assert orjson.loads(a[attr.TRACE_TAGS]) == ["t"]
+    assert meteorjson.loads(a[attr.TRACE_TAGS]) == ["t"]
 
 
 def test_no_attribution_outside_a_scope(writer: OtelWriter, exporter: InMemorySpanExporter):
@@ -220,7 +220,7 @@ def test_set_trace_metadata(writer: OtelWriter, exporter: InMemorySpanExporter):
     span.end()
     a = attrs(only(writer, exporter))
     assert a[attr.TRACE_NAME] == "named"
-    assert orjson.loads(a[attr.TRACE_TAGS]) == ["t1"]
+    assert meteorjson.loads(a[attr.TRACE_TAGS]) == ["t1"]
 
 
 def test_resource(monkeypatch: pytest.MonkeyPatch, exporter: InMemorySpanExporter):
@@ -841,14 +841,14 @@ def _in_child(body: Any) -> dict[str, Any]:
     if pid == 0:  # pragma: no cover - runs in the child, which exits through os._exit
         try:
             os.close(read_fd)
-            os.write(write_fd, orjson.dumps(body()))
+            os.write(write_fd, meteorjson.dumps(body()))
         finally:
             os._exit(0)
     os.close(write_fd)
     with os.fdopen(read_fd, "rb") as pipe:
         data = pipe.read()
     os.waitpid(pid, 0)
-    return orjson.loads(data)
+    return meteorjson.loads(data)
 
 
 @pytest.mark.filterwarnings(_FORK_WARNING)

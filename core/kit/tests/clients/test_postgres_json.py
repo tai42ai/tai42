@@ -1,8 +1,8 @@
 """The platform's json/jsonb read loader returns exactly what ``json.loads`` returns.
 
-The loader parses with orjson, and sends to ``json.loads`` every input with a run of
-19 or more digits (orjson turns integers outside 64 bits into floats) and every input
-orjson refuses, so each value and each error is the standard library's.
+The loader parses with meteorjson, and sends to ``json.loads`` every input with a run of
+19 or more digits (meteorjson turns integers outside 64 bits into floats) and every input
+meteorjson refuses, so each value and each error is the standard library's.
 """
 
 import json

@@ -5269,7 +5269,7 @@ dependencies = [
     { name = "arq" },
     { name = "click" },
     { name = "croniter" },
-    { name = "orjson" },
+    { name = "meteorjson" },
     { name = "pydantic" },
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
@@ -5293,7 +5293,7 @@ requires-dist = [
     { name = "arq", specifier = "~=0.28.0" },
     { name = "click", specifier = ">=8" },
     { name = "croniter", specifier = "~=6.2.2" },
-    { name = "orjson", specifier = "~=3.11.8" },
+    { name = "meteorjson", specifier = ">=3.13.0,<4" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-core", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
@@ -5993,7 +5993,7 @@ langgraph-checkpoint-postgres = [
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-postgres" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
+    { name = "meteorjson" },
     { name = "psycopg", extra = ["pool"] },
     { name = "redis" },
     { name = "redisvl" },
@@ -6032,10 +6032,10 @@ mistral = [
     { name = "redisvl" },
 ]
 monitoring = [
+    { name = "meteorjson" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
-    { name = "orjson" },
 ]
 ollama = [
     { name = "langchain" },
@@ -6049,7 +6049,7 @@ ollama = [
     { name = "redisvl" },
 ]
 postgres = [
-    { name = "orjson" },
+    { name = "meteorjson" },
     { name = "psycopg", extra = ["binary", "pool"] },
 ]
 redis = [
@@ -6121,13 +6121,13 @@ requires-dist = [
     { name = "langgraph-checkpoint-sqlite", marker = "extra == 'langgraph-checkpoint-sqlite'", specifier = ">=3.0.3" },
     { name = "makefun", specifier = "~=1.16.0" },
     { name = "mcp", specifier = ">=1" },
+    { name = "meteorjson", marker = "extra == 'langgraph-checkpoint-postgres'", specifier = ">=3.13.0,<4" },
+    { name = "meteorjson", marker = "extra == 'monitoring'", specifier = ">=3.13.0,<4" },
+    { name = "meteorjson", marker = "extra == 'postgres'", specifier = ">=3.13.0,<4" },
     { name = "numpy", marker = "extra == 'dev'", specifier = ">=2" },
     { name = "opentelemetry-api", marker = "extra == 'monitoring'", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'monitoring'", specifier = ">=1.44,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'monitoring'", specifier = ">=1.44,<2" },
-    { name = "orjson", marker = "extra == 'langgraph-checkpoint-postgres'", specifier = ">=3.11.8,<4" },
-    { name = "orjson", marker = "extra == 'monitoring'", specifier = ">=3.11" },
-    { name = "orjson", marker = "extra == 'postgres'", specifier = ">=3.11.8,<4" },
     { name = "pebble", specifier = ">=5.2.3,<6" },
     { name = "prometheus-client", specifier = ">=0.24" },
     { name = "psycopg", extras = ["binary", "pool"], marker = "extra == 'postgres'", specifier = ">=3.3.7" },
@@ -6189,7 +6189,7 @@ version = "10.0.2"
 source = { editable = "plugins/monitoring-langfuse" }
 dependencies = [
     { name = "httpx" },
-    { name = "orjson" },
+    { name = "meteorjson" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "tai42-contract" },
@@ -6210,7 +6210,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
-    { name = "orjson", specifier = ">=3.11" },
+    { name = "meteorjson", specifier = ">=3.13.0,<4" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "tai42-contract", editable = "core/contract" },

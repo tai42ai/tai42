@@ -38,9 +38,9 @@ ALLOWED_THIRD_PARTY = frozenset(
         "jsonschema_specifications",
         # redis<6 imports PyJWT eagerly at import time.
         "jwt",
-        "opentelemetry",
         # The kit Postgres client's json/jsonb read loader (``tai42-kit[postgres]``).
-        "orjson",
+        "meteorjson",
+        "opentelemetry",
         # tai42_kit's compute pool, which runs the kit's jq evaluation in worker processes.
         "pebble",
         "psycopg",

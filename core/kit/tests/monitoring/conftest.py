@@ -6,7 +6,7 @@ import threading
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
@@ -65,7 +65,7 @@ def attrs(span: ReadableSpan) -> dict[str, Any]:
 
 
 def decoded(span: ReadableSpan, key: str) -> Any:
-    return orjson.loads(attrs(span)[key])
+    return meteorjson.loads(attrs(span)[key])
 
 
 class BlockingExporter(SpanExporter):

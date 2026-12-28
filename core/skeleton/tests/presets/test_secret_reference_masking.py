@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Iterator
 from typing import Any
 
-import orjson
+import meteorjson
 import pytest
 from tai42_contract.monitoring import SpanKind
 from tai42_contract.secrets import SecretValue, unwrap_secrets
@@ -116,7 +116,7 @@ def test_monitor_span_masks_a_preset_baked_reference(
         assert span["kind"] is SpanKind.TOOL
         (output,) = span["span"].outputs
         assert isinstance(output["payload"]["token"], SecretValue)
-        assert orjson.loads(encode_payload(output)) == {"payload": {"token": "[secret]"}, "tag": "t"}
+        assert meteorjson.loads(encode_payload(output)) == {"payload": {"token": "[secret]"}, "tag": "t"}
         assert _RESOLVED not in encode_payload(output)
         # The recorded INPUT carries no secret either (the reference is a hidden baked
         # constant, never an exposed argument the recorder sees).

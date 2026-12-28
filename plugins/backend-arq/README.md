@@ -30,7 +30,7 @@ and the documentation site covers the platform-level story:
 Its only tai-* dependencies are `tai42-contract` (the `Backend` ABC,
 `CallbackSchema`, `Manifest`, and the `tai42_app` handle) and `tai42-kit[jq]`
 (settings base, schedule normalization, signature helpers, jq). Beyond those it
-depends on the broker stack — `arq`, `croniter`, `orjson`, `makefun`, `click` —
+depends on the broker stack — `arq`, `croniter`, `meteorjson`, `makefun`, `click` —
 plus `fastmcp` (the platform's tool substrate) and `pydantic` /
 `pydantic-settings` / `pydantic-core`.
 

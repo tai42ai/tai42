@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, cast
 
-import orjson
+import meteorjson
 import pytest
 from tai42_contract.monitoring import (
     MonitoringObservation,
@@ -37,7 +37,7 @@ _OTHER_TRACE = "c" * 32
 
 
 def _decoded(value: Any) -> Any:
-    return orjson.loads(encode_payload(value))
+    return meteorjson.loads(encode_payload(value))
 
 
 class _FakeReader:

@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
-import orjson
+import meteorjson
 import pytest
 from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -205,7 +205,7 @@ async def test_a_value_with_an_unknown_type_raises():
 async def test_an_undecodable_shared_value_raises():
     tup, store, encoding = _redis_tuple({"v": _shaped(1)}, [])
     digest = sorted(store.blobs)[0]
-    corrupt = orjson.dumps({"lc": 2, "type": "constructor", "id": ["os", "getcwd"], "args": []})
+    corrupt = meteorjson.dumps({"lc": 2, "type": "constructor", "id": ["os", "getcwd"], "args": []})
     store.blobs[digest] = StoredBlob("json", corrupt)
     tup = tup._replace(
         checkpoint={
@@ -648,4 +648,4 @@ async def test_a_redis_write_with_sharing_off_is_the_librarys_own(monkeypatch):
     await saver.aput_writes(config, writes, "task-1")
     assert handed == [checkpoint, writes]
     # The library's own write encodes through the faithful codec the kit installed.
-    assert orjson.loads(saver.serde.dumps_typed(checkpoint)[1])["channel_values"]["docs"] == _LARGE
+    assert meteorjson.loads(saver.serde.dumps_typed(checkpoint)[1])["channel_values"]["docs"] == _LARGE

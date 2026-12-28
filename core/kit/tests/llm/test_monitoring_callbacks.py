@@ -15,7 +15,7 @@ import uuid
 from typing import Annotated, Any, TypedDict, cast
 from uuid import UUID
 
-import orjson
+import meteorjson
 import pytest
 from langchain.agents import create_agent
 from langchain_core.callbacks import BaseCallbackHandler
@@ -91,10 +91,10 @@ class _Capture(BaseCallbackHandler):
         assert span_id is not None
         self.span_of[run_id] = span_id
         self.name_of[run_id] = kwargs.get("name") or ""
-        self.inputs[span_id] = orjson.loads(encode_payload(_sends_as_dicts(inputs)))
+        self.inputs[span_id] = meteorjson.loads(encode_payload(_sends_as_dicts(inputs)))
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
-        self.outputs[self.span_of[run_id]] = orjson.loads(encode_payload(_sends_as_dicts(outputs)))
+        self.outputs[self.span_of[run_id]] = meteorjson.loads(encode_payload(_sends_as_dicts(outputs)))
 
 
 def _cfg(config: dict[str, Any]) -> RunnableConfig:

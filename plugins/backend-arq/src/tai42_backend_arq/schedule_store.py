@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-import orjson
+import meteorjson
 from tai42_contract.backend import (
     CrontabCadence,
     IntervalCadence,
@@ -68,8 +68,8 @@ def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
     pattern = arq_settings().arq_schedule_pattern
     return StoredSchedule(
         name=name,
-        args=orjson.loads(data.get(b"args", b"[]")),
-        kwargs=orjson.loads(data.get(b"kwargs", b"{}")),
+        args=meteorjson.loads(data.get(b"args", b"[]")),
+        kwargs=meteorjson.loads(data.get(b"kwargs", b"{}")),
         cadence=read_stored_cadence(name, data.get(b"schedule"), pattern),
         paused=read_stored_paused(name, data.get(b"paused"), pattern),
         ownership=read_stored_ownership(name, data.get(_OWNERSHIP_FIELD.encode()), pattern),
@@ -202,8 +202,8 @@ class ArqScheduleStore:
             data = await arq_redis.hgetall(settings.arq_schedule_key(name))
             if not data:
                 return False
-            args = orjson.loads(data.get(b"args", b"[]"))
-            kwargs = orjson.loads(data.get(b"kwargs", b"{}"))
+            args = meteorjson.loads(data.get(b"args", b"[]"))
+            kwargs = meteorjson.loads(data.get(b"kwargs", b"{}"))
             await arq_redis.enqueue_job(
                 data.get(b"target", b"").decode(), *args, _queue_name=settings.queue_name, **kwargs
             )

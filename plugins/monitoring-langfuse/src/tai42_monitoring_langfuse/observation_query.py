@@ -18,7 +18,7 @@ from functools import partial
 from typing import Any
 
 import httpx
-import orjson
+import meteorjson
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
 from tai42_contract.monitoring import (
@@ -128,8 +128,8 @@ def _retry_pause(response: httpx.Response, retry: int) -> float:
 def _server_message(response: httpx.Response) -> str:
     """The error answer's ``message`` when its body is a JSON object carrying one, else the body as text."""
     try:
-        body = orjson.loads(response.content)
-    except orjson.JSONDecodeError:
+        body = meteorjson.loads(response.content)
+    except meteorjson.JSONDecodeError:
         return response.text
     if isinstance(body, dict) and isinstance(body.get("message"), str):
         return body["message"]
@@ -161,8 +161,8 @@ def _get(client: httpx.Client, path: str, params: dict[str, str | int]) -> bytes
 
 def _decode[Page: BaseModel](model: type[Page], path: str, body: bytes) -> Page:
     try:
-        return model.model_validate(orjson.loads(body))
-    except (orjson.JSONDecodeError, ValidationError) as exc:
+        return model.model_validate(meteorjson.loads(body))
+    except (meteorjson.JSONDecodeError, ValidationError) as exc:
         raise MonitoringError(f"Langfuse GET {path} answered a body that does not decode: {exc}") from exc
 
 
