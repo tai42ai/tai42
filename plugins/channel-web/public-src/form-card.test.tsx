@@ -108,8 +108,8 @@ describe('FormCard', () => {
     );
 
     // Labels shown, values posted — the per-send list replaces the schema's choices.
-    expect(screen.getByRole('option', { name: 'Red' })).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole('combobox'), 'b');
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Blue' }));
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() =>
@@ -140,12 +140,16 @@ describe('FormCard', () => {
     const { onSubmitForm } = renderCard(enrichedItem(schema, null, pages));
 
     // Step 1: the progress line and only the first page's field.
-    expect(screen.getByText(/Step 1 of 2 . Your name/)).toBeInTheDocument();
+    expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent(
+      'Step 1 of 2 · Your name',
+    );
     await user.type(screen.getByRole('textbox'), 'Ada');
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     // Step 2: progress advances, Back appears, and the terminal button still Sends.
-    expect(screen.getByText(/Step 2 of 2 . Your note/)).toBeInTheDocument();
+    expect(screen.getByText('Step 2 of 2').closest('p')).toHaveTextContent(
+      'Step 2 of 2 · Your note',
+    );
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
@@ -373,10 +377,10 @@ describe('FormCard — a date range with a time on each end', () => {
     );
   }
 
-  it('draws each time as its own text field right after its date', () => {
+  it('draws each time as its own clock right after its date', () => {
     renderCard(enrichedItem(TIMED, null, null));
     expect(drawnLabels()).toEqual(['From', 'From time', 'To', 'To time', 'Note']);
-    expect(screen.getByLabelText('From time')).toHaveAttribute('type', 'text');
+    expect(screen.getByLabelText('From time')).toHaveAttribute('type', 'time');
   });
 
   it('refuses an earlier same-day end time under the end time and sends nothing', async () => {

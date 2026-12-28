@@ -11,7 +11,7 @@
  * at the browser visitor's own conversation (its server-side visitor id read from the SUT
  * Redis — the web channel never discloses it to the client, exactly as the pytest harness's
  * `registered_visitor_id` reads it). The question streams into the widget, which shows the
- * prefilled values, the per-send option labels in a native `<select>`, and the pages as
+ * prefilled values, the per-send option labels as radios, and the pages as
  * steps ("Step 1 of 2 · Basics"); stepping through and submitting resolves the ask with the
  * union of every page's fields — asserted through the run-tool door the ask blocked on.
  */
@@ -137,11 +137,10 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     await expect(card.getByText(/Step 1 of 2 . Basics/)).toBeVisible();
     // Prefill: the known values are shown filled in from first render.
     await expect(card.getByRole('spinbutton')).toHaveValue('3');
-    await expect(card.getByRole('combobox')).toHaveValue('a');
-    // The per-send option list renders as a labelled native select (labels shown, values
-    // posted), REPLACING the property's schema choices for this send.
-    await expect(card.getByRole('option', { name: 'Option A' })).toHaveAttribute('value', 'a');
-    await expect(card.getByRole('option', { name: 'Option B' })).toHaveAttribute('value', 'b');
+    await expect(card.getByRole('radio', { name: 'Option A' })).toBeChecked();
+    // The per-send option list renders as radios named by its labels, REPLACING the property's
+    // schema choices for this send.
+    await expect(card.getByRole('radio', { name: 'Option B' })).not.toBeChecked();
 
     // The widget shots the screenshot tooling reads: the stepped, prefilled first page in both
     // themes (the widget's tokens follow the OS colour-scheme preference). Each frame is
@@ -158,7 +157,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     await page.reload();
     await expect(card.getByText(/Step 1 of 2 . Basics/)).toBeVisible();
     await expect(card.getByRole('spinbutton')).toHaveValue('3');
-    await expect(card.getByRole('combobox')).toHaveValue('a');
+    await expect(card.getByRole('radio', { name: 'Option A' })).toBeChecked();
     await settleCardEntry(page, card);
     await page.screenshot({ path: `${SHOTS_DIR}/form-pages-widget-dark.png` });
 
@@ -246,9 +245,8 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     const card = page.locator('.tcw-question-form');
     await expect(card.getByText(/Step 1 of 2 . Basics/)).toBeVisible();
     await expect(card.getByRole('spinbutton')).toHaveValue('3');
-    await expect(card.getByRole('combobox')).toHaveValue('a');
-    await expect(card.getByRole('option', { name: 'Option A' })).toHaveAttribute('value', 'a');
-    await expect(card.getByRole('option', { name: 'Option B' })).toHaveAttribute('value', 'b');
+    await expect(card.getByRole('radio', { name: 'Option A' })).toBeChecked();
+    await expect(card.getByRole('radio', { name: 'Option B' })).not.toBeChecked();
 
     // The inputMode fields draw their HTML keyboards in the delivered form too: email -> type="email";
     // numeric -> a plain text input carrying inputmode="numeric".
@@ -317,7 +315,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
         type: 'object',
         required: [] as string[],
         properties: {
-          when: { type: 'string', title: 'When' },
+          when: { type: 'string', title: 'When', control: 'dropdown' },
           count: { type: 'integer', title: 'Count' },
         },
       };
@@ -341,12 +339,14 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
       const card = page.locator('.tcw-question-form');
       // The terminal button of a one-page form reads the caller's `form.submit`, not "Answer".
       await expect(card.getByRole('button', { name: 'Enviar respuesta', exact: true })).toBeVisible();
-      // The per-send picker's empty-state option reads the caller's `choice_label`, not "Choose an
-      // option" — it is the leading placeholder (value ""), kept even once a value is picked.
-      await expect(card.getByRole('option', { name: 'Elige una fecha', exact: true })).toHaveAttribute('value', '');
+      // The per-send picker with nothing picked reads the caller's `choice_label`, not "Select…".
+      const picker = card.getByRole('combobox', { name: 'When' });
+      await expect(picker).toHaveText('Elige una fecha');
 
       // Answer it: pick an option and submit — the blocked ask returns the union.
-      await card.getByRole('combobox').selectOption('a');
+      await picker.click();
+      await page.getByRole('option', { name: 'Option A' }).click();
+      await expect(picker).toHaveText('Option A');
       await card.getByRole('button', { name: 'Enviar respuesta', exact: true }).click();
       // Once answered the card's controls (`.tcw-question-form`) are withdrawn; the settled
       // badge rides the question card's own head, so assert it at the `.tcw-question` scope.
@@ -812,7 +812,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     });
 
     // The four controls draw with each time right after its date, whatever order the schema
-    // declares them in; the widget draws a time as a text field.
+    // declares them in; the widget draws a time as the browser's time field.
     const card = page.locator('.tcw-question-form');
     await expect(card.getByLabel('From', { exact: true })).toBeVisible();
     const drawn = await card
@@ -822,9 +822,9 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
       );
     expect(drawn).toEqual([
       ['date', 'From'],
-      ['text', 'From time'],
+      ['time', 'From time'],
       ['date', 'To'],
-      ['text', 'To time'],
+      ['time', 'To time'],
     ]);
 
     // The same date with an earlier end time is held back with the SDK's time sentence.

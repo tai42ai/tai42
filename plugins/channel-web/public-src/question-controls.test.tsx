@@ -200,7 +200,10 @@ describe("QuestionControls draw the send's wording", () => {
 
   it("draws the caller's one-page form submit label and field placeholder", () => {
     const item = formQuestion(
-      { type: 'object', properties: { kind: { type: 'string', title: 'Kind' } } },
+      {
+        type: 'object',
+        properties: { kind: { type: 'string', title: 'Kind', control: 'dropdown' } },
+      },
       { values: {}, options: { kind: [{ value: 'a', label: 'Option A' }] } },
       null,
       null,
@@ -225,7 +228,7 @@ describe("QuestionControls draw the send's wording", () => {
     );
     renderCard(item);
     expect(screen.getByRole('button', { name: 'File it' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Pick a kind' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Kind' })).toHaveTextContent('Pick a kind');
   });
 
   it("speaks the caller's in-flight label while a text answer is sending", async () => {

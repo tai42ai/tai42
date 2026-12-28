@@ -19,7 +19,7 @@ class FormRecord:
     rendered labels), the card's prompt message, and the caller-set opaque per-send
     ``form_tag`` the notification carried (``None`` when none) — server-side, never in the
     browser-facing frame, so it round-trips to the bridge on submit without the client ever
-    seeing or supplying it.
+    seeing or supplying it. ``time_zone`` is the zone the form reads a clock time without an offset in.
 
     Stored under ``channel:web:form:{token}`` with a TTL of the transcript TTL: the
     card lives in the replay buffer, so its answerability ages out with it. The
@@ -32,6 +32,7 @@ class FormRecord:
     schema: dict[str, Any]
     message: str
     form_tag: str | None = None
+    time_zone: str | None = None
 
 
 def _form_key(token: str) -> str:
@@ -54,6 +55,7 @@ async def store_form_record(record: FormRecord) -> str:
             "schema": record.schema,
             "message": record.message,
             "form_tag": record.form_tag,
+            "time_zone": record.time_zone,
         }
     )
     async with _redis() as redis:
@@ -78,4 +80,5 @@ async def read_form_record(token: str) -> FormRecord | None:
         schema=data["schema"],
         message=data["message"],
         form_tag=data["form_tag"],
+        time_zone=data["time_zone"],
     )

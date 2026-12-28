@@ -140,7 +140,9 @@ describe('the step-progress line', () => {
   it("keeps the widget's own line when the send set none", () => {
     renderCard(formQuestion(schema, null, pages, null));
 
-    expect(screen.getByText('Step 1 of 2 · Name')).toHaveClass('tcw-form-progress');
+    const line = screen.getByText('Step 1 of 2').closest('p');
+    expect(line).toHaveClass('tcw-form-progress');
+    expect(line).toHaveTextContent('Step 1 of 2 · Name');
   });
 });
 

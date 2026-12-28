@@ -299,6 +299,7 @@ def test_web_channel_advertises_form_reaction():
     from tai42_channel_web.channel import WebChannel
 
     assert WebChannel.supports_form_reaction is True
+    assert WebChannel.supports_form_date_time is True
 
 
 async def test_a_reaction_to_a_stored_callback_outside_the_platform_prefix_is_refused(

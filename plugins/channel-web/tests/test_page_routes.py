@@ -171,7 +171,7 @@ async def test_chat_page_unconfigured_store_is_an_html_501(no_web_env, stub_app,
     # a raw body the visitor's browser would render as text.
     resp = await _handler(stub_app, _CHAT)(_chat_request())
     assert resp.status_code == 501
-    assert "<h1>Chat is unavailable</h1>" in _refusal(resp, "web_transcript_store_off")
+    assert '<h1 dir="auto">Chat is unavailable</h1>' in _refusal(resp, "web_transcript_store_off")
 
 
 async def test_chat_page_unbuilt_bundle_is_a_loud_500_without_server_paths(
@@ -186,7 +186,7 @@ async def test_chat_page_unbuilt_bundle_is_a_loud_500_without_server_paths(
     # An anonymous visitor gets a page, and is told nothing about the server's
     # filesystem or the build that failed…
     html = _refusal(resp)
-    assert "<h1>Chat is unavailable</h1>" in html
+    assert '<h1 dir="auto">Chat is unavailable</h1>' in html
     assert "pnpm" not in html
     assert str(tmp_path) not in html
     # …while the operator gets the path and the build step in the log.
@@ -593,8 +593,8 @@ async def test_each_refusal_page_shows_the_identity_words(
     html = _refusal(resp, code)
     words = _PAGE_WORDS[case]
     assert f"<title>{words['heading']}</title>" in html
-    assert f"<h1>{words['heading']}</h1>" in html
-    assert f"<p>{words['text']}</p>" in html
+    assert f'<h1 dir="auto">{words["heading"]}</h1>' in html
+    assert f'<p dir="auto">{words["text"]}</p>' in html
 
 
 @pytest.mark.parametrize(("case", "status", "code"), _CASES)
@@ -616,8 +616,8 @@ async def test_a_refusal_page_with_only_a_heading_keeps_the_built_in_text(
     await set_words(IDENTITY, WebWords.model_validate({"page": {"entry_refused": {"heading": "Members only"}}}))
     await set_gate(IDENTITY, True)
     html = _refusal(await _handler(stub_app, _CHAT)(_chat_request()), "entry_refused")
-    assert "<h1>Members only</h1>" in html
-    assert f"<p>{_ENTRY_REFUSED_MESSAGE}</p>" in html
+    assert '<h1 dir="auto">Members only</h1>' in html
+    assert f'<p dir="auto">{_ENTRY_REFUSED_MESSAGE}</p>' in html
 
 
 async def test_the_entry_refusal_with_words_is_still_one_page_for_every_code(
@@ -662,5 +662,5 @@ async def test_the_store_off_page_shows_the_deployment_words(no_web_env, stub_ap
     resp = await _handler(stub_app, _CHAT)(_chat_request())
     assert resp.status_code == 501
     html = _refusal(resp, "web_transcript_store_off")
-    assert "<h1>Closed &lt;today&gt;</h1>" in html
-    assert "<p>Come back later.</p>" in html
+    assert '<h1 dir="auto">Closed &lt;today&gt;</h1>' in html
+    assert '<p dir="auto">Come back later.</p>' in html

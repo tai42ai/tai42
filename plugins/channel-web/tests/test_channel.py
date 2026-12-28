@@ -1003,6 +1003,7 @@ async def test_notify_schema_appends_form_card_and_writes_token_record(fake_redi
         "message": "Fill this in",
         # No caller-set tag on this send: stored as null, never absent.
         "form_tag": None,
+        "time_zone": None,
     }
     assert fake_redis.ttls[f"channel:web:form:{token}"] == 30 * 86400
 
@@ -1016,6 +1017,12 @@ async def test_notify_schema_stores_the_form_tag_on_the_record_not_the_frame(fak
     assert "form_tag" not in payload  # the frame the browser reads never carries the tag
     _token, record = _only_form_record(fake_redis)
     assert record["form_tag"] == "ref-42"  # the server-side record carries it for the submit round-trip
+
+
+async def test_notify_schema_stores_the_forms_time_zone_on_the_record(fake_redis: FakeRedis):
+    await WebChannel().notify(make_notification(message="Fill this in", schema=_FORM_SCHEMA, time_zone="Europe/Paris"))
+    _token, record = _only_form_record(fake_redis)
+    assert record["time_zone"] == "Europe/Paris"
 
 
 async def test_notify_ask_less_form_card_is_unbroken_by_the_new_optional_fields(fake_redis: FakeRedis):

@@ -280,6 +280,7 @@ export function QuestionCard({
     <div className="tcw-row tcw-row--out tcw-row--start">
       <div
         className="tcw-question"
+        dir="auto"
         ref={cardRef}
         tabIndex={-1}
         onFocus={() => {

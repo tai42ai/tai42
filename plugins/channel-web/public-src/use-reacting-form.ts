@@ -31,7 +31,7 @@ import { ChatApiError, reactToForm } from '@/api';
 import { isRecord } from '@/guards';
 import type { SdkFieldWording } from '@/schema-form-helpers';
 import {
-  answerErrors,
+  checkAnswer,
   errorsForFields,
   imageSlotsOf,
   initialFormValue,
@@ -240,9 +240,13 @@ interface AnswerChecks {
   /** Check the shown page's fields of `answer` with `options` as their choices; show what
    * fails and report whether the page passes. */
   readonly pagePasses: (answer: unknown, options: OptionMap) => boolean;
-  /** Check the whole answer with `options` as its fields' choices; show what fails (turning a
-   * stepped form to the first page carrying one) and report whether it passes. */
-  readonly wholePasses: (answer: unknown, options: OptionMap) => boolean;
+  /** Check the whole of what is `filled` with `options` as its fields' choices; show what fails
+   * (turning a stepped form to the first page carrying one), or `send` the answer it gives. */
+  readonly sendPassing: (
+    filled: unknown,
+    options: OptionMap,
+    send: (answer: unknown) => void,
+  ) => void;
 }
 
 /** The checks an answer meets before the form moves on, each showing the errors it finds. */
@@ -250,17 +254,21 @@ function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
   const { schema, fieldWording, page, stepped, resolvedPages, st, setPageIndex } = ctx;
   const pagePasses = (answer: unknown, options: OptionMap): boolean => {
     const found = errorsForFields(
-      answerErrors(schema, options, answer, fieldWording),
+      checkAnswer(schema, options, answer, fieldWording).errors,
       fieldNamesOf(page.elements),
       resolvedPages.flatMap((shown) => fieldNamesOf(shown.elements)),
     );
     st.setErrors(found);
     return Object.keys(found).length === 0;
   };
-  const wholePasses = (answer: unknown, options: OptionMap): boolean => {
-    const found = answerErrors(schema, options, answer, fieldWording);
+  const sendPassing: AnswerChecks['sendPassing'] = (filled, options, send) => {
+    const checked = checkAnswer(schema, options, filled, fieldWording);
+    const found = checked.errors;
     st.setErrors(found);
-    if (Object.keys(found).length === 0) return true;
+    if (Object.keys(found).length === 0) {
+      send(checked.answer);
+      return;
+    }
     const target = stepped
       ? firstPageWithError(
           resolvedPages.map((shown) => ({ fields: fieldNamesOf(shown.elements) })),
@@ -268,9 +276,8 @@ function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
         )
       : -1;
     if (target !== -1) setPageIndex(target);
-    return false;
   };
-  return { pagePasses, wholePasses };
+  return { pagePasses, sendPassing };
 }
 
 /** The change / advance / submit / back handlers for one open form. Each gating path (a
@@ -280,7 +287,7 @@ function makeHandlers(
   ctx: HandlerContext,
 ): Pick<ReactingForm, 'onChange' | 'onBack' | 'onNext' | 'onSubmit'> {
   const { schema, reactions, page, st, runner, setPageIndex, armStepMove, onSubmit } = ctx;
-  const { pagePasses, wholePasses } = makeAnswerChecks(ctx);
+  const { pagePasses, sendPassing } = makeAnswerChecks(ctx);
   const gateThen = (event: ReactionEvent, proceed: (update: FormUpdate) => void): void => {
     void (async () => {
       const update = await runner.fireReaction(event, isRecord(st.value) ? st.value : {});
@@ -318,18 +325,19 @@ function makeHandlers(
     advance();
   };
   const onSubmitForm = (): void => {
-    if (!wholePasses(st.value, st.options)) return;
-    if (reactions?.submitted) {
+    sendPassing(st.value, st.options, (answer) => {
+      if (!reactions?.submitted) {
+        onSubmit(answer);
+        return;
+      }
       // The answer is the reaction's update folded into the vetted one, as the form state
       // folds it, and checked again against the choices it returned: a reaction that clears
       // a required field holds the form open.
       gateThen({ kind: 'submitted' }, (update) => {
-        const answer = withFoldedUpdate(schema, st.value, update);
-        if (wholePasses(answer, { ...st.options, ...update.options })) onSubmit(answer);
+        const folded = withFoldedUpdate(schema, st.value, update);
+        sendPassing(folded, { ...st.options, ...update.options }, onSubmit);
       });
-      return;
-    }
-    onSubmit(st.value);
+    });
   };
   const onBack = (): void => {
     st.resetErrors();

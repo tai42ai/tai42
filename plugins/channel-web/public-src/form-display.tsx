@@ -108,7 +108,7 @@ export function ReviewReadback({
             {isRecord(prop) && typeof prop.title === 'string' ? prop.title : name}
           </dt>
           <dd className="tcw-form-review-value">
-            {formatReadbackValue(value[name], fieldWording[name])}
+            {formatReadbackValue(value[name], fieldWording[name], prop)}
           </dd>
         </div>
       ))}

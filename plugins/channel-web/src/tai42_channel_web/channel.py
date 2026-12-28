@@ -356,6 +356,8 @@ class WebChannel:
     # ``supports_form_delivery``) before admitting a reacting form here; absent it, a
     # reacting form to this channel is refused loudly at the ask door.
     supports_form_reaction: ClassVar[bool] = True
+    # The widget's date and time control answers with the browser's own offset.
+    supports_form_date_time: ClassVar[bool] = True
     # notify carries a media card and a tappable option list (reply chips + link
     # actions, flat or sectioned); the central notify_user / conversations-delivery
     # capability guards read these before dispatching. Templates stay unsupported.
@@ -563,6 +565,7 @@ class WebChannel:
                     # round-trips to the bridge on submit; it NEVER enters the chat.form frame
                     # below, so the browser never sees or supplies it.
                     form_tag=notification.form_tag,
+                    time_zone=notification.time_zone,
                 )
             )
             async with transcript_order(identity, address):

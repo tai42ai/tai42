@@ -9,8 +9,7 @@
  *
  * The value/step state and the change / advance / submit handlers (including the reaction
  * round-trip of a reacting form) live in `useReactingForm`; this module is the
- * presentation: the per-field controls and the step surface they render on; a field
- * with a per-send choice list draws through `OptionField`.
+ * presentation: the per-field controls and the step surface they render on.
  */
 import type { HoldFormReady, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
@@ -21,11 +20,11 @@ import {
   pageElementRuns,
   SchemaForm,
   schemaWithRangeFloors,
+  schemaWithSendOptions,
 } from '@tai42/studio-sdk';
-import type { ReactElement, RefObject } from 'react';
+import type { ReactElement, ReactNode, RefObject } from 'react';
 
 import { DisplayBlockView, ReviewReadback } from '@/form-display';
-import { OptionField } from '@/form-option-field';
 import { isRecord } from '@/guards';
 import { singleFieldSchema, toSdkFieldWording } from '@/schema-form-helpers';
 import type { DisplayText, FieldWording, FormOptionData, FormPage } from '@/transcript-model';
@@ -44,12 +43,10 @@ export function MalformedNotice({ message }: { readonly message: string }): Reac
   );
 }
 
-/** One field of the current step: nothing when a `visibleWhen` predicate hides it, a
- * per-send option control when a choice list is supplied, a loud notice for a field the
- * schema does not declare, else the schema's own single-field control (which the SDK
- * renders as multi-select / radio / native date / conditional as the property declares).
- * The control is narrowed from the schema with each range END bounded by its START's
- * current date, so an END's picker starts at its START. */
+/** One field of the current step: nothing when a `visibleWhen` predicate hides it, a loud
+ * notice for a field the schema does not declare, else the schema's own single-field control
+ * over the choices the send carries for it. The control is narrowed from the schema with each
+ * range END bounded by its START's current date, so an END's picker starts at its START. */
 function FormField({
   field,
   schema,
@@ -58,7 +55,6 @@ function FormField({
   errors,
   idPrefix,
   fieldWording,
-  fieldPlaceholder,
   onChange,
 }: {
   readonly field: string;
@@ -68,34 +64,19 @@ function FormField({
   readonly errors: SchemaFormErrors;
   readonly idPrefix: string;
   readonly fieldWording: Readonly<Record<string, FieldWording>>;
-  readonly fieldPlaceholder: string;
   readonly onChange: (value: unknown) => void;
 }): ReactElement | null {
   const prop = isRecord(schema.properties) ? schema.properties[field] : undefined;
   // A field hidden by its `visibleWhen` predicate (evaluated against the whole value) is
   // not shown; the answer facet drops its value from the answer the consumer receives.
   if (prop !== undefined && !isFieldVisible(prop, isRecord(value) ? value : {})) return null;
-  const choices = options[field];
-  if (choices !== undefined) {
-    return (
-      <OptionField
-        field={field}
-        prop={prop}
-        choices={choices}
-        value={value}
-        error={errors[field]}
-        id={`${idPrefix}-${field}`}
-        placeholder={fieldWording[field]?.choiceLabel ?? fieldPlaceholder}
-        onChange={onChange}
-      />
-    );
-  }
   if (prop === undefined) {
     return <MalformedNotice message={`This form is malformed: it has no field "${field}".`} />;
   }
+  const offered = schemaWithSendOptions(schemaWithRangeFloors(schema, value), options);
   return (
     <SchemaForm
-      schema={singleFieldSchema(schemaWithRangeFloors(schema, value), field)}
+      schema={singleFieldSchema(offered, field)}
       value={value}
       onChange={onChange}
       errors={errors}
@@ -169,17 +150,19 @@ function FormNav({
 }
 
 /** A stepped form's progress words: the caller's line with `{step}` and `{steps}` filled,
- * else the widget's own. */
-function stepProgress(line: string | null, step: number, steps: number): string {
-  if (line === null) return `Step ${step} of ${steps}`;
+ * else the widget's own, in a `bdi`: `dir="auto"` passes over one, so the card's direction is
+ * taken from the caller's words. */
+function stepProgress(line: string | null, step: number, steps: number): ReactNode {
+  if (line === null) return <bdi>{`Step ${step} of ${steps}`}</bdi>;
   return fillToken(fillToken(line, 'step', String(step)), 'steps', String(steps));
 }
 
 /** The line drawn when a mid-form reaction fails: the caller's line with the react
  * door's own reason filled into `{reason}` (nothing when the door gave none, never the
- * widget's English), else the widget's own line with the failure's message. */
-function updateFailed(line: string | null, error: ReactionError): string {
-  if (line === null) return `The form could not update: ${error.message}`;
+ * widget's English), else the widget's own line with the failure's message, in a `bdi` as the
+ * step's is. */
+function updateFailed(line: string | null, error: ReactionError): ReactNode {
+  if (line === null) return <bdi>{`The form could not update: ${error.message}`}</bdi>;
   return fillToken(line, 'reason', error.reason ?? '').trim();
 }
 
@@ -210,7 +193,6 @@ function FormSurface({
   sendingLabel,
   backLabel,
   fieldWording,
-  fieldPlaceholder,
   updateFailedLine,
   stepProgressLine,
   pageRef,
@@ -242,7 +224,6 @@ function FormSurface({
   readonly sendingLabel: string;
   readonly backLabel: string;
   readonly fieldWording: Readonly<Record<string, FieldWording>>;
-  readonly fieldPlaceholder: string;
   readonly updateFailedLine: string | null;
   readonly stepProgressLine: string | null;
   readonly pageRef: RefObject<HTMLFieldSetElement | null>;
@@ -258,7 +239,7 @@ function FormSurface({
     <div className="tcw-question-actions tcw-question-form">
       {stepped ? (
         <p className="tcw-form-progress" role="status" ref={headingRef} tabIndex={-1}>
-          {`${stepProgress(stepProgressLine, pageIndex + 1, pageCount)} · ${page.title}`}
+          {stepProgress(stepProgressLine, pageIndex + 1, pageCount)} · {page.title}
         </p>
       ) : null}
       {reactionError !== null ? (
@@ -280,7 +261,6 @@ function FormSurface({
                     errors={errors}
                     idPrefix={idPrefix}
                     fieldWording={fieldWording}
-                    fieldPlaceholder={fieldPlaceholder}
                     onChange={(next) => onChange(next, [field])}
                   />
                 ))
@@ -294,7 +274,11 @@ function FormSurface({
                 ],
           )}
           {page.kind === 'review' ? (
-            <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
+            <ReviewReadback
+              schema={schemaWithSendOptions(schema, options)}
+              value={objectValue}
+              fieldWording={fieldWording}
+            />
           ) : null}
         </fieldset>
       </FormReadyScope>
@@ -328,8 +312,6 @@ export function SchemaFormAnswer(
     readonly sendingLabel: string;
     /** The button that returns to the previous step of a stepped form. */
     readonly backLabel: string;
-    /** The placeholder of a per-send option field when the caller set none. */
-    readonly fieldPlaceholder: string;
     /** The caller's could-not-update line (`{reason}`), or `null` for the widget's own. */
     readonly updateFailedLine: string | null;
     /** The caller's step-progress line (`{step}`, `{steps}`), or `null` for the widget's own. */
@@ -344,7 +326,6 @@ export function SchemaFormAnswer(
     sendingLabel,
     backLabel,
     fieldWording,
-    fieldPlaceholder,
     updateFailedLine,
     stepProgressLine,
   } = props;
@@ -373,7 +354,6 @@ export function SchemaFormAnswer(
       sendingLabel={sendingLabel}
       backLabel={backLabel}
       fieldWording={fieldWording}
-      fieldPlaceholder={fieldPlaceholder}
       updateFailedLine={updateFailedLine}
       stepProgressLine={stepProgressLine}
       pageRef={form.pageRef}

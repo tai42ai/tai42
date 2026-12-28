@@ -266,7 +266,7 @@ def render_page(
         f'<script type="module" src="{escape(_asset_url(mount_base, build.entry))}" '
         f'integrity="{escape(build.integrity[build.entry])}"></script>',
     ]
-    lines = ["<!doctype html>", '<html lang="en">', "<head>", *head, "</head>", "<body>", *body, "</body>", "</html>"]
+    lines = ["<!doctype html>", "<html>", "<head>", *head, "</head>", "<body>", *body, "</body>", "</html>"]
     return "\n".join(lines) + "\n"
 
 
@@ -288,6 +288,6 @@ def render_refusal(title: str, message: str, code: str | None = None) -> str:
     ]
     if code is not None:
         head.append(f'<meta name="{REFUSAL_CODE_META}" content="{escape(code)}">')
-    body = [f"<h1>{escape(title)}</h1>", f"<p>{escape(message)}</p>"]
-    lines = ["<!doctype html>", '<html lang="en">', "<head>", *head, "</head>", "<body>", *body, "</body>", "</html>"]
+    body = [f'<h1 dir="auto">{escape(title)}</h1>', f'<p dir="auto">{escape(message)}</p>']
+    lines = ["<!doctype html>", "<html>", "<head>", *head, "</head>", "<body>", *body, "</body>", "</html>"]
     return "\n".join(lines) + "\n"

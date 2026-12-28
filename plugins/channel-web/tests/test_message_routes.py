@@ -840,6 +840,7 @@ def _seed_form(
     schema: dict | None = None,
     message: str = "Fill this in",
     form_tag: str | None = None,
+    time_zone: str | None = None,
 ) -> None:
     """Seed one form token record exactly as the notify path writes it."""
     fake.store[f"channel:web:form:{token}"] = json.dumps(
@@ -849,6 +850,7 @@ def _seed_form(
             "schema": schema or _ROUTE_FORM_SCHEMA,
             "message": message,
             "form_tag": form_tag,
+            "time_zone": time_zone,
         }
     )
 
@@ -895,6 +897,25 @@ async def test_forms_bridges_values_with_rendered_text_and_appends_inbound(
     assert len(call["provider_message_id"]) == 32
     payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload == {"id": "turn-77", "direction": "in", "text": "Name: Ada\nage: 42", "ts": payload["ts"]}
+
+
+async def test_forms_write_a_time_and_its_text_in_the_one_spelling(web_env, stub_app, registered_session: FakeRedis):
+    stub_app.conversations.accept_result = "turn-77"
+    schema = {
+        "type": "object",
+        "properties": {
+            "at": {"type": "string", "format": "time", "title": "At"},
+            "when": {"type": "string", "format": "date-time", "title": "When"},
+        },
+    }
+    _seed_form(registered_session, schema=schema, time_zone="Europe/Paris")
+
+    resp = await _handler(stub_app, _FORMS)(_form_request(values={"at": "9:30", "when": "2026-07-01T09:30"}))
+
+    assert resp.status_code == 200
+    call = stub_app.conversations.accept_calls[0]
+    assert call["form"] == {"at": "09:30", "when": "2026-07-01T09:30:00+02:00"}
+    assert call["text"] == "At: 09:30\nWhen: 2026-07-01T09:30:00+02:00"
 
 
 async def test_forms_round_trip_the_stored_form_tag_to_accept(web_env, stub_app, registered_session: FakeRedis):
