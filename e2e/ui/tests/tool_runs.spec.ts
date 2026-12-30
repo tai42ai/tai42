@@ -9,10 +9,9 @@
  * reaches `Succeeded` with the baked result, and the same-origin API agrees. The
  * loud negative launches `e2e_fail`, whose run surfaces its error verbatim.
  */
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, seedCredential, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:tool_runs', 'probe-tools') }, () => {
   test('launch a background e2e_echo run; UI detail terminal + API record agree', async ({

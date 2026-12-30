@@ -11,7 +11,7 @@ file and returns the text spoken in it.
 The tool acts as an ElevenLabs account: the plugin ships the connector `elevenlabs`, one way
 to connect — paste an ElevenLabs API key — and each tool call receives the caller's own
 connection of it, else the deployment's shared one
-(`tai connections connect elevenlabs --way api_key --field api_key=...`). A call with no
+(`tai connections connect elevenlabs --way api_key --field-file api_key=key.txt`). A call with no
 connection to act as is refused before any request is made. A key restricted to some
 endpoints must allow speech to text.
 

@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from tai42_contract.backend.callback import CallbackSchema
+from tai42_contract.errors import ErrorKind
 
 
 class TaskWaitTimeoutError(TimeoutError):
@@ -21,6 +22,15 @@ class TaskWaitTimeoutError(TimeoutError):
     Its own class, so a job that itself failed with a ``TimeoutError`` is never read as an
     unfinished one.
     """
+
+
+class TaskRunCutError(RuntimeError):
+    """Raised by :meth:`TaskDoor.wait` when the job's run was cut: its worker died or was stopped inside it.
+
+    Whether the job's tool ran, and how far, is not known.
+    """
+
+    __tai_error_kind__ = ErrorKind.UNAVAILABLE
 
 
 class TaskDoor[HandleT](Protocol):
@@ -65,7 +75,8 @@ class TaskDoor[HandleT](Protocol):
     async def wait(self, handle: HandleT, timeout: float) -> Any:
         """Wait up to ``timeout`` seconds for the job to finish and return its result.
 
-        A failed job raises its failure as the vendor retains it. A job still unfinished at
-        ``timeout`` raises :class:`TaskWaitTimeoutError`; the job itself is left running.
+        A failed job raises its failure as the vendor retains it, and one whose run was cut raises
+        :class:`TaskRunCutError`. A job still unfinished at ``timeout`` raises
+        :class:`TaskWaitTimeoutError`; the job itself is left running.
         """
         ...

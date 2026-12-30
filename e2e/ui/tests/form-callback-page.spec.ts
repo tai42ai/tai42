@@ -27,11 +27,10 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
   /** Where the page shots land: `SHOTS_OUT` when set, else a gitignored dir beside the tests. */

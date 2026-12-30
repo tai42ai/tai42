@@ -153,7 +153,7 @@ class RedisAdmin:
         self._probe.rpush(f"e2e:gate:{key}", "1")
 
     def count(self, key: str) -> int:
-        """How many calls the ``e2e_fail_until`` probes counted under ``key`` (logical DB 0)."""
+        """How many calls the ``e2e_fail_until`` probe counted under ``key`` (logical DB 0)."""
         value = self._probe.get(f"e2e:count:{key}")
         return 0 if value is None else int(cast(str, value))
 

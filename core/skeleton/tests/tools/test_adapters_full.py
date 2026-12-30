@@ -34,6 +34,7 @@ from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.utils.data.argument_schema import ArgumentSchema
 from tai42_kit.utils.unset import UNSET
 
+from tai42_skeleton.connectors.structured_errors import extract_connector_error_payload
 from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.tools.adapters.input_root import input_root
 from tai42_skeleton.tools.adapters.lc_tool_to_func import lc_tool_to_func
@@ -45,6 +46,8 @@ from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     mcp_tool_call_wrapper,
     mcp_tool_to_func,
 )
+
+from .._fakes.refused_credential import refused_call
 
 _CLIENT = "tai42_skeleton.tools.adapters.mcp_tool_to_func.FastMCPClient"
 CONN = "11111111-1111-1111-1111-111111111111"
@@ -415,14 +418,14 @@ def provider_g():
     registry.reset_registry()
 
 
-def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
-    # Managed OAuth entry: a first ``token_expired`` sentinel drives the
-    # force-refresh + retry-once branch of the managed-credential seam.
+def test_wrapper_managed_call_refused_with_a_401_force_refreshes_and_is_sent_once(provider_g):
+    # Managed OAuth entry: a call refused with a 401 drives the forced refresh of
+    # the managed-credential seam, which sends nothing beside the call.
     from unittest.mock import AsyncMock
 
     from tai42_contract.connectors.models import ConnectorRef
 
-    from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX, ManagedAuth
+    from tai42_skeleton.connectors.token_injection import ManagedAuth
 
     managed = TaiMCPConfig(
         title="srv",
@@ -430,14 +433,8 @@ def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
         managed=ConnectorRef(connector_id="g", sub_service="m"),
     )
 
-    expired = mcp.types.CallToolResult(
-        content=[mcp.types.TextContent(type="text", text=f'{CONNECTOR_ERROR_PREFIX}{{"code": "token_expired"}}')],
-        isError=True,
-    )
-
-    class _RetryClient:
+    class _RefusingClient:
         def __init__(self):
-            self._responses = [expired, _ok_result()]
             self.calls = 0
 
         def current(self, *, config):
@@ -454,13 +451,13 @@ def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
                 @staticmethod
                 async def call_tool_mcp(name, arguments, meta=None, timeout=None):
                     outer.calls += 1
-                    return outer._responses.pop(0)
+                    raise refused_call()
 
             return _S()
 
-    client = _RetryClient()
+    client = _RefusingClient()
     resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN, access_token="t1"))
-    refresher = AsyncMock(return_value=ManagedAuth(connection_id=CONN, access_token="t2"))
+    refresher = AsyncMock(return_value=None)
 
     async def go():
         with (
@@ -476,15 +473,16 @@ def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
                 advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
             )
 
-    out = asyncio.run(go())
-    assert out == {"result": "done"}
-    assert client.calls == 2  # original + one retry
+    payload = extract_connector_error_payload(asyncio.run(go()))
+    assert payload is not None
+    assert payload["code"] == "auth_expired"
+    assert client.calls == 1
     refresher.assert_awaited_once()
 
 
-def test_wrapper_managed_no_expiry_skips_retry(provider_g):
+def test_wrapper_managed_no_expiry_skips_the_refresh(provider_g):
     # Managed OAuth entry whose first call succeeds: no "token expired" outcome,
-    # so the seam's refresh-and-retry branch is skipped.
+    # so the seam's refresh is skipped.
     from unittest.mock import AsyncMock
 
     from tai42_contract.connectors.models import ConnectorRef
@@ -806,20 +804,15 @@ def test_lc_tool_makes_a_generated_default_anew_on_every_call():
     assert func(request_id="r")["request_id"] == "r"
 
 
-def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside_it(provider_g):
-    # A 401 on the first request is the seam's: one forced refresh and one retry, inside the same
-    # dispatch. That retry finding its session gone is the reconnect's: the whole dispatch runs once more,
-    # resolving the credential again. Neither retry is taken twice.
-    import httpx
+def test_a_renewed_sign_in_is_sent_by_the_next_call_which_closes_the_superseded_session(provider_g):
+    # A 401 is the seam's: one forced refresh and no request beside the call. The next call resolves the
+    # credential again and sends the renewed token.
     from tai42_contract.connectors.models import ConnectorRef
-    from tai42_contract.errors import ClientRequestNotRunError
 
     from tai42_skeleton.connectors.token_injection import ManagedAuth
 
     events: list[str] = []
-    request = httpx.Request("POST", "http://x/mcp")
-    refused = httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
-    outcomes: list = [refused, ClientRequestNotRunError("gone"), _ok_result()]
+    outcomes: list = [refused_call(), _ok_result()]
     managed = TaiMCPConfig(
         title="srv",
         config=MCPConfig(type="http", url="http://x/mcp", headers={}),
@@ -859,7 +852,15 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
 
     async def refresh(config, served, failed_access_token):
         events.append(f"refresh fenced on {failed_access_token}")
-        return ManagedAuth(connection_id=CONN, access_token="fresh")
+
+    async def call():
+        return await mcp_tool_call_wrapper(
+            managed,
+            "lookup",
+            _build_input_model(_FakeTool(), 50),
+            {"q": "x"},
+            advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
+        )
 
     async def go():
         with (
@@ -867,21 +868,16 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
             patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolve),
             patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresh),
         ):
-            return await mcp_tool_call_wrapper(
-                managed,
-                "lookup",
-                _build_input_model(_FakeTool(), 50),
-                {"q": "x"},
-                advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
-            )
+            return await call(), await call()
 
-    assert asyncio.run(go()) == {"result": "done"}
+    expired, answered = asyncio.run(go())
+    assert expired.isError is True
+    assert answered == {"result": "done"}
     assert events == [
         "resolve",
         "call Bearer stale",
         "refresh fenced on stale",
-        "call Bearer fresh",
-        "close",  # the superseded session, evicted whatever the retry answered
         "resolve",
         "call Bearer fresh",
+        "close",  # the superseded session
     ]

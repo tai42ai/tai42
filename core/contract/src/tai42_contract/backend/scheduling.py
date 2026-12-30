@@ -30,6 +30,7 @@ from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, Ownership
 from tai42_contract.record_target import NON_TOOL_TARGET_NOUNS, refuse_another_targets_members
 from tai42_contract.sessions.inputs import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
+from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 SCHEDULE_LIST_TOOL: Final = "backend_list_schedules"
 SCHEDULE_GET_TOOL: Final = "backend_get_schedule"
@@ -268,11 +269,12 @@ class ScheduleCreate(ParkableDoorMixin):
 
     A ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's
     alone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like
-    any argument — and the four :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's
-    kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr``
-    builds the started run's extras), each evaluated over the fired tool's arguments with the run's
-    parked interactions bound as ``$parked``. A ``session`` or ``agent`` target takes ``input``, the
-    input each fire delivers, required, and ``start_expr`` alone.
+    any argument — ``retry``, the choice each fire's call is made at, and the four
+    :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` /
+    ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds the started run's
+    extras), each evaluated over the fired tool's arguments with the run's parked interactions bound as
+    ``$parked``. A ``session`` or ``agent`` target takes ``input``, the input each fire delivers,
+    required, and ``start_expr`` alone.
 
     ``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each
     fire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and
@@ -288,6 +290,7 @@ class ScheduleCreate(ParkableDoorMixin):
     target_name: str = Field(min_length=1, description="The base tool, the session's id or the agent template's name.")
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
     input: SessionInput | None = Field(default=None, description="The input each fire delivers to a session or agent.")
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
     cadence: ScheduleCadence | None = Field(default=None, description="The cadence; none fires the target once now.")
     schedule_name: str | None = Field(default=None, min_length=1)
     runs_as: str | None = Field(
@@ -312,7 +315,13 @@ class ScheduleCreate(ParkableDoorMixin):
         if self.target_kind == "tool" and self.target_name.endswith(SCHEDULE_BRANCH_SUFFIX):
             raise ValueError("target_name names a schedule vehicle; pass the base tool and a cadence")
         refuse_another_targets_members(
-            record, self, self.target_kind, shaped="run", tool_kwargs=self.tool_kwargs, session_input=self.input
+            record,
+            self,
+            self.target_kind,
+            shaped="run",
+            retry=self.retry,
+            tool_kwargs=self.tool_kwargs,
+            session_input=self.input,
         )
         if self.target_kind != "tool" and self.input is None:
             raise ValueError(f"{record} targets {NON_TOOL_TARGET_NOUNS[self.target_kind]}; it needs an input")

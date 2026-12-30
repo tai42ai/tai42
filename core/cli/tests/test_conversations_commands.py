@@ -181,6 +181,30 @@ def test_conversations_create_sends_the_connection_alone(monkeypatch: pytest.Mon
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize(
+    ("options", "sent"),
+    [
+        (["--target-kind", "tool", "--retry", "not_known"], {"retry": "not_known"}),
+        (["--target-kind", "agent", "--retry", "never"], {"retry": "never"}),
+        (["--target-kind", "tool"], {}),
+    ],
+    ids=["given", "left-to-the-server-to-refuse", "not-given"],
+)
+def test_conversations_create_sends_the_retry_choice_where_it_is_given(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], sent: dict[str, str]
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return data_response({"created": True})
+
+    route = ["conversations", "create", "chat", "--door", "api:conversations-messages", "--target-name", "relay"]
+    result = run_cli(monkeypatch, handler, [*route, *options])
+    assert result.exit_code == 0, result.output
+    assert {name: value for name, value in bodies[0].items() if name == "retry"} == sent
+
+
 def test_conversations_list_shows_the_connection_beside_the_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         item = {"route_name": "chat", "connection_id": "conn-1", "our_identity": "+15550001111"}

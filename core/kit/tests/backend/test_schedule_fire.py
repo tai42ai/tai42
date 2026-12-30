@@ -18,6 +18,7 @@ from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_fire import ScheduleExpressionError
@@ -45,6 +46,7 @@ class _FakeTools:
         offload_sync: bool = False,
         extras: Any = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> Any:
         self.calls.append(
             SimpleNamespace(
@@ -82,6 +84,7 @@ async def test_fire_schedule_door_hands_the_fire_to_its_tool_through_the_hand_ov
         state_binding=None,
         binding_owner=None,
         contract=None,
+        retry=RetryLevel.NEVER_REACHED,
         receives_outcome=True,
     )
     assert outcome.kind == "result"
@@ -110,6 +113,7 @@ async def test_only_a_fire_no_live_receiver_reads_has_a_failed_call_s_result_rai
         state_binding=None,
         binding_owner=None,
         contract=None,
+        retry=RetryLevel.NEVER_REACHED,
         receives_outcome=receives_outcome,
     )
     assert [run.raise_failed_result for run in app.tools.calls] == [not receives_outcome]
@@ -125,6 +129,7 @@ async def test_fire_schedule_door_start_expr_replaces_kwargs(app: _FakeApp) -> N
         state_binding=None,
         binding_owner=None,
         contract=contract,
+        retry=RetryLevel.NEVER_REACHED,
         receives_outcome=False,
     )
     assert app.tools.calls[0].arguments == {"greeting": "hi"}
@@ -149,6 +154,7 @@ async def test_fire_schedule_door_binds_parked_with_no_null_keys(app: _FakeApp) 
         state_binding=None,
         binding_owner=None,
         contract=contract,
+        retry=RetryLevel.NEVER_REACHED,
         receives_outcome=False,
     )
     assert app.tools.calls[0].arguments == {"nulls": []}
@@ -171,6 +177,7 @@ async def test_a_schedule_s_own_failing_expression_is_the_schedule_s_failure_wit
             state_binding=None,
             binding_owner=None,
             contract=contract,
+            retry=RetryLevel.NEVER_REACHED,
             receives_outcome=True,
         )
     assert error_kind(caught.value) is ErrorKind.BAD_INPUT
@@ -192,6 +199,7 @@ async def test_a_tool_s_own_failing_expression_propagates_as_the_tool_raised_it(
             state_binding=None,
             binding_owner=None,
             contract=None,
+            retry=RetryLevel.NEVER_REACHED,
             receives_outcome=True,
         )
 
@@ -210,6 +218,7 @@ async def _fire_tool(binding_owner: str | None, contract: ParkableDoorMixin | No
         state_binding=None,
         binding_owner=binding_owner,
         contract=contract,
+        retry=RetryLevel.NEVER_REACHED,
         receives_outcome=True,
     )
 

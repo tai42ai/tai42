@@ -38,6 +38,7 @@ from tai42_contract.sandbox import (
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplate, AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import database_settings
@@ -318,10 +319,10 @@ class SessionWorld:
         return record.state
 
     async def opened(self, **body: Any) -> str:
-        """A session of the world's template, opened to its ``session.opened``."""
+        """A session of the world's template, or of the ``agent`` given, opened to its ``session.opened``."""
         from tai42_skeleton.operations.sessions import open_session
 
-        view = await open_session(agent=self.agent, **body)
+        view = await open_session(**{"agent": self.agent, **body})
         assert view["state"] == "opening"
         await self.until_event(view["id"], "session.opened")
         return str(view["id"])
@@ -329,6 +330,11 @@ class SessionWorld:
     async def agent_naming(self, *tools: str) -> str:
         """A template of the world's kind naming ``tools``, its sessions deleted with the world's; its name."""
         return await self._agent(tools=list(tools))
+
+    async def agent_retrying(self, retry: RetryLevel) -> str:
+        """A template of the world's kind whose tools are called at ``retry``, deleted as :meth:`agent_naming`'s; its
+        name."""
+        return await self._agent(retry=retry)
 
     async def agent_under(self, profile: str) -> str:
         """A template of the world's kind under the sandbox ``profile``, deleted as :meth:`agent_naming`'s; its name."""
@@ -464,9 +470,10 @@ class SessionWorld:
         self.kind.start_raises = "engine down"
         return session_id
 
-    async def opened_with_an_engine_turn(self) -> tuple[str, TurnRuntime]:
-        """A session held running with an engine-originated turn open on frame ``fe1``: its id and the turn."""
-        session_id = await self.opened(keep_running=True)
+    async def opened_with_an_engine_turn(self, **body: Any) -> tuple[str, TurnRuntime]:
+        """A session, opened as :meth:`opened`, held running with an engine-originated turn open on frame ``fe1``: its
+        id and the turn."""
+        session_id = await self.opened(keep_running=True, **body)
         return session_id, await self.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
     async def turn_held(self, session_id: str, text: str, *, turn: int = 1) -> None:

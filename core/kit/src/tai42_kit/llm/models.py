@@ -24,9 +24,11 @@ from collections.abc import Callable, Mapping
 from functools import cached_property
 from typing import Any, Final
 
+from langchain_core.exceptions import ModelConnectionError, ModelTimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
+from tai42_contract.errors import ErrorKind, register_error_kind
 from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import (
@@ -60,6 +62,10 @@ from tai42_kit.utils.data.json_schema_util import (
     iter_schema_nodes,
     native_representability_reason,
 )
+
+# Kinds alone, no transport mark: a provider is a service the call names, no transport of the platform's.
+register_error_kind(ModelConnectionError, ErrorKind.UNAVAILABLE)
+register_error_kind(ModelTimeoutError, ErrorKind.TIMED_OUT)
 
 
 class ToolNameTooLongError(ValueError):

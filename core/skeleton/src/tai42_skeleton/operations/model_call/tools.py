@@ -19,7 +19,7 @@ from langchain_core.tools import StructuredTool, ToolException
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import NestedParkOwnershipError, SuspendedInteraction
 from tai42_contract.presets import PresetSpec
-from tai42_contract.tools import ClientTool
+from tai42_contract.tools import ClientTool, RetryLevel
 from tai42_kit.interactions.park_adoption import resolve_park_adoption
 from tai42_kit.llm.platform_tools import (
     ToolCall,
@@ -79,8 +79,8 @@ def _client_call(clients: dict[str, ClientTool], questions: DriveQuestions) -> T
     return call
 
 
-async def model_tools(tools: ToolsReach | None, presets: Sequence[PresetSpec]) -> ModelTools:
-    """The handles of a call's ``tools`` and ``presets`` for the identity bound now.
+async def model_tools(tools: ToolsReach | None, presets: Sequence[PresetSpec], retry: RetryLevel) -> ModelTools:
+    """The handles of a call's ``tools`` and ``presets`` for the identity bound now, each called at ``retry``.
 
     A name the call gives that it may not use is refused as its dispatch is; a tool only an administrator runs is
     left out of the reach of any other.
@@ -90,7 +90,8 @@ async def model_tools(tools: ToolsReach | None, presets: Sequence[PresetSpec]) -
     await refuse_unreached(instance.app, [name for name in named if name not in reach])
     bases = sorted({preset.base_tool for preset in presets} - set(reach))
     wanted = [*reach, *bases]
-    clients = {handle.name: handle for handle in await tai42_app.tools.get_client_tools(wanted)} if wanted else {}
+    bound = await tai42_app.tools.get_client_tools(wanted, retry=retry) if wanted else []
+    clients = {handle.name: handle for handle in bound}
     questions = DriveQuestions()
     call = _client_call(clients, questions)
     handles: list[StructuredTool] = []

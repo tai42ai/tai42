@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import inspect
 import json
 from collections.abc import Callable, Iterator
@@ -21,14 +23,27 @@ from tai42_contract.backend import (
     CallbackSchema,
     IntervalCadence,
     ScheduleOwnership,
+    TaskRunCutError,
     TaskWaitTimeoutError,
     UnsupportedScheduleError,
 )
+from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.secrets import SecretValue
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY
-from tai42_contract.tools import ComposedToolRef, RunDelivery, run_delivery
+from tai42_contract.tools import (
+    ComposedToolRef,
+    FailureState,
+    RetryLevel,
+    RunDelivery,
+    failure_state,
+    failure_state_scope,
+    note_person_waited,
+    person_wait_scope,
+    raised_state,
+    run_delivery,
+)
 
 from tai42_kit.backend import (
     ASYNC_TASK_EXTENSION,
@@ -39,6 +54,7 @@ from tai42_kit.backend import (
 )
 from tai42_kit.backend.job_arguments import JobArgumentError
 from tai42_kit.backend.job_context import running_job
+from tai42_kit.backend.job_run import run_dispatched_tool
 from tai42_kit.utils.data import json_schema_to_pydantic_model
 from tai42_kit.utils.schedule_subject import (
     FOLLOW_UP_ARG,
@@ -313,6 +329,42 @@ async def test_the_sync_branch_names_the_task_left_running_at_its_timeout(
         await branch(SYNC_TASK_EXTENSION)(3)
     assert str(excinfo.value) == (f"Task task-0 did not complete within {timeout} seconds; it may still be running.")
     assert not isinstance(excinfo.value, TaskWaitTimeoutError)
+    assert error_kind(excinfo.value) is ErrorKind.TIMED_OUT
+
+
+async def test_the_sync_branch_of_a_cut_job_leaves_it_not_known_whether_the_tool_ran(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    door.error = TaskRunCutError("the worker died")
+    with failure_state_scope():
+        with pytest.raises(TaskRunCutError) as excinfo:
+            await branch(SYNC_TASK_EXTENSION)(3)
+        assert failure_state() is None
+    state = raised_state(excinfo.value)
+    assert (state, is_transport_error(excinfo.value)) == (FailureState.NOT_KNOWN, False)
+    assert RetryLevel.NOT_KNOWN.admits(state)
+    assert not RetryLevel.NEVER_REACHED.admits(state)
+
+
+@pytest.mark.parametrize("extension", [SYNC_TASK_EXTENSION, ASYNC_TASK_EXTENSION])
+async def test_a_job_whose_queueing_failed_may_have_been_queued(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor, extension: str
+) -> None:
+    door.submit_error = RuntimeError("the queue gave no reply")
+    with failure_state_scope():
+        with pytest.raises(RuntimeError, match=r"^the queue gave no reply$"):
+            await branch(extension)(3)
+        assert failure_state() is FailureState.NOT_KNOWN
+
+
+async def test_a_job_refused_before_it_is_queued_has_no_state_noted(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    with failure_state_scope():
+        with pytest.raises(JobArgumentError):
+            await branch(SYNC_TASK_EXTENSION)(SecretValue(3))
+        assert failure_state() is None
+    assert door.submitted == []
 
 
 async def test_the_sync_branch_raises_a_jobs_own_failure_as_it_is(
@@ -331,6 +383,84 @@ async def test_the_sync_branch_answers_a_jobs_error_result_as_the_error_result_i
     failed = CallToolResult(content=[TextContent(type="text", text="no such page")], isError=True)
     door.result = failed.model_dump(mode="json", by_alias=True)
     assert await branch(SYNC_TASK_EXTENSION)(3) == failed
+
+
+@pytest.mark.parametrize("waited", [True, False])
+@pytest.mark.parametrize(
+    ("error", "raises"),
+    [
+        (RuntimeError("the tool failed"), RuntimeError),
+        (TaskRunCutError("the worker died"), TaskRunCutError),
+        (TaskWaitTimeoutError("still running"), TimeoutError),
+    ],
+    ids=["failed", "cut", "unfinished"],
+)
+async def test_the_call_of_a_job_that_waited_for_a_person_waited_for_one(
+    app: BranchApp,
+    branch: Callable[..., Callable[..., Any]],
+    door: FakeTaskDoor,
+    error: Exception,
+    raises: type[Exception],
+    waited: bool,
+) -> None:
+    door.error = error
+    app.interactions.waited_keys = {"job:task-0" if waited else "job:task-1": 600}
+    with person_wait_scope() as wait, pytest.raises(raises):
+        await branch(SYNC_TASK_EXTENSION)(3)
+    assert wait.waited is waited
+
+
+async def test_the_call_of_a_job_that_waited_for_a_person_waited_for_one_where_its_result_is_an_error(
+    app: BranchApp, branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    failed = CallToolResult(content=[TextContent(type="text", text="no such page")], isError=True)
+    door.result = failed.model_dump(mode="json", by_alias=True)
+    app.interactions.waited_keys = {"job:task-0": 600}
+    with person_wait_scope() as wait:
+        assert await branch(SYNC_TASK_EXTENSION)(3) == failed
+    assert wait.waited
+
+
+async def test_a_failed_job_whose_wait_for_a_person_cannot_be_read_may_have_waited(
+    app: BranchApp,
+    branch: Callable[..., Callable[..., Any]],
+    door: FakeTaskDoor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unread(key: str) -> bool:
+        raise ConnectionError("the store gave no reply")
+
+    monkeypatch.setattr(app.interactions, "waited_under", unread)
+    door.error = RuntimeError("the tool failed")
+    with person_wait_scope() as wait, pytest.raises(ConnectionError) as excinfo:
+        await branch(SYNC_TASK_EXTENSION)(3)
+    assert wait.waited
+    assert excinfo.value.__context__ is door.error
+
+
+@pytest.mark.parametrize("waits", [True, False])
+async def test_the_call_of_a_job_whose_tool_waited_for_a_person_and_failed_waited_for_one(
+    app: BranchApp,
+    branch: Callable[..., Callable[..., Any]],
+    door: FakeTaskDoor,
+    monkeypatch: pytest.MonkeyPatch,
+    waits: bool,
+) -> None:
+    async def tool(_name: str, _kwargs: dict[str, Any]) -> None:
+        if waits:
+            await note_person_waited()
+        raise RuntimeError("the tool failed")
+
+    async def run_as_a_worker_does(handle: int, timeout: float) -> Any:
+        job = dict(door.submitted[handle].kwargs)
+        run = run_dispatched_tool(job, job_id=door.task_id(handle), settings=BranchSettings())
+        return await asyncio.create_task(run, context=contextvars.Context())
+
+    app.tools.reply = tool
+    monkeypatch.setattr(door, "wait", run_as_a_worker_does)
+    with person_wait_scope() as wait, pytest.raises(RuntimeError, match=r"^the tool failed$"):
+        await branch(SYNC_TASK_EXTENSION)(3)
+    assert wait.waited is waits
 
 
 async def test_the_sync_branch_refuses_inside_a_job_and_queues_nothing(

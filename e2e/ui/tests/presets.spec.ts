@@ -6,7 +6,7 @@
  * owns, a viewer session reads a preset shared with it with the no-grant line in place of
  * "New version". A preset whose name a tool took shows why and is freed by its rename.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -19,7 +19,6 @@ import {
   uniq,
   waitForReloadSettle,
 } from './helpers';
-import { test } from './test';
 import { pickTool } from './pickers';
 
 test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, () => {

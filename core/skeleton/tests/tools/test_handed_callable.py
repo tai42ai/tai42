@@ -8,13 +8,18 @@ import inspect
 from typing import Any
 
 import pytest
+from fastmcp import FastMCP
+from tai42_contract.tools import FailureState, failure_state, failure_state_scope, note_failure_state, raised_state
 from tai42_kit.utils.lc import resolved_type_hints
 from tests.tools._handed_returns import COROUTINE_FUNCTIONS, FAILURES, OBJECTS, RETURNS
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.handed_callable import handed_callable
+from tai42_skeleton.tools.binding.in_process_run import in_process_body
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+from .._fakes.function_tool import function_tool_running
 from .._fakes.mcp_surface import clean_server
 
 pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__, "door_context", "as_the_platform")
@@ -156,3 +161,47 @@ def test_an_object_that_wraps_a_function_is_handed_with_the_types_of_that_functi
     handed = handed_callable(_Decorated(_times))
 
     assert handed.__annotations__ == {"number": int, "factor": int, "return": dict[str, int]}
+
+
+def _refused(state: FailureState) -> None:
+    note_failure_state(state)
+    raise RuntimeError("it broke")
+
+
+async def _refused_async(state: FailureState) -> None:
+    _refused(state)
+
+
+@pytest.mark.parametrize("tool", [_refused, _refused_async])
+@pytest.mark.parametrize(
+    ("noted", "known"),
+    [
+        (FailureState.NEVER_REACHED, FailureState.NOT_KNOWN),
+        (FailureState.NOT_KNOWN, FailureState.NOT_KNOWN),
+        (FailureState.RAN, FailureState.RAN),
+    ],
+)
+async def test_a_tool_never_reached_by_its_extension_leaves_the_extension_s_call_not_known(
+    tool: Any, noted: FailureState, known: FailureState
+) -> None:
+    async def extension() -> None:
+        returned = handed_callable(tool)(noted)
+        if inspect.isawaitable(returned):
+            await returned
+
+    with failure_state_scope():
+        with pytest.raises(RuntimeError, match="it broke"):
+            await extension()
+        assert failure_state() is known
+
+
+async def test_a_tool_whose_arguments_are_refused_leaves_the_extension_s_call_run() -> None:
+    body = in_process_body("_times", function_tool_running(_times), FastMCP("test"))
+
+    async def tool() -> Any:
+        return await body({"number": "one", "factor": 2})
+
+    with failure_state_scope():
+        with pytest.raises(ToolArgumentsRefusedError) as refused:
+            await handed_callable(tool)()
+        assert (failure_state(), raised_state(refused.value)) == (None, FailureState.RAN)

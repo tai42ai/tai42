@@ -181,8 +181,8 @@ async def test_a_failed_committed_marker_still_records_the_resume(
         await operator(monkeypatch, manager).retry_hook_run(run_id)
 
 
-@pytest.mark.parametrize(("fail_times", "left"), [(99, 1), (2, 0)])
-async def test_a_tool_retry_policy_retries_inside_the_one_attempt(
+@pytest.mark.parametrize(("fail_times", "left"), [(99, 1), (1, 0)])
+async def test_a_tool_never_reached_is_called_once_more_inside_the_one_attempt(
     fail_times, left, backend, real_world, hook_runs, clock
 ) -> None:
     from tests.hooks.runs import _retry_tool
@@ -194,7 +194,7 @@ async def test_a_tool_retry_policy_retries_inside_the_one_attempt(
     [run_id] = (await manager.on_event("t", {"f": fail_times})).run_ids
     await hook_runs.drain()
 
-    assert len(_retry_tool.calls) == 3
+    assert len(_retry_tool.calls) == 2
     runs = await all_runs(manager)
     assert len(runs) == left
     if left:

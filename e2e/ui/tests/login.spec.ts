@@ -20,11 +20,10 @@
  * Every string and role/label matches the login page as built: the setup copy lives in the
  * page's `SETUP_COPY`, the sign-in form is the accounts provider's `Sign in` method.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { SETUP_TOKEN, SETUP_URL } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('second-stack') }, () => {
   // Drive the unseeded setup stack, not the seeded one the other specs share.

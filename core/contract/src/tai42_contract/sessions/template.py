@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.sandbox.models import PreparedEnvironmentPackages
 from tai42_contract.sessions.stored_folder import StoredFolder
+from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 #: The versioned-document store's kind of a template.
 AGENT_TEMPLATE_DOCUMENT_KIND: Final = "agent"
@@ -50,10 +51,11 @@ class AgentTemplateBody(BaseModel):
     ``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders
     its kind reads by ``name``.
 
-    ``tools`` absent is the deployment default; ``sandbox_profile``, a profile's name, absent
-    is the deployment's default profile; ``retention_seconds``, how long an ended session stays before it
-    is removed, absent is the deployment's. The rules each field's value meets past its type and bound
-    are the platform's refusals at a save, not this model's.
+    ``tools`` absent is the deployment default; ``retry`` is the choice every tool call of the agent is
+    made at; ``sandbox_profile``, a profile's name, absent is the deployment's default profile;
+    ``retention_seconds``, how long an ended session stays before it is removed, absent is the
+    deployment's. The rules each field's value meets past its type and bound are the platform's refusals
+    at a save, not this model's.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -64,6 +66,7 @@ class AgentTemplateBody(BaseModel):
     skills: list[StoredFolder] = Field(default_factory=list[StoredFolder])
     kind_folders: list[StoredFolder] = Field(default_factory=list[StoredFolder])
     tools: TemplateTools | None = None
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
     sandbox_profile: str | None = None
     keep_running: bool = False
     retention_seconds: int | None = Field(default=None, gt=0)

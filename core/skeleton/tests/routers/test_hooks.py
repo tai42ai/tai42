@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.hooks import HOOK_KIND, HookParams, TopicVerifierBinding
 from tai42_contract.ownership import RecordDisabledError
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
@@ -309,6 +310,19 @@ async def test_register_hook_validates_and_registers(
     assert response_data(response) == {"registered": True, "name": "c"}
     assert len(manager.registered) == 1
     assert manager.registered[0].name == "c"
+
+
+@pytest.mark.parametrize("retry", list(RetryLevel))
+async def test_register_hook_stores_the_body_s_retry_choice(
+    retry: RetryLevel, monkeypatch: pytest.MonkeyPatch, serve_tools: Callable[..., None]
+) -> None:
+    serve_tools("notify")
+    manager = _MgmtManager()
+    monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
+    payload = {"name": "c", "topic": "events", "target_kind": "tool", "target_name": "notify", "runs_as": None}
+    response = await hooks.register_hook(cast(Request, _JsonReq(payload | {"retry": retry.value})))
+    assert response.status_code == 200
+    assert [hook.retry for hook in manager.registered] == [retry]
 
 
 async def test_register_hook_rejects_non_object_body(monkeypatch: pytest.MonkeyPatch) -> None:

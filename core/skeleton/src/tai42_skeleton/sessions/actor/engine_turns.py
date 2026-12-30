@@ -280,7 +280,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
     if refusal is not None:
         raise _NotStartedError(refusal)
     await held.reread()
-    held.turn_binds[number] = TurnBind(door=ENGINE_DOOR.name, identity=identity, reach=reach)
+    held.turn_binds[number] = TurnBind(door=ENGINE_DOOR.name, identity=identity, reach=reach, retry=held.template.retry)
     held.turn = turn
     return number
 

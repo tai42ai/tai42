@@ -189,14 +189,13 @@ async def test_a_reclaim_runs_with_monitoring_off(backend, world, hook_runs, clo
     assert await get_run(manager, run_id) is None
 
 
-async def test_a_start_replayed_after_a_drain_runs_with_monitoring_off(
-    backend, world, tool_runs_store, hook_runs, clock, writer
+async def test_a_start_an_operator_replays_after_a_drain_runs_with_monitoring_off(
+    backend, world, tool_runs_store, hook_runs, clock, monkeypatch, writer
 ) -> None:
     from tai42_skeleton.operations.tool_runs.supervisor import drain_supervisors
 
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
-    world.tools.flagged = {"probe"}
     gate = asyncio.Event()
     seen = _probe(world, gate=gate)
 
@@ -206,9 +205,10 @@ async def test_a_start_replayed_after_a_drain_runs_with_monitoring_off(
             await asyncio.sleep(0)
     await drain_supervisors(reason="the epoch retires")
     await hook_runs.drain()
-    assert (await held_run(manager, run_id)).status == "pending"
+    assert (await held_run(manager, run_id)).status == "failed"
 
     gate.set()
+    await operator(monkeypatch, manager).retry_hook_run(run_id)
     await sweep_tick()
     await hook_runs.drain()
 

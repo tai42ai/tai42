@@ -85,20 +85,21 @@ async def test_a_remote_call_refused_for_its_arguments_fails_the_save_as_bad_inp
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "kind"),
     [
-        McpError(mcp.types.ErrorData(code=408, message="Timed out while waiting for response")),
-        ClientConnectError("connection refused"),
+        (McpError(mcp.types.ErrorData(code=408, message="Timed out while waiting for response")), "timed_out"),
+        (ClientConnectError("connection refused"), "unavailable"),
     ],
     ids=["the call times out", "the server is unreachable"],
 )
-async def test_a_remote_call_that_may_pass_on_a_retry_backs_off(
-    bed: OutboxBed, surface: None, failure: Exception
+async def test_a_remote_call_that_did_not_answer_is_not_sent_again(
+    bed: OutboxBed, surface: None, events: list[tuple[str, Any, Any]], failure: Exception, kind: str
 ) -> None:
     row, _tool = await _run_deferred(bed, failing_mcp_client(failure))
     assert await execute(
-        "SELECT status, attempts, next_attempt_at > clock_timestamp() FROM state_outbox WHERE id = %s", (row,)
-    ) == [("calls", 1, True)]
+        "SELECT status, failed_phase, attempts, next_attempt_at FROM state_outbox WHERE id = %s", (row,)
+    ) == [("failed", "calls", 1, None)]
+    assert events == [("states_outbox_save_failed", "calls", kind)]
 
 
 async def test_a_remote_tools_answer_finishes_the_save(bed: OutboxBed, surface: None) -> None:

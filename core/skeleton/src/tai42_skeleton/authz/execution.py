@@ -401,8 +401,7 @@ async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
     from the current grants — a mid-life de-scope/revocation therefore lands on
     the rebuild. A key with no live policy / disabled / grantless yields ``None``
     so the caller fail-closes loudly rather than substituting a different
-    principal. Shared by the crash-resume re-drive and the HTTP guard's per-request
-    bind — every consumer rebuilds the SAME way, at the same trust level.
+    principal.
 
     A MINTED key rebuilds anchored to its live per-mint fingerprint, an account (a
     session-authenticated human, never minted) to its live per-create anchor, ``""`` for one

@@ -10,6 +10,8 @@ to its own run through this index. One consumer namespace holds, on one Redis:
   to, the answers buffered so far, and any opaque consumer fields;
 * a DRIVE LEASE per step, so exactly one worker drives a completed barrier, with a
   heartbeat and a token-checked release;
+* a BEGUN mark on a step's barrier, written once by the drive about to run the resumed run's first
+  step, so a drive that began is never driven again, whatever became of its holder;
 * a RESOLUTION RECORD per resolved step and a TOMBSTONE in place of every member entry,
   so a lapped redelivery replays what the first drive returned;
 * a RUN-RESOLUTION INDEX per thread (every resolved step and its members), so a kill can
@@ -52,6 +54,7 @@ from tai42_kit.interactions._park_types import (
     BarrierFieldsUnreadError,
     BarrierNotFoundError,
     BufferResult,
+    DriveBegunError,
     DriveInProgressError,
     FieldsRead,
     LeaseLostError,
@@ -99,6 +102,7 @@ __all__ = [
     "BarrierFieldsUnreadError",
     "BarrierNotFoundError",
     "BufferResult",
+    "DriveBegunError",
     "DriveInProgressError",
     "DriveLease",
     "FieldsRead",
@@ -134,8 +138,18 @@ _DEADLINES_FIELD: Final[str] = "deadlines"
 _WAITERS_FIELD: Final[str] = "waiters"
 _UNDER_FIELD: Final[str] = "under"
 _HANDS_ON_FIELD: Final[str] = "hands_on"
+_BEGUN_FIELD: Final[str] = "begun"
 _INDEX_FIELDS: Final[frozenset[str]] = frozenset(
-    {_EXPECTED_FIELD, _DEADLINES_FIELD, _WAITERS_FIELD, _UNDER_FIELD, _HANDS_ON_FIELD, "served", "returned"}
+    {
+        _EXPECTED_FIELD,
+        _DEADLINES_FIELD,
+        _WAITERS_FIELD,
+        _UNDER_FIELD,
+        _HANDS_ON_FIELD,
+        _BEGUN_FIELD,
+        "served",
+        "returned",
+    }
 )
 _OUTPUT_PREFIX: Final[str] = "output:"
 
@@ -391,6 +405,7 @@ class ParkIndex(ResolvedSteps):
             if field.startswith(_OUTPUT_PREFIX)
         }
         fields = {field: value for field, value in raw.items() if not _is_index_field(field)}
+        begun = raw.get(_BEGUN_FIELD)
         return Barrier(
             expected=json.loads(raw[_EXPECTED_FIELD]),
             deadlines=_stored_deadlines(key, raw.get(_DEADLINES_FIELD)),
@@ -399,6 +414,7 @@ class ParkIndex(ResolvedSteps):
             waiters=decode_waiters(key, raw.get(_WAITERS_FIELD)),
             under=raw.get(_UNDER_FIELD) or None,
             hands_on=frozenset(json.loads(raw.get(_HANDS_ON_FIELD) or "[]")),
+            begun=None if begun is None else datetime.fromisoformat(begun),
         )
 
     async def read_waited_step(self, chain_key: str) -> tuple[str, str] | None:

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.channels import ChannelInputError
-from tai42_contract.errors import error_kind
+from tai42_contract.errors import ErrorKind, error_kind
 
 
 def _explicit_retry_verdict(exc: BaseException) -> bool | None:
@@ -59,4 +59,9 @@ def error_span_metadata(exc: BaseException, *, retryable: bool | None) -> dict[s
     return metadata
 
 
-__all__ = ["error_span_metadata"]
+def failed_result_span_metadata(kind: ErrorKind) -> dict[str, Any]:
+    """The failure detail stamped on the span of a last attempt that returned a failed call's result of ``kind``."""
+    return {"error.kind": kind.value, "retryable": False}
+
+
+__all__ = ["error_span_metadata", "failed_result_span_metadata"]

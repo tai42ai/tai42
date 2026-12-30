@@ -10,10 +10,9 @@
  * member (an admin's named owner is kept; a non-admin lists only the keys it owns), and
  * mints the scoped owned key. The browser reads only what the tab draws.
  */
-import { type APIRequestContext, expect, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, createMemberSession, mintKey, seedCredential, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:identity', 'kind:accounts', 'mutable') }, () => {
   /** The member's own id, read from its projection (`GET /api/auth/me`). */

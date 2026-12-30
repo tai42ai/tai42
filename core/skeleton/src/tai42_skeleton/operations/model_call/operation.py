@@ -22,6 +22,7 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import get_chained_resume
 from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.operations import (
@@ -182,6 +183,7 @@ async def model_call(
     instructions: TemplatedText | None = None,
     tools: ToolsReach | None = None,
     presets: list[PresetSpec] | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
     stop_after_tools: StopAfterToolNames = None,
     response_format: TemplatedText | dict[str, Any] | None = None,
     structured_output_retries: StructuredOutputRetries = None,
@@ -202,6 +204,7 @@ async def model_call(
         "instructions": instructions,
         "tools": tools,
         "presets": presets,
+        "retry": retry,
         "stop_after_tools": stop_after_tools,
         "response_format": response_format,
         "structured_output_retries": structured_output_retries,

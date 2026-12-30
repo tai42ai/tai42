@@ -26,6 +26,7 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
@@ -40,7 +41,6 @@ from tai42_skeleton.routers import tool_runs as router
 from tai42_skeleton.routers import tools as tools_router
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools.binding import ToolBinding
-from tai42_skeleton.tools.retry import ToolRetryRegistry
 
 from .._fakes.caller_identity import bound_caller_identity, bound_request_caller_id, caller_identity, executing_as
 from .._fakes.client_ctx import client_ctx_raising
@@ -159,6 +159,29 @@ async def test_submit_returns_202_and_run_id(wired):
     assert resp.status_code == 202
     assert isinstance(response_data(resp)["run_id"], str)
     await _drain()
+
+
+@pytest.mark.parametrize(
+    ("body", "level"),
+    [
+        (b'{"tool_name": "alpha", "retry": "returned_failure"}', RetryLevel.RETURNED_FAILURE),
+        (b'{"tool_name": "alpha"}', RetryLevel.NEVER_REACHED),
+    ],
+)
+async def test_a_submitted_run_runs_at_the_body_s_retry_choice(wired, body, level):
+    tools = wired.install_tools()
+    resp = await router.submit_run(_post(body))
+    assert resp.status_code == 202
+    await _drain()
+    assert tools.retries == [level]
+
+
+async def test_a_submit_with_a_retry_choice_it_does_not_know_is_400_and_records_nothing(wired):
+    wired.install_tools()
+    resp = await router.submit_run(_post(b'{"tool_name": "alpha", "retry": "always"}'))
+    assert resp.status_code == 400
+    assert response_error(resp) == "'retry' must be one of: never, never_reached, not_known, returned_failure"
+    assert await ops.list_tool_runs("alpha") == []
 
 
 async def test_submit_poll_succeeded_round_trip(wired):
@@ -727,9 +750,6 @@ def _real_binding_for(fn) -> ToolBinding:
     app_mock = MagicMock(spec=server_module.TaiMCP)
     # A tool of an item that names no connector: no connection is resolved for it.
     app_mock._manifest.connector_of_module.return_value = None
-    # A mock app answers every property with a Mock; the dispatch seam must see a
-    # REAL empty retry registry (no declarations), never a Mock "policy".
-    app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
@@ -771,8 +791,8 @@ async def _seed(
 
 
 async def test_a_submitted_run_acts_without_its_request_s_sign_in(wired, monkeypatch):
-    # The run outlives the request, so it acts as the identity a run started again after a restart is built as:
-    # the key and its owner, no mark of a request and none of its sign-in details.
+    # The run outlives the request, so it acts as the key and its owner alone: no mark of a
+    # request and none of its sign-in details.
     tools = wired.install_tools()
     acted_as: list[CallerIdentity | None] = []
     run_tool = tools.run_tool
@@ -970,7 +990,7 @@ async def test_submit_parses_subject_to_the_supervisor(wired):
     wired.install_tools()
     captured: list = []
 
-    def _spy(run_id, tool_name, arguments, submit_context):
+    def _spy(run_id, tool_name, arguments, submit_context, retry):
         captured.append(submit_context)
 
     wired.monkeypatch.setattr(supervisor_module, "_spawn_supervisor", _spy)
@@ -993,7 +1013,7 @@ async def test_submit_without_subject_spawns_with_none(wired):
     wired.install_tools()
     captured: list = []
 
-    def _spy(run_id, tool_name, arguments, submit_context):
+    def _spy(run_id, tool_name, arguments, submit_context, retry):
         captured.append(submit_context)
 
     wired.monkeypatch.setattr(supervisor_module, "_spawn_supervisor", _spy)

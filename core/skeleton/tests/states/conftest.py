@@ -45,6 +45,7 @@ import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.app import tai42_app
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
 
@@ -1959,7 +1960,7 @@ def _outbox_record_failure(cur, pg, norm, params):
     elif row["status"] != "running" or row["claimed_by"] != params["claim"]:
         return
     attempts = row["attempts"] + params["inc"]
-    retry = params["transient"] and attempts < params["max"]
+    retry = params["retryable"] and attempts < params["max"]
     row.update(
         attempts=attempts,
         last_error=params["error"],
@@ -2208,15 +2209,18 @@ def unbound_svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> Sta
 
 
 class ProbeKind:
-    """A neutral deferred-call kind: captures its arguments; every apply is recorded, optionally gated."""
+    """A neutral deferred-call kind: captures its arguments; every apply is recorded, optionally gated.
+
+    ``levels`` holds the retry level of each capture."""
 
     def __init__(self) -> None:
         self.applied: list[tuple[dict[str, Any], str]] = []
         self.gate: Any = None
         self.raises: BaseException | None = None
-        self.resume = False
+        self.levels: list[RetryLevel] = []
 
-    async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def capture(self, target: str, arguments: dict[str, Any], *, retry: RetryLevel) -> dict[str, Any]:
+        self.levels.append(retry)
         return {"target": target, "arguments": arguments}
 
     async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
@@ -2225,9 +2229,6 @@ class ProbeKind:
             await park_until(self.gate)
         if self.raises is not None:
             raise self.raises
-
-    async def resumable(self, payload: dict[str, Any]) -> bool:
-        return self.resume
 
 
 @pytest.fixture

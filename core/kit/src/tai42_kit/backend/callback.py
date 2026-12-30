@@ -74,8 +74,7 @@ async def prepare_backend_kwargs(
             kwargs[SCHEDULE_STATE_BINDING_ARG] = state_binding
         # The branch signature declares the create-door-stamped reserved keys so the dispatch
         # validates; makefun materialises any the create door did NOT stamp as ``None``. Drop those
-        # absent Nones so only a real subject / firing identity / door contract rides to the worker's
-        # ``backend_fire`` pop.
+        # absent Nones so only what the door stamped rides to the worker's ``backend_fire`` pop.
         for key in SCHEDULE_STAMPED_DOOR_OPTS:
             if kwargs.get(key) is None:
                 kwargs.pop(key, None)

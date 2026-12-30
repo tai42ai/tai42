@@ -13,6 +13,7 @@ from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend.stored_schedules import schedule_store
 from tai42_kit.backend.testing import (
@@ -51,7 +52,7 @@ async def test_the_lifecycle_is_ready_and_marks_its_fleet_work_span() -> None:
 async def test_a_tool_run_is_recorded_and_answered_through_its_reply() -> None:
     tools = RecordingWorkerTools()
     tools.run_result = "done"
-    assert await tools.run_tool("echo", {"a": 1}, offload_sync=True) == "done"
+    assert await tools.run_tool("echo", {"a": 1}, offload_sync=True, retry=RetryLevel.NEVER) == "done"
     tools.run_error = RuntimeError("tool failed")
     with pytest.raises(RuntimeError, match="tool failed"):
         await tools.run_tool("echo", {})
@@ -62,6 +63,7 @@ async def test_a_tool_run_is_recorded_and_answered_through_its_reply() -> None:
     tools.reply = reply
     assert await tools.run_tool("other", {}) == "other replied"
     assert tools.run_calls == [("echo", {"a": 1}), ("echo", {}), ("other", {})]
+    assert tools.retries == [RetryLevel.NEVER, RetryLevel.NEVER_REACHED, RetryLevel.NEVER_REACHED]
     assert (tools.offloads, tools.detached_seen, tools.bounded_seen) == ([True, False, False], [False] * 3, [False] * 3)
 
 
@@ -108,6 +110,13 @@ async def test_the_record_frames_are_in_force_for_the_block_and_a_follow_up_is_c
     assert interactions.current_record_frames() == outer
     assert [await interactions.claim_follow_up(end) for end in ("a", "a", "b")] == [True, False, True]
     assert interactions.follow_ups_claimed == ["a", "b"]
+
+
+async def test_a_wait_noted_by_a_key_is_read_by_that_key_alone() -> None:
+    interactions = RecordingFireInteractions()
+    await interactions.note_waited_under("one", for_seconds=60)
+    assert interactions.waited_keys == {"one": 60}
+    assert [await interactions.waited_under(key) for key in ("one", "other")] == [True, False]
 
 
 def test_a_delivery_is_authorized_for_the_one_being_made_alone() -> None:

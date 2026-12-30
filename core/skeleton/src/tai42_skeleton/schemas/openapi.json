@@ -94,7 +94,7 @@
       },
       "AgentTemplateBody-Input": {
         "additionalProperties": false,
-        "description": "The fields every version of a template stores.\n\n``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders\nits kind reads by ``name``.\n\n``tools`` absent is the deployment default; ``sandbox_profile``, a profile's name, absent\nis the deployment's default profile; ``retention_seconds``, how long an ended session stays before it\nis removed, absent is the deployment's. The rules each field's value meets past its type and bound\nare the platform's refusals at a save, not this model's.",
+        "description": "The fields every version of a template stores.\n\n``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders\nits kind reads by ``name``.\n\n``tools`` absent is the deployment default; ``retry`` is the choice every tool call of the agent is\nmade at; ``sandbox_profile``, a profile's name, absent is the deployment's default profile;\n``retention_seconds``, how long an ended session stays before it is removed, absent is the\ndeployment's. The rules each field's value meets past its type and bound are the platform's refusals\nat a save, not this model's.",
         "properties": {
           "environment": {
             "$ref": "#/components/schemas/TemplateEnvironment"
@@ -137,6 +137,11 @@
             ],
             "default": null,
             "title": "Retention Seconds"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "sandbox_profile": {
             "anyOf": [
@@ -186,7 +191,7 @@
       },
       "AgentTemplateBody-Output": {
         "additionalProperties": false,
-        "description": "The fields every version of a template stores.\n\n``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders\nits kind reads by ``name``.\n\n``tools`` absent is the deployment default; ``sandbox_profile``, a profile's name, absent\nis the deployment's default profile; ``retention_seconds``, how long an ended session stays before it\nis removed, absent is the deployment's. The rules each field's value meets past its type and bound\nare the platform's refusals at a save, not this model's.",
+        "description": "The fields every version of a template stores.\n\n``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders\nits kind reads by ``name``.\n\n``tools`` absent is the deployment default; ``retry`` is the choice every tool call of the agent is\nmade at; ``sandbox_profile``, a profile's name, absent is the deployment's default profile;\n``retention_seconds``, how long an ended session stays before it is removed, absent is the\ndeployment's. The rules each field's value meets past its type and bound are the platform's refusals\nat a save, not this model's.",
         "properties": {
           "environment": {
             "$ref": "#/components/schemas/TemplateEnvironment"
@@ -229,6 +234,11 @@
             ],
             "default": null,
             "title": "Retention Seconds"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "sandbox_profile": {
             "anyOf": [
@@ -325,6 +335,11 @@
             ],
             "default": null,
             "title": "Retention Seconds"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "sandbox_profile": {
             "anyOf": [
@@ -693,6 +708,11 @@
             ],
             "default": null,
             "title": "Retention Seconds"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "sandbox_profile": {
             "anyOf": [
@@ -1566,6 +1586,11 @@
               ]
             }
           },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+          },
           "route_name": {
             "pattern": "^[a-z0-9-]+$",
             "title": "Route Name",
@@ -2116,6 +2141,11 @@
                 }
               ]
             }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "route_name": {
             "pattern": "^[a-z0-9-]+$",
@@ -3841,6 +3871,11 @@
               ]
             }
           },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+          },
           "route_name": {
             "pattern": "^[a-z0-9-]+$",
             "title": "Route Name",
@@ -4391,6 +4426,11 @@
                 }
               ]
             }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "route_name": {
             "pattern": "^[a-z0-9-]+$",
@@ -11063,6 +11103,11 @@
               ]
             }
           },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+          },
           "run_max_attempts": {
             "anyOf": [
               {
@@ -11256,7 +11301,7 @@
       },
       "HookRegister": {
         "additionalProperties": false,
-        "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs`` and the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated\nover the event payload with the run's parked interactions bound as ``$parked``. A ``session``\nor ``agent`` target takes ``input``, the input each fire delivers where no program builds\none, optional, and ``start_expr`` alone.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
+        "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, ``retry`` and the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated\nover the event payload with the run's parked interactions bound as ``$parked``. A ``session``\nor ``agent`` target takes ``input``, the input each fire delivers where no program builds\none, optional, and ``start_expr`` alone.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
         "properties": {
           "cancel_expr": {
             "anyOf": [
@@ -11398,6 +11443,11 @@
                 }
               ]
             }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "run_max_attempts": {
             "anyOf": [
@@ -14944,6 +14994,11 @@
             ],
             "default": null,
             "title": "Response Format"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "stop_after_tools": {
             "anyOf": [
@@ -20950,6 +21005,17 @@
         "title": "ResumeBuffered",
         "type": "object"
       },
+      "RetryLevel": {
+        "description": "After which failures a tool call is made once more, each level admitting what the ones before it admit.",
+        "enum": [
+          "never",
+          "never_reached",
+          "not_known",
+          "returned_failure"
+        ],
+        "title": "RetryLevel",
+        "type": "string"
+      },
       "RevokeAck": {
         "description": "Acknowledges an api-key revocation.",
         "properties": {
@@ -21613,13 +21679,18 @@
         "type": "object"
       },
       "RunToolRequest": {
-        "description": "A synchronous tool-run request: the ``tool_name``, its keyword ``arguments``, and an optional subject.\n\nMirrors the shape ``read_tool_call`` enforces at runtime.\n\n``subject`` names the addressed subject this run's async parks index under (the door\ndeposits it as the run's ``StateContext``); a run whose tool never parks ignores it.",
+        "description": "A synchronous tool-run request: the ``tool_name``, its ``arguments``, an optional subject and a retry choice.\n\nMirrors the shape ``read_tool_call`` enforces at runtime.\n\n``subject`` names the addressed subject this run's async parks index under (the door\ndeposits it as the run's ``StateContext``); a run whose tool never parks ignores it.",
         "properties": {
           "arguments": {
             "additionalProperties": true,
             "description": "Tool keyword arguments.",
             "title": "Arguments",
             "type": "object"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "subject": {
             "anyOf": [
@@ -22414,7 +22485,7 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
-        "description": "Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's\nalone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like\nany argument — and the four :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's\nkwargs; ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr``\nbuilds the started run's extras), each evaluated over the fired tool's arguments with the run's\nparked interactions bound as ``$parked``. A ``session`` or ``agent`` target takes ``input``, the\ninput each fire delivers, required, and ``start_expr`` alone.\n\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the target, its arguments or input, the\nsubject, the binding, the expressions and the cadence.",
+        "description": "Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's\nalone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like\nany argument — ``retry``, the choice each fire's call is made at, and the four\n:class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` /\n``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds the started run's\nextras), each evaluated over the fired tool's arguments with the run's parked interactions bound as\n``$parked``. A ``session`` or ``agent`` target takes ``input``, the input each fire delivers,\nrequired, and ``start_expr`` alone.\n\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the target, its arguments or input, the\nsubject, the binding, the expressions and the cadence.",
         "properties": {
           "cadence": {
             "anyOf": [
@@ -22562,6 +22633,11 @@
                 }
               ]
             }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "runs_as": {
             "anyOf": [
@@ -30301,13 +30377,18 @@
         "type": "array"
       },
       "ToolRunSubmission": {
-        "description": "A background tool-run submission: the ``tool_name``, its keyword ``arguments``, and an optional subject.\n\nMirrors the shape ``read_tool_call`` enforces at runtime.\n\n``subject`` names the addressed subject the detached run's async parks index under (the\nsupervisor deposits it as the run's ``StateContext``); a run whose tool never parks ignores it.",
+        "description": "A background tool-run submission: the ``tool_name``, its ``arguments``, an optional subject and a retry choice.\n\nMirrors the shape ``read_tool_call`` enforces at runtime.\n\n``subject`` names the addressed subject the detached run's async parks index under (the\nsupervisor deposits it as the run's ``StateContext``); a run whose tool never parks ignores it.",
         "properties": {
           "arguments": {
             "additionalProperties": true,
             "description": "Tool keyword arguments.",
             "title": "Arguments",
             "type": "object"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryLevel",
+            "default": "never_reached",
+            "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
           },
           "subject": {
             "anyOf": [
@@ -41617,7 +41698,7 @@
         ]
       },
       "post": {
-        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the programs set (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/\n``reply_expr``), so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message; an ``agent`` or\n``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,\n``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A\nroute on a channel with a connector names one of that connector's connections in\n``connection_id`` — the route owner's own or a shared one — and its ``our_identity`` is\nwritten from it; on any other channel the body gives ``our_identity``. The identity is stored\ncanonicalized, and one another route of that channel holds is a 409. An edit that would change\nthe door KIND (api ↔ channel) of a route already HOLDING threads is refused: the two\nkinds key their threads differently, so the held threads cannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\n``answer_retention_ttl_seconds``, ``sync_wait_max_seconds``, ``working_signal_max_seconds``,\n``max_outbound_chunks``, ``pair_code_ttl_seconds`` and ``owed_greeting_ttl_seconds`` are the\nroute's own values over the installation's settings of the same names, ``None`` running the\nroute at the installation's value.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\neach a text per language keyed by BCP 47 tag; ``None``, an unset member or one holding none of\nthe conversation's languages sends the built-in English reply.\nA ``locale`` is the conversation's language of last resort, stored canonicalized: it is tried\nafter the one the conversation's run stated, the person's stored one and the message's own hint.\nA route with none leaves a participant of unknown language the built-in English replies, even\nwhere its ``reply_texts`` hold an English text.\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
+        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the programs set (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/\n``reply_expr``), so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message; an ``agent`` or\n``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,\n``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A\nroute on a channel with a connector names one of that connector's connections in\n``connection_id`` — the route owner's own or a shared one — and its ``our_identity`` is\nwritten from it; on any other channel the body gives ``our_identity``. The identity is stored\ncanonicalized, and one another route of that channel holds is a 409. An edit that would change\nthe door KIND (api ↔ channel) of a route already HOLDING threads is refused: the two\nkinds key their threads differently, so the held threads cannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\n``answer_retention_ttl_seconds``, ``sync_wait_max_seconds``, ``working_signal_max_seconds``,\n``max_outbound_chunks``, ``pair_code_ttl_seconds`` and ``owed_greeting_ttl_seconds`` are the\nroute's own values over the installation's settings of the same names, ``None`` running the\nroute at the installation's value.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\neach a text per language keyed by BCP 47 tag; ``None``, an unset member or one holding none of\nthe conversation's languages sends the built-in English reply.\nA ``locale`` is the conversation's language of last resort, stored canonicalized: it is tried\nafter the one the conversation's run stated, the person's stored one and the message's own hint.\nA route with none leaves a participant of unknown language the built-in English replies, even\nwhere its ``reply_texts`` hold an English text.\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\n``retry`` is a tool target's choice, which each turn's call is made at.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
         "operationId": "post_api_conversations_route_name",
         "parameters": [
           {
@@ -44029,7 +44110,7 @@
         ]
       },
       "post": {
-        "description": "Register a hook from its flat parameters — an UPSERT (the create path and the edit path).\n\nSupports conditional execution (``condition``) and the four door-contract expressions\n(``start_expr`` builds the fired tool's kwargs, or a session or agent target's whole input;\n``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds\nthe started run's extras) — each a templated text carrying its jq inline or by stored id — plus\na tool target's dynamic arguments.\nA new name is a create, owned by the acting principal and private; an existing name is\nits owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as\n(the write rule: required with access control on, refused with it off; a key of the\nhook's owner); the caller's authority\nto delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so\na refusal stores nothing and leaves any existing hook of that name untouched. Returns\n``{\"registered\", \"name\"}``; ``registered`` is ``True`` for a create and a replace\nalike. A ``tool`` target and every name its ``tool_kwargs`` compose must be served (a 400);\na ``session`` target must be a session of the hook's owner and an ``agent`` target a template\nthe owner may use, and a stored ``input`` one the input act would take, its media claimed by the\nhook (each a 400 naming its ``field``); what ``start_expr`` builds at fire is judged at fire.",
+        "description": "Register a hook from its flat parameters — an UPSERT (the create path and the edit path).\n\nSupports conditional execution (``condition``) and the four door-contract expressions\n(``start_expr`` builds the fired tool's kwargs, or a session or agent target's whole input;\n``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds\nthe started run's extras) — each a templated text carrying its jq inline or by stored id — plus\na tool target's dynamic arguments and its ``retry`` choice, which each fire's call is made at.\nA new name is a create, owned by the acting principal and private; an existing name is\nits owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as\n(the write rule: required with access control on, refused with it off; a key of the\nhook's owner); the caller's authority\nto delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so\na refusal stores nothing and leaves any existing hook of that name untouched. Returns\n``{\"registered\", \"name\"}``; ``registered`` is ``True`` for a create and a replace\nalike. A ``tool`` target and every name its ``tool_kwargs`` compose must be served (a 400);\na ``session`` target must be a session of the hook's owner and an ``agent`` target a template\nthe owner may use, and a stored ``input`` one the input act would take, its media claimed by the\nhook (each a 400 naming its ``field``); what ``start_expr`` builds at fire is judged at fire.",
         "operationId": "post_api_hooks",
         "requestBody": {
           "content": {
@@ -52970,7 +53051,7 @@
     },
     "/api/run-tool": {
       "post": {
-        "description": "Execute an arbitrary registered tool with REAL side effects.\n\nReaching this route is full-execution privilege — the Studio key runs any\nregistered tool. Per-tool scoped keys are not supported.\n\nUnder the execution identity the HTTP guard bound for the request, the dispatch ALSO\ntakes the per-call execution decision the fire seam runs (an AND-gate over this\nroute's own authz — it can only deny more, never less), and a connector-backed\ntool resolves its managed credential exactly as a fire would. Both are\nfire-parity, not new privilege.\n\nThe tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under\nthe :class:`StateContext` the caller's named ``subject`` deposits under the door the request\nentered through: a tool\nwhose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather\nthan raising. A tool that never parks answers ``result`` carrying its value.\n\nA dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one\nownership check before anything runs: a disabled preset, or one out of the caller's reach,\nanswers ``404 unknown tool: <name>``.",
+        "description": "Execute an arbitrary registered tool with REAL side effects.\n\nReaching this route is full-execution privilege — the Studio key runs any\nregistered tool. Per-tool scoped keys are not supported.\n\nUnder the execution identity the HTTP guard bound for the request, the dispatch ALSO\ntakes the per-call execution decision the fire seam runs (an AND-gate over this\nroute's own authz — it can only deny more, never less), and a connector-backed\ntool resolves its managed credential exactly as a fire would. Both are\nfire-parity, not new privilege.\n\nThe tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under\nthe :class:`StateContext` the caller's named ``subject`` deposits under the door the request\nentered through: a tool\nwhose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather\nthan raising. A tool that never parks answers ``result`` carrying its value. ``retry`` is the\nchoice the call is made at.\n\nA dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one\nownership check before anything runs: a disabled preset, or one out of the caller's reach,\nanswers ``404 unknown tool: <name>``.",
         "operationId": "post_api_run_tool",
         "requestBody": {
           "content": {
@@ -54317,7 +54398,7 @@
         ]
       },
       "post": {
-        "description": "Schedule a caller-named target to fire on a cadence, or once now with no cadence — a run-ANY-tool door.\n\nA ``session`` or ``agent`` target's fires are each one input of a session, its stored ``input`` or what its\n``start_expr`` builds; a run-once one answers ``{session_id, input_id, turn}``. A ``tool`` target's are runs of\nthe tool the caller supplies as ``target_name``, so reaching this is arbitrary-tool-execution\nprivilege (the recurring firing runs the named tool with real side effects). As a\n\"run any tool by name\" door it is a tier-1 meta-executor, never projected to the MCP\nsurface — matching ``run_tool`` and ``submit_run``.\n\nThe four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates\nthem each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)\nhonours them at the immediate create-time dispatch through the SAME door mechanism. A recurring\ncreate takes the write rule on ``runs_as`` (required with access control on, refused with it\noff; a key of the acting principal). A run-once schedule carries no ``runs_as`` (the request\nmodel refuses one), stores nothing and fires now as its caller's bound identity. A recurring\nschedule of a new name is owned by the acting principal and private; one of a name already\nstored is its owner's edit, its ownership kept.",
+        "description": "Schedule a caller-named target to fire on a cadence, or once now with no cadence — a run-ANY-tool door.\n\nA ``session`` or ``agent`` target's fires are each one input of a session, its stored ``input`` or what its\n``start_expr`` builds; a run-once one answers ``{session_id, input_id, turn}``. A ``tool`` target's are runs of\nthe tool the caller supplies as ``target_name``, so reaching this is arbitrary-tool-execution\nprivilege (the recurring firing runs the named tool with real side effects). As a\n\"run any tool by name\" door it is a tier-1 meta-executor, never projected to the MCP\nsurface — matching ``run_tool`` and ``submit_run``.\n\nThe four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates\nthem each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)\nhonours them at the immediate create-time dispatch through the SAME door mechanism. ``retry`` is\nthe choice each fire's tool call is made at. A recurring create takes the write rule on\n``runs_as`` (required with access control on, refused with it off; a key of the acting principal). A\nrun-once schedule carries no ``runs_as`` (the request model refuses one), stores nothing and fires\nnow as its caller's bound identity. A recurring\nschedule of a new name is owned by the acting principal and private; one of a name already\nstored is its owner's edit, its ownership kept.",
         "operationId": "post_api_schedules",
         "requestBody": {
           "content": {
@@ -62657,7 +62738,7 @@
         ]
       },
       "post": {
-        "description": "Submit a tool for background execution — returns ``202 {run_id}`` at once.\n\nRuns the tool through the same seam the sync door uses.\n\nThe submitted tool is authorized against the caller with the full tool-edge decision\nbefore anything is recorded, so a fenced/secret target is admin-only here exactly as\nat the sync door and the MCP edge.\n\n``subject`` names the addressed subject the detached run's async parks index under: it is\nhanded to the spawned supervisor, which deposits it with the door the submit entered\nthrough as the run's ``StateContext`` so a park is findable and resumable by a later run on\nthe same subject.",
+        "description": "Submit a tool for background execution — returns ``202 {run_id}`` at once.\n\nRuns the tool through the same seam the sync door uses.\n\nThe submitted tool is authorized against the caller with the full tool-edge decision\nbefore anything is recorded, so a fenced/secret target is admin-only here exactly as\nat the sync door and the MCP edge.\n\n``subject`` names the addressed subject the detached run's async parks index under: it is\nhanded to the spawned supervisor, which deposits it with the door the submit entered\nthrough as the run's ``StateContext`` so a park is findable and resumable by a later run on\nthe same subject. ``retry`` is the choice the detached run's call is made at.",
         "operationId": "post_api_tool_runs",
         "requestBody": {
           "content": {

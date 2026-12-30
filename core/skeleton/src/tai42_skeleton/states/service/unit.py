@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.states.errors import InvalidPathError, StateNotFoundError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
 from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
+from tai42_contract.tools import RetryLevel
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import guard_skip_rows, partition_guarded, validate_ops
 from tai42_kit.states.record_validation import validate_document
@@ -380,27 +381,31 @@ class _StateUnit:
         return candidate
 
     # -- deferred calls -------------------------------------------------------
-    async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:
-        """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
+    async def defer_call(
+        self, tool: str, arguments: dict[str, Any], *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+    ) -> None:
+        """Stage a call of ``tool`` with ``arguments``, at ``retry``, to run after the unit's pending save applies.
 
         The registered ``tool`` call kind captures it with the caller's identity, state context,
         run attribution, trace and the records it runs under; it is dropped with the unit on discard.
         """
         async with self._staging:
             self._ensure_open()
-            payload = await deferred_call_kind("tool").capture(tool, arguments)
+            payload = await deferred_call_kind("tool").capture(tool, arguments, retry=retry)
             self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
 
     # -- calls held for the reply's outcome ----------------------------------
-    async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any]) -> None:
+    async def defer_call_on_outcome(
+        self, tool: str, arguments: dict[str, Any], *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+    ) -> None:
         """Capture a call of ``tool`` with ``arguments`` to run when this turn's reply reaches its first status.
 
-        That status is handed in the arguments under ``status``. Captured as :meth:`defer_call`
+        It runs at ``retry``, that status handed in the arguments under ``status``. Captured as :meth:`defer_call`
         captures; dropped with the unit on discard; written at commit, in the pending save's transaction.
         """
         async with self._staging:
             self._ensure_open()
-            await self._outcome.hold_call(tool, arguments)
+            await self._outcome.hold_call(tool, arguments, retry=retry)
 
     # -- commit / discard ----------------------------------------------------
     def pending_save(self) -> tuple[list[OutboxItem], list[OutboxSubject], list[OutboxCall], list[ApplyResult]]:

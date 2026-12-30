@@ -225,11 +225,6 @@ class BootMixin(LifecycleState):
         self._tool_refs_registry.reset()
         self._template_refs_registry.reset()
 
-        # Reset the per-tool retry-policy declarations for the same reload reason —
-        # a dropped @app.tools.tool(retry=...) declaration must not keep retrying a
-        # tool that no longer claims idempotency.
-        self._tool_retry_registry.reset()
-
         # Reset the per-tool door-extras declarations for the same reload reason — a
         # dropped @app.tools.tool(extras_keys=...) declaration must not keep admitting an
         # extras key a tool no longer reads.

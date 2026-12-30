@@ -31,7 +31,7 @@ from tai42_contract.interactions import ParkedEntry, ToolHandOver, VisitAct, Vis
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
-    TOOL_META_CRASH_RESUME,
+    RetryLevel,
     ToolInvocation,
     current_tool_invocation,
     reset_current_tool_invocation,
@@ -188,6 +188,7 @@ class ToolCall:
     state_context: StateContext | None
     invocation: ToolInvocation | None
     user_id: str | None
+    retry: RetryLevel | None
 
 
 Behaviour = Callable[[ToolCall], Awaitable[Any]]
@@ -197,21 +198,19 @@ class FakeTools:
     """A tool runner recording every call with the ambient facts it ran under.
 
     ``behave[name]`` scripts a tool: an awaitable taking the call, whose return is the tool's
-    result. ``flagged`` names the tools that declare crash-resume.
+    result.
     """
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
         self.behave: dict[str, Behaviour] = {}
-        self.flagged: set[str] = set()
 
     def of(self, name: str) -> list[ToolCall]:
         return [call for call in self.calls if call.name == name]
 
-    async def get_tool(self, name: str) -> Any:
-        return SimpleNamespace(name=name, meta={TOOL_META_CRASH_RESUME: True} if name in self.flagged else None)
-
-    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(
+        self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         identity = get_execution_identity()
         call = ToolCall(
             name=name,
@@ -220,6 +219,7 @@ class FakeTools:
             state_context=current_state_context(),
             invocation=current_tool_invocation(),
             user_id=None if identity is None else identity.user_id,
+            retry=retry,
         )
         self.calls.append(call)
         behaviour = self.behave.get(name)

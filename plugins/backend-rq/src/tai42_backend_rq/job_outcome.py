@@ -25,6 +25,9 @@ _POLL_SECONDS = 0.25
 #: The failure reason of a failed job whose stored traceback is gone.
 _NO_FAILURE_DETAILS = "no failure details retained"
 
+#: How the text RQ stores for a run that was cut begins: its work-horse died, or its whole worker did.
+_CUT_RUN_REASONS = ("Work-horse terminated unexpectedly;", "Moved to FailedJobRegistry, due to AbandonedJobError,")
+
 
 @dataclass(frozen=True)
 class JobFinished:
@@ -44,6 +47,11 @@ class JobFailed:
 
     reason: str
     run_failure: RunTerminalFailed | None = None
+
+    @property
+    def run_was_cut(self) -> bool:
+        """Whether the job's worker died inside the run."""
+        return self.reason.startswith(_CUT_RUN_REASONS)
 
     def error(self, job: str) -> Exception:
         """The error a read of ``job``'s result raises: what its run failed with, else RQ's stored traceback text."""

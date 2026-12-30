@@ -25,6 +25,7 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.providers import ConfigFieldSpec, McpServerDescriptor
 from tai42_contract.connectors.types import CustomConnectorRecord
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -212,7 +213,7 @@ def test_a_call_of_a_servers_tool_acts_by_the_servers_connector(deployment, monk
 
     async def check() -> None:
         with pytest.raises(ConnectionRefusedByResolverError, match="you hold no connection"):
-            await app.tools.run_tool("notes__send", {})
+            await app.tools.run_tool("notes__send", {}, retry=RetryLevel.NEVER)
         assert asked == ["acme"]
 
     _serving(_manifest(), check)

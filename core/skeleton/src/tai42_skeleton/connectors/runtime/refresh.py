@@ -46,6 +46,7 @@ from tai42_contract.connectors.models import ConnectionRecord, ConnectionState
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.connectors.store import StoredConnection
 from tai42_contract.errors import ErrorKind
+from tai42_contract.tools import FailureState
 
 from tai42_skeleton.connectors.oauth import authorization, discovery
 from tai42_skeleton.connectors.oauth import client as oauth_client
@@ -85,11 +86,23 @@ _RETRY: Final = _Retry()
 # -- Errors -----------------------------------------------------------------
 
 
-class ConnectorAuthExpiredError(ConnectorError):
-    """Raised by the mcp adapter when ``token_expired`` persists after a force-refresh + retry.
+_AUTH_EXPIRED_TEXTS: Final[dict[FailureState, str]] = {
+    FailureState.NEVER_REACHED: (
+        "the sign-in had expired before the call was run; it has been renewed; this call was not made"
+    ),
+    FailureState.NOT_KNOWN: (
+        "the sign-in expired during the call; it has been renewed; "
+        "this call was not sent again because the tool may have acted"
+    ),
+    FailureState.RAN: "the tool answered that the sign-in had expired; it has been renewed; this call was not repeated",
+}
 
-    Carries the connection identity the user needs to reconnect so callers can branch
-    without parsing the message.
+
+class ConnectorAuthExpiredError(ConnectorError):
+    """Raised by the mcp adapter when a call's access token had expired: the token is renewed, the call has no answer.
+
+    The message says what is known of the call, ``state``. Carries the connection identity the user
+    needs to reconnect so callers can branch without parsing the message.
     """
 
     def __init__(
@@ -98,13 +111,10 @@ class ConnectorAuthExpiredError(ConnectorError):
         connection_id: str,
         connector_id: str,
         sub_service: str | None,
+        state: FailureState,
     ) -> None:
-        """Store the connection identity the user must reconnect and format the message."""
-        super().__init__(
-            f"token_expired persisted after force-refresh for "
-            f"connection_id={connection_id} "
-            f"connector_id={connector_id} sub_service={sub_service}"
-        )
+        """Store the connection identity and take the message of ``state``."""
+        super().__init__(_AUTH_EXPIRED_TEXTS[state])
         self.connection_id = connection_id
         self.connector_id = connector_id
         self.sub_service = sub_service
@@ -593,9 +603,9 @@ async def force_refresh(
 ) -> ConnectionRecord:
     """Drive an upstream refresh of a refused access token once and return the fresh credential.
 
-    Called by the MCP tool-call adapter when a managed server returns the
-    ``token_expired`` sentinel — the cached token raced a cross-replica rotation
-    and the adapter needs a guaranteed-fresh token before its one retry. Runs
+    Called by the MCP tool-call adapter when a managed server calls the token of a call
+    expired — the cached token raced a cross-replica rotation and what is sent next needs a
+    guaranteed-fresh token. Runs
     through the refresh owner; a caller that joined a refresh in flight for the
     connection comes through here once more and its fence sees the replaced token.
 

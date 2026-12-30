@@ -52,7 +52,8 @@ def agent_gone(name: str) -> str:
 async def bind_turn(holder: Holder, number: int, *, door: str, identity: Any) -> TurnBind:
     """Bind turn ``number`` as ``identity`` under ``door``, its reach computed now; kept while this hold lasts."""
     held = holder.held
-    bind = TurnBind(door=door, identity=identity, reach=await compute_tool_reach(held.template, identity))
+    reach = await compute_tool_reach(held.template, identity)
+    bind = TurnBind(door=door, identity=identity, reach=reach, retry=held.template.retry)
     held.turn_binds[number] = bind
     return bind
 

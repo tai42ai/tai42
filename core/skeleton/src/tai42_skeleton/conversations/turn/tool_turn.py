@@ -135,7 +135,9 @@ async def _drive_visit(
     # contract asked to start nothing (a ``start_expr`` yielding null).
     async def _start(extras: Mapping[str, Any]) -> object:
         with door_arguments(owned):
-            return await accessors._tools().run_tool(route.target_name, kwargs, offload_sync=True, extras=extras)
+            return await accessors._tools().run_tool(
+                route.target_name, kwargs, offload_sync=True, extras=extras, retry=route.retry
+            )
 
     try:
         # The outermost minting call frame in its DOOR form (name=None): it mints the run's

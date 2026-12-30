@@ -292,7 +292,9 @@ class _FakeTools:
         self.extras: list = []
         self._raise_for = raise_for or set()
 
-    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(
+        self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         self.runs.append((name, tool_input))
         self.extras.append(dict(extras or {}))
         if name in self._raise_for:

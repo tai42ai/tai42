@@ -359,7 +359,7 @@ def test_a_raised_dispatch_failure_marks_the_call_span(backend: RecordingMonitor
         raise RuntimeError("local misconfiguration")
 
     with (
-        patch("tai42_skeleton.tools.adapters.mcp_tool_to_func._dispatch_with_reconnect", new=_fails),
+        patch("tai42_skeleton.tools.adapters.mcp_tool_to_func._dispatch", new=_fails),
         pytest.raises(RuntimeError, match="local misconfiguration"),
     ):
         _call(remote_tool(_COERCING_TOOL), WireClient(tool_result()), count=1)

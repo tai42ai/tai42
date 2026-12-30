@@ -11,10 +11,9 @@
  * button is not rendered (a read-only note stands in its place) — yet the viewer still
  * reads the unfenced census. Two sessions prove both sides of the gate.
  */
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { awaitMutation, createMemberSession, seedCredential } from './helpers';
-import { test } from './test';
 
 const declared = needs('kind:identity', 'kind:accounts', 'mutable', 'topology:multiworker');
 

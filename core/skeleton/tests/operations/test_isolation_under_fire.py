@@ -94,11 +94,9 @@ class _FakeTools:
         return key == "alpha"
 
     async def get_tool(self, key):
-        # The submit door resolves the tool's registration meta (the crash-resume flag) through
-        # this facet method, as the real ``tai42_app.tools`` does.
         return SimpleNamespace(name=key, meta=None)
 
-    async def run_tool(self, key, arguments, *, offload_sync=False):
+    async def run_tool(self, key, arguments, *, offload_sync=False, retry=None):
         return {"ok": 1}
 
 

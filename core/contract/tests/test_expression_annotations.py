@@ -28,6 +28,7 @@ from tai42_contract.template import (
     TemplatedText,
     expression_annotation,
 )
+from tai42_contract.tools import RetryLevel, ToolRetry
 
 # The generic mixin payloads, pinned VERBATIM: this is the wire contract schema
 # consumers read, so a wording change here is a deliberate contract change.
@@ -220,6 +221,7 @@ def test_callback_override_changes_only_the_annotation_payload() -> None:
 
     class PlainCallbackSchema(PlainMixinCondition, PlainMixinExpr):
         tool: str = ""
+        retry: ToolRetry = RetryLevel.NEVER_REACHED
         carried_kwargs: dict[str, Any] = Field(default_factory=dict)
 
     PlainCallbackSchema.__doc__ = CallbackSchema.__doc__

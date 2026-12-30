@@ -28,6 +28,7 @@ import httpx
 from tai42_e2e import diagnostics, ports
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.procs import ProcessHandle
+from tai42_e2e.spawning import KEEP_ALIVE_SECONDS
 from tai42_e2e.waiting import wait_for
 
 if TYPE_CHECKING:
@@ -310,7 +311,18 @@ class MarketplaceService:
             self._specs = {
                 "mp-api": _ProcSpec(
                     name="mp-api",
-                    argv=[tai42_mp, "serve", "--host", self.host, "--port", str(self.port)],
+                    argv=[
+                        tai42_mp,
+                        "serve",
+                        "--host",
+                        self.host,
+                        "--port",
+                        str(self.port),
+                        # The registry takes the options of its server after the separator.
+                        "--",
+                        "--timeout-keep-alive",
+                        str(KEEP_ALIVE_SECONDS),
+                    ],
                     log_path=self._logs_dir / "mp-api.log",
                 ),
             }

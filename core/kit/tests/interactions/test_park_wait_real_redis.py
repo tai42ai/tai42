@@ -1,4 +1,5 @@
-"""The cases of the kit's acts on who waits for a step, and on the step a run waits for, run again on a real Redis.
+"""The cases of the kit's acts on who waits for a step, on the step a run waits for and on the beginning of a step's
+drive, run again on a real Redis.
 
 The park index's writes are Lua scripts, and the in-process Redis runs another Lua than the server. Selected by the
 ``integration`` marker and run by the kit's integration leg, which names the server in ``TAI42_KIT_REAL_REDIS_URL``;
@@ -41,7 +42,13 @@ from .test_park_abort_driven import (
     test_a_step_aborted_while_driven_whose_run_parks_again_ends_the_new_step_and_tells_its_waiter,
     test_the_step_a_run_stands_on_is_read_through_each_re_park,
 )
-from .test_park_index import test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits
+from .test_park_index import (
+    test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits,
+    test_a_drive_begins_once_and_the_next_one_is_told_when,
+    test_a_drive_that_lost_its_lease_or_its_step_begins_nothing,
+    test_a_step_whose_drive_began_is_finalized,
+)
+from .test_park_other_steps import index, test_a_step_parked_over_one_whose_drive_began_has_not_begun
 from .test_park_wait import (
     one,
     platform,
@@ -115,10 +122,13 @@ from .test_park_waited import (
 pytestmark = pytest.mark.integration
 
 __all__ = [
+    "index",
     "one",
     "platform",
     "test_a_call_one_waiter_went_on_without_owes_its_end_to_the_one_told",
     "test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits",
+    "test_a_drive_begins_once_and_the_next_one_is_told_when",
+    "test_a_drive_that_lost_its_lease_or_its_step_begins_nothing",
     "test_a_field_written_as_a_step_is_ended_from_outside_refuses_the_end",
     "test_a_fire_that_raises_is_fired_again_and_those_served_before_it_are_not",
     "test_a_followed_deadline_stops_at_the_waiting_drivers_bound",
@@ -156,7 +166,9 @@ __all__ = [
     "test_a_served_mark_on_a_record_that_is_gone_raises",
     "test_a_step_aborted_while_driven_whose_run_parks_again_ends_the_new_step_and_tells_its_waiter",
     "test_a_step_nobody_waits_for_inline_is_driven_under_the_declaration_its_holder_stood_under",
+    "test_a_step_parked_over_one_whose_drive_began_has_not_begun",
     "test_a_step_that_parked_again_before_its_waiters_park_is_followed_by_the_waiters_second_read",
+    "test_a_step_whose_drive_began_is_finalized",
     "test_a_step_with_no_waiter_hands_back_its_own_end",
     "test_a_waiter_bound_now_is_the_run_of_the_innermost_routing",
     "test_a_waiter_is_taken_off_its_pointer_standing_and_the_write_says_how_many_are_left",

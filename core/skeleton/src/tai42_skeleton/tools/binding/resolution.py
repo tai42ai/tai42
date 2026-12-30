@@ -1,11 +1,11 @@
-"""Tool lookup, the bound execution identity, and retry-policy resolution over the live server."""
+"""Tool lookup and the bound execution identity over the live server."""
 
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.tools.base import Tool
 from fastmcp.tools.tool_transform import TransformedTool
-from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRetryPolicy, ToolRunKind
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRunKind
 from tai42_kit.utils.data.recorded_arguments import recorded_tool_arguments
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
@@ -30,7 +30,7 @@ def mcp_server_title(module: str) -> str | None:
 
 
 class _ResolutionMixin(_ToolBindingBase):
-    """Resolves a tool name to its bound ``Tool`` and reads a dispatch's bound identity and retry policy."""
+    """Resolves a tool name to its bound ``Tool`` and reads a dispatch's bound identity."""
 
     # -- execution identity ----------------------------------------------------
 
@@ -145,9 +145,9 @@ class _ResolutionMixin(_ToolBindingBase):
     async def resolve_door_target(self, key: str) -> Tool | None:
         """The tool of a call's name, resolved as for a run, or ``None`` where the name is of none.
 
-        The seam reads its retry policy and the connector its item names, and hands it to the door's
+        The seam reads the connector its item names, and hands it to the door's
         ``DoorCall``, whose ``target`` says what an unknown name is: a refusal in the door's own words, or for a
-        handle with no identity bound the tool it was built over, run with no retry policy and no connection.
+        handle with no identity bound the tool it was built over, run with no connection.
         """
         try:
             return await self._resolve_run_target(key)
@@ -238,23 +238,3 @@ class _ResolutionMixin(_ToolBindingBase):
             if found is not None:
                 return found
         return None
-
-    def _retry_policy_for(self, key: str, mcp_tool: Tool) -> ToolRetryPolicy | None:
-        """The declared retry policy governing a dispatch of ``key``, or ``None``.
-
-        Declared policies key on the REGISTERED base tool name (the ``retry``
-        parameter of ``@app.tools.tool``). A preset-backed dispatch carries its own
-        name but runs the base tool's body with baked constants, so an undeclared
-        transformed tool walks its ``parent_tool`` chain and inherits the first
-        declared ancestor's policy — the idempotency claim travels with the body.
-        An extension BRANCH tool inherits nothing: its stack may compose or
-        relocate execution the base's declaration never spoke for (a chain re-fires
-        OTHER tools), so only an exact-name declaration could ever arm it —
-        deliberately conservative on the double-send side.
-        """
-        policy = self._tool_retry_registry.get(key)
-        tool_obj = mcp_tool
-        while policy is None and isinstance(tool_obj, TransformedTool):
-            tool_obj = tool_obj.parent_tool
-            policy = self._tool_retry_registry.get(tool_obj.name)
-        return policy

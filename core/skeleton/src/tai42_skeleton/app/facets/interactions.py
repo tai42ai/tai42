@@ -412,6 +412,18 @@ class InteractionsFacet(_Facet):
 
         return record_frames_bound(frames)
 
+    async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+        """Note under ``key``, for ``for_seconds``, that its attempt waited for a person's answer."""
+        from tai42_skeleton.interactions.ask.waited_under import note_waited_under
+
+        await note_waited_under(key, for_seconds=for_seconds)
+
+    async def waited_under(self, key: str) -> bool:
+        """Whether the attempt of ``key`` waited for a person's answer, however the wait ended."""
+        from tai42_skeleton.interactions.ask.waited_under import waited_under
+
+        return await waited_under(key)
+
     def bound_execution_identity_for_fire(
         self, runs_as: str | None, fingerprint: str | None, *, owner: str
     ) -> AbstractAsyncContextManager[Any]:

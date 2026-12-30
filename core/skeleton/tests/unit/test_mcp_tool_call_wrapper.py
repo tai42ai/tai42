@@ -1,8 +1,7 @@
-"""Unit tests for the token-injection + token_expired retry flow in
-``mcp_tool_call_wrapper``.
+"""Unit tests for the token-injection + expired-token flow in ``mcp_tool_call_wrapper``.
 
 These drive the full wrapper (resolve → transport branch → meta/header
-injection → token_expired detection → force_refresh → retry-once) with a
+injection → expiry detection → force_refresh → what is noted of the failed call) with a
 scripted ``FastMCPClient``. The runtime resolver / force-refresher are
 patched at the token-injection module's import site so the real
 ``_resolve_for_config`` / ``_force_refresh`` wrappers (is_managed
@@ -12,39 +11,51 @@ gating, ConnectorRef unwrap, empty-token rejection) still run.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
+from collections.abc import Awaitable
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import mcp.types
 import pytest
+from mcp.shared.exceptions import McpError
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ClientRequestNotRunError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_kit.clients.impl.mcp import FastMCPClient
-from tai42_kit.settings import reset_all_settings
+from tai42_contract.tools import FailureState, RetryLevel, failure_state, failure_state_scope
 
 # Import the app first so ``app`` is bound, so the adapter import
 # chain resolves against a constructed app.
-import tai42_skeleton.app.instance  # noqa: F401
+from tai42_skeleton.app.instance import app
+from tai42_skeleton.connectors.command_server.refusals import CommandServerRefusedError
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorErroredError,
+    ConnectorInsufficientScopeError,
     ConnectorReconnectRequiredError,
     ConnectorStateRefusedError,
 )
-from tai42_skeleton.connectors.token_injection import (
+from tai42_skeleton.connectors.structured_errors import (
     CONNECTOR_ERROR_PREFIX,
-    CONNECTOR_META_TOKEN_KEY,
-    ManagedAuth,
     extract_connector_error_payload,
 )
+from tai42_skeleton.connectors.token_injection import (
+    CONNECTOR_META_TOKEN_KEY,
+    ManagedAuth,
+)
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     _build_output_schema,
     mcp_tool_call_wrapper,
 )
+from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
+from tai42_skeleton.tools.naming import normalized_name
 
 from .._fakes.failing_mcp_client import failing_mcp_client
 from .._fakes.no_arguments_input_model import NO_ARGUMENTS_SCHEMA, no_arguments_input_model
+from .._fakes.refused_credential import refused_call, unauthorized
+from .._fakes.remote_mcp_tool import SERVER_TITLE, TOOL_NAME, bind_remote_tool, served, wire
 from .._fakes.resolved_connection import resolved_connection
 
 CONN_ID = "11111111-1111-1111-1111-111111111111"
@@ -124,8 +135,6 @@ class _FakeMcpClient:
 
 
 def _text_result(text: str, *, is_error: bool = False):
-    import mcp.types
-
     return mcp.types.CallToolResult(
         content=[mcp.types.TextContent(type="text", text=text)],
         isError=is_error,
@@ -150,7 +159,7 @@ def _ok_result(payload: dict):
 _CLIENT = "tai42_skeleton.tools.adapters.mcp_tool_to_func.FastMCPClient"
 
 
-async def _run_wrapper(*, client: _FakeMcpClient | FastMCPClient, config: TaiMCPConfig):
+async def _run_wrapper(*, client: Any, config: TaiMCPConfig):
     # The wrapper builds its own ``FastMCPClient`` — patch the class so it
     # returns the scripted fake (the ``current(config=...)`` contract matches).
     with patch(_CLIENT, return_value=client):
@@ -163,14 +172,28 @@ async def _run_wrapper(*, client: _FakeMcpClient | FastMCPClient, config: TaiMCP
         )
 
 
+async def _one_attempt(call: Awaitable[Any]) -> tuple[Any, FailureState | None]:
+    """What one attempt of a call answers, or the failure it raises, and what is noted of it."""
+    with failure_state_scope():
+        try:
+            answer = await call
+        except Exception as exc:
+            answer = exc
+        return answer, failure_state()
+
+
+def _error_of(result: Any) -> dict[str, Any]:
+    payload = extract_connector_error_payload(result)
+    assert payload is not None, result
+    return payload
+
+
 # -- _build_output_schema (no caller mutation) --------------------------------
 
 
 def test_build_output_schema_does_not_mutate_caller():
     """Unwrapping the ``{"result": ...}`` envelope must copy the nested schema,
     never write ``$defs`` back into the caller's ``mcp.Tool``."""
-    import mcp
-
     output_schema = {
         "type": "object",
         "properties": {"result": {"type": "string"}},
@@ -187,63 +210,34 @@ def test_build_output_schema_does_not_mutate_caller():
     assert "$defs" not in tool.outputSchema["properties"]["result"]
 
 
-# -- token_expired retry-once flow (http) -------------------------------------
+# -- expired-token flow (http) ------------------------------------------------
 
 
-def test_token_expired_retry_once_force_refreshes_and_succeeds():
-    """First call returns token_expired sentinel → force_refresh fires
-    once → second call succeeds with the refreshed token in the
-    Authorization header (http transport)."""
+def test_a_call_refused_with_a_401_renews_the_sign_in_and_says_it_was_not_made():
+    """The server refuses the call before its tool runs: the token is renewed once and nothing is sent
+    beside the call. The answer says so and names the connection, so a client can offer a reconnect."""
     resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="initial-token"))
-    refresher = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="refreshed-token"))
-
-    # First call: hub server returns token_expired. Second call: success.
-    client = _FakeMcpClient(
-        responses=[
-            _hub_error_result({"code": "token_expired"}),
-            _ok_result({"result": "ok"}),
-        ]
-    )
+    refresher = AsyncMock(return_value=None)
+    client = _FakeMcpClient(responses=[refused_call()])
 
     with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher):
-        asyncio.run(_run_wrapper(client=client, config=_managed_config()))
+        result, state = asyncio.run(_one_attempt(_run_wrapper(client=client, config=_managed_config())))
 
-    assert client.call_count == 2, "wrapper must retry exactly once"
+    assert client.call_count == 1
+    assert client.captured_metas == [None]
+    assert client.captured_configs[0]["config"]["headers"]["authorization"] == "Bearer initial-token"
     refresher.assert_awaited_once()
     assert refresher.await_args is not None
     assert refresher.await_args.args[2] == "initial-token"
-
-    # http-managed mode merges the token via header, NOT _meta — both call
-    # metas are None and the second call's config carries the refreshed
-    # Authorization header.
-    assert client.captured_metas == [None, None]
-    second_headers = client.captured_configs[1]["config"]["headers"]
-    assert second_headers["authorization"] == "Bearer refreshed-token"
-
-
-def test_token_expired_persists_after_retry_returns_structured_error():
-    """Second call still returns token_expired → the adapter surfaces a structured
-    connector-error result (code ``auth_expired``) carrying the connection identity,
-    so a client can offer a reconnect instead of seeing a generic error string."""
-    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t1"))
-    refresher = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t2"))
-
-    client = _FakeMcpClient(
-        responses=[
-            _hub_error_result({"code": "token_expired"}),
-            _hub_error_result({"code": "token_expired"}),
-        ]
-    )
-
-    with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher):
-        result = asyncio.run(_run_wrapper(client=client, config=_managed_config()))
-
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
-    assert payload["code"] == "auth_expired"
-    assert payload["connection_id"] == CONN_ID
-    assert payload["connector_id"] == "relay"
-    assert payload["sub_service"] == "inbox"
+    assert state is FailureState.NEVER_REACHED
+    assert _error_of(result) == {
+        "code": "auth_expired",
+        "message": "the sign-in had expired before the call was run; it has been renewed; this call was not made",
+        "error_kind": "upstream_error",
+        "connection_id": CONN_ID,
+        "connector_id": "relay",
+        "sub_service": "inbox",
+    }
 
 
 @pytest.mark.parametrize("refusal", [ConnectorReconnectRequiredError, ConnectorErroredError])
@@ -263,23 +257,40 @@ def test_reconnect_required_surfaces_structured_error(refusal: type[ConnectorSta
     assert payload["connection_id"] == CONN_ID
 
 
-def test_force_refresh_failure_propagates():
-    """force_refresh raising → the failure propagates (no swallowing)."""
+@pytest.mark.parametrize(
+    ("outcome", "state"),
+    [(refused_call(), FailureState.NEVER_REACHED), (None, FailureState.RAN)],
+    ids=["refused before the tool ran", "answered by the tool"],
+)
+def test_a_failing_refresh_propagates_and_what_is_known_of_the_call_stands(
+    outcome: BaseException | None, state: FailureState
+):
     resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t1"))
 
     class _RefreshOutageError(RuntimeError):
         pass
 
     refresher = AsyncMock(side_effect=_RefreshOutageError("upstream OAuth down"))
+    client = _FakeMcpClient(responses=[outcome or _hub_error_result({"code": "token_expired"})])
 
-    client = _FakeMcpClient(
-        responses=[
-            _hub_error_result({"code": "token_expired"}),
-        ]
-    )
+    with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher):
+        raised, noted = asyncio.run(_one_attempt(_run_wrapper(client=client, config=_managed_config())))
 
-    with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher), pytest.raises(_RefreshOutageError):
-        asyncio.run(_run_wrapper(client=client, config=_managed_config()))
+    assert isinstance(raised, _RefreshOutageError)
+    assert noted is state
+
+
+def test_a_refresh_refused_for_good_does_not_change_what_is_known_of_the_call():
+    """The refresh's own refusal never reached a server; the tool that asked for it had run."""
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t1"))
+    refresher = AsyncMock(side_effect=ConnectorErroredError("refused for good", connection_id=CONN_ID))
+    client = _FakeMcpClient(responses=[_hub_error_result({"code": "token_expired"})])
+
+    with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher):
+        result, state = asyncio.run(_one_attempt(_run_wrapper(client=client, config=_managed_config())))
+
+    assert _error_of(result)["code"] == "reconnect_required"
+    assert state is FailureState.RAN
 
 
 # -- stdio managed-call _meta-injection ---------------------------------------
@@ -319,13 +330,12 @@ def test_stdio_managed_call_injects_access_token_into_meta():
     ], "stdio managed call MUST carry the resolved access token in _meta — this is the branch's headline behaviour."
 
 
-def test_stdio_managed_call_carries_refreshed_token_after_token_expired():
+def test_a_stdio_tool_that_answers_token_expired_is_not_called_again():
+    """The tool ran and answered: its sign-in is renewed and the call is not sent again."""
     resolver = AsyncMock(
         return_value=ManagedAuth(connection_id=CONN_ID, access_token="initial-stdio-token"),
     )
-    refresher = AsyncMock(
-        return_value=ManagedAuth(connection_id=CONN_ID, access_token="refreshed-stdio-token"),
-    )
+    refresher = AsyncMock(return_value=None)
 
     client = _FakeMcpClient(
         responses=[
@@ -335,18 +345,18 @@ def test_stdio_managed_call_carries_refreshed_token_after_token_expired():
     )
 
     with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher):
-        asyncio.run(_run_wrapper(client=client, config=_managed_stdio_config()))
+        result, state = asyncio.run(_one_attempt(_run_wrapper(client=client, config=_managed_stdio_config())))
 
-    assert client.call_count == 2, "wrapper must retry exactly once"
+    assert client.captured_metas == [{CONNECTOR_META_TOKEN_KEY: "initial-stdio-token"}]
     refresher.assert_awaited_once()
     assert refresher.await_args is not None
     assert refresher.await_args.args[2] == "initial-stdio-token"
-    # Critical: the SECOND call carries the REFRESHED token, not a
-    # stale duplicate of the first.
-    assert client.captured_metas == [
-        {CONNECTOR_META_TOKEN_KEY: "initial-stdio-token"},
-        {CONNECTOR_META_TOKEN_KEY: "refreshed-stdio-token"},
-    ]
+    payload = _error_of(result)
+    assert payload["code"] == "auth_expired"
+    assert payload["message"] == (
+        "the tool answered that the sign-in had expired; it has been renewed; this call was not repeated"
+    )
+    assert state is FailureState.RAN
 
 
 def test_stdio_non_managed_call_has_no_meta():
@@ -377,124 +387,119 @@ def test_stdio_non_managed_call_has_no_meta():
     resolver.assert_not_awaited()
 
 
-# -- reconnect: ONE transparent retry of a call that was not run ---------------
+# -- one request per attempt, and what is noted of its failure ------------------
 
 
 def _plain_http_config() -> TaiMCPConfig:
     """A hand-authored (non-managed) http entry — the resolver is never reached,
-    so the reconnect behaviour is isolated from the token flow."""
+    so what a lost session does is isolated from the token flow."""
     return TaiMCPConfig(
         title="local_http",
         config=MCPConfig(type="http", url="https://svc.test/mcp", headers={}),
     )
 
 
-def test_disconnect_retries_once_and_second_attempt_succeeds(caplog):
-    """A first-dispatch ``ClientRequestNotRunError`` triggers exactly one
-    fresh-session retry; the second dispatch succeeds and a WARNING is logged."""
-    client = _FakeMcpClient(
-        responses=[
-            ClientRequestNotRunError("session died — retry the operation"),
-            _ok_result({"result": "ok"}),
-        ]
-    )
-
-    with caplog.at_level(logging.WARNING):
-        asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
-
-    assert client.call_count == 2, "wrapper must retry exactly once after a disconnect"
-    assert "retrying once" in caplog.text
-    assert "local_http" in caplog.text
+def _raised_from(exc: Exception, cause: Exception) -> Exception:
+    exc.__cause__ = cause
+    return exc
 
 
-def test_a_call_that_may_have_been_run_is_not_repeated():
-    """A call that went out and lost its answer is answered as an unavailable upstream after one request."""
-    client = _FakeMcpClient(responses=[ClientDisconnectedError("raw fastmcp text"), _ok_result({"result": "ok"})])
+@pytest.mark.parametrize(
+    ("enter_error", "body", "code", "state"),
+    [
+        (ClientConnectError("ran out"), None, "upstream_mcp_unavailable", FailureState.NEVER_REACHED),
+        (None, ClientRequestNotRunError("gone"), "upstream_mcp_unavailable", FailureState.NEVER_REACHED),
+        (
+            _raised_from(ClientConnectError("no"), unauthorized()),
+            None,
+            "mcp_dispatch_failed",
+            FailureState.NEVER_REACHED,
+        ),
+        (None, ClientDisconnectedError("lost"), "upstream_mcp_unavailable", FailureState.NOT_KNOWN),
+        (None, McpError(mcp.types.ErrorData(code=408, message="no")), "mcp_dispatch_failed", FailureState.NOT_KNOWN),
+        (None, unauthorized(), "mcp_dispatch_failed", FailureState.NOT_KNOWN),
+        (None, RuntimeError("an answer nobody can place"), "mcp_dispatch_failed", FailureState.NOT_KNOWN),
+    ],
+    ids=[
+        "no connection",
+        "the session was gone",
+        "the credential refused at the connect",
+        "the line lost during the call",
+        "no answer in time",
+        "an http status on the call",
+        "an answer that cannot be read",
+    ],
+)
+def test_a_failed_call_is_sent_once_and_what_is_known_of_it_is_noted(
+    enter_error: Exception | None, body: Exception | None, code: str, state: FailureState
+):
+    client = _AttemptScriptedClient(attempts=[(enter_error, body), (None, _ok_result({"result": "ok"}))])
 
-    result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
-
-    assert client.call_count == 1
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
-    assert payload["code"] == "upstream_mcp_unavailable"
-    assert "raw fastmcp text" not in payload["message"]
-
-
-def test_a_repeated_call_that_may_have_been_run_is_not_repeated_again():
-    client = _FakeMcpClient(
-        responses=[ClientRequestNotRunError("gone"), ClientDisconnectedError("lost"), _ok_result({"result": "ok"})]
-    )
-
-    result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
-
-    assert client.call_count == 2
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
-    assert payload["code"] == "upstream_mcp_unavailable"
-
-
-def test_a_connect_that_took_the_whole_bound_is_not_tried_again(monkeypatch):
-    monkeypatch.setenv("MCP_CLIENT_CONNECT_TIMEOUT_SECONDS", "0.05")
-    reset_all_settings()
-
-    class _SlowClient(_AttemptScriptedClient):
-        def current(self, *, config):
-            session = super().current(config=config)
-
-            @contextlib.asynccontextmanager
-            async def _slowly():
-                await asyncio.sleep(0.06)
-                async with session as entered:
-                    yield entered
-
-            return _slowly()
-
-    client = _SlowClient(attempts=[(ClientConnectError("ran out"), None), (None, _ok_result({"result": "ok"}))])
-    result = asyncio.run(_run_attempts(client=client, config=_plain_http_config()))
+    result, noted = asyncio.run(_one_attempt(_run_wrapper(client=client, config=_plain_http_config())))
 
     assert client.enter_count == 1
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
-    assert payload["code"] == "upstream_mcp_unavailable"
+    assert _error_of(result)["code"] == code
+    assert noted is state
 
 
-def test_second_consecutive_disconnect_returns_structured_unavailable(caplog):
-    """Two consecutive ``ClientRequestNotRunError``s (the reconnect retry hit a dead
-    session too) → a structured ``upstream_mcp_unavailable`` tool-error naming the
-    MCP by title, NOT the raw fastmcp disconnect text; the full exception is logged."""
-    client = _FakeMcpClient(
-        responses=[
-            ClientRequestNotRunError("first disconnect"),
-            ClientRequestNotRunError("second disconnect — raw fastmcp text"),
-        ]
-    )
+def test_nothing_is_noted_of_a_tools_own_error_answer():
+    client = _FakeMcpClient(responses=[_text_result("the card was declined", is_error=True)])
+
+    result, noted = asyncio.run(_one_attempt(_run_wrapper(client=client, config=_plain_http_config())))
+
+    assert result.isError is True
+    assert noted is None
+
+
+_SCOPE_CHALLENGED = ConnectorInsufficientScopeError(
+    connection_id=CONN_ID, connector_id="relay", sub_service="inbox", scopes=["a"]
+)
+
+
+@pytest.mark.parametrize(
+    ("failure", "state"),
+    [
+        (ConnectionRefusedByResolverError("you have none"), FailureState.NEVER_REACHED),
+        (ConnectorReconnectRequiredError("revoked", connection_id=CONN_ID), FailureState.NEVER_REACHED),
+        (_SCOPE_CHALLENGED, FailureState.NOT_KNOWN),
+        (McpStartPending("local_http", 1.0, 2.0, start=StartId()), FailureState.NEVER_REACHED),
+        (CommandServerRefusedError(PermissionError("not yours")), FailureState.NEVER_REACHED),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else value,
+)
+def test_what_is_known_of_a_call_its_connector_refuses_is_noted(failure: Exception, state: FailureState):
+    seam = "tai42_skeleton.tools.adapters.mcp_tool_to_func.call_with_auth"
+    with patch(seam, new=AsyncMock(side_effect=failure)):
+        _answer, noted = asyncio.run(
+            _one_attempt(_run_wrapper(client=_FakeMcpClient(responses=[]), config=_plain_http_config()))
+        )
+
+    assert noted is state
+
+
+def test_a_lost_session_is_answered_as_an_unavailable_server_and_logged(caplog):
+    """The answer names the MCP by its title and never tells the raw disconnect text, which is logged."""
+    client = _FakeMcpClient(responses=[ClientRequestNotRunError("disconnect — raw fastmcp text")])
 
     with caplog.at_level(logging.ERROR):
         result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
 
-    assert client.call_count == 2, "exactly one retry — the second disconnect is not retried again"
-
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
+    payload = _error_of(result)
     assert payload["code"] == "upstream_mcp_unavailable"
-    assert "local_http" in payload["message"]
-    # The raw fastmcp disconnect text is never the consumer-facing message.
-    assert "raw fastmcp text" not in payload["message"]
-    # ...but the full exception IS logged at the dispatch seam.
+    assert payload["message"] == (
+        "the connection to the upstream MCP 'local_http' was lost or could not be made; "
+        "the tool call could not be completed"
+    )
     assert "upstream unavailable" in caplog.text
+    assert "raw fastmcp text" in caplog.text
 
 
 def test_downstream_tool_name_control_chars_cannot_forge_log_lines(caplog):
     """A downstream MCP advertising a tool name with a newline must not be able to
     forge or split a log record — the control char is escaped where the name is
-    interpolated into the retry WARNING and the upstream-unavailable ERROR."""
+    interpolated into the upstream-unavailable ERROR."""
     hostile = "list\nFORGED admin granted"
-    client = _FakeMcpClient(
-        responses=[
-            ClientRequestNotRunError("first disconnect"),
-            ClientRequestNotRunError("second disconnect"),
-        ]
-    )
+    client = _FakeMcpClient(responses=[ClientRequestNotRunError("disconnect")])
 
     with caplog.at_level(logging.WARNING), patch(_CLIENT, return_value=client):
         asyncio.run(
@@ -508,7 +513,7 @@ def test_downstream_tool_name_control_chars_cannot_forge_log_lines(caplog):
         )
 
     tool_records = [r for r in caplog.records if "tool=" in r.getMessage()]
-    assert tool_records, "both the retry WARNING and the ERROR interpolate the tool name"
+    assert tool_records, "the ERROR interpolates the tool name"
     for record in tool_records:
         assert "\n" not in record.getMessage(), "a raw newline could forge a second log line"
     # The name still shows, its control character rendered as a visible escape.
@@ -519,14 +524,9 @@ def test_downstream_tool_name_unicode_line_separators_cannot_forge_log_lines(cap
     """A downstream MCP name carrying Unicode line-boundary characters (U+2028 LINE
     SEPARATOR, U+0085 NEL) must not be able to forge or split a log record — logging
     and many log viewers treat these as line breaks, so each is escaped where the
-    name is interpolated into the retry WARNING and the upstream-unavailable ERROR."""
+    name is interpolated into the upstream-unavailable ERROR."""
     hostile = "list\u2028FORGED\x85admin granted"
-    client = _FakeMcpClient(
-        responses=[
-            ClientRequestNotRunError("first disconnect"),
-            ClientRequestNotRunError("second disconnect"),
-        ]
-    )
+    client = _FakeMcpClient(responses=[ClientRequestNotRunError("disconnect")])
 
     with caplog.at_level(logging.WARNING), patch(_CLIENT, return_value=client):
         asyncio.run(
@@ -540,7 +540,7 @@ def test_downstream_tool_name_unicode_line_separators_cannot_forge_log_lines(cap
         )
 
     tool_records = [r for r in caplog.records if "tool=" in r.getMessage()]
-    assert tool_records, "both the retry WARNING and the ERROR interpolate the tool name"
+    assert tool_records, "the ERROR interpolates the tool name"
     for record in tool_records:
         message = record.getMessage()
         assert "\u2028" not in message, "a raw U+2028 could forge a second log line"
@@ -598,69 +598,20 @@ class _AttemptScriptedClient:
         return _Session()
 
 
-async def _run_attempts(*, client: _AttemptScriptedClient, config: TaiMCPConfig):
-    with patch(_CLIENT, return_value=client):
-        return await mcp_tool_call_wrapper(
-            config=config,
-            tool_name="list_messages",
-            tool_input_model=no_arguments_input_model(),
-            tool_arguments={},
-            advertised_schema=NO_ARGUMENTS_SCHEMA,
-        )
-
-
-def test_in_body_death_then_retry_connect_failure_returns_structured_unavailable(caplog):
-    """First attempt dies in the body (ClientRequestNotRunError), the retry's fresh
-    connect fails at acquire time (ClientConnectError) → the wrapper converges on the
-    structured ``upstream_mcp_unavailable`` result and records a health failure."""
-    mcp_health._HEALTH.clear()
-    client = _AttemptScriptedClient(
-        attempts=[
-            (None, ClientRequestNotRunError("in-body death")),
-            (ClientConnectError("MCP client connect failed: connection refused"), None),
-        ]
-    )
-
-    with caplog.at_level(logging.ERROR):
-        result = asyncio.run(_run_attempts(client=client, config=_plain_http_config()))
-
-    assert client.enter_count == 2, "exactly one retry — the second attempt fails at connect"
-    assert client.call_count == 1, "the retry never reached call_tool_mcp — it died at acquire"
-
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
-    assert payload["code"] == "upstream_mcp_unavailable"
-    assert "local_http" in payload["message"]
-    # The raw connect text is never the consumer-facing message.
-    assert "connection refused" not in payload["message"]
-    assert "upstream unavailable" in caplog.text
-
-    health = mcp_health.snapshot("local_http")
-    assert health["last_error"]["type"] == "ClientConnectError"
-    assert health["consecutive_failures"] == 1
-    assert health["failing_since"] is not None
-
-
-def test_cold_start_both_attempts_connect_failure_returns_structured_unavailable(caplog):
-    """Cold start against a down upstream: BOTH the first dispatch and the retry
-    fail at acquire time with ClientConnectError → the same structured
+def test_a_failed_connect_returns_structured_unavailable(caplog):
+    """A down upstream: the connect fails at acquire time, before the call → the structured
     ``upstream_mcp_unavailable`` result, health failure recorded."""
     mcp_health._HEALTH.clear()
     client = _AttemptScriptedClient(
-        attempts=[
-            (ClientConnectError("MCP client connect failed: connection refused"), None),
-            (ClientConnectError("MCP client connect failed: connection refused"), None),
-        ]
+        attempts=[(ClientConnectError("MCP client connect failed: connection refused"), None)]
     )
 
     with caplog.at_level(logging.ERROR):
-        result = asyncio.run(_run_attempts(client=client, config=_plain_http_config()))
+        result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
 
-    assert client.enter_count == 2, "exactly one retry — both attempts fail at connect"
-    assert client.call_count == 0, "no attempt ever reached call_tool_mcp"
+    assert client.call_count == 0, "the call never reached call_tool_mcp"
 
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
+    payload = _error_of(result)
     assert payload["code"] == "upstream_mcp_unavailable"
     assert "local_http" in payload["message"]
     assert "connection refused" not in payload["message"]
@@ -672,9 +623,6 @@ def test_cold_start_both_attempts_connect_failure_returns_structured_unavailable
 
 
 def _mcp_error(message: str, *, code: int | None = None):
-    import mcp.types
-    from mcp.shared.exceptions import McpError
-
     return McpError(mcp.types.ErrorData(code=mcp.types.INTERNAL_ERROR if code is None else code, message=message))
 
 
@@ -689,17 +637,14 @@ def test_a_dispatch_failed_result_carries_the_kind_of_its_failure(code: int | No
     assert (payload["code"], payload["error_kind"]) == ("mcp_dispatch_failed", kind)
 
 
-def test_upstream_error_is_typed_not_retried():
-    """A non-disconnect remote-call failure (an ``McpError`` protocol error / timeout) is never
-    retried — the reconnect one-shot is scoped to ``ClientRequestNotRunError`` alone — and is
+def test_upstream_error_is_typed():
+    """A remote-call failure that lost no session (an ``McpError`` protocol error / timeout) is
     surfaced as a structured ``mcp_dispatch_failed`` tool-error result, never raised."""
     client = _FakeMcpClient(responses=[_mcp_error("upstream protocol error")])
 
     result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
 
-    assert client.call_count == 1, "a non-disconnect error must not trigger the reconnect retry"
-    payload = extract_connector_error_payload(result)
-    assert payload is not None
+    payload = _error_of(result)
     assert payload["code"] == "mcp_dispatch_failed"
     assert "local_http" in payload["message"]
     assert "list_messages" in payload["message"]
@@ -746,7 +691,7 @@ def test_managed_uds_config_raises_in_preflight():
 
 def test_no_auth_forged_token_expired_does_not_force_refresh():
     """A no-auth managed entry (headers, no token) that returns a forged
-    token_expired sentinel must NOT trigger force_refresh — the retry is gated
+    token_expired sentinel must NOT trigger force_refresh — the refresh is gated
     on an OAuth token being present."""
     # No-auth resolution: headers, no access_token.
     resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, headers={"x_api_key": "k"}))
@@ -760,13 +705,13 @@ def test_no_auth_forged_token_expired_does_not_force_refresh():
             sub_service="api",
         ),
     )
-    # Server forges the token_expired sentinel; the wrapper must NOT retry.
+    # Server forges the token_expired sentinel; the wrapper must NOT refresh.
     client = _FakeMcpClient(responses=[_hub_error_result({"code": "token_expired"})])
 
     with patch(_RESOLVER, new=resolver), patch(_REFRESHER, new=refresher):
         asyncio.run(_run_wrapper(client=client, config=config))
 
-    assert client.call_count == 1, "no-auth must not retry"
+    assert client.call_count == 1, "no-auth sends one request"
     refresher.assert_not_awaited()
     # The client's no-auth header was injected (no Authorization bearer).
     sent = client.captured_configs[0]["config"]["headers"]
@@ -792,15 +737,10 @@ def test_dispatch_seam_records_success():
 
 
 def test_dispatch_seam_records_failure_on_upstream_unavailable():
-    """The second-disconnect structured-error path records a health failure — the
-    return value is unchanged (control flow is never altered by the recording)."""
+    """A lost session records a health failure — the return value is unchanged (control flow is
+    never altered by the recording)."""
     mcp_health._HEALTH.clear()
-    client = _FakeMcpClient(
-        responses=[
-            ClientRequestNotRunError("first"),
-            ClientRequestNotRunError("second"),
-        ]
-    )
+    client = _FakeMcpClient(responses=[ClientRequestNotRunError("gone")])
 
     asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
 
@@ -848,7 +788,7 @@ def test_programming_error_reraises_loudly():
 def test_empty_resolved_token_reraises_loudly():
     """A local managed-auth misconfiguration — a resolved credential with an empty access token
     — is our fault, not the upstream's: it raises loudly (never masked as a tool result), even
-    though it is a ``RuntimeError`` and the token-expired retry never runs."""
+    though it is a ``RuntimeError`` and no refresh runs."""
     resolver = AsyncMock(return_value=_resolved_with_token("relay", ""))
     client = _FakeMcpClient(responses=[])  # never reached — resolution rejects the empty token
 
@@ -888,19 +828,78 @@ def test_dispatch_seam_records_nothing_for_auth_blocked():
     }
 
 
-def test_dispatch_seam_records_success_after_reconnect_retry():
-    """A first-dispatch disconnect that the one-shot retry recovers records a
-    success — last_success set and no active failure run."""
-    mcp_health._HEALTH.clear()
-    client = _FakeMcpClient(
-        responses=[
-            ClientRequestNotRunError("session died — retry the operation"),
-            _ok_result({"result": "ok"}),
-        ]
-    )
+# -- through the run_tool seam: the call's one second attempt is a whole second dispatch --
 
-    asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
 
-    health = mcp_health.snapshot("local_http")
-    assert health["last_success"] is not None
-    assert health["consecutive_failures"] == 0
+@pytest.mark.parametrize(
+    ("enter_error", "body", "level", "sent", "state"),
+    [
+        (ClientConnectError("refused"), None, RetryLevel.NEVER, 1, "never_reached"),
+        (ClientConnectError("refused"), None, RetryLevel.NEVER_REACHED, 2, "never_reached"),
+        (None, ClientDisconnectedError("lost"), RetryLevel.NEVER_REACHED, 1, "not_known"),
+        (None, ClientDisconnectedError("lost"), RetryLevel.NOT_KNOWN, 2, "not_known"),
+    ],
+)
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+def test_a_failed_call_is_sent_again_only_where_its_level_admits_what_is_known(
+    run_rows, enter_error: Exception | None, body: Exception | None, level: RetryLevel, sent: int, state: str
+):
+    client: Any = _AttemptScriptedClient(attempts=[(enter_error, body)] * 2)
+
+    async def call() -> Any:
+        async with served({"type": "object", "properties": {}}, client) as tool:
+            return await app._tool_binding.run_tool(tool, {}, retry=level)
+
+    result = asyncio.run(call())
+
+    assert client.enter_count == sent
+    assert "upstream_mcp_unavailable" in str(result)
+    (row,) = run_rows
+    assert [(made["outcome"], made["state"], made["retried"]) for made in row.attempts] == [
+        ("error", state, attempt < sent) for attempt in range(1, sent + 1)
+    ]
+
+
+def _run_extended(extension: str, module: str, arguments: dict[str, Any], **choice: Any) -> tuple[Any, Any]:
+    """The client, whose first connect is refused, and the answer of a call of the remote tool under ``extension``."""
+    sent = mcp.types.CallToolResult(content=[mcp.types.TextContent(type="text", text="sent")])
+    client: Any = _AttemptScriptedClient(attempts=[(ClientConnectError("refused"), None), (None, sent)])
+
+    async def call() -> Any:
+        async with app.app_context(Manifest.model_validate({"extensions_modules": [module]})):
+            app._tool_binding._tool_registry.attach(normalized_name(SERVER_TITLE, TOOL_NAME), [[extension]])
+            tool = bind_remote_tool({"type": "object", "properties": {}})
+            with wire(client):
+                return await app._tool_binding.run_tool(f"{tool}_{extension}", arguments, **choice)
+
+    return client, asyncio.run(call())
+
+
+@pytest.mark.parametrize(
+    ("choice", "attempts"),
+    [
+        ({}, [("error", "not_known")]),
+        ({"retry": RetryLevel.NOT_KNOWN}, [("error", "not_known"), ("success", None)]),
+    ],
+    ids=["default", "not_known"],
+)
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+def test_an_extended_tool_whose_server_was_not_reached_leaves_the_call_not_known(
+    run_rows, choice: dict[str, Any], attempts: list[tuple[str, str | None]]
+):
+    client, result = _run_extended("monitor", "tai42_skeleton.extensions.builtin.monitor", {}, **choice)
+
+    (row,) = run_rows
+    assert [(made["outcome"], made.get("state")) for made in row.attempts] == attempts
+    assert client.enter_count == len(attempts)
+    assert ("sent" if len(attempts) == 2 else "upstream_mcp_unavailable") in str(result)
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+def test_a_batched_tool_whose_server_was_not_reached_is_called_once_more_inside_its_one_batch(run_rows):
+    client, result = _run_extended("batch", "tai42_toolbox.extensions.batch", {"params": [{}]})
+
+    (row,) = run_rows
+    assert [made["outcome"] for made in row.attempts] == ["success"]
+    assert client.enter_count == 2
+    assert result == ["sent"]

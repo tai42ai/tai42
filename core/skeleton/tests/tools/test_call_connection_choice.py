@@ -8,6 +8,7 @@ state binding of a run reads the choice in the run's input.
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,14 +20,17 @@ from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorCardinality
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import ClientToolError
+from tai42_contract.tools import ClientToolError, RetryLevel
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding import call_connection as call_connection_module
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import clean_server
+from .._fakes.resolved_connection import resolved_connection
+from .._fakes.run_index_store import RecordingRunIndexStore
 from .._fakes.states_facet_writes import RecordingStatesFacet
 from .conftest import client_tool_handle
 from .test_call_connection import _install, resolved
@@ -202,6 +206,98 @@ def test_a_refused_connection_of_a_preset_is_told_in_the_resolvers_words(
             await _by_handle("sending", {"text": "hi"})
 
     _over_acme(body, fixed={"connection": "c-9"})
+
+
+def test_a_connection_a_preset_chooses_and_is_refused_is_asked_for_once_more(
+    monkeypatch: pytest.MonkeyPatch, runs: RecordingRunIndexStore
+) -> None:
+    refusal = ConnectionRefusedByResolverError("the store did not answer")
+    answers: list[Exception | None] = [refusal, None, refusal, refusal, refusal]
+    monkeypatch.setattr(Manifest, "connector_of_module", lambda self, module: "acme" if module == __name__ else None)
+
+    async def resolve(*_named: Any, **_admitted: Any) -> ResolvedConnection:
+        answer = answers.pop(0)
+        if answer is not None:
+            raise answer
+        return resolved_connection("c-9", "acme")
+
+    monkeypatch.setattr(call_connection_module, "resolve_connection", resolve)
+
+    async def body() -> None:
+        assert await app.tools.run_tool("sending", {"text": "hi"}) == "hi@c-9"
+        assert len(answers) == 3
+        with pytest.raises(ConnectionRefusedByResolverError):
+            await app.tools.run_tool("sending", {"text": "hi"})
+        assert len(answers) == 1
+        recorded = [(attempt["state"], attempt["retried"]) for attempt in runs.terminals[-1]["attempts"]]
+        assert recorded == [("never_reached", True), ("never_reached", False)]
+        with pytest.raises(ConnectionRefusedByResolverError):
+            await app.tools.run_tool("sending", {"text": "hi"}, retry=RetryLevel.NEVER)
+        assert answers == []
+
+    _over_acme(body, extensions=[], fixed={"connection": "c-9"})
+
+
+def test_a_connection_refused_inside_a_preset_s_base_leaves_the_tool_run(
+    asked: Asked, runs: RecordingRunIndexStore
+) -> None:
+    acted: list[str] = []
+
+    async def act_then_be_refused(text: str) -> None:
+        """Act, then be refused a connection of its own."""
+        acted.append(text)
+        raise ConnectionRefusedByResolverError("connection c-1 is not yours")
+
+    async def body() -> None:
+        app.tools.tool(force=True)(act_then_be_refused)
+        await app.preset_manager.register("acting", "act_then_be_refused", {"connection": "c-9"}, [], "d")
+        with pytest.raises(ConnectionRefusedByResolverError):
+            await app.tools.run_tool("acting", {"text": "hi"})
+        assert acted == ["hi"]
+        assert [attempt["state"] for attempt in runs.terminals[-1]["attempts"]] == ["ran"]
+
+    _over_acme(body, extensions=[])
+
+
+@pytest.mark.parametrize(
+    ("preset", "refusal", "state", "attempts"),
+    [
+        ({"fixed": {"connection": "c-9"}}, ConnectionRefusedByResolverError, "not_known", 2),
+        ({"input_schema": _TEXT, "input_map": "{text: 5}"}, ToolArgumentsRefusedError, "ran", 1),
+    ],
+    ids=["connection", "arguments"],
+)
+def test_an_extension_that_acts_and_whose_preset_is_then_refused_is_called_again_only_as_what_is_known_allows(
+    preset: dict[str, Any],
+    refusal: type[Exception],
+    state: str,
+    attempts: int,
+    asked: Asked,
+    runs: RecordingRunIndexStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if refusal is ConnectionRefusedByResolverError:
+
+        async def refuse(*_named: Any, **_admitted: Any) -> ResolvedConnection:
+            raise ConnectionRefusedByResolverError("connection c-9 is not yours")
+
+        monkeypatch.setattr(call_connection_module, "resolve_connection", refuse)
+
+    async def body() -> None:
+        with pytest.raises(refusal):
+            await app.tools.run_tool("sending_acting", {"text": "hi"})
+        # The app imports its extensions' module anew.
+        acts = sys.modules["tests.presets._ext_fixtures"].acts
+        assert acts == ["sending"]
+        assert [attempt["state"] for attempt in runs.terminals[-1]["attempts"]] == [state]
+
+        acts.clear()
+        with pytest.raises(refusal):
+            await app.tools.run_tool("sending_acting", {"text": "hi"}, retry=RetryLevel.NOT_KNOWN)
+        assert acts == ["sending"] * attempts
+        assert [attempt["state"] for attempt in runs.terminals[-1]["attempts"]] == [state] * attempts
+
+    _over_acme(body, extensions=[["acting"]], **preset)
 
 
 def test_a_state_binding_reads_the_connection_the_caller_chose_before_and_after_the_run(

@@ -19,10 +19,9 @@
  * full-default-surface regression. A curated manifest that omits a router is what
  * leaves the corresponding page dark — the failure class this guards.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { seedCredential } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('setting:default-routers-all') }, () => {
   /**

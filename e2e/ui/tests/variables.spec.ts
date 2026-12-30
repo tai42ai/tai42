@@ -4,7 +4,7 @@
  * administrator moved holds no value until its new owner enters one. A sharee and a viewer read the
  * table and are offered no act on what is not theirs.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -15,7 +15,6 @@ import {
   seedCredential,
   uniq,
 } from './helpers';
-import { test } from './test';
 
 const declared = needs('kind:connectors', 'kind:identity', 'kind:accounts', 'mutable');
 

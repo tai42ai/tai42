@@ -16,6 +16,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.reply_texts import reply_texts_in
 
@@ -190,6 +191,13 @@ async def test_a_refused_own_setting_leaves_the_stored_row(wired, name: str):
             **cast(Any, {name: -1}),
         )
     assert wired.rows["chat"] == stored
+
+
+@pytest.mark.parametrize("retry", list(RetryLevel))
+async def test_a_route_create_stores_the_body_s_retry_choice(wired, retry: RetryLevel):
+    tool = {"target_kind": "tool", "target_name": "echo-tool"}
+    await _create_through_the_http_door("chat", **tool, retry=retry.value)
+    assert wired.rows["chat"].retry is retry
 
 
 async def test_route_create_seam_persists_reply_texts(wired):

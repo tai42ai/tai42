@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from tai42_contract.backend.base import Backend
 from tai42_contract.backend.callback import CallbackSchema
-from tai42_contract.backend.dispatch import TaskDoor, TaskWaitTimeoutError
+from tai42_contract.backend.dispatch import TaskDoor, TaskRunCutError, TaskWaitTimeoutError
 from tai42_contract.backend.errors import UnsupportedScheduleError
 from tai42_contract.backend.inspection import ScheduledTask, WorkerInspection
 from tai42_contract.backend.runtime import (
@@ -107,6 +107,7 @@ __all__ = [
     "ScheduledTask",
     "StoredSchedule",
     "TaskDoor",
+    "TaskRunCutError",
     "TaskWaitTimeoutError",
     "UnsupportedScheduleError",
     "WorkerInspection",

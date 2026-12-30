@@ -16,6 +16,8 @@ from collections.abc import Iterator
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSpecRejectedError, SandboxUnavailableError
+from tai42_contract.tools import FailureState, failure_state, failure_state_scope
+from tai42_kit.sandbox.kit_session import KitSandboxSession
 
 from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.tools.builtin import sandbox_exec as se
@@ -113,3 +115,27 @@ async def test_output_past_the_bound_is_the_tool_s_error(provider: InMemorySandb
         await se.sandbox_exec(["loud", "32"], image=_IMAGE, home_path=_HOME)
     assert provider.destroyed == provider.created_keys
     assert provider.removed == []
+
+
+async def _broken(*_args: object, **_kwargs: object) -> None:
+    raise SandboxUnavailableError("the sandbox is gone")
+
+
+async def test_a_session_that_could_not_be_created_never_reached_the_command(
+    provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provider, "create_session", _broken)
+    with failure_state_scope():
+        with pytest.raises(SandboxUnavailableError):
+            await se.sandbox_exec(["cat"], image=_IMAGE, home_path=_HOME)
+        assert failure_state() is FailureState.NEVER_REACHED
+
+
+async def test_a_sandbox_that_died_in_the_command_leaves_it_not_known_whether_it_ran(
+    provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(KitSandboxSession, "exec", _broken)
+    with failure_state_scope():
+        with pytest.raises(SandboxUnavailableError):
+            await se.sandbox_exec(["cat"], image=_IMAGE, home_path=_HOME)
+        assert failure_state() is FailureState.NOT_KNOWN

@@ -90,6 +90,7 @@ def test_schedules_add_sends_the_base_tool_and_a_cron_cadence(monkeypatch: pytes
             "target_kind": "tool",
             "target_name": "report",
             "tool_kwargs": {"n": 5},
+            "retry": "never_reached",
             "cadence": {
                 "kind": "crontab",
                 "minute": "0",
@@ -133,7 +134,14 @@ def test_schedules_add_without_a_cadence_runs_once(monkeypatch: pytest.MonkeyPat
     bodies: list[dict] = []
     result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "report"])
     assert result.exit_code == 0, result.output
-    assert bodies == [{"target_kind": "tool", "target_name": "report", "tool_kwargs": {}}]
+    assert bodies == [{"target_kind": "tool", "target_name": "report", "tool_kwargs": {}, "retry": "never_reached"}]
+
+
+def test_schedules_add_sends_the_retry_choice(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+    result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "report", "--retry", "not_known"])
+    assert result.exit_code == 0, result.output
+    assert bodies[0]["retry"] == "not_known"
 
 
 @pytest.mark.parametrize("kind", ["agent", "session"])
@@ -150,6 +158,7 @@ def test_schedules_add_names_a_target_of_its_kind_with_its_input(monkeypatch: py
             "target_kind": kind,
             "target_name": "relay",
             "tool_kwargs": {},
+            "retry": "never_reached",
             "input": {"text": "daily summary", "attachments": []},
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
         }

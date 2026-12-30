@@ -9,10 +9,9 @@ Every run consumes the same decision without a token: its door binds the identit
 acts as into the dedicated ``execution_identity`` contextvar, and the shared
 tool-dispatch seam authorizes each call against it. That surface stays on
 ``authz.execution`` / ``authz.execution_identity`` rather than being republished
-here — ``execution_identity_scope`` is the set/reset every door's bind goes through (the
-crash-resume re-drive and the tool-run supervisor's rebind of a captured identity set the
-contextvar themselves), and keeping it beside the contextvar's set/reset trio it wraps is
-what makes the paired-``finally`` discipline the path of least resistance, mirroring how
+here — ``execution_identity_scope`` is the set/reset every door's bind goes through, and
+keeping it beside the contextvar's set/reset trio it wraps is what makes the
+paired-``finally`` discipline the path of least resistance, mirroring how
 ``access_control`` keeps its request-scope setters on their own module.
 
 So the package root publishes only the tool-edge decision itself — :func:`check` and its

@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 from fastmcp.tools.base import Tool
 from pydantic import Field
 from tai42_contract.manifest import ExtensionElement, TaiMCPConfig
-from tai42_contract.tools import ToolRetryPolicy
 
 from tai42_skeleton.connectors.entry_settings import entry_settings
 from tai42_skeleton.connectors.managed_listing import served_prefix
@@ -90,7 +89,6 @@ class _RegistrationMixin(_BranchBindingMixin):
         force=False,
         tool_refs: "ToolRefsExtractor | None" = None,
         template_refs: "TemplateRefsExtractor | None" = None,
-        retry: ToolRetryPolicy | None = None,
         tier: "RouteAction | None" = None,
         extras_keys: frozenset[str] | None = None,
         **kwargs,
@@ -114,14 +112,11 @@ class _RegistrationMixin(_BranchBindingMixin):
             module = "" if isinstance(func, Tool) else func.__module__
             if not (force or self._manifest.should_include_tool(name, module)):
                 return func
-            # A malformed policy (a dict is accepted and coerced) is refused before anything binds.
-            policy = None if retry is None else ToolRetryPolicy.model_validate(retry)
             bound = self.bind_tool_func(*decorator_args, tool_refs=tool_refs, **kwargs)(func)
             self._register_declarations(
                 name,
                 tool_refs=tool_refs,
                 template_refs=template_refs,
-                retry=policy,
                 tier=tier,
                 extras_keys=extras_keys,
             )
@@ -138,7 +133,6 @@ class _RegistrationMixin(_BranchBindingMixin):
         *,
         tool_refs: "ToolRefsExtractor | None",
         template_refs: "TemplateRefsExtractor | None",
-        retry: ToolRetryPolicy | None,
         tier: "RouteAction | None",
         extras_keys: frozenset[str] | None,
     ) -> None:
@@ -151,8 +145,6 @@ class _RegistrationMixin(_BranchBindingMixin):
             self._tool_refs_registry.register(name, tool_refs)
         if template_refs is not None:
             self._template_refs_registry.register(name, template_refs)
-        if retry is not None:
-            self._tool_retry_registry.register(name, retry)
         # Likewise for the declared registration tier — the declarative form of
         # ``app.tools.register_tier``, keyed by the bound name so both the authoring
         # gate and the run-time fence read it.

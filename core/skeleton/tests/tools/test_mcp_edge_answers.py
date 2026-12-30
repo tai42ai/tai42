@@ -13,10 +13,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import File, Image
 from mcp.types import EmbeddedResource, ImageContent, TextContent
 from pydantic_core import to_jsonable_python
-from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
-from tai42_contract.tools import ToolRetryPolicy
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -25,7 +23,6 @@ from tai42_skeleton.runs.recorded_values import row_json
 from .._fakes.mcp_surface import clean_server
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
-from .conftest import retry_policy
 
 pytestmark = pytest.mark.usefixtures(
     "process_app_bound",
@@ -37,15 +34,13 @@ pytestmark = pytest.mark.usefixtures(
 )
 
 
-def _serving(
-    body: Callable[[], Awaitable[Any]], *tools: Callable[..., Any], retry: ToolRetryPolicy | None = None
-) -> Any:
+def _serving(body: Callable[[], Awaitable[Any]], *tools: Callable[..., Any]) -> Any:
     """Run ``body`` with the functions ``tools`` served."""
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
             for tool in tools:
-                app.tools.tool(force=True, retry=retry)(tool)
+                app.tools.tool(force=True)(tool)
             return await body()
 
     return asyncio.run(run())
@@ -100,7 +95,7 @@ def test_a_generators_values_are_the_list_its_schema_says() -> None:
     _serving(body, counting)
 
 
-def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_of_the_body(sleeps: list[float]) -> None:
+def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_of_the_body() -> None:
     ran: list[int] = []
 
     async def mapping() -> dict:
@@ -113,8 +108,8 @@ def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_o
         assert result.is_error is True
         assert result.content[0].text.startswith("Error calling tool 'mapping': structured_content must be a dict")
 
-    _serving(body, mapping, retry=retry_policy(retryable=(ErrorKind.BAD_INPUT,)))
-    assert (ran, sleeps) == ([1], [])
+    _serving(body, mapping)
+    assert ran == [1]
 
 
 @pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=str)

@@ -3,7 +3,7 @@
 A server in its owner's session may send ``tai42/tools/call`` while it answers a ``tools/call``, naming that
 call by the id its ``_meta`` carried. The named tool runs as the key the owner set on the server's record, as
 a run of its own under the door ``code`` that inherits nothing of the carrying call's run, and ends with the
-carrying call at the latest.
+carrying call at the latest. A wait for a person in it is the carrying call's wait too.
 """
 
 from __future__ import annotations
@@ -26,7 +26,13 @@ from tai42_contract.errors import FailedCallResultError
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateContext
-from tai42_contract.tools import collect_nested_dispatch_usage, get_run_delivery_id, tool_call_frame
+from tai42_contract.tools import (
+    PersonWait,
+    carried_person_wait,
+    collect_nested_dispatch_usage,
+    get_run_delivery_id,
+    tool_call_frame,
+)
 from tai42_kit.utils.error_text import error_text, failure_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
@@ -146,17 +152,20 @@ class CarryingCall:
         principal: str | None,
         entries: list[dict[str, Any]] | None,
         usage: list[TokenUsage] | None,
+        person_wait: PersonWait | None,
     ) -> None:
         """Describe the call ``call_id`` of the server of ``asking``.
 
         ``principal`` is whom the calling run acts as, ``entries`` that run's nested calls, ``None`` where no
-        row records them, and ``usage`` that of the platform call it runs inside, ``None`` outside one.
+        row records them, ``usage`` that of the platform call it runs inside, ``None`` outside one, and
+        ``person_wait`` the mark of the attempt that makes the call, ``None`` outside one.
         """
         self.call_id = call_id
         self._asking = asking
         self._principal = principal
         self._entries = entries
         self._enclosing_usage = usage
+        self._person_wait = person_wait
         self._running: set[asyncio.Task[Any]] = set()
 
     async def run(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -207,7 +216,8 @@ class CarryingCall:
         with noting_call_connection() as used:
             try:
                 digest = recorded_digest(name, await build_app()._tool_binding.recorded_arguments(name, arguments))
-                value = await self._dispatch(name, arguments, usage)
+                with carried_person_wait(self._person_wait):
+                    value = await self._dispatch(name, arguments, usage)
                 outcome = recorded_result(name, value)
                 return unwrap_secrets(value)
             except BaseException as exc:

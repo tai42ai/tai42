@@ -6,10 +6,23 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
-from tai42_kit.interactions._park_scripts import RELEASE_SCRIPT, RENEW_SCRIPT
-from tai42_kit.interactions._park_types import DriveInProgressError, LeaseLostError
+from tai42_kit.interactions._park_scripts import (
+    BEGIN_BARRIER_GONE,
+    BEGIN_LEASE_LOST,
+    BEGIN_SCRIPT,
+    DRIVE_BEGINS,
+    RELEASE_SCRIPT,
+    RENEW_SCRIPT,
+)
+from tai42_kit.interactions._park_types import (
+    BarrierNotFoundError,
+    DriveBegunError,
+    DriveInProgressError,
+    LeaseLostError,
+)
 
 if TYPE_CHECKING:
     from tai42_kit.interactions.park_index import ParkIndex
@@ -17,7 +30,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # The drive lease's TTL and its heartbeat cadence (three beats per TTL): a crashed holder's lease
-# expires within a minute, so a redelivery reclaims and re-drives.
+# expires within a minute, so the next delivery reclaims the step and ends it where its drive had begun.
 DRIVE_LEASE_SECONDS: Final[int] = 60
 DRIVE_LEASE_HEARTBEAT_SECONDS: Final[float] = 20.0
 
@@ -26,7 +39,8 @@ class DriveLease:
     """A step's drive lease: ``SET NX EX`` to win it, a heartbeat while held, a token-checked release.
 
     Win it by entering (``async with``) or :meth:`acquire`; leave it by exiting or :meth:`close`,
-    which stops the heartbeat and releases it unless the step's end consumed it.
+    which stops the heartbeat and releases it unless the step's end consumed it. ``begun`` says this drive marked the
+    step (:meth:`begin`): steps of the resumed run may have run under it.
     """
 
     def __init__(self, index: ParkIndex, thread_id: str, step: str) -> None:
@@ -38,6 +52,7 @@ class DriveLease:
         self.acquired = False
         self.consumed = False
         self.lost = False
+        self.begun = False
         self.closed = False
         self._heartbeat: asyncio.Task[None] | None = None
 
@@ -74,6 +89,31 @@ class DriveLease:
         """
         if not self.acquired or self.consumed or self.lost:
             raise LeaseLostError(self.thread_id, self.step)
+
+    async def begin(self) -> None:
+        """Mark the step as begun, as the holder is about to run the first step of the resumed run.
+
+        The mark stands on the step's barrier until the step ends or is parked again, past this lease: a step is begun
+        once, by one drive, and from the mark on what the drive started may have run.
+
+        Raises:
+            DriveBegunError: An earlier drive of the step began; the caller runs nothing and ends the run.
+            LeaseLostError: The lease no longer holds the step.
+            BarrierNotFoundError: The step's barrier is gone.
+        """
+        keys = (self.index.lease_key(self.thread_id, self.step), self.index.barrier_key(self.thread_id, self.step))
+        async with self.index._client() as client:
+            outcome = await cast(
+                "Awaitable[int | str]",
+                client.eval(BEGIN_SCRIPT, len(keys), *keys, self.token, datetime.now(UTC).isoformat()),
+            )
+        if outcome == BEGIN_LEASE_LOST:
+            raise LeaseLostError(self.thread_id, self.step)
+        if outcome == BEGIN_BARRIER_GONE:
+            raise BarrierNotFoundError(self.thread_id, self.step)
+        if outcome != DRIVE_BEGINS:
+            raise DriveBegunError(self.thread_id, self.step, datetime.fromisoformat(str(outcome)))
+        self.begun = True
 
     async def holds(self) -> bool:
         """Whether this lease's token still holds the step right now."""

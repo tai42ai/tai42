@@ -74,7 +74,7 @@ async def test_the_event_door_turn_runs_in_its_own_run_context(conversations_env
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
+        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None):
             seen["run_delivery_id"] = get_run_delivery_id()
             seen["delivery"] = get_run_delivery()
             self.calls.append(arguments)
@@ -320,7 +320,9 @@ async def test_an_event_s_sync_wait_ends_at_the_route_s_own_max(conversations_en
     release = asyncio.Event()
 
     class _HeldTool(DeclaresNoRunKind):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        async def run_tool(
+            self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None
+        ) -> str:
             await park_until(release)
             return "late answer"
 
@@ -591,7 +593,7 @@ class _OrderedBlockingTools(DeclaresNoRunKind):
         self.gate = asyncio.Event()
         self.calls: list[dict] = []
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None):
         self.calls.append(arguments)
         kind = arguments["turn"]["inbound"]["kind"]
         self.order.append(kind)
@@ -708,7 +710,7 @@ class _PresetTools(DeclaresNoRunKind):
     def __init__(self, tool: Tool) -> None:
         self._tool = tool
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None):
         return (await edge_run(self._tool, arguments)).structured_content
 
 

@@ -27,13 +27,14 @@ from tai42_contract.errors import ErrorKind, FailedCallResultError, UnavailableE
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, RunTerminalFailed, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext, StateSubject, SubjectCandidates
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import MonitoringFacet
-from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX
+from tai42_skeleton.connectors.structured_errors import CONNECTOR_ERROR_PREFIX
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -43,7 +44,6 @@ from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.tool_runs import ToolRunStore, doors
-from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction, record_outermost_run
 
@@ -185,16 +185,24 @@ async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):
     assert record["status"] == "succeeded"
 
 
-async def test_a_crash_resume_submit_with_a_non_finite_argument_is_a_bad_request(wired):
+async def test_a_submitted_run_whose_worker_died_is_lost_and_runs_nothing_again(wired):
     tools = wired.install()
+    wired.monkeypatch.setattr(ops.supervisor, "_spawn_supervisor", lambda *a, **k: None)
+    run_id = (await ops.submit_run("alpha", {"x": 1}))["run_id"]
+    wired.fake.advance(wired.settings.liveness_ttl_seconds + 1)
 
-    async def _get_crash_resume_tool(key):
-        return SimpleNamespace(name=key, meta={"tai42/crash_resume": True})
+    assert (await ops.get_run(run_id))["status"] == "lost"
+    await _drain()
 
-    tools.get_tool = _get_crash_resume_tool
-    with pytest.raises(BadRequestError, match=r"^the arguments of tool 'alpha' holds a number JSON cannot carry"):
-        await ops.submit_run("alpha", {"x": float("nan")})
-    assert await ops.list_tool_runs("alpha") == []
+    assert tools.calls == []
+    assert [entry["status"] for entry in await ops.list_tool_runs("alpha")] == ["lost"]
+
+
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_recorded_run_runs_at_the_choice_its_door_gives(wired, level):
+    tools = wired.install()
+    await ops.run_recorded("alpha", {}, retry=level)
+    assert tools.retries == [level]
 
 
 async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_context(wired):
@@ -225,7 +233,7 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
     probe: contextvars.ContextVar[str] = contextvars.ContextVar("supervisor_probe", default="default")
     seen: dict = {}
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         seen["probe"] = probe.get()
         identity = get_execution_identity()
         seen["identity"] = identity.user_id if identity else None
@@ -269,7 +277,7 @@ async def test_a_background_submit_has_the_acting_value_of_its_submitter(wired):
     tools = wired.install()
     seen: list[str | None] = []
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         seen.append(acting_identity())
         return {"ok": 1}
 
@@ -360,7 +368,7 @@ async def test_hook_run_recorded_of_a_caller_asking_tool_records_the_ask_entries
     with state_context(
         StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
     ):
-        await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
+        await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
 
     entries = await ops.list_tool_runs("alpha")
     assert [entry["status"] for entry in entries] == ["parked"]
@@ -381,7 +389,7 @@ async def test_hook_run_recorded_of_a_user_parking_tool_records_the_suspended_se
     with state_context(
         StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
     ):
-        await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
+        await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
 
     entries = await ops.list_tool_runs("alpha")
     assert [entry["status"] for entry in entries] == ["parked"]
@@ -405,12 +413,12 @@ async def test_hook_run_recorded_of_a_failed_terminal_records_the_outcome_and_re
     tools = wired.install()
     failure = RunTerminalFailed({"reason": "stopped", "items": [1, 2]})
 
-    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         raise failure
 
     tools.run_tool = _raise
     with pytest.raises(RunTerminalFailed) as raised:
-        await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
+        await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
     assert raised.value is failure
 
     entries = await ops.list_tool_runs("alpha")
@@ -448,7 +456,7 @@ async def test_a_submitted_tool_that_answers_an_error_result_is_recorded_failed_
 
 async def test_a_recorded_run_whose_tool_answers_an_error_result_fails_and_raises_the_failure(wired, refusing_tool):
     with pytest.raises(FailedCallResultError, match=r"^the relay is down$") as raised:
-        await ops.run_recorded(refusing_tool, {}, crash_resume_eligible=False)
+        await ops.run_recorded(refusing_tool, {}, retry=RetryLevel.NEVER_REACHED)
     assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
 
     [entry] = await ops.list_tool_runs(refusing_tool)
@@ -460,55 +468,13 @@ async def test_a_recorded_run_whose_tool_answers_an_error_result_fails_and_raise
 async def test_an_unrecorded_run_whose_tool_answers_an_error_result_raises_the_failure(wired, refusing_tool):
     wired.monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL")
     with pytest.raises(FailedCallResultError, match=r"^the relay is down$") as raised:
-        await ops.run_recorded(refusing_tool, {}, crash_resume_eligible=False)
+        await ops.run_recorded(refusing_tool, {}, retry=RetryLevel.NEVER_REACHED)
     assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
     assert await wired.store.recent_run_ids(wired.fake, refusing_tool, 10) == []
 
 
-async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_subject(wired):
-    # The crash-resume re-drive replays the recorded fire under the SAME subject the fire ran under
-    # (its persisted ``state_context``), never the reader door's ambient one: a re-driven caller-
-    # asking tool records a PARKED terminal carrying the ask entries, read back over that subject.
-    from tai42_skeleton.operations.tool_runs import reconcile
-    from tai42_skeleton.states.context import current_state_context
-
-    ifake, istore = _wire_interactions_store(wired.monkeypatch)
-    await _seed_caller_ask(istore, ifake, "c1")
-    tools = wired.install()
-    tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
-    seen: dict = {}
-    original = tools.run_tool
-
-    async def _capturing(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
-        ctx = current_state_context()
-        seen["door"] = ctx.door if ctx is not None else None
-        return await original(key, arguments, offload_sync=offload_sync, extras=extras)
-
-    tools.run_tool = _capturing
-    fire_context = StateContext(door="hook", candidates=_CANDIDATES, thread=None, actor="svc-key")
-    record = {
-        "tool_name": "alpha",
-        "arguments": "{}",
-        "extras": "{}",
-        "state_context": json.dumps(fire_context.model_dump(mode="json")),
-    }
-    await reconcile._crash_resume("r-x", record)
-
-    entries = await ops.list_tool_runs("alpha")
-    assert [entry["status"] for entry in entries] == ["parked"]
-    answer = json.loads((await wired.store.get_run(wired.fake, entries[0]["run_id"]))["result"])
-    assert list(answer) == ["kind", "asks", "suspended"]
-    assert answer["kind"] == "asks"
-    assert [entry["id"] for entry in answer["asks"]] == ["c1"]
-    assert answer["asks"][0]["to"] == "caller"
-    # The deposited context is the FIRE's hook door, never the reader door's ambient one.
-    assert seen["door"] == "hook"
-
-
-@pytest.mark.parametrize("started_by", ["submit", "hook", "re-drive"])
+@pytest.mark.parametrize("started_by", ["submit", "hook"])
 async def test_a_background_run_without_a_subject_records_its_caller_ask_with_the_question(wired, started_by):
-    from tai42_skeleton.operations.tool_runs import reconcile
-
     ifake, istore = _wire_interactions_store(wired.monkeypatch)
     await _seed_caller_ask(istore, ifake, "c1", candidates=None)
     tools = wired.install()
@@ -517,147 +483,15 @@ async def test_a_background_run_without_a_subject_records_its_caller_ask_with_th
     if started_by == "submit":
         await ops.submit_run("alpha", {})
         await _drain()
-    elif started_by == "hook":
-        with state_context(fire_context):
-            await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
     else:
-        stored_context = json.dumps(fire_context.model_dump(mode="json"))
-        record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}", "state_context": stored_context}
-        await reconcile._crash_resume("r-x", record)
+        with state_context(fire_context):
+            await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
 
     [entry] = await ops.list_tool_runs("alpha")
     assert entry["status"] == "parked"
     answer = json.loads((await wired.store.get_run(wired.fake, entry["run_id"]))["result"])
     assert answer["kind"] == "asks"
     assert [(ask["id"], ask["question"]) for ask in answer["asks"]] == [("c1", "proceed?")]
-
-
-async def test_crash_resume_re_drive_of_a_failed_terminal_records_the_outcome(wired):
-    # The re-drive enters the same terminal-record shaping as the fire it replays: a run that reaches a
-    # failed terminal records the plain message and the outcome whole, and the raise reaches the caller.
-    from tai42_skeleton.operations.tool_runs import reconcile
-
-    tools = wired.install()
-
-    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
-        raise RunTerminalFailed({"reason": "aborted"})
-
-    tools.run_tool = _raise
-    fire_context = StateContext(door="hook", candidates=None, thread=None, actor="svc-key")
-    record = {
-        "tool_name": "alpha",
-        "arguments": "{}",
-        "extras": "{}",
-        "state_context": json.dumps(fire_context.model_dump(mode="json")),
-    }
-    with pytest.raises(RunTerminalFailed):
-        await reconcile._crash_resume("r-x", record)
-
-    entries = await ops.list_tool_runs("alpha")
-    assert [entry["status"] for entry in entries] == ["failed"]
-    view = await ops.get_run(entries[0]["run_id"])
-    assert view["error"] == "tool run failed"
-    assert view["outcome"] == {"reason": "aborted"}
-
-
-async def test_crash_resume_re_drive_records_the_suspended_sentinel_for_a_user_park(wired):
-    # A re-driven tool that parks on USER asks alone records the full suspended sentinel — the same
-    # shape the sync door returns — under the re-driven fire's subject.
-    from tai42_skeleton.operations.tool_runs import reconcile
-
-    _wire_interactions_store(wired.monkeypatch)
-    tools = wired.install()
-    tools.result = SuspendedInteraction(interaction_id="i-detached")
-    fire_context = StateContext(door="hook", candidates=_CANDIDATES, thread=None)
-    record = {
-        "tool_name": "alpha",
-        "arguments": "{}",
-        "extras": "{}",
-        "state_context": json.dumps(fire_context.model_dump(mode="json")),
-    }
-    await reconcile._crash_resume("r-y", record)
-
-    entries = await ops.list_tool_runs("alpha")
-    assert [entry["status"] for entry in entries] == ["parked"]
-    result = json.loads((await wired.store.get_run(wired.fake, entries[0]["run_id"]))["result"])
-    assert result == {
-        "kind": "parked",
-        "suspended": {
-            "interaction_id": "i-detached",
-            "expiry_at": None,
-            "resume_owner": None,
-            "interaction_ids": ["i-detached"],
-            "caller_interaction_ids": [],
-        },
-    }
-
-
-async def test_crash_resume_skips_a_record_with_no_stored_context(wired, caplog):
-    # A record with no stored context has no door to re-drive under: the re-drive is skipped loudly
-    # and nothing runs under the reconciling reader's context.
-    from tai42_skeleton.operations.tool_runs import reconcile
-
-    tools = wired.install()
-    record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}"}
-    with caplog.at_level(logging.ERROR):
-        await asyncio.create_task(reconcile._crash_resume("r-z", record), context=contextvars.Context())
-
-    assert tools.calls == []
-    assert "unreadable or missing arguments/extras/context blob" in caplog.text
-    assert await ops.list_tool_runs("alpha") == []
-
-
-async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_park_indexed(wired, as_the_platform):
-    # A crash-resume-declared tool submitted in the BACKGROUND is a detached record: it goes through
-    # the SAME shared create seam the hook door does, so the submit record carries the crash-resume
-    # flag, its arguments/extras, and the subject context rebuilt from the submitted ``StateSubject``.
-    # When the supervisor dies before the tool finishes (here: it never ran its terminal write), the
-    # liveness->lost reconciler re-drives the run FROM SCRATCH under that subject, so the re-driven
-    # caller-asking tool's park indexes under the same subject a poller answers on. Before the shared
-    # seam the submit record stored none of these — so it reconciled to ``lost`` and was NEVER
-    # re-driven.
-    ifake, istore = _wire_interactions_store(wired.monkeypatch)
-    await _seed_caller_ask(istore, ifake, "c1")
-    tools = wired.install()
-
-    async def _get_crash_resume_tool(key):
-        # The generic crash-resume flag on the tool's registration meta (names no consumer).
-        return SimpleNamespace(name=key, meta={"tai42/crash_resume": True})
-
-    tools.get_tool = _get_crash_resume_tool
-    tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
-
-    # The crash: the record is created but its supervisor never completes its terminal write.
-    wired.monkeypatch.setattr(ops.supervisor, "_spawn_supervisor", lambda *a, **k: None)
-    out = await ops.submit_run("alpha", {"x": 1}, subject=_SUBJECT)
-    run_id = out["run_id"]
-
-    # The submit record now carries the crash-resume fields the re-drive reads.
-    record = await wired.store.get_run(wired.fake, run_id)
-    assert record["crash_resume"] == "1"
-    assert json.loads(record["arguments"]) == {"x": 1}
-    stored_context = json.loads(record["state_context"])
-    assert stored_context["door"] == API_TOOLS_DOOR.name
-    assert stored_context["candidates"]["by_kind"] == {"person": "pA"}
-
-    # The supervisor's liveness key lapses (the crash), so the GET-by-id reconcile door marks the
-    # record lost AND re-dispatches the crash-resume re-drive.
-    wired.fake.advance(wired.settings.liveness_ttl_seconds + 1)
-    view = await ops.get_run(run_id)
-    assert view["status"] == "lost"
-    await _drain()
-
-    # The re-driven run is a NEW parked record carrying the caller-ask entries, read back over the
-    # submit's subject — the proof the state context was replayed and the park indexed.
-    entries = await ops.list_tool_runs("alpha")
-    statuses = sorted(entry["status"] for entry in entries)
-    assert statuses == ["lost", "parked"]
-    parked = next(entry for entry in entries if entry["status"] == "parked")
-    answer = json.loads((await wired.store.get_run(wired.fake, parked["run_id"]))["result"])
-    assert list(answer) == ["kind", "asks", "suspended"]
-    assert answer["kind"] == "asks"
-    assert [entry["id"] for entry in answer["asks"]] == ["c1"]
-    assert answer["asks"][0]["to"] == "caller"
 
 
 @refused_characters
@@ -698,7 +532,7 @@ async def test_background_submit_of_an_unencodable_result_records_failed_read_at
 
     tools = wired.install()
 
-    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         raise ToolResultEncodingError(key, "$.token")
 
     tools.run_tool = _raise
@@ -825,7 +659,7 @@ async def test_run_binds_its_run_id_as_interaction_origin(wired):
     tools = wired.install()
     seen: dict[str, str | None] = {}
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         seen["origin"] = get_interaction_origin()
         return {"ok": 1}
 
@@ -1108,7 +942,7 @@ async def test_a_runs_status_names_the_question_it_resumed_with_the_runs_list_on
     )
     wired.monkeypatch.setattr(tai42_app, "_impl", impl)
 
-    async def _resumes(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _resumes(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         async with record_outermost_run(
             kind="tool", door="tool-submit", principal=None, key=None, tool=key, preset=None, arguments=arguments
         ) as run:
@@ -1188,7 +1022,7 @@ class _IdentityReadingTools(RunnableTools):
         super().__init__({"alpha"})
         self.seen_identities: list[object] = []
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         from tai42_skeleton.authz.execution_identity import get_execution_identity
 
         self.seen_identities.append(get_execution_identity())
@@ -1263,7 +1097,9 @@ async def test_a_background_run_of_a_turn_door_during_a_reload_records_the_refus
     async def _never_connected() -> bool:
         return False
 
-    async def _turn_door_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _turn_door_tool(
+        key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         try:
             return await api_door.submit_api_message(
                 "synthetic-route", "user-1", "hello", "caller-1", 0, client_connected=_never_connected

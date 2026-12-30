@@ -381,8 +381,10 @@ recycle), and a change of what it was started with is a restart by its superviso
   `[secret]`. The text a schedule's fires carry is written with the schedule and again with a
   change of its ownership, so one restored before its tool is loaded shows no argument until
   then; a new cadence keeps the text, and a run now makes its own.
-- A dispatched tool runs once: the backend never retries a tool body. A tool that
-  wants retries declares a `ToolRetryPolicy`. `CELERY_TASK_TIMEOUT` is bound into
+- A dispatched tool runs once: the backend never retries a tool body. Trying a
+  failed call once more is the platform's, by the `retry` choice of the record that
+  names the tool; a dispatched tool runs at that choice's default, which tries again
+  only where the tool was never reached. `CELERY_TASK_TIMEOUT` is bound into
   Celery's `task_time_limit` when the worker starts, so a change converges through
   a process recycle. The prefork pool enforces it by ending the child; the
   `gevent` pool cancels the job's work at it; on every in-process pool a job

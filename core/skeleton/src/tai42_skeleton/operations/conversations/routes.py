@@ -35,6 +35,7 @@ from tai42_contract.ownership import (
     RecordOutOfReachError,
     RemovedRecords,
 )
+from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import DoorFlipRefusedError
@@ -317,6 +318,7 @@ async def create_conversation_route(
     reply_texts: ReplyTexts | None = None,
     locale: str | None = None,
     overlap: OverlapPolicy | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> dict[str, Any]:
     """Create a conversation route from its flat parameters — an UPSERT (create AND edit path).
 
@@ -366,6 +368,7 @@ async def create_conversation_route(
     An ``overlap`` policy governs how a running turn treats the newer participant messages that
     overlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),
     which runs one turn per message and leaves the payload unchanged.
+    ``retry`` is a tool target's choice, which each turn's call is made at.
     Returns ``{"created", "route_name", "route", "callback_secret"}``.
     """
     # Validate the whole body shape at the operation, not the edge: the MCP tool and a
@@ -396,6 +399,7 @@ async def create_conversation_route(
         "reply_texts": reply_texts,
         "locale": locale,
         "overlap": overlap,
+        "retry": retry,
     }
     create = validate_body(
         ConversationRouteCreateBody,

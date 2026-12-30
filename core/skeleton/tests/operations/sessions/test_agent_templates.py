@@ -21,6 +21,7 @@ from tai42_cli.context import AppContext
 from tai42_contract.agent_kinds import KindCapabilities
 from tai42_contract.ownership import OwnerUnboundError, RecordOutOfReachError
 from tai42_contract.presets import PRESET_NAME_PATTERN
+from tai42_contract.tools import RetryLevel
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
@@ -197,6 +198,23 @@ def test_a_new_version_becomes_the_active_one_and_rollback_points_back() -> None
         assert [(v["version"], v["is_current"]) for v in versions] == [(1, True), (2, False)]
         second = await _as("alice", lambda: template_reads.get_agent_version("assistant", "2"))
         assert second["body"].instructions == "be thorough"
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize("retry", list(RetryLevel))
+def test_each_save_door_takes_the_body_s_retry_choice(retry: RetryLevel) -> None:
+    async def body() -> None:
+        checked = await _http_save("validate", {"retry": retry.value})
+        assert (checked.status_code, response_data(checked)) == (200, {"valid": True})
+        create = json_request("POST", "/api/agents", body={"name": "assistant", **_fields(retry=retry.value)})
+        created = await _as("alice", lambda: agents_router.create_agent(create))
+        assert (created.status_code, response_data(created)["retry"]) == (200, retry.value)
+        await _create("alice", "helper")
+        path = "/api/agents/helper/versions"
+        version = json_request("POST", path, body=_fields(retry=retry.value), name="helper")
+        saved = await _as("alice", lambda: agents_router.save_agent_version(version))
+        assert (saved.status_code, response_data(saved)["retry"]) == (200, retry.value)
 
     _in_app(body)
 

@@ -48,6 +48,7 @@ from tai42_kit.sandbox.conformance_harness import (
     moved_clock,
     overridden_settings,
     persistent_spec,
+    preceded_by,
     raising,
     recorded,
     runtime_of,
@@ -56,6 +57,8 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.conformance_key import drop_key
 
 _SHORT_TIMEOUT_SECONDS = 0.6
+# How long a prepare may wait for its key before its work begins; the work itself is the provider's to bound.
+_FREE_KEY_WAIT_SECONDS = 30.0
 _PREPARE_FAILURE = SandboxError("the conformance suite failed this prepare")
 
 
@@ -95,9 +98,7 @@ async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxCon
     await free_environment_key(sandbox, environment)
     if not await sandbox.environment_ledger.take_free(environment.cache_key, Claim.new(0.1)):
         raise AssertionError("the suite could not plant a stopped preparer's claim")
-    ref = await asyncio.wait_for(sandbox.prepare_environment(environment), timeout=30)
-    if ref.cache_key != environment.cache_key:
-        raise AssertionError("a prepare after a lapsed claim did not prepare the definition")
+    ref = await _prepared_after(sandbox, environment, "a lapsed claim")
 
     session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env"))
     try:
@@ -130,9 +131,23 @@ async def _check_a_prepare_that_raises_after_its_claim(
                 raise AssertionError("a prepare whose primitive raised reported done")
         if environment.cache_key in {row.cache_key for row in await sandbox.environment_ledger.list_rows()}:
             raise AssertionError("a prepare that raised after its claim left its claim")
-    ref = await asyncio.wait_for(sandbox.prepare_environment(environment), timeout=30)
+    await _prepared_after(sandbox, environment, "a raised one")
+
+
+async def _prepared_after(
+    sandbox: ManagedSandbox, environment: PreparedEnvironment, before: str
+) -> PreparedEnvironmentRef:
+    """The environment prepared after ``before``, which holds its key no longer than the wait for the work to begin."""
+    async with asyncio.timeout(_FREE_KEY_WAIT_SECONDS) as wait:
+
+        async def _work_begins() -> None:
+            wait.reschedule(None)
+
+        with wrapped_primitive(sandbox, "_prepare_environment", preceded_by(_work_begins)):
+            ref = await sandbox.prepare_environment(environment)
     if ref.cache_key != environment.cache_key:
-        raise AssertionError("a prepare after a raised one did not prepare the definition")
+        raise AssertionError(f"a prepare after {before} did not prepare the definition")
+    return ref
 
 
 def _spec_on(

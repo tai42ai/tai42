@@ -154,6 +154,8 @@ EXPECTED_FACADE = {
     "current_fire_identity",
     "current_record_frames",
     "record_frames_bound",
+    "note_waited_under",
+    "waited_under",
     "run_record_frames",
     "bound_execution_identity_for_fire",
     "continuation_job_frame",

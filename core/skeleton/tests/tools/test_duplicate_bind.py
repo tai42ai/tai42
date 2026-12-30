@@ -9,17 +9,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastmcp.tools import tool as standalone_tool
 from fastmcp.tools.function_tool import FunctionTool
-from pydantic import ValidationError
 from tai42_contract.tools import (
     TOOL_META_PAUSES,
     TOOL_META_RUN_KIND,
     ToolAlreadyRegisteredError,
-    ToolRetryPolicy,
 )
 
 from tai42_skeleton.app.instance import app
@@ -89,28 +87,16 @@ def test_a_refused_tool_leaves_what_the_holder_of_the_name_declared():
                 app.tools.tool(
                     force=True,
                     name="held",
-                    retry=ToolRetryPolicy(retryable=True, max_attempts=2, idempotent=True),
                     tier="fenced",
                     extras_keys=frozenset({"late"}),
                     tool_refs=lambda kwargs: [],
                     template_refs=lambda kwargs: [],
                 )(_late)
 
-            assert app._tool_retry_registry.get("held") is None
             assert app._registration_tier_registry.get("held") is None
             assert await app._tool_binding.declared_extras("held") == frozenset()
             assert app._tool_binding.tool_refs_extractor("held") is None
             assert app._tool_binding.template_refs_extractor("held") is None
-
-    asyncio.run(run())
-
-
-def test_a_tool_whose_retry_policy_is_malformed_is_not_bound():
-    async def run() -> None:
-        async with app.app_context(Manifest.model_validate({})):
-            with pytest.raises(ValidationError):
-                app.tools.tool(force=True, name="held", retry=cast("Any", {"no_such_field": 1}))(_held)
-            assert app._tool_binding.name_holder("held") is None
 
     asyncio.run(run())
 

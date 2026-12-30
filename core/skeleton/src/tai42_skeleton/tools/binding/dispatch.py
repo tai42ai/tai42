@@ -1,12 +1,13 @@
 """The one ``run_tool`` seam every tool call goes through — dispatch gate, dispatch scope, retry, and the call."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from typing import Any
 
 from fastmcp.tools.base import Tool
 from tai42_contract.errors import FailedCallResultError
 from tai42_contract.interactions import ParkSignal
-from tai42_contract.tools import UndeclaredPauseError
+from tai42_contract.tools import FailureState, RetryLevel, UndeclaredPauseError, note_failure_state
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.tools.binding.call_connection import call_connection_of
@@ -35,6 +36,7 @@ class _DispatchMixin(_ResolutionMixin):
         extras: Mapping[str, Any] | None = None,
         door_call: DoorCall | None = None,
         raise_failed_result: bool = False,
+        retry: RetryLevel = RetryLevel.NEVER_REACHED,
     ) -> Any:
         """Validate ``arguments`` against ``key``'s signature and invoke it.
 
@@ -44,10 +46,11 @@ class _DispatchMixin(_ResolutionMixin):
         (:func:`dispatch_scope`: the door admission and the runs-index row of an outermost
         dispatch, attribution, the turn budget); the bound execution identity's authorization on
         the arguments about to be fired (a preset called by name is authorized in its body, on the
-        arguments it makes); the resolution of the acting principal's connection of the
-        connector the tool's item or MCP server uses, bound to the call (a preset that chooses the connection
-        itself has it resolved in its body); the retry policy around the
-        invocation; the recording of the result, each attempt and the connection on the run's row. A
+        arguments it makes); the attempts of the invocation at
+        ``retry`` (:func:`~tai42_skeleton.tools.retry.dispatch_with_retry`), each with the acting principal's
+        connection of the connector the tool's item or MCP server uses, resolved for the attempt and bound to it
+        (a preset that chooses the connection itself has it resolved in its body); the
+        recording of the result, each attempt and the connection on the run's row. A
         nested call is recorded whole, a refusal of the gate among it, as one entry of its run's row
         (:func:`recording_a_nested_call`).
 
@@ -71,6 +74,8 @@ class _DispatchMixin(_ResolutionMixin):
         ``raise_failed_result`` raises the failure a failed call's result stands for
         (:class:`~tai42_contract.errors.FailedCallResultError`) once the call has settled, its row recorded.
         A door that gives its own ``door_call`` reads the failure there instead.
+
+        ``retry`` says after which failures the invocation is made once more; no outer call's choice is inherited.
         """
         # A synthesized signature (a mounted MCP tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
@@ -88,6 +93,7 @@ class _DispatchMixin(_ResolutionMixin):
                 continues_chain=continues_chain,
                 extras=extras,
                 door_call=door_call or noting or InProcessCall(key, self._app.fastmcp),
+                retry=retry,
             )
             if noting is not None and noting.failure is not None:
                 raise FailedCallResultError(key, noting.failure.text, noting.failure.kind)
@@ -104,6 +110,7 @@ class _DispatchMixin(_ResolutionMixin):
         continues_chain: Sequence[str] | None,
         extras: Mapping[str, Any] | None,
         door_call: DoorCall,
+        retry: RetryLevel,
     ) -> Any:
         """Gate, scope, authorize and run one dispatch of ``key`` on ``arguments`` (:meth:`run_tool`)."""
         # Imported here: ``authz`` reaches back into this package.
@@ -127,28 +134,46 @@ class _DispatchMixin(_ResolutionMixin):
             # bound it is a contextvar read and the path below is untouched.
             await authorize_bound_dispatch(key, arguments)
             tool = await self.resolve_door_target(key)
-            # Resolved after the gate, on every door.
-            connection = await call_connection_of(
-                self._require_manifest(), self._app._mounted_servers, tool, arguments, admitted=admitted
-            )
-            with connection, offloading_plain_functions(offload_sync):
-                return await self._run_door_call(key, tool, arguments, door_call, scope)
+
+            async def connection() -> AbstractContextManager[None]:
+                return await call_connection_of(
+                    self._require_manifest(), self._app._mounted_servers, tool, arguments, admitted=admitted
+                )
+
+            with offloading_plain_functions(offload_sync):
+                return await self._run_door_call(key, tool, arguments, door_call, scope, retry, connection)
 
     async def _run_door_call(
-        self, key: str, resolved: Tool | None, arguments: dict[str, Any], door_call: DoorCall, scope: DispatchScope
+        self,
+        key: str,
+        resolved: Tool | None,
+        arguments: dict[str, Any],
+        door_call: DoorCall,
+        scope: DispatchScope,
+        retry: RetryLevel,
+        connection: Callable[[], Awaitable[AbstractContextManager[None]]],
     ) -> Any:
-        """Run the door's call under the tool's retry policy, make the run's value and settle it on ``scope``.
+        """Run the door's call at ``retry``, make the run's value and settle it on ``scope``.
 
-        A declared retry policy re-fires the invocation inside the one row and attribution stamp, on the one
-        target the door decided. The value is made of the body's return once the attempts are over, so what it is
-        refused for fails no attempt; the raise unwinds the scope before anything is observed, so no state binding
-        update applies and the row records the failure.
+        A second attempt makes the invocation again inside the one row and attribution stamp, on the one
+        target the door decided. Each attempt resolves its ``connection`` anew, so the second one reads a credential
+        renewed since the first; a refusal of it is that attempt's failure, the tool never reached. The value is made
+        of the body's return once the attempts are over, so what it is refused for fails no attempt; the raise unwinds
+        the scope before anything is observed, so no state binding update applies and the row records the failure.
         """
         tool = await door_call.target(resolved)
-        policy = None if resolved is None else self._retry_policy_for(key, resolved)
-        returned = await dispatch_with_retry(
-            key, policy, lambda: door_call.invoke(tool, arguments), on_attempt=scope.note_attempt
-        )
+
+        async def attempt() -> Any:
+            try:
+                bound = await connection()
+            except Exception:
+                # Whatever it raised, the tool's body has not begun.
+                note_failure_state(FailureState.NEVER_REACHED)
+                raise
+            with bound:
+                return await door_call.invoke(tool, arguments)
+
+        returned = await dispatch_with_retry(key, retry, attempt, on_attempt=scope.note_attempt)
         await self._refuse_an_undeclared_park(key, parked=isinstance(returned, ParkSignal))
         value = await door_call.answer(tool, returned)
         await door_call.settle(scope, tool, returned, value)

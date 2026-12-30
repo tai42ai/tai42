@@ -22,7 +22,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SecretText
-from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
+from tai42_contract.tools import RetryLevel, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
@@ -40,8 +40,6 @@ from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, s
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.turn_rows import turn_run_id
-from tai42_skeleton.tools import retry as retry_module
-from tai42_skeleton.tools.retry import ToolRetryRegistry
 
 from .conftest import (
     BridgeWriteThrough,
@@ -125,51 +123,45 @@ _USAGE = TokenUsage(input_tokens=10, output_tokens=5, cost_usd=0.25)
 _ANSWERED = {"attempt": 1, "outcome": "success"}
 
 
+def _failed_attempt(*, retried: bool) -> dict[str, Any]:
+    """The first attempt of a dispatch, failed as unreachable, and whether the call was made once more."""
+    kind = str(error_kind(_UNREACHABLE))
+    return {"attempt": 1, "outcome": "error", "error_kind": kind, "state": "not_known", "retried": retried}
+
+
 @dataclass
 class _NotingTools:
-    """The noting tools' handles: the event set once a retried dispatch waits out its backoff, the event that ends
-    every backoff, the event set once the connected tool noted its connection and the event set once the costed tool
-    reported its usage."""
+    """The noting tools' handles: the event set once the retried tool is called again, the event set once the connected
+    tool noted its connection and the event set once the costed tool reported its usage."""
 
-    backing_off: asyncio.Event
-    backoff_over: asyncio.Event
+    called_again: asyncio.Event
     noted: asyncio.Event
     reported: asyncio.Event
 
 
 @pytest.fixture
-async def noting_tools(probe_tools: _ProbeTools, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_NotingTools]:
-    """More tools in every session's reach, each noting a figure of the call's entry: one retried after each attempt
-    fails and one recovered at its second attempt, their backoff waiting until ``backoff_over`` is set; one noting the
+async def noting_tools(probe_tools: _ProbeTools) -> AsyncIterator[_NotingTools]:
+    """More tools in every session's reach, each noting a figure of the call's entry: one whose first attempt fails and
+    whose second waits until the probe tools are released and one recovered at its second attempt; one noting the
     connection it uses and one reporting its usage, each then waiting until the probe tools are released; one noting
     its connection and reporting its usage, then failing."""
-    noting = _NotingTools(
-        backing_off=asyncio.Event(), backoff_over=asyncio.Event(), noted=asyncio.Event(), reported=asyncio.Event()
-    )
+    noting = _NotingTools(called_again=asyncio.Event(), noted=asyncio.Event(), reported=asyncio.Event())
+    retried_attempts: list[int] = []
     recovered_attempts: list[int] = []
-
-    async def backoff_until_over(delay: float) -> None:
-        noting.backing_off.set()
-        await park_until(noting.backoff_over)
-
-    retried = ToolRetryPolicy(
-        max_attempts=2,
-        idempotent=True,
-        backoff=ToolRetryBackoff(initial_seconds=1.0, multiplier=1.0, cap_seconds=1.0),
-    )
-    declared = ToolRetryRegistry.get
-
-    def policy_of(registry: ToolRetryRegistry, name: str) -> ToolRetryPolicy | None:
-        return retried if name in (_RETRIED, _RECOVERED) else declared(registry, name)
 
     @tai42_app.tools.tool(force=True)
     async def bridge_probe_retried() -> str:
-        """Fail every attempt with an error the policy retries."""
-        raise _UNREACHABLE
+        """Fail the first attempt with an error that leaves its end not known; wait in the second until released."""
+        retried_attempts.append(len(retried_attempts) + 1)
+        if len(retried_attempts) == 1:
+            raise _UNREACHABLE
+        noting.called_again.set()
+        await park_until(probe_tools.released)
+        return "retried"
 
     @tai42_app.tools.tool(force=True)
     async def bridge_probe_recovered() -> str:
-        """Fail the first attempt with an error the policy retries; answer at the second."""
+        """Fail the first attempt with an error that leaves its end not known; answer at the second."""
         recovered_attempts.append(len(recovered_attempts) + 1)
         if len(recovered_attempts) == 1:
             raise _UNREACHABLE
@@ -193,14 +185,11 @@ async def noting_tools(probe_tools: _ProbeTools, monkeypatch: pytest.MonkeyPatch
 
     @tai42_app.tools.tool(force=True)
     async def bridge_probe_failing() -> str:
-        """Note the connection it uses and report its usage, then fail with an error no policy retries."""
+        """Note the connection it uses and report its usage, then fail."""
         note_connection_used(resolved_connection(shared=True))
         report_dispatch_usage(_USAGE)
         raise _UNREACHABLE
 
-    # The retry registry outlives the app a test builds: the policy is declared for this test alone.
-    monkeypatch.setattr(ToolRetryRegistry, "get", policy_of)
-    monkeypatch.setattr(retry_module, "_sleep", backoff_until_over)
     try:
         yield noting
     finally:
@@ -481,11 +470,12 @@ async def test_a_call_in_flight_when_its_turn_is_stopped_is_on_the_row_stopped(
 
 
 async def _stopped_mid_dispatch(
-    world: SessionWorld, tool: str, noted: asyncio.Event, *, cost_usd: float | None = None
+    world: SessionWorld, tool: str, noted: asyncio.Event, *, cost_usd: float | None = None, **body: Any
 ) -> dict[str, Any]:
     """The entry of a call of ``tool`` whose turn is stopped once its dispatch set ``noted``: its end written
-    ``stopped``, with ``cost_usd`` on its ``bridge.result``, on the result the kind received and on its entry."""
-    session_id = await world.opened()
+    ``stopped``, with ``cost_usd`` on its ``bridge.result``, on the result the kind received and on its entry. The
+    session is opened with ``body``."""
+    session_id = await world.opened(**body)
     world.kind.bridge_calls = [("c-1", tool, {})]
     await world.send(session_id, "call")
     await asyncio.wait_for(noted.wait(), WAIT_TIMEOUT_S)
@@ -505,9 +495,9 @@ async def _stopped_mid_dispatch(
 async def test_a_call_stopped_after_its_dispatch_noted_an_attempt_keeps_that_attempt_on_its_entry(
     world: SessionWorld, noting_tools: _NotingTools
 ) -> None:
-    entry = await _stopped_mid_dispatch(world, _RETRIED, noting_tools.backing_off)
-    failed = {"attempt": 1, "outcome": "error", "error_kind": str(error_kind(_UNREACHABLE)), "retried": True}
-    assert entry["attempts"] == [failed]
+    agent = await world.agent_retrying(RetryLevel.NOT_KNOWN)
+    entry = await _stopped_mid_dispatch(world, _RETRIED, noting_tools.called_again, agent=agent)
+    assert entry["attempts"] == [_failed_attempt(retried=True)]
     assert entry["connection"] is None
 
 
@@ -526,9 +516,10 @@ async def test_a_call_stopped_after_its_dispatch_reported_usage_keeps_that_cost_
     assert (entry["attempts"], entry["connection"]) == ([], None)
 
 
-async def _ended_by_its_dispatch(world: SessionWorld, tool: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The ``bridge.result`` data and the entry of a call of ``tool`` that its dispatch's own result ended."""
-    session_id = await world.opened()
+async def _ended_by_its_dispatch(world: SessionWorld, tool: str, **body: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The ``bridge.result`` data and the entry of a call of ``tool`` that its dispatch's own result ended, in a session
+    opened with ``body``."""
+    session_id = await world.opened(**body)
     world.kind.bridge_calls = [("c-1", tool, {})]
     await world.send(session_id, "call")
     (result,) = await world.until_event(session_id, "bridge.result")
@@ -549,12 +540,20 @@ async def test_a_call_its_dispatch_answered_keeps_the_connection_it_used_on_its_
 async def test_a_call_its_dispatch_recovered_keeps_the_failed_attempt_and_the_answering_one_on_its_entry(
     world: SessionWorld, noting_tools: _NotingTools
 ) -> None:
-    noting_tools.backoff_over.set()
-    data, entry = await _ended_by_its_dispatch(world, _RECOVERED)
+    agent = await world.agent_retrying(RetryLevel.NOT_KNOWN)
+    data, entry = await _ended_by_its_dispatch(world, _RECOVERED, agent=agent)
     assert data == {"call_id": "c-1", "name": _RECOVERED, "ok": True, "result": "recovered"}
-    failed = {"attempt": 1, "outcome": "error", "error_kind": str(error_kind(_UNREACHABLE)), "retried": True}
-    assert entry["attempts"] == [failed, {"attempt": 2, "outcome": "success"}]
+    assert entry["attempts"] == [_failed_attempt(retried=True), {"attempt": 2, "outcome": "success"}]
     assert (entry["ok"], entry["cost_usd"], entry["connection"]) == (True, None, None)
+
+
+async def test_a_call_of_an_engine_turn_is_made_once_more_at_its_agent_s_retry_choice(
+    world: SessionWorld, noting_tools: _NotingTools
+) -> None:
+    agent = await world.agent_retrying(RetryLevel.NOT_KNOWN)
+    _, bridge = await _engine_turn_bridge(world, agent=agent)
+    called = await bridge.call("c-1", _RECOVERED, {})
+    assert (called.ok, called.result) == (True, "recovered")
 
 
 async def test_a_call_its_dispatch_answered_after_reporting_usage_keeps_that_cost_on_its_entry_and_its_result(
@@ -573,8 +572,7 @@ async def test_a_call_whose_dispatch_failed_keeps_its_attempt_connection_and_cos
     data, entry = await _ended_by_its_dispatch(world, _FAILING)
     assert (data["ok"], data["cost_usd"]) == (False, _USAGE.cost_usd)
     assert (entry["ok"], entry["error"], entry["cost_usd"]) == (False, data["error"], _USAGE.cost_usd)
-    failed = {"attempt": 1, "outcome": "error", "error_kind": str(error_kind(_UNREACHABLE)), "retried": False}
-    assert entry["attempts"] == [failed]
+    assert entry["attempts"] == [_failed_attempt(retried=False)]
     assert entry["connection"] == {"connection_id": "conn-1", "shared": True}
 
 
@@ -598,9 +596,9 @@ async def test_a_call_in_flight_when_its_holder_stops_ends_with_its_turn_and_is_
     assert "turn.ended" not in names
 
 
-async def _engine_turn_bridge(world: SessionWorld) -> tuple[str, ToolBridge]:
+async def _engine_turn_bridge(world: SessionWorld, **body: Any) -> tuple[str, ToolBridge]:
     """A session held running with an engine-originated turn open: its id and the turn's bridge."""
-    session_id, turn = await world.opened_with_an_engine_turn()
+    session_id, turn = await world.opened_with_an_engine_turn(**body)
     return session_id, turn.bridge
 
 

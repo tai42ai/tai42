@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.tools.extras import ToolExtrasRegistry
     from tai42_skeleton.tools.pause_registry import ToolPauseRegistry
     from tai42_skeleton.tools.registry import ToolRegistry
-    from tai42_skeleton.tools.retry import ToolRetryRegistry
     from tai42_skeleton.tools.run_kind_registry import ToolRunKindRegistry
     from tai42_skeleton.tools.template_refs import TemplateRefsRegistry
     from tai42_skeleton.tools.tier import ToolTierRegistry
@@ -61,10 +60,6 @@ class _ToolBindingBase:
     @property
     def _template_refs_registry(self) -> "TemplateRefsRegistry":
         return self._app._template_refs_registry
-
-    @property
-    def _tool_retry_registry(self) -> "ToolRetryRegistry":
-        return self._app._tool_retry_registry
 
     @property
     def _tool_extras_registry(self) -> "ToolExtrasRegistry":

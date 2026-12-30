@@ -11,9 +11,16 @@ import contextvars
 
 import anyio
 from curl_cffi import AsyncCurl, Curl, requests
-from curl_cffi.requests.exceptions import SessionClosed
+from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+from curl_cffi.requests.exceptions import ProxyError, SessionClosed, Timeout
+from tai42_contract.errors import ErrorKind, register_error_kind
 
 from tai42_kit.clients.base import PooledClient, is_loop_bound_runtime_error, reject_unknown_connection_kwargs
+
+# Kinds alone, no transport mark: a request goes to a service its caller names, over no transport of the platform's.
+register_error_kind(Timeout, ErrorKind.TIMED_OUT)
+register_error_kind(CurlConnectionError, ErrorKind.UNAVAILABLE)
+register_error_kind(ProxyError, ErrorKind.UNAVAILABLE)
 
 _ALLOWED_KWARGS = frozenset({"session_params", "share_key"})
 

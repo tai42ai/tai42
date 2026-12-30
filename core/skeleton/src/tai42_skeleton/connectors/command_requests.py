@@ -23,15 +23,14 @@ from tai42_skeleton.connectors.command_server.asking import (
 from tai42_skeleton.connectors.command_server.refusals import CommandServerRefusedError
 from tai42_skeleton.connectors.entry_settings import entry_settings
 from tai42_skeleton.connectors.store.listing_store import read_kept_listing
+from tai42_skeleton.connectors.structured_errors import extract_connector_error_payload, is_token_expired
 from tai42_skeleton.connectors.token_injection import (
     ManagedAuth,
     McpDispatchError,
     TokenExpired,
     auth_to_send,
     connection_served,
-    extract_connector_error_payload,
     failure_kind,
-    is_token_expired,
     managed_auth_of,
     require_managed,
     with_token_refresh,
@@ -122,8 +121,9 @@ async def call_command_entry(
     A refusal before the call ran (:class:`CommandServerRefusedError`), a start that outlasts the wait
     (:class:`~tai42_skeleton.tools.mcp_start.McpStartPending`) and a lost or unreachable server
     (:class:`ClientDisconnectedError`) are raised as they are; any other failure of the request as
-    :class:`McpDispatchError`. An access token the server calls expired is refreshed, and the call
-    sent once more.
+    :class:`McpDispatchError`. A tool that answers its access token expired has run: the token is
+    refreshed for the next call and this one raises
+    :class:`~tai42_skeleton.connectors.runtime.refresh.ConnectorAuthExpiredError`.
     """
     # Imported here: the command server's processes run through the app, and it and the tools import this module.
     from tai42_skeleton.connectors.command_server.doors import call_command_server

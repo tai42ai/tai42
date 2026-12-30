@@ -1,7 +1,7 @@
 """Test-only tools for the run kind and the door admission.
 
-One declaring ``model-call``, one declaring none, a relay, a fenced tool and a logged tool a re-drive replays; and a
-model call's face, taking its ``input`` and its ``thread``, marking the turn's hand-over receipt as it writes them.
+One declaring ``model-call``, one declaring none, a relay and a fenced tool; and a model call's face, taking
+its ``input`` and its ``thread``, marking the turn's hand-over receipt as it writes them.
 """
 
 from typing import Any
@@ -10,7 +10,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.conversations import current_hand_over_receipt
 from tai42_contract.tools import TOOL_META_RUN_KIND
 from tests.app._fixtures.fenced_runs import FENCED_RUNS
-from tests.app._fixtures.replayed_runs import REPLAYED_RUNS
 
 
 @tai42_app.tools.tool
@@ -44,11 +43,4 @@ async def relay_job(target: str) -> Any:
 async def fenced_job(q: str) -> str:
     """A fenced tool: an administrator's alone."""
     FENCED_RUNS.append(q)
-    return q
-
-
-@tai42_app.tools.tool
-async def replayed_job(q: str) -> str:
-    """Declares no run kind and logs each run, so a re-drive is seen to run."""
-    REPLAYED_RUNS.append(q)
     return q

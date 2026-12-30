@@ -37,6 +37,7 @@ from tai42_contract.errors import (
     ErrorKind,
     FailedCallResultError,
     error_kind,
+    own_error_kind,
     register_error_kind,
 )
 from tai42_contract.interactions.models.media_errors import (
@@ -354,6 +355,16 @@ def test_a_failed_call_s_result_is_raised_with_its_own_text_and_kind():
     failure = FailedCallResultError("relay", "the relay is down", ErrorKind.UNAVAILABLE)
     assert (str(failure), failure.tool_name) == ("the relay is down", "relay")
     assert error_kind(failure) is ErrorKind.UNAVAILABLE
+
+
+def test_an_errors_own_kind_is_its_stamp_or_registration_and_never_its_causes():
+    wrapper = RuntimeError("the run ended in error")
+    wrapper.__cause__ = TimeoutError("no answer")
+    assert error_kind(wrapper) is ErrorKind.TIMED_OUT
+    assert own_error_kind(wrapper) is None
+    assert own_error_kind(TimeoutError("no answer")) is ErrorKind.TIMED_OUT
+    setattr(wrapper, ERROR_KIND_ATTR, ErrorKind.CANCELLED)
+    assert own_error_kind(wrapper) is ErrorKind.CANCELLED
 
 
 def test_invalid_stamp_never_masquerades_as_a_real_kind():

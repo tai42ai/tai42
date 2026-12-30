@@ -71,7 +71,9 @@ class _Tools(DeclaresNoRunKind):
         self.ran_as: list[str | None] = []
         self.captured: list[tuple[str | None, str | None]] = []
 
-    async def run_tool(self, key: str, arguments: Any, *, offload_sync: bool = False, extras: Any = None) -> Any:
+    async def run_tool(
+        self, key: str, arguments: Any, *, offload_sync: bool = False, extras: Any = None, retry: Any = None
+    ) -> Any:
         identity = get_execution_identity()
         self.ran_as.append(identity.user_id if isinstance(identity, CallerIdentity) else None)
         self.captured.append(capture_fire_identity())

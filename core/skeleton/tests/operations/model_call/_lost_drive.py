@@ -1,19 +1,23 @@
-"""A drive of thread ``t`` whose hold is taken away: while a tool of its step runs, or once it has indexed its pause."""
+"""A drive of thread ``t`` whose hold is taken away: while a tool of its step runs, or once it has indexed its pause;
+and how a run whose drive was cut off ends."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.messages import ToolMessage
+from tai42_kit.interactions.park_index import LeaseLostError
 from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.interactions import continuation_dispatch
 from tai42_skeleton.operations.model_call import thread_lease
-from tai42_skeleton.operations.model_call.names import stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause import drive
+from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from ._asking_platform import AskingPlatform, ask_call, step
 from ._rig import DURABLE, HeldTool, drive_key
@@ -48,6 +52,34 @@ async def lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task
     with pytest.raises(Exception, match="lost its hold on thread"):
         await running
     held.released.set()
+
+
+async def worker_lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task[Any], held: HeldTool) -> None:
+    """Let every lease of the resume ``running`` of thread ``t`` lapse while its ``slow`` tool runs, the step's other
+    call back: what a lost worker leaves, no end recorded."""
+    await wait_reached(held.running, "the drive's slow tool")
+    await other_call_back(platform)
+    thread = thread_key(DURABLE, stored_thread_name("alice", "t"))
+    [resumed_step] = await pause_index().live_steps(thread)
+    await platform.stores.redis.delete(pause_index().lease_key(thread, resumed_step), drive_key("t"))
+    with pytest.raises(LeaseLostError):
+        await running
+    held.released.set()
+
+
+def cut_off(outcome: Any) -> bool:
+    """Whether ``outcome`` is the failed end of a run whose drive had begun and was cut off."""
+    return (
+        outcome["status"] == "error"
+        and outcome["error_type"] == "DriveBegunError"
+        and re.fullmatch(
+            r"the run went on from its answer at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and was cut off before its end was "
+            r"recorded; what it started may have run, so it is not started again and the run ends failed "
+            r"\(thread '.+', step '.+'\)",
+            outcome["error"],
+        )
+        is not None
+    )
 
 
 async def stopped_while_a_tool_runs(running: asyncio.Task[Any], held: HeldTool) -> None:
@@ -87,9 +119,11 @@ def lose_once_indexed(monkeypatch: pytest.MonkeyPatch, platform: AskingPlatform)
 
 __all__ = [
     "answered",
+    "cut_off",
     "lose_once_indexed",
     "lost_while_a_tool_runs",
     "other_call_back",
     "refresh_at_once",
     "stopped_while_a_tool_runs",
+    "worker_lost_while_a_tool_runs",
 ]

@@ -46,6 +46,7 @@ from .records import (
 from .serde import as_str, response_json
 from .settle_dues import _StoreSettleDues
 from .waiter_doors import _StoreWaiterDoors
+from .waits import _StoreWaits
 from .writes import AskWithdrawnError, PruneResult, _StoreWrites, park_subject_candidates
 from .writes_answers import _StoreAnswerWrites
 from .writes_base import CancelReply
@@ -62,6 +63,7 @@ class InteractionStore(
     _StoreRekeyWrites,
     _StoreWaiterDoors,
     _StoreFollowUps,
+    _StoreWaits,
     _StoreParkDues,
     _StoreReads,
     _StoreReaperDues,

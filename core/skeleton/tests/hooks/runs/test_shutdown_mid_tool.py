@@ -1,7 +1,6 @@
 """The shutdown stop cancels an attempt blocked inside the work its hook started, past the grace.
 
-The job is freed by the interrupted-attempt rule: a start of a tool that declares crash-resume is
-released and its start replayed alone; every other acted run is held as failed.
+The job is freed by the interrupted-attempt rule: an acted run is held as failed.
 """
 
 from __future__ import annotations
@@ -9,11 +8,9 @@ from __future__ import annotations
 import asyncio
 
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
-from tai42_skeleton.hooks.runs.models import StartSpec
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
 from ..._fakes.hanging_call import hang_signalling
@@ -23,7 +20,6 @@ from .conftest import (
     held_run,
     hook,
     real_hook,
-    record_evaluated_contracts,
 )
 
 _GRACE = 0.05
@@ -36,7 +32,7 @@ async def _serve_again(hook_runs) -> None:
     await hook_runs.drain()
 
 
-async def test_an_unflagged_tool_blocked_past_the_grace_fails(backend, world, hook_runs, clock, notices) -> None:
+async def test_a_tool_blocked_past_the_grace_fails(backend, world, hook_runs, clock, notices) -> None:
     manager = hook_runs.use(backend.manager(run_shutdown_grace_seconds=_GRACE))
     await manager.register(hook("a"))
     gate, started = asyncio.Event(), asyncio.Event()
@@ -58,45 +54,6 @@ async def test_an_unflagged_tool_blocked_past_the_grace_fails(backend, world, ho
     await _serve_again(hook_runs)
     assert len(world.tools.calls) == 1
     assert (await held_run(manager, run_id)).status == "failed"
-
-
-async def test_a_flagged_tool_blocked_past_the_grace_is_released_and_replayed(
-    backend, world, hook_runs, clock, monkeypatch
-) -> None:
-    manager = hook_runs.use(backend.manager(run_shutdown_grace_seconds=_GRACE))
-    await manager.register(hook("a"))
-    world.tools.flagged = {"probe"}
-    gate, started = asyncio.Event(), asyncio.Event()
-    world.tools.behave["probe"] = blocked(gate, started)
-    evaluations = record_evaluated_contracts(monkeypatch)
-
-    [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await wait_reached(started, "the tool's start")
-    await stop_hook_runs_sweep()
-
-    run = await get_run(manager, run_id)
-    assert run is not None
-    assert (run.status, run.attempts, run.acted, run.next_attempt_at, run.claimed_by) == (
-        "pending",
-        1,
-        "start",
-        clock.t,
-        None,
-    )
-    assert run.start is not None
-    start = StartSpec.from_json(run.start)
-    assert start.tool == "probe"
-    assert evaluations == ["a"]
-
-    gate.set()
-    await _serve_again(hook_runs)
-
-    assert await get_run(manager, run_id) is None
-    first, replay = world.tools.calls
-    assert replay.input == first.input
-    assert replay.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == first.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == run_id
-    assert evaluations == ["a"]
-    assert len(world.interactions.parked_reads) == 1
 
 
 async def test_an_attempt_blocked_inside_a_resumed_continuation_fails(

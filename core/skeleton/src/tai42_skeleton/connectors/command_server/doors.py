@@ -8,6 +8,7 @@ from typing import Any
 
 import mcp.types
 from tai42_contract.access_control import acting_principal
+from tai42_contract.tools import current_person_wait
 
 from tai42_skeleton.connectors.command_server.asking import CommandServerAsking, OwnerAsking
 from tai42_skeleton.connectors.command_server.call_meta import call_meta
@@ -60,6 +61,7 @@ async def call_command_server(
             principal=acting_principal(),
             entries=open_nested_calls(),
             usage=enclosing_usage(),
+            person_wait=current_person_wait(),
         )
 
         async def call_carrying(process: ServerProcess) -> mcp.types.CallToolResult:

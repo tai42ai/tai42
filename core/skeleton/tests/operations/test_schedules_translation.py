@@ -30,6 +30,7 @@ from tai42_contract.backend import (
 )
 from tai42_contract.states import StateAttach, StateBinding, StateContext, StateSubject
 from tai42_contract.template import TemplatedText
+from tai42_kit.utils.schedule_subject import SCHEDULE_RETRY_ARG
 
 from tai42_skeleton.app import tool_referees
 from tai42_skeleton.app.instance import app
@@ -97,7 +98,7 @@ async def test_a_typed_crontab_dispatches_the_vehicle_with_the_cadence_key():
     assert len(captured) == 1
     assert captured[0]["cadence"] == _CRON
     assert captured[0]["name"].startswith("demo_report_")
-    assert captured[0]["kwargs"] == {"payload": "x"}
+    assert captured[0]["kwargs"] == {"payload": "x", SCHEDULE_RETRY_ARG: "never_reached"}
     assert result == {"scheduled": captured[0]["name"]}
     assert calls == []
     assert [(row["name"], row["target_name"], row["cadence"]) for row in rows] == [
@@ -239,7 +240,7 @@ async def test_a_stored_schedule_s_tool_is_split_from_the_backend_s_own_key():
             name="m",
             target_kind="tool",
             target_name="demo_report",
-            kwargs={"payload": "x"},
+            kwargs={"payload": "x", SCHEDULE_RETRY_ARG: "never_reached"},
             cadence=_CRON,
             paused=False,
             ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
@@ -302,4 +303,8 @@ async def test_a_top_level_subject_is_stamped_and_never_reaches_the_tool_argumen
             "tool", "demo_report", {"payload": "x"}, cadence=_CRON, subject=StateSubject.model_validate(_SUBJECT)
         )
         captured = list(_captured())
-    assert captured[0]["kwargs"] == {"payload": "x", SCHEDULE_SUBJECT_ARG: _SUBJECT}
+    assert captured[0]["kwargs"] == {
+        "payload": "x",
+        SCHEDULE_SUBJECT_ARG: _SUBJECT,
+        SCHEDULE_RETRY_ARG: "never_reached",
+    }

@@ -47,7 +47,7 @@ class _SlowTool(DeclaresNoRunKind):
     def __init__(self, release: asyncio.Event) -> None:
         self._release = release
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         await park_until(self._release)
         return f"echo: {arguments['message']}"
 

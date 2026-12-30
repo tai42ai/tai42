@@ -64,5 +64,5 @@ async def test_an_attempt_interrupted_on_its_last_attempt_fails(backend, world, 
     assert run is not None
     assert run.status == "failed"
     assert run.acted == ""
-    assert run.last_error == "interrupted on attempt 1 of 1 and no attempts remain (acted=)"
+    assert run.last_error == "interrupted on attempt 1 of 1 and no attempts remain"
     assert [n for n in notices if run_id in n]

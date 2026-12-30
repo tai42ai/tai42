@@ -64,7 +64,7 @@ async def run_callback(result: Any, callback: CallbackSchema) -> Any:
 
         if callback.tool:
             # The jq output is the tool's arguments alone.
-            return await fire_in_job_frame(callback.tool, expr_output, signals)
+            return await fire_in_job_frame(callback.tool, expr_output, signals, retry=callback.retry)
         return expr_output
 
 

@@ -14,6 +14,7 @@ import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tools as router
@@ -54,6 +55,7 @@ class _FakeTools:
         self._run_result = run_result
         self._run_exc = run_exc
         self.run_calls: list[tuple] = []
+        self.retries: list[object] = []
 
     async def get_tools(self):
         return self._tools
@@ -67,8 +69,9 @@ class _FakeTools:
             raise UnknownToolError(key)
         return tool
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
         self.run_calls.append((key, arguments, offload_sync))
+        self.retries.append(retry)
         if self._run_exc is not None:
             raise self._run_exc
         return self._run_result
@@ -381,7 +384,7 @@ class _ProjectedTools(_FakeTools):
         super().__init__({name: _tool(name) for name in projected})
         self._projected = projected
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
         return await self._projected[key](**arguments)
 
 
@@ -421,7 +424,7 @@ async def test_run_tool_sync_body_does_not_stall_the_loop(install):
     ticks: list[int] = []
 
     class _BlockingTools(_FakeTools):
-        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
             assert offload_sync is True
             # Block a worker thread; if it ran inline the loop would freeze and the
             # ticker below could not advance.
@@ -512,3 +515,27 @@ async def test_run_tool_non_object_subject_is_400(install):
     resp = await router.run_tool(_body_req(b'{"tool_name": "alpha", "subject": 5}'))
     assert resp.status_code == 400
     assert "subject" in response_error(resp)
+
+
+@pytest.mark.parametrize(
+    ("body", "level"),
+    [
+        (b'{"tool_name": "alpha", "retry": "not_known"}', RetryLevel.NOT_KNOWN),
+        (b'{"tool_name": "alpha", "retry": "never"}', RetryLevel.NEVER),
+        (b'{"tool_name": "alpha"}', RetryLevel.NEVER_REACHED),
+    ],
+)
+async def test_run_tool_runs_at_the_body_s_retry_choice(install, body, level):
+    tools = install(_FakeTools({"alpha": _tool("alpha")}, run_result={"ok": 1}))
+    resp = await router.run_tool(_body_req(body))
+    assert resp.status_code == 200
+    assert tools.retries == [level]
+
+
+@pytest.mark.parametrize("value", [b'"always"', b"3", b"null", b'["never"]'])
+async def test_run_tool_with_a_retry_choice_it_does_not_know_is_400(install, value):
+    tools = install(_FakeTools({"alpha": _tool("alpha")}))
+    resp = await router.run_tool(_body_req(b'{"tool_name": "alpha", "retry": ' + value + b"}"))
+    assert resp.status_code == 400
+    assert response_error(resp) == "'retry' must be one of: never, never_reached, not_known, returned_failure"
+    assert tools.run_calls == []

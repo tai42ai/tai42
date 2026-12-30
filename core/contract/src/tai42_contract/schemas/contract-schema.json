@@ -360,6 +360,11 @@
             ]
           }
         },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+        },
         "route_name": {
           "pattern": "^[a-z0-9-]+$",
           "title": "Route Name",
@@ -961,6 +966,11 @@
             ]
           }
         },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+        },
         "route_name": {
           "pattern": "^[a-z0-9-]+$",
           "title": "Route Name",
@@ -1505,6 +1515,11 @@
               }
             ]
           }
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
         },
         "route_name": {
           "pattern": "^[a-z0-9-]+$",
@@ -2115,6 +2130,11 @@
               }
             ]
           }
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
         },
         "route_name": {
           "pattern": "^[a-z0-9-]+$",
@@ -2737,6 +2757,17 @@
       },
       "title": "ReplyTexts",
       "type": "object"
+    },
+    "RetryLevel": {
+      "description": "After which failures a tool call is made once more, each level admitting what the ones before it admit.",
+      "enum": [
+        "never",
+        "never_reached",
+        "not_known",
+        "returned_failure"
+      ],
+      "title": "RetryLevel",
+      "type": "string"
     },
     "ScheduleOwnership": {
       "additionalProperties": false,
@@ -3794,6 +3825,11 @@
             "sample": {}
           }
         },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+        },
         "tool": {
           "default": "",
           "title": "Tool",
@@ -4038,6 +4074,11 @@
             ]
           }
         },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
+        },
         "run_max_attempts": {
           "anyOf": [
             {
@@ -4231,7 +4272,7 @@
     },
     "HookRegister": {
       "additionalProperties": false,
-      "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs`` and the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated\nover the event payload with the run's parked interactions bound as ``$parked``. A ``session``\nor ``agent`` target takes ``input``, the input each fire delivers where no program builds\none, optional, and ``start_expr`` alone.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
+      "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, ``retry`` and the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated\nover the event payload with the run's parked interactions bound as ``$parked``. A ``session``\nor ``agent`` target takes ``input``, the input each fire delivers where no program builds\none, optional, and ``start_expr`` alone.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
       "properties": {
         "cancel_expr": {
           "anyOf": [
@@ -4373,6 +4414,11 @@
               }
             ]
           }
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
         },
         "run_max_attempts": {
           "anyOf": [
@@ -4953,7 +4999,7 @@
     },
     "ScheduleCreate": {
       "additionalProperties": false,
-      "description": "Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's\nalone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like\nany argument — and the four :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's\nkwargs; ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr``\nbuilds the started run's extras), each evaluated over the fired tool's arguments with the run's\nparked interactions bound as ``$parked``. A ``session`` or ``agent`` target takes ``input``, the\ninput each fire delivers, required, and ``start_expr`` alone.\n\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the target, its arguments or input, the\nsubject, the binding, the expressions and the cadence.",
+      "description": "Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's\nalone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like\nany argument — ``retry``, the choice each fire's call is made at, and the four\n:class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` /\n``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds the started run's\nextras), each evaluated over the fired tool's arguments with the run's parked interactions bound as\n``$parked``. A ``session`` or ``agent`` target takes ``input``, the input each fire delivers,\nrequired, and ``start_expr`` alone.\n\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the target, its arguments or input, the\nsubject, the binding, the expressions and the cadence.",
       "properties": {
         "cadence": {
           "anyOf": [
@@ -5101,6 +5147,11 @@
               }
             ]
           }
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryLevel",
+          "default": "never_reached",
+          "description": "Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice."
         },
         "runs_as": {
           "anyOf": [

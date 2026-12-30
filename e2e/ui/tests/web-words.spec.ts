@@ -7,12 +7,11 @@
  * the door, not by the widget, so the widget sends `3` and the door refuses it with a reason.
  * The ask sets no `answer.rejected` sentence of its own, so the line is the route's.
  */
-import { expect, type APIResponse } from '@playwright/test';
+import { expect, test, type APIResponse } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
 import { usesFetchStreams } from './engine-tags';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
   const SCHEMA = {

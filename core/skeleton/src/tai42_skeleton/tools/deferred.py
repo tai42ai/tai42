@@ -1,10 +1,11 @@
 """The ``tool`` deferred-call kind: a tool call staged in a states unit and run after the reply.
 
 Captured with the caller's execution identity, run attribution, state context, trace parent and the
-records it runs under; run as an outermost ``run_tool`` dispatch under those, so authorization, the
-declared retry policy and the runs-index recording apply, and the call records in the caller's trace
-under a ``deferred-call:<tool>`` span that is a child of the span live when it was deferred. The call
-reads its stable idempotency key from ``tai42_app.tools.extras()["tai42/idempotency_key"]``.
+records it runs under, and with the retry level it is deferred at; run as an outermost ``run_tool``
+dispatch under those, so authorization, the one more try its level admits and the runs-index recording
+apply, and the call records in the caller's trace under a ``deferred-call:<tool>`` span
+that is a child of the span live when it was deferred. The call reads its stable idempotency key from
+``tai42_app.tools.extras()["tai42/idempotency_key"]``.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from tai42_contract.monitoring import RunAttribution, TraceContext
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, TOOL_META_CRASH_RESUME
+from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
@@ -27,7 +28,7 @@ from tai42_skeleton.authz.execution_identity import capture_fire_identity
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.deferred_run import deferred_run, parked_call_refusal
 from tai42_skeleton.states.context import current_state_context
-from tai42_skeleton.states.outbox.calls import register_deferred_call_kind
+from tai42_skeleton.states.outbox.calls import DeferredCallNotStartedError, register_deferred_call_kind
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution, stamp_run_attribution
 from tai42_skeleton.tools.binding.door_call import FailureNotingCall
 from tai42_skeleton.tools.binding.errors import UnknownToolError
@@ -35,6 +36,8 @@ from tai42_skeleton.tools.stage_frames import current_record_frames
 
 if TYPE_CHECKING:
     from fastmcp.tools.base import Tool
+
+    from tai42_skeleton.app.instance import TaiMCP
 
 
 class DeferredCallErrorResultError(FailedCallResultError):
@@ -46,10 +49,13 @@ class DeferredCallErrorResultError(FailedCallResultError):
 
 
 class _DeferredToolCall(FailureNotingCall):
-    """The in-process call of a deferred tool."""
+    """The in-process call of a deferred tool; ``started`` once a run of the tool's body has begun."""
+
+    started = False
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s body once, marked as the run of a deferred call."""
+        self.started = True
         with deferred_run(self._name):
             return await super().invoke(tool, arguments)
 
@@ -57,8 +63,8 @@ class _DeferredToolCall(FailureNotingCall):
 class ToolCallKind:
     """Capture and run a deferred tool call."""
 
-    async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """The payload that runs ``target`` later with ``arguments`` as they stand now, in the caller's context."""
+    async def capture(self, target: str, arguments: dict[str, Any], *, retry: RetryLevel) -> dict[str, Any]:
+        """The payload that runs ``target`` later at ``retry``, in the caller's context, ``arguments`` as they stand."""
         try:
             await tai42_app.tools.get_tool(target)
         except UnknownToolError as exc:
@@ -78,6 +84,7 @@ class ToolCallKind:
         return {
             "tool": target,
             "arguments": captured,
+            "retry": retry.value,
             "identity": [user_id, fingerprint] if user_id is not None else None,
             "attribution": attribution.model_dump(mode="json") if attribution is not None else None,
             "state_context": ctx.model_dump(mode="json") if ctx is not None else None,
@@ -88,6 +95,8 @@ class ToolCallKind:
 
     async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
         """Run the captured call under its captured identity, attribution, state context, records and trace parent.
+
+        It runs at its captured retry level.
 
         The captured state context is deposited under the ``continuation`` door, its candidates and
         actor kept: the call resumes deferred work, never under the door that staged it.
@@ -103,10 +112,22 @@ class ToolCallKind:
         one text; a call that parks is refused inside its span, a question it would park on before it is asked,
         since a call after the reply cannot wait for an answer. A call that comes back as an error result
         raises inside its span too. The call is detached: no turn budget cuts it.
+
+        A failure before the tool's body began raises :class:`DeferredCallNotStartedError` around it.
         """
         from tai42_skeleton.app.instance import build_app
 
         app = build_app()
+        call = _DeferredToolCall(payload["tool"], app.fastmcp)
+        try:
+            await self._run(app, call, payload, idempotency_key)
+        except Exception as exc:
+            if call.started:
+                raise
+            raise DeferredCallNotStartedError(exc) from exc
+
+    async def _run(self, app: TaiMCP, call: _DeferredToolCall, payload: dict[str, Any], idempotency_key: str) -> None:
+        """Dispatch ``call`` of the captured ``payload`` in the frames :meth:`apply` names."""
         tool = payload["tool"]
         lineage: RunTraceRoot | None = None
         async with AsyncExitStack() as stack:
@@ -130,9 +151,12 @@ class ToolCallKind:
                 lineage = stack.enter_context(
                     open_lineage_span(f"deferred-call:{tool}", parent=parent, input_=recorded)
                 )
-            call = _DeferredToolCall(tool, app.fastmcp)
             result = await app._tool_binding.run_tool(
-                tool, payload["arguments"], extras={TOOL_EXTRA_IDEMPOTENCY_KEY: idempotency_key}, door_call=call
+                tool,
+                payload["arguments"],
+                extras={TOOL_EXTRA_IDEMPOTENCY_KEY: idempotency_key},
+                door_call=call,
+                retry=RetryLevel(payload["retry"]),
             )
             outcome = await tai42_app.interactions.normalise_started(result)
             if outcome.kind in ("asks", "parked"):
@@ -141,14 +165,6 @@ class ToolCallKind:
                 raise DeferredCallErrorResultError(tool, call.failure.text, call.failure.kind)
             if lineage is not None:
                 lineage.record_output(result)
-
-    async def resumable(self, payload: dict[str, Any]) -> bool:
-        """Whether the tool's registration declares crash-resume."""
-        try:
-            tool = await tai42_app.tools.get_tool(payload["tool"])
-        except UnknownToolError:
-            return False
-        return bool((tool.meta or {}).get(TOOL_META_CRASH_RESUME))
 
 
 register_deferred_call_kind("tool", ToolCallKind())

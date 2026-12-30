@@ -26,7 +26,7 @@ from tai42_contract.monitoring import MonitoringLevel, SpanKind
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
+from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 from tai42_kit.interactions import door_contract_view, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
@@ -253,7 +253,9 @@ class BaseHooksManager(ABC):
                             start=(
                                 None
                                 if tool_input is None
-                                else recorded_start(hook.target_name, tool_input, run_recorded, idempotency_key)
+                                else recorded_start(
+                                    hook.target_name, tool_input, run_recorded, idempotency_key, retry=hook.retry
+                                )
                             ),
                             extras=outcome.extras,
                             state_binding=hook.state_binding,
@@ -607,13 +609,14 @@ def recorded_start(
     tool_input: dict[str, Any],
     run_recorded: Callable[..., Awaitable[None]],
     idempotency_key: str,
+    *,
+    retry: RetryLevel,
 ) -> Callable[[Mapping[str, Any]], Awaitable[None]]:
     """The ``visit`` start callable of a hook run: run ``tool`` recorded, keyed by the run's idempotency key.
 
     The ``extras`` ``visit`` hands the callable reach the started run through ``run_recorded``,
     which threads them to the target's dispatch. The idempotency key is merged last, so a door's
-    ``extras_expr`` cannot overwrite it. The run is recorded with no crash-resume of its own: the
-    hook run is what replays the start of a tool that declares crash-resume.
+    ``extras_expr`` cannot overwrite it. ``retry`` is the hook's choice, which the tool's call is made at.
     """
 
     async def _start(extras: Mapping[str, Any]) -> None:
@@ -621,7 +624,7 @@ def recorded_start(
             tool,
             tool_input,
             extras={**extras, TOOL_EXTRA_IDEMPOTENCY_KEY: idempotency_key},
-            crash_resume_eligible=False,
+            retry=retry,
         )
 
     return _start

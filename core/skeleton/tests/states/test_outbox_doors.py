@@ -20,6 +20,7 @@ from tai42_contract.interactions import RunResultAnswer
 from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.instance import app
@@ -172,6 +173,7 @@ def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pyt
             payload = {
                 "tool": "probe_door",
                 "arguments": {},
+                "retry": "never_reached",
                 "identity": None,
                 "state_context": ctx.model_dump(mode="json"),
                 "record_frames": [],
@@ -309,7 +311,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
     assert spy.keys == [[_KEY], [_KEY]]  # each at its own outermost dispatch
 
 
-def test_a_crash_resume_re_drive_drains_again_in_its_new_task(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_recorded_run_in_a_task_spawned_inside_an_entry_drains_again(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.operations.tool_runs import supervisor
     from tai42_skeleton.states.context import state_context
     from tai42_skeleton.states.outbox.drain import run_entry_drain
@@ -325,15 +327,15 @@ def test_a_crash_resume_re_drive_drains_again_in_its_new_task(monkeypatch: pytes
         async with app.app_context(Manifest.model_validate({})):
             _register_probe_tools([])
 
-            async def _re_drive() -> None:
+            async def _recorded() -> None:
                 with state_context(ctx):
-                    await supervisor.run_recorded("probe_door", {}, crash_resume_eligible=True)
+                    await supervisor.run_recorded("probe_door", {}, retry=RetryLevel.NEVER_REACHED)
 
-            # A read path that itself runs inside an ordered entry on the same subject spawns the
-            # re-drive as a plain task: the inherited mark never skips the re-drive's own drain.
+            # The task inherits the mark of the ordered entry it is spawned in, on the same subject: the
+            # mark never skips the run's own drain.
             with state_context(ctx):
                 async with run_entry_drain():
-                    await asyncio.create_task(_re_drive())
+                    await asyncio.create_task(_recorded())
 
     asyncio.run(run())
     assert spy.keys == [[_KEY], [_KEY]]
@@ -356,6 +358,7 @@ def test_a_schedule_fire_drains_its_subject_once_at_its_visit(monkeypatch: pytes
                 state_binding=None,
                 binding_owner=None,
                 contract=None,
+                retry=RetryLevel.NEVER_REACHED,
                 receives_outcome=True,
             )
 

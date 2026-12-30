@@ -10,6 +10,11 @@ from typing import Any
 import httpx
 import pytest
 from click.testing import Result
+from pydantic import TypeAdapter
+from tai42_contract.tools import ToolRetry
+from typer.main import get_command
+
+from tai42_cli.commands import model
 
 from .remote_harness import data_response, error_response, run_cli
 
@@ -57,6 +62,8 @@ def test_the_flags_are_the_fields_of_their_names(monkeypatch: pytest.MonkeyPatch
         "search",
         "--stop-after-tool",
         "lookup",
+        "--retry",
+        "not_known",
         "--response-format",
         f"@{schema}",
         "--structured-output-retries",
@@ -95,6 +102,7 @@ def test_the_flags_are_the_fields_of_their_names(monkeypatch: pytest.MonkeyPatch
         "tools": ["search", "fetch_*"],
         "presets": [{"name": "lookup", "base_tool": "search", "fixed_kwargs": {}}],
         "stop_after_tools": ["search", "lookup"],
+        "retry": "not_known",
         "response_format": {"title": "Answer", "type": "object"},
         "structured_output_retries": 0,
         "llm_provider": "openai",
@@ -108,6 +116,18 @@ def test_the_flags_are_the_fields_of_their_names(monkeypatch: pytest.MonkeyPatch
         "system_content_kwargs": {},
         "user_content_kwargs": {"cache_control": {"type": "ephemeral"}},
     }
+
+
+def test_the_retry_flag_is_helped_by_the_field_s_own_words_and_takes_its_levels_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    words = TypeAdapter(ToolRetry).json_schema()["description"]
+    [flag] = [option for option in get_command(model.app).params if option.name == "retry"]
+    assert words in getattr(flag, "help", "")
+
+    refused = run_cli(monkeypatch, _answering(("result", _RESULT)), ["model", "call", "hi", "--retry", "always"])
+    assert refused.exit_code != 0
+    assert "never_reached" in refused.output
 
 
 def test_instructions_are_read_from_the_file_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox.keys import target_key
@@ -55,7 +56,7 @@ async def test_the_saves_waiting_on_a_tool_are_those_whose_deferred_call_of_it_h
     bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Captured:
-        async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        async def capture(self, target: str, arguments: dict[str, Any], *, retry: RetryLevel) -> dict[str, Any]:
             return {"arguments": arguments}
 
     monkeypatch.setitem(calls_mod._kinds, "tool", _Captured())

@@ -6,6 +6,7 @@ import json
 
 import pytest
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import render as door_contract_module
 from tests._fakes.reply_texts import reply_texts_in
@@ -147,6 +148,27 @@ async def test_tool_target_start_expr_maps_the_kwargs(conversations_env, monkeyp
     await _settle()
 
     assert tools.calls[0]["arguments"] == {"example_config_kwargs": {"text": "run it", "from": "+15550002222"}}
+
+
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_tool_target_runs_at_its_route_s_retry_choice(conversations_env, monkeypatch, level):
+    route = _tool_channel_route().model_copy(update={"retry": level})
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    tools = _wire_tool(monkeypatch, lambda kw: "ok")
+
+    await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        "run it",
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+
+    assert tools.retries == [level]
 
 
 def _asks_record(route):
@@ -941,7 +963,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
     seen: dict = {}
 
     class _RecordingTools(DeclaresNoRunKind):
-        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None
             seen["owner"] = inv.binding_owner if inv is not None else None

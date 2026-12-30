@@ -1,27 +1,32 @@
 """A bridge call's task without a store: a cancel nobody of the hold ordered, each callback handed to the bridge
-raising, an end met while the call writes its own, and a dispatch that returns after its call was stopped."""
+raising, an end met while the call writes its own, a dispatch that returns after its call was stopped, and a call
+whose tool waited for a person's answer, made once at every retry choice."""
 
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from tai42_contract.agent_kinds import BridgeCallResult
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskWithdrawn, BridgeCallResult
+from tai42_contract.interactions import AskAnswer
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND
-from tai42_contract.tools import report_dispatch_usage
+from tai42_contract.tools import RetryLevel, report_dispatch_usage
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.interactions import ask
 from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.runs.nested_calls import open_nested_calls
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.actor import asks
 from tai42_skeleton.sessions.actor import bridge as bridge_module
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, SessionBridge, end_call
 from tai42_skeleton.sessions.actor.held import TurnBind
+from tai42_skeleton.tools.retry import dispatch_with_retry
 from tai42_skeleton.tools.stage_frames import current_record_frames
 
 from .._textless_errors import textless_errors
@@ -108,7 +113,7 @@ async def test_a_call_whose_stopped_read_raises_lets_the_raise_out_and_starts_no
 
 
 async def _bound_reaching_nothing() -> TurnBind:
-    return TurnBind(door="api:sessions", identity=None, reach=[])
+    return TurnBind(door="api:sessions", identity=None, reach=[], retry=RetryLevel.NEVER_REACHED)
 
 
 async def test_a_call_whose_child_door_raises_still_answers_its_caller_and_the_raise_reaches_the_loop(
@@ -195,11 +200,13 @@ async def test_a_tool_s_error_whose_text_cannot_be_read_is_answered_by_its_type(
     log: _Log, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     class _Tools:
-        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: Any = None) -> str:
             raise error
 
     async def bind() -> TurnBind:
-        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+        return TurnBind(
+            door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=RetryLevel.NEVER_REACHED
+        )
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
     acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
@@ -263,7 +270,7 @@ async def test_a_dispatch_that_returns_after_its_call_was_stopped_ends_it_stoppe
     noted, stopped = asyncio.Event(), asyncio.Event()
 
     class _Tools:
-        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: Any = None) -> str:
             note_connection_used(resolved_connection(shared=False))
             report_dispatch_usage(TokenUsage(input_tokens=10, output_tokens=5, cost_usd=0.25))
             noted.set()
@@ -275,7 +282,9 @@ async def test_a_dispatch_that_returns_after_its_call_was_stopped_ends_it_stoppe
             return "late"
 
     async def bind() -> TurnBind:
-        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+        return TurnBind(
+            door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=RetryLevel.NEVER_REACHED
+        )
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
     acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
@@ -295,13 +304,15 @@ async def test_a_call_whose_costs_add_up_past_a_float_s_range_is_answered_with_n
     log: _Log, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Tools:
-        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: Any = None) -> str:
             report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
             report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
             return "answered"
 
     async def bind() -> TurnBind:
-        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+        return TurnBind(
+            door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=RetryLevel.NEVER_REACHED
+        )
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
     acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
@@ -319,7 +330,7 @@ async def test_a_call_stopped_after_its_tool_s_own_call_ended_is_written_with_th
     nested = {"call_id": None, "name": "inner", "ok": True}
 
     class _Tools:
-        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: Any = None) -> str:
             entries = open_nested_calls()
             assert entries is not None
             entries.append(nested)
@@ -328,7 +339,9 @@ async def test_a_call_stopped_after_its_tool_s_own_call_ended_is_written_with_th
             return "never"
 
     async def bind() -> TurnBind:
-        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+        return TurnBind(
+            door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=RetryLevel.NEVER_REACHED
+        )
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
     acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
@@ -347,14 +360,83 @@ async def test_a_call_runs_under_the_record_of_its_session_s_template(
     under: list[tuple[RecordFrame, ...]] = []
 
     class _Tools:
-        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: Any = None) -> str:
             under.append(current_record_frames())
             return "answered"
 
     async def bind() -> TurnBind:
-        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+        return TurnBind(
+            door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=RetryLevel.NEVER_REACHED
+        )
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
     acting = ActingTurn(session_id="s", number=1, run_id="r", template="helper", bind=bind, child_ended=log.child_ended)
     await _bridge(log, acting).call("c-1", "notes", {})
     assert under == [(RecordFrame(kind=AGENT_TEMPLATE_KIND.key, name="helper"),)]
+
+
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_turn_s_tool_call_runs_at_its_agent_s_retry_choice(
+    log: _Log, monkeypatch: pytest.MonkeyPatch, level: RetryLevel
+) -> None:
+    given: list[Any] = []
+
+    class _Tools:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: Any = None) -> str:
+            given.append(retry)
+            return "answered"
+
+    async def bind() -> TurnBind:
+        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=level)
+
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
+    assert (await _bridge(log, acting).call("c-1", "notes", {})).ok
+    assert given == [level]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        AskAnswered(answer=AskAnswer(answer="yes", reply_to=None, params=None)),
+        AskWithdrawn(cause="cancelled"),
+        AskExpired(),
+    ],
+    ids=["answered", "cancelled", "expired"],
+)
+@pytest.mark.parametrize("level", list(RetryLevel), ids=str)
+async def test_a_call_whose_tool_waited_for_a_person_s_answer_and_failed_is_made_once(
+    log: _Log, monkeypatch: pytest.MonkeyPatch, outcome: AskOutcome, level: RetryLevel
+) -> None:
+    raised: list[str] = []
+
+    async def raise_ask(*_args: Any, **_kwargs: Any) -> asks.RaisedAsk:
+        raised.append("go on?")
+        waiter: asyncio.Future[AskOutcome] = asyncio.get_running_loop().create_future()
+        asyncio.get_running_loop().call_soon(waiter.set_result, outcome)
+        return asks.RaisedAsk(ask_id="a-1", budget=60, waiter=waiter)
+
+    async def asks_then_fails() -> None:
+        await ask("go on?")
+        raise TimeoutError("no answer from the service")
+
+    class _Tools:
+        async def run_tool(self, tool: str, arguments: dict[str, Any], *, retry: RetryLevel) -> Any:
+            return await dispatch_with_retry(tool, retry, asks_then_fails)
+
+    async def bind() -> TurnBind:
+        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"], retry=level)
+
+    held = SimpleNamespace(session_id="s", record=SimpleNamespace(owner="usr-alice"), ask_waiters={})
+
+    def asker(call_id: str) -> asks.CallAsker:
+        return asks.CallAsker(holder=cast(Any, SimpleNamespace(held=held)), turn=1, work_id=None, call_id=call_id)
+
+    monkeypatch.setattr(asks, "raise_session_ask", raise_ask)
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
+    bridge = SessionBridge(
+        acting, asker=asker, logged_result=log.logged_result, write_event=log.write_event, write_end=log.write_end
+    )
+    result = await bridge.call("c-1", "notes", {})
+    assert (result.ok, raised) == (False, ["go on?"])

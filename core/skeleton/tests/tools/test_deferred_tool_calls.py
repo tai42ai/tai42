@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -38,10 +38,11 @@ from tai42_contract.presets import PRESET_KIND
 from tai42_contract.secrets import SecretValue, mask_secrets
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
-from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
+from tai42_contract.tools import RetryLevel, RunDelivery, run_delivery, tool_call_frame
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError
 from tai42_skeleton.authz.execution_identity import (
@@ -51,13 +52,14 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
-from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX
+from tai42_skeleton.connectors.structured_errors import CONNECTOR_ERROR_PREFIX
 from tai42_skeleton.interactions import InteractionStore, ask, continuation_frame
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context, state_context
-from tai42_skeleton.states.outbox.calls import deferred_call_kind
+from tai42_skeleton.states.outbox.calls import DeferredCallNotStartedError, deferred_call_kind
 from tai42_skeleton.tools import deferred as deferred_mod
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution
 from tai42_skeleton.tools.binding.errors import UnknownToolError
@@ -84,7 +86,13 @@ _CTX = StateContext(
 )
 
 #: A captured call that carries nothing of its caller.
-_ECHO: dict[str, Any] = {"tool": "echo", "arguments": {}, "identity": None, "record_frames": []}
+_ECHO: dict[str, Any] = {
+    "tool": "echo",
+    "arguments": {},
+    "retry": "never_reached",
+    "identity": None,
+    "record_frames": [],
+}
 
 _ECHO_PARAMETERS = {
     "type": "object",
@@ -98,7 +106,7 @@ class _Tools:
         self.result = result
         self.runs: list[dict[str, Any]] = []
         self.error: Exception | None = None
-        self.body: Callable[[], Awaitable[Any]] | None = None
+        self.body: Callable[..., Awaitable[Any]] | None = None
 
     async def get_tool(self, name: str) -> Any:
         if name not in self.known:
@@ -111,13 +119,16 @@ class _Tools:
     recorded_arguments = _ResolutionMixin.recorded_arguments
     declared_turn_timeout = _ResolutionMixin.declared_turn_timeout
 
-    async def run_tool(self, name: str, arguments: dict[str, Any], *, extras: Any = None, door_call: Any) -> Any:
+    async def run_tool(
+        self, name: str, arguments: dict[str, Any], *, extras: Any = None, door_call: Any, retry: RetryLevel
+    ) -> Any:
         trace = get_ambient_trace_context()
         self.runs.append(
             {
                 "name": name,
                 "arguments": arguments,
                 "extras": dict(extras or {}),
+                "retry": retry,
                 "identity": get_execution_identity(),
                 "principal": acting_principal(),
                 "attribution": get_run_attribution(),
@@ -128,15 +139,16 @@ class _Tools:
         )
         if self.error is not None:
             raise self.error
-        returned = self.result
-        if self.body is not None:
-            tool = Tool.from_function(self.body, name=name)
-            with tool_call_frame(name):
-                async with turn_budget(name, self.declared_turn_timeout):
-                    returned = await door_call.invoke(tool, arguments)
+        tool = Tool.from_function(self.body or self._answer, name=name)
+        with tool_call_frame(name):
+            async with turn_budget(name, self.declared_turn_timeout):
+                returned = await door_call.invoke(tool, arguments)
         value = serialize_tool_result(returned)
         await door_call.settle(DispatchScope(), None, returned, value)
         return value
+
+    async def _answer(self, x: int | None = None, key: str | None = None) -> Any:
+        return self.result
 
 
 class _Interactions:
@@ -156,12 +168,7 @@ class _Interactions:
 
 @pytest.fixture
 def tools(recording_monitoring: RecordingMonitoring, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
-    registry = _Tools(
-        {
-            "echo": SimpleNamespace(meta={}, parameters=_ECHO_PARAMETERS),
-            "durable": SimpleNamespace(meta={"tai42/crash_resume": True}),
-        }
-    )
+    registry = _Tools({"echo": SimpleNamespace(meta={}, parameters=_ECHO_PARAMETERS)})
     monitoring = SimpleNamespace(active=recording_monitoring)
     process_app = SimpleNamespace(fastmcp=FastMCP("test"), _tool_binding=registry)
     monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: process_app)
@@ -178,7 +185,9 @@ async def _capture_under_the_callers_span(
     writer.active_trace_id = _TRACE
     writer.next_span_id = _CALLER_SPAN
     with writer.start_span(name="caller", kind=SpanKind.TOOL):
-        payload = await kind.capture("echo", {"x": 1} if arguments is None else arguments)
+        payload = await kind.capture(
+            "echo", {"x": 1} if arguments is None else arguments, retry=RetryLevel.NEVER_REACHED
+        )
     writer.active_trace_id = None
     writer.next_span_id = _DEFERRED_SPAN
     return payload
@@ -222,6 +231,7 @@ async def test_capture_records_the_callers_identity_attribution_context_and_trac
         "attribution": RunAttribution(user_id="u", tags=["t"]).model_dump(mode="json"),
         "state_context": _CTX.model_dump(mode="json"),
         "record_frames": [],
+        "retry": "never_reached",
         "trace_id": _TRACE,
         "parent_span_id": _CALLER_SPAN,
     }
@@ -258,8 +268,8 @@ async def test_a_deferred_call_runs_under_the_records_it_was_deferred_under(
 ) -> None:
     kind = deferred_mod.ToolCallKind()
     with record_frame(PRESET_KIND, "outer"), record_frame(PRESET_KIND, "inner"):
-        under_records = await kind.capture("echo", {})
-    under_none = await kind.capture("echo", {})
+        under_records = await kind.capture("echo", {}, retry=RetryLevel.NEVER_REACHED)
+    under_none = await kind.capture("echo", {}, retry=RetryLevel.NEVER_REACHED)
     with record_frame(PRESET_KIND, "around"):
         # The stored call is read back from its JSON.
         await kind.apply(json.loads(json.dumps(under_records)), idempotency_key="1:0")
@@ -276,10 +286,11 @@ async def test_a_call_captured_with_no_identity_fails_with_the_continuation_door
 ) -> None:
     set_execution_gate(monkeypatch, enable=True)
     kind = deferred_mod.ToolCallKind()
-    payload = await kind.capture("echo", {})
+    payload = await kind.capture("echo", {}, retry=RetryLevel.NEVER_REACHED)
     assert payload["identity"] is None
-    with pytest.raises(IdentityBindError) as refused:
+    with pytest.raises(DeferredCallNotStartedError) as refused:
         await kind.apply(payload, idempotency_key="1:0")
+    assert isinstance(refused.value.failure, IdentityBindError)
     assert str(refused.value) == "the continuation door's identity cannot be bound: it names no key"
     assert tools.runs == []
 
@@ -314,14 +325,25 @@ async def test_the_deferred_call_span_holds_a_marked_argument_wrapped_and_the_ca
     assert [run["arguments"] for run in tools.runs] == [arguments]
 
 
-async def test_a_raising_target_leaves_the_deferred_call_span_at_error(
-    tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None
+@pytest.mark.parametrize("started", [True, False])
+async def test_a_failure_tells_whether_the_tool_had_started_and_leaves_the_deferred_call_span_at_error(
+    tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None, started: bool
 ) -> None:
+    boom = RuntimeError("target boom")
+
+    async def raising(x: int) -> None:
+        raise boom
+
     kind = deferred_mod.ToolCallKind()
     payload = await _capture_under_the_callers_span(recording_monitoring, kind)
-    tools.error = RuntimeError("target boom")
-    with pytest.raises(RuntimeError, match="target boom"):
+    if started:
+        tools.body = raising
+    else:
+        tools.error = boom
+    with pytest.raises(RuntimeError if started else DeferredCallNotStartedError, match="target boom") as raised:
         await kind.apply(payload, idempotency_key="1:0")
+    failed = raised.value.failure if isinstance(raised.value, DeferredCallNotStartedError) else raised.value
+    assert failed is boom
     deferred = recording_monitoring.writer.spans[-1]
     assert deferred["input"] == {"x": 1}
     assert [(u["output"], u["level"], u["status_message"]) for u in deferred["span"].updates] == [
@@ -385,7 +407,7 @@ async def test_a_payload_with_no_trace_opens_no_span(
     tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None
 ) -> None:
     kind = deferred_mod.ToolCallKind()
-    payload = await kind.capture("echo", {})
+    payload = await kind.capture("echo", {}, retry=RetryLevel.NEVER_REACHED)
     assert (payload["trace_id"], payload["parent_span_id"]) == (None, None)
     await kind.apply(payload, idempotency_key="1:0")
     assert recording_monitoring.writer.spans == []
@@ -400,8 +422,9 @@ async def test_a_revoked_key_refuses_the_call_loudly(tools: _Tools, monkeypatch:
 
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _revoked)
     kind = deferred_mod.ToolCallKind()
-    with pytest.raises(PermissionDeniedError, match="rotated"):
+    with pytest.raises(DeferredCallNotStartedError, match="rotated") as refused:
         await kind.apply(_ECHO | {"identity": ["key-1", "fp-1"]}, idempotency_key="1:0")
+    assert isinstance(refused.value.failure, PermissionDeniedError)
     assert tools.runs == []
 
 
@@ -415,8 +438,9 @@ async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_do
     hold_keys_without_store(monkeypatch)
     monkeypatch.setattr(execution_module, "build_execution_identity", _disabled)
     kind = deferred_mod.ToolCallKind()
-    with pytest.raises(IdentityBindError) as refused:
+    with pytest.raises(DeferredCallNotStartedError) as refused:
         await kind.apply(_ECHO | {"identity": ["key-1", "fp-1"]}, idempotency_key="1:0")
+    assert isinstance(refused.value.failure, IdentityBindError)
     assert str(refused.value) == "the continuation door's identity cannot be bound: its key is disabled"
     assert tools.runs == []
 
@@ -427,7 +451,7 @@ async def test_a_call_captured_with_access_control_off_rebinds_as_the_deployment
     set_execution_gate(monkeypatch, enable=False)
     kind = deferred_mod.ToolCallKind()
     async with execution_module.bind_execution_identity(None, bound_fingerprint=None, door="api", owner=None):
-        payload = await kind.capture("echo", {})
+        payload = await kind.capture("echo", {}, retry=RetryLevel.NEVER_REACHED)
     assert payload["identity"] == [DEPLOYMENT_PRINCIPAL, ""]
 
     await kind.apply(payload, idempotency_key="1:0")
@@ -478,11 +502,11 @@ async def test_a_refused_parked_call_leaves_the_deferred_call_span_at_error_with
 async def test_capture_refuses_an_unknown_tool_and_arguments_that_are_not_plain_json(tools: _Tools) -> None:
     kind = deferred_mod.ToolCallKind()
     with pytest.raises(DeferredCallRefusedError, match="deferred call names unknown tool 'nope'"):
-        await kind.capture("nope", {})
+        await kind.capture("nope", {}, retry=RetryLevel.NEVER_REACHED)
     with pytest.raises(
         DeferredCallRefusedError, match="deferred call to 'echo' carries arguments that are not plain JSON"
     ):
-        await kind.capture("echo", {"secret": SecretValue("s")})
+        await kind.capture("echo", {"secret": SecretValue("s")}, retry=RetryLevel.NEVER_REACHED)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
@@ -491,7 +515,7 @@ async def test_capture_refuses_a_number_json_cannot_carry(tools: _Tools, value: 
     with pytest.raises(
         DeferredCallRefusedError, match="deferred call to 'echo' carries arguments that are not plain JSON"
     ):
-        await kind.capture("echo", {"rows": [{"average": value}]})
+        await kind.capture("echo", {"rows": [{"average": value}]}, retry=RetryLevel.NEVER_REACHED)
 
 
 async def test_each_capture_keeps_the_arguments_as_they_stood(tools: _Tools) -> None:
@@ -500,7 +524,7 @@ async def test_each_capture_keeps_the_arguments_as_they_stood(tools: _Tools) -> 
     payloads = []
     for name in ("alice", "bob"):
         arguments["to"]["name"] = name
-        payloads.append(await kind.capture("echo", arguments))
+        payloads.append(await kind.capture("echo", arguments, retry=RetryLevel.NEVER_REACHED))
     assert [payload["arguments"] for payload in payloads] == [{"to": {"name": "alice"}}, {"to": {"name": "bob"}}]
 
 
@@ -594,8 +618,54 @@ async def test_a_stored_run_a_deferred_call_wakes_may_park_again(
     assert [type(parked) for parked in woken] == [SuspendedInteraction]
 
 
-async def test_only_a_tool_declaring_crash_resume_is_resumable(tools: _Tools) -> None:
+@pytest.mark.parametrize("retry", list(RetryLevel))
+async def test_the_call_runs_at_the_retry_level_it_was_deferred_at(
+    tools: _Tools, execution_gate_off: None, retry: RetryLevel
+) -> None:
     kind = deferred_mod.ToolCallKind()
-    assert await kind.resumable({"tool": "durable"}) is True
-    assert await kind.resumable({"tool": "echo"}) is False
-    assert await kind.resumable({"tool": "gone"}) is False
+    payload = await kind.capture("echo", {}, retry=retry)
+    # The stored call is read back from its JSON.
+    await kind.apply(json.loads(json.dumps(payload)), idempotency_key="1:0")
+    assert [run["retry"] for run in tools.runs] == [retry]
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+@pytest.mark.parametrize(
+    ("retry", "attempts"),
+    [(RetryLevel.NOT_KNOWN, 1), (RetryLevel.RETURNED_FAILURE, 2)],
+    ids=["not admitted", "admitted"],
+)
+def test_a_call_whose_first_attempt_failed_succeeds_on_the_second_its_level_admits(
+    execution_gate_off: None, retry: RetryLevel, attempts: int
+) -> None:
+    keys: list[Any] = []
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def fails_once() -> CallToolResult | str:
+                """A tool whose first call answers a failure."""
+                keys.append(tai42_app.tools.extras()["tai42/idempotency_key"])
+                return _error_result("busy") if len(keys) == 1 else "done"
+
+            kind = deferred_mod.ToolCallKind()
+            payload = await kind.capture("fails_once", {}, retry=retry)
+            with (
+                nullcontext()
+                if attempts == 2
+                else pytest.raises(deferred_mod.DeferredCallErrorResultError, match="answered an error: busy")
+            ):
+                await kind.apply(payload, idempotency_key="7:0")
+
+    asyncio.run(run())
+    assert keys == ["7:0"] * attempts
+
+
+async def test_a_stored_call_without_its_retry_choice_runs_no_tool(tools: _Tools, execution_gate_off: None) -> None:
+    stored = {name: value for name, value in _ECHO.items() if name != "retry"}
+    with pytest.raises(DeferredCallNotStartedError) as refused:
+        await deferred_mod.ToolCallKind().apply(stored, idempotency_key="1:0")
+    assert isinstance(refused.value.failure, KeyError)
+    assert str(refused.value) == "'retry'"
+    assert tools.runs == []

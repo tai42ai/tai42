@@ -20,6 +20,7 @@ from tai42_contract.agent_kinds import AgentKind, AskOutcome, ConnectionEntry, W
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.sessions.act_refusals import LeftToNextHolderError
 from tai42_skeleton.sessions.store import read_record
@@ -71,11 +72,15 @@ class TurnAddress:
 
 @dataclass(frozen=True, slots=True)
 class TurnBind:
-    """What a turn's acts run under: its door, its bound identity and the tool reach that identity has."""
+    """What a turn's acts run under: its door, its bound identity, the tool reach that identity has, its tools' retry.
+
+    ``retry`` is the agent's own choice, which every tool call of the turn is made at.
+    """
 
     door: str
     identity: Any
     reach: list[str]
+    retry: RetryLevel
 
 
 @dataclass

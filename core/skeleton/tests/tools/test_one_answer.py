@@ -23,7 +23,7 @@ from pydantic_core import to_jsonable_python
 from tai42_contract.doors.errors import MissingDoorContextError
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SECRET_PLACEHOLDER
-from tai42_contract.tools import ClientToolError
+from tai42_contract.tools import ClientToolError, RetryLevel
 from tests.tools._answer_cases import BLOCK, FAILED, NO_FILE, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
 
 from tai42_skeleton.app.instance import app
@@ -43,7 +43,6 @@ pytestmark = pytest.mark.usefixtures(
     "preset_manager_restored",
     "door_context",
     "as_the_platform",
-    "sleeps",
 )
 
 _TOOL = "answer_probe"
@@ -87,12 +86,12 @@ def _served(body: Callable[[], Awaitable[Any]], **preset: Any) -> Any:
     return asyncio.run(run())
 
 
-async def _run_tool(name: str, case: str) -> Any:
-    return await app.tools.run_tool(name, {"case": case})
+async def _run_tool(name: str, case: str, retry: RetryLevel = RetryLevel.NEVER_REACHED) -> Any:
+    return await app.tools.run_tool(name, {"case": case}, retry=retry)
 
 
-async def _handle(name: str, case: str) -> Any:
-    return await (await client_tool_handle(name)).invoke({"case": case})
+async def _handle(name: str, case: str, retry: RetryLevel = RetryLevel.NEVER_REACHED) -> Any:
+    return await (await client_tool_handle(name, retry=retry)).invoke({"case": case})
 
 
 async def _edge(name: str, case: str) -> Any:
@@ -201,13 +200,13 @@ def test_an_answer_json_cannot_write_is_refused_once_by_its_place_at_every_door(
 ) -> None:
     async def body() -> None:
         with pytest.raises(ToolResultEncodingError) as raised:
-            await _run_tool(way, case)
+            await _run_tool(way, case, RetryLevel.RETURNED_FAILURE)
         assert raised.value.json_path == place
         refusal = str(raised.value)
         if raised.value.tool_name != way:
             refusal = f"Error calling tool {way!r}: {refusal}"
         with pytest.raises(ClientToolError) as handed:
-            await _handle(way, case)
+            await _handle(way, case, RetryLevel.RETURNED_FAILURE)
         wired = await _edge(way, case)
         assert (str(handed.value), wired.is_error, wired.content[0].text) == (refusal, True, refusal)
 

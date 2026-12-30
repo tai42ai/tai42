@@ -67,7 +67,7 @@ _ACTIVE_RUNS: int = 0
 # package object.
 from . import doors, reconcile, supervisor  # noqa: E402
 from .doors import get_run, list_tool_runs, submit_run  # noqa: E402
-from .reconcile import _reconcile_lost_with_liveness, _spawn_crash_resume  # noqa: E402
+from .reconcile import _reconcile_lost_with_liveness  # noqa: E402
 from .store import ToolRunStore  # noqa: E402
 from .supervisor import (  # noqa: E402
     _SUPERVISORS,
@@ -92,7 +92,6 @@ __all__ = [
     "_now",
     "_reconcile_lost_with_liveness",
     "_refresh_liveness_loop",
-    "_spawn_crash_resume",
     "authorize_submitted_tool",
     "client_ctx",
     "drain_supervisors",

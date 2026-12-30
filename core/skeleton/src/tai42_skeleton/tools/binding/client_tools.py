@@ -23,7 +23,7 @@ from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.interactions import ParkSignal, RunTerminalFailed
-from tai42_contract.tools import ClientTool, ClientToolError
+from tai42_contract.tools import ClientTool, ClientToolError, RetryLevel
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.llm.models import check_tool_name
 from tai42_kit.utils.error_text import error_text
@@ -133,13 +133,15 @@ class _ClientToolCall:
 class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
     """Binds registered tools as framework-neutral handles an in-process agent engine invokes."""
 
-    async def get_client_tools(self, names: list[str] | None = None) -> list[ClientTool]:
+    async def get_client_tools(
+        self, names: list[str] | None = None, *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+    ) -> list[ClientTool]:
         """The framework-neutral handles of the tools named in ``names`` (all when ``None``).
 
         An unknown name raises :class:`UnknownToolError`; a name longer than a bound tool name may be
         raises ``ToolNameTooLongError`` (never truncated). Each handle advertises the tool's
         ``parameters`` — the schema the MCP edge advertises, injected Context/``Depends`` parameters
-        stripped — and its description.
+        stripped — and its description. Every call of a handle is dispatched at ``retry``.
         """
         tools = await self.get_tools()
         for name in names or []:
@@ -155,13 +157,13 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
                     name=name,
                     description=tool_obj.description or "",
                     input_schema=tool_obj.parameters,
-                    _call=self._client_call(tool_obj),
+                    _call=self._client_call(tool_obj, retry),
                 )
             )
         return handles
 
-    def _client_call(self, tool_obj: Tool) -> Callable[[Mapping[str, Any]], Awaitable[Any]]:
-        """The call one handle's ``invoke`` runs: a dispatch of the tool through the ``run_tool`` seam.
+    def _client_call(self, tool_obj: Tool, retry: RetryLevel) -> Callable[[Mapping[str, Any]], Awaitable[Any]]:
+        """The call one handle's ``invoke`` runs: a dispatch of the tool through the ``run_tool`` seam at ``retry``.
 
         The seam gates, scopes, authorizes and retries it and refuses an undeclared park; the
         handle's own form (:class:`_ClientToolCall`) says which registration runs and makes what it
@@ -182,7 +184,7 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
         async def call(arguments: Mapping[str, Any]) -> Any:
             door_call = _ClientToolCall(self, tool_obj)
             try:
-                result = await self.run_tool(name, without_unset(arguments), door_call=door_call)
+                result = await self.run_tool(name, without_unset(arguments), door_call=door_call, retry=retry)
             except Exception as exc:
                 if door_call.tool_failure.is_noted(exc):
                     raise _tool_failure_error(name, exc) from exc

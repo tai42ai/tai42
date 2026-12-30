@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 import uvicorn
 
+from tai42_e2e.spawning import KEEP_ALIVE_SECONDS
 from tai42_e2e.waiting import wait_for
 
 
@@ -27,7 +28,14 @@ class ThreadedServer:
         lifespan: Literal["on", "off"] = "off",
         start_deadline: float = 10.0,
     ) -> None:
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning", lifespan=lifespan)
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level="warning",
+            lifespan=lifespan,
+            timeout_keep_alive=KEEP_ALIVE_SECONDS,
+        )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(target=self._server.run, daemon=True)
         self._start_deadline = start_deadline

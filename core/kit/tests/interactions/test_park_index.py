@@ -31,6 +31,7 @@ from tai42_kit.interactions.park_index import (
     ENTRY_TTL_FLOOR_SECONDS,
     RESOLVED_FIELD,
     BarrierNotFoundError,
+    DriveBegunError,
     DriveInProgressError,
     LeaseLostError,
     MemberAnsweredError,
@@ -275,6 +276,8 @@ async def test_set_barrier_fields_writes_a_live_barrier_and_never_resurrects(mak
         await index.set_barrier_fields(THREAD, step, {"expected": "{}"})
     with pytest.raises(ValueError, match="owned"):
         await index.set_barrier_fields(THREAD, step, {"deadlines": "{}"})
+    with pytest.raises(ValueError, match="owned"):
+        await index.set_barrier_fields(THREAD, step, {"begun": "now"})
 
 
 async def test_claim_is_won_once_and_released_on_exit(make_index: Any, fake_redis: Any) -> None:
@@ -287,6 +290,76 @@ async def test_claim_is_won_once_and_released_on_exit(make_index: Any, fake_redi
     assert not await fake_redis.exists(index.lease_key(THREAD, step))
     async with index.claim(THREAD, step) as again:
         assert await again.holds()
+
+
+async def test_a_drive_begins_once_and_the_next_one_is_told_when(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    before = datetime.now(UTC)
+    async with index.claim(THREAD, step) as lease:
+        assert lease.begun is False
+        await lease.begin()
+        assert lease.begun is True
+    began = await fake_redis.hget(index.barrier_key(THREAD, step), "begun")
+    assert before <= datetime.fromisoformat(began) <= datetime.now(UTC)
+
+    async with index.claim(THREAD, step) as again:
+        with pytest.raises(DriveBegunError) as raised:
+            await again.begin()
+        assert again.begun is False
+    assert (raised.value.thread_id, raised.value.step) == (THREAD, step)
+    assert await fake_redis.hget(index.barrier_key(THREAD, step), "begun") == began
+    barrier = await index.read_barrier(THREAD, step)
+    assert barrier is not None
+    assert "begun" not in barrier.fields
+
+
+async def test_a_drive_that_lost_its_lease_or_its_step_begins_nothing(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    with pytest.raises(LeaseLostError):
+        await index.claim(THREAD, step).begin()
+    async with index.claim(THREAD, step) as lease:
+        await fake_redis.set(index.lease_key(THREAD, step), "another-holder")
+        with pytest.raises(LeaseLostError):
+            await lease.begin()
+        assert lease.begun is False
+    assert not await fake_redis.hexists(index.barrier_key(THREAD, step), "begun")
+
+    await fake_redis.delete(index.lease_key(THREAD, step))
+    async with index.claim(THREAD, step) as lease:
+        await fake_redis.delete(index.barrier_key(THREAD, step))
+        with pytest.raises(BarrierNotFoundError):
+            await lease.begin()
+    assert not await fake_redis.exists(index.barrier_key(THREAD, step))
+
+
+async def test_a_read_of_a_step_tells_when_its_drive_began_until_it_is_parked_again(
+    make_index: Any, fake_redis: Any
+) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+
+    async def begun() -> datetime | None:
+        barrier = await index.read_barrier(THREAD, step)
+        assert barrier is not None
+        return barrier.begun
+
+    assert await begun() is None
+    async with index.claim(THREAD, step) as lease:
+        await lease.begin()
+    assert await begun() == datetime.fromisoformat(await fake_redis.hget(index.barrier_key(THREAD, step), "begun"))
+    await _park(index, ["a"])
+    assert await begun() is None
+
+
+async def test_a_step_whose_drive_began_is_finalized(make_index: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    async with index.claim(THREAD, step) as lease:
+        await lease.begin()
+        await index.finalize(lease, member_ids=["a"], resolution="terminal", value="done")
+    assert await index.read_resolution(THREAD, step) == ResolutionRecord(THREAD, step, "terminal", "done")
 
 
 async def test_closing_a_lease_never_swallows_a_cancel_of_the_closing_task(make_index: Any, fake_redis: Any) -> None:

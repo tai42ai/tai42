@@ -564,7 +564,7 @@ class _ScriptedTools(DeclaresNoRunKind):
         self.calls: list[tuple[str, str, list[str]]] = []
         self._runs = list(runs)
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         message = arguments["message"]
         self.calls.append((key, message, [entry["id"] for entry in arguments["turn"]["unseen"]["entries"]]))
         result = self._runs.pop(0) if self._runs else f"echo: {message}"

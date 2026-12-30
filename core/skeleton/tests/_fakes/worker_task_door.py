@@ -24,7 +24,9 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.authz.identity import CallerIdentity
 
-_SETTINGS = BackendDispatchSettings(task_timeout=90)
+#: The seconds a call waits for its job, and a job may run.
+TASK_TIMEOUT_SECONDS = 90
+_SETTINGS = BackendDispatchSettings(task_timeout=TASK_TIMEOUT_SECONDS)
 
 
 class WorkerTaskDoor:
@@ -80,4 +82,4 @@ def serve_task_branches(monkeypatch: pytest.MonkeyPatch, identity: CallerIdentit
     return door
 
 
-__all__ = ["WorkerTaskDoor", "serve_task_branches"]
+__all__ = ["TASK_TIMEOUT_SECONDS", "WorkerTaskDoor", "serve_task_branches"]

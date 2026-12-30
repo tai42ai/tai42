@@ -19,6 +19,7 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn, WithdrawCause
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
+from tai42_contract.tools import FailureState, failure_state, failure_state_scope
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
@@ -71,6 +72,13 @@ def test_a_bridge_call_s_sensitive_ask_returns_the_answer_wrapped() -> None:
 def test_a_bridge_call_s_expired_ask_fails_with_the_machinery_s_timeout_text() -> None:
     with pytest.raises(InteractionTimeoutError, match=r"^ask timed out after 60s with no answer \(interaction a1\)$"):
         call_answer("a1", AskExpired(), 60, sensitive=False)
+
+
+def test_a_bridge_call_s_expired_ask_is_noted_as_a_tool_that_ran() -> None:
+    with failure_state_scope():
+        with pytest.raises(InteractionTimeoutError):
+            call_answer("a1", AskExpired(), 60, sensitive=False)
+        assert failure_state() is FailureState.RAN
 
 
 def test_a_bridge_call_s_withdrawn_ask_fails_with_the_withdrawal() -> None:

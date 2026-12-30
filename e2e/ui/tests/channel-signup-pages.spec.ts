@@ -8,10 +8,9 @@
  * read of its status is the deployment's own answer; the steps made in the chat are played over it.
  * The leaving for the callback page is aborted: the page stays drawn, its last line readable.
  */
-import { expect, type Frame, type Page } from '@playwright/test';
+import { expect, test, type Frame, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
-import { test } from './test';
 
 const declared = needs(
   'kind:channels:whatsapp',

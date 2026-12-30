@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
+from tai42_contract.tools import person_wait_scope
 
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import NotFoundError
@@ -16,6 +17,7 @@ from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.log import LoggedEvent
 
 from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.scripted_session_log import logged, script_session_log
 from ..._interactions_store import configure_interactions_store
 
 _NOW = datetime.now(UTC)
@@ -180,3 +182,44 @@ async def test_a_read_past_its_bound_refuses_with_the_input_s_state(monkeypatch:
         await _waited_on(monkeypatch, WaitBoundPassedError("bound"))
     bound = turn_wait.sessions_settings().input_wait_max_seconds
     assert refused.value.message == f"the turn did not end within {bound} seconds; input in1 is queued"
+
+
+_STARTED = logged(1, "turn.started", input_id="in1")
+_ASKED_AT_A_LINK = logged(2, "ask", ask_id="a-link", answer_format="external", url="https://x")
+_COMPLETED = logged(3, "ask.answered", ask_id="a-link")
+_ENDED = logged(5, "turn.ended", stopped=False)
+
+
+@pytest.mark.parametrize(
+    ("batches", "waited"),
+    [
+        ([[_STARTED, _ASKED_AT_A_LINK], [_COMPLETED], [_ENDED]], True),
+        ([[_STARTED], [_ASKED_AT_A_LINK, _COMPLETED, _ENDED]], True),
+        ([[_STARTED, _ASKED_AT_A_LINK, _COMPLETED], [_ENDED]], False),
+        ([[_STARTED, _ASKED_AT_A_LINK, _COMPLETED, _ENDED]], False),
+        ([[_STARTED], [_ENDED]], False),
+    ],
+    ids=["pending-as-the-wait-begins", "asked-and-completed-in-the-wait", "completed-before", "ended-before", "none"],
+)
+async def test_a_read_that_waits_through_a_question_at_a_link_waited_for_a_person(
+    monkeypatch: pytest.MonkeyPatch, batches: list[list[LoggedEvent]], waited: bool
+) -> None:
+    script_session_log(monkeypatch, *batches)
+    with person_wait_scope() as wait:
+        assert (await turn_wait.wait_for_input_turn("s1", "in1"))["stopped"] is False
+    assert wait.waited is waited
+
+
+@pytest.mark.parametrize("beside", [[], [_ASKED_AT_A_LINK]], ids=["alone", "beside-one-at-a-link"])
+async def test_a_question_handed_to_the_caller_is_no_wait_for_a_person(
+    monkeypatch: pytest.MonkeyPatch, beside: list[LoggedEvent]
+) -> None:
+    async def oldest_pending_ask(asks: dict[str, LoggedEvent]) -> dict[str, Any] | None:
+        return {"interaction_id": min(asks)} if asks else None
+
+    monkeypatch.setattr(turn_wait, "_oldest_pending_ask", oldest_pending_ask)
+    script_session_log(monkeypatch, [_STARTED, *beside, logged(4, "ask", ask_id="a-text", answer_format="text")])
+    with person_wait_scope() as wait:
+        handed = await turn_wait.wait_for_input_turn("s1", "in1")
+    assert handed == {"turn": 1, "ask": {"interaction_id": "a-text"}}
+    assert not wait.waited

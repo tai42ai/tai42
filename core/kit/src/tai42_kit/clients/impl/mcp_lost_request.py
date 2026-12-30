@@ -36,16 +36,21 @@ def is_session_terminated(exc: McpError) -> bool:
     return exc.error.code == _SESSION_TERMINATED_CODE and exc.error.message == _SESSION_TERMINATED_MESSAGE
 
 
+def is_credential_refusal(exc: BaseException) -> bool:
+    """Whether ``exc`` is the server's HTTP 401 to a request, which ends the session the request was on."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == httpx.codes.UNAUTHORIZED
+
+
 def request_was_not_run(exc: BaseException, *, alone: bool) -> bool:
     """Whether the tool call that lost its session with ``exc`` cannot have been run by the server.
 
     True where the session was gone before the call was sent, where the server refused the call as
-    of a session it no longer holds, and where the call's connection could not be opened. The last
-    failure ends the session for every request on it, so it counts only when the lease was
-    ``alone`` on the client. ``False`` for any other request: a tools listing, for one, can be the
-    SDK's own check of a call already answered.
+    of a session it no longer holds, where it refused the call's credential, and where the call's
+    connection could not be opened. The last two end the session for every request on it, so they
+    count only when the lease was ``alone`` on the client. ``False`` for any other request: a tools
+    listing, for one, can be the SDK's own check of a call already answered.
     """
-    if isinstance(exc, httpx.ConnectError):
+    if isinstance(exc, httpx.ConnectError) or is_credential_refusal(exc):
         return alone and _refused_a_tool_call(exc)
     raised_through = {frame.f_code for frame, _ in traceback.walk_tb(exc.__traceback__)}
     if Client.call_tool_mcp.__code__ not in raised_through or ClientSession.list_tools.__code__ in raised_through:
@@ -59,7 +64,9 @@ def request_was_not_run(exc: BaseException, *, alone: bool) -> bool:
     return isinstance(exc, RuntimeError) and _NOT_CONNECTED in str(exc)
 
 
-def _refused_a_tool_call(exc: httpx.ConnectError) -> bool:
+def _refused_a_tool_call(exc: BaseException) -> bool:
+    if not isinstance(exc, httpx.ConnectError | httpx.HTTPStatusError):
+        return False
     try:
         message = json.loads(exc.request.content)
     except (RuntimeError, ValueError):

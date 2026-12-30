@@ -8,7 +8,7 @@
  * tab says that it loads, that its read failed and that it holds nothing, in both themes. An agent
  * names a profile in its editor, and a session's page keeps the limits it was opened with.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -24,7 +24,6 @@ import {
   uniq,
 } from './helpers';
 import { searchAndPick } from './pickers';
-import { test } from './test';
 
 const PROFILES_PATH = '/api/sandbox/profiles';
 

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRetryBackoff
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, RetryLevel
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 from tai42_kit.utils.run_bound import bounded_run, run_bound
@@ -19,8 +19,6 @@ from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.retry import dispatch_with_retry
 from tai42_skeleton.tools.turn_budget import spent_budget_error, turn_budget
-
-from .conftest import retry_policy
 
 
 class _Tools(dict[str, Any]):
@@ -138,7 +136,6 @@ async def test_a_turn_inside_a_run_cut_sooner_never_claims_that_cut(
 
 async def test_a_body_whose_turn_is_spent_is_not_run_again(short_turns: None, tools: _Tools) -> None:
     runs = 0
-    quick = retry_policy(backoff=ToolRetryBackoff(initial_seconds=0.001))
 
     async def cut_into_a_retryable_error() -> None:
         nonlocal runs
@@ -150,7 +147,7 @@ async def test_a_body_whose_turn_is_spent_is_not_run_again(short_turns: None, to
 
     async def turn() -> None:
         async with turn_budget("plain", tools.declared_turn_timeout):
-            await dispatch_with_retry("fetch", quick, cut_into_a_retryable_error)
+            await dispatch_with_retry("fetch", RetryLevel.RETURNED_FAILURE, cut_into_a_retryable_error)
 
     with pytest.raises(ConnectionError, match="the service went away"):
         await turn()

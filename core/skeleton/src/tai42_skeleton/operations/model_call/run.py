@@ -21,7 +21,8 @@ from tai42_contract.interactions import (
     CallerAskNoLanding,
     SuspendedInteraction,
 )
-from tai42_contract.tools import get_run_delivery_id
+from tai42_contract.tools import FailureState, get_run_delivery_id, note_failure_state, raised_state
+from tai42_kit.interactions.park_index import DriveLease
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.model_requests import CutOffToolCallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError
@@ -89,7 +90,7 @@ def _refusal(exc: BaseException, loop: ModelLoop, max_steps: int) -> BaseExcepti
         return UnsupportedToolResultError(str(exc))
     if isinstance(exc, CallerAskNoLanding):
         return CallerAskRefusedError(str(exc))
-    if isinstance(exc, Exception) and loop.raised_by_model_request(exc):
+    if isinstance(exc, Exception) and loop.model_request_error(exc) is not None:
         return ProviderRefusalError(error_text(exc))
     return None
 
@@ -151,10 +152,16 @@ async def _built_loop(
     )
 
 
-async def _refuse_gone_thread(loop: ModelLoop) -> None:
-    """Raise where the resumed thread holds no checkpoint: run, the graph would start another run of it."""
-    if (await loop.graph.aget_state(loop.config)).created_at is None:
+async def _begin_resumed(loop: ModelLoop, lease: DriveLease) -> None:
+    """Mark the step ``lease`` holds as begun, unless its thread's run has ended: such a resume runs no step.
+
+    A thread that holds no checkpoint raises: run, the graph would start another run of it.
+    """
+    held = await loop.graph.aget_state(loop.config)
+    if held.created_at is None:
         raise PausedCheckpointMissingError(str(loop.config.get("configurable", {}).get("thread_id")))
+    if held.tasks:
+        await lease.begin()
 
 
 async def _driven(
@@ -193,11 +200,12 @@ async def drive_call(
     The write of ``messages`` ends each pause left in the thread; what those pauses marked is then taken down by the
     takedown's rule, inside the thread's hold: no live step of the thread can stand there, since the hold is given only
     once none stands and a step is persisted only by a drive holding the thread. A resume of a thread whose run has
-    ended asks the model nothing and ends with the answer the thread holds. ``dispatched_under`` is the chain key the
-    call was dispatched under, kept with its pause. ``pause`` is the caller's, and holds what
-    the drive came to of its pause; a drive that raises takes nothing down, its caller does where the raise ends the
-    run. A drive that ends with an answer withdraws the questions its calls stored. ``requests_made`` are the model
-    requests the call's earlier drives made, counted against its step bound.
+    ended asks the model nothing and ends with the answer the thread holds; any other resume marks its step as begun
+    first, and one whose step was begun runs nothing and raises ``DriveBegunError``. ``dispatched_under`` is the chain
+    key the call was dispatched under, kept with its pause. ``pause`` is the caller's, and holds what the drive came to
+    of its pause; a drive that raises takes nothing down, its caller does where the raise ends the run. A drive that
+    ends with an answer withdraws the questions its calls stored. ``requests_made`` are the model requests the call's
+    earlier drives made, counted against its step bound.
 
     Where the provider refuses what the first request holds, the call's input is taken back out of the thread, the
     lines written with it left in words; after any other failure the thread stands as it is.
@@ -207,8 +215,8 @@ async def drive_call(
         unwritten: Sequence[BaseMessage] = messages.written if messages is not None else ()
         try:
             async with pause_bindings(can_pause, pause):
-                if resume is not None:
-                    await _refuse_gone_thread(loop)
+                if pause.resumed is not None:
+                    await _begin_resumed(loop, pause.resumed[0])
                 if thread is not None and unwritten:
                     left = await thread_left(thread.key)
                     await loop.write([*left_pause_ends(await loop.history()), *unwritten])
@@ -232,6 +240,10 @@ async def drive_call(
         except BaseException as exc:
             if thread is not None and messages is not None and loop.first_request_refused:
                 await loop.write(messages.taken_back)
+            request_error = loop.model_request_error(exc)
+            if request_error is not None and raised_state(request_error) is FailureState.NOT_KNOWN:
+                # The refusal it leaves as says that the provider answered.
+                note_failure_state(FailureState.NOT_KNOWN)
             refusal = _refusal(exc, loop, parts.fields.max_steps)
             if refusal is None:
                 raise

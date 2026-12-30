@@ -182,7 +182,9 @@ def _track_peak_concurrency(app):
     state = {"in_flight": 0, "peak": 0}
     original_run_tool = app.tools.run_tool
 
-    async def tracking_run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def tracking_run_tool(
+        name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         state["in_flight"] += 1
         state["peak"] = max(state["peak"], state["in_flight"])
         try:

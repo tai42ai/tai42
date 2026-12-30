@@ -23,6 +23,7 @@ from pydantic import (
 from tai42_contract.presets import PresetSpec
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.data_uri import data_uri_type, read_data_uri
 from tai42_kit.llm.settings import ContextOverflowOwn, ThreadRetentionOwn
 
@@ -141,7 +142,7 @@ OwnThreadRetention = Annotated[
 
 
 class ModelCallArguments(BaseModel):
-    """The model call's arguments, as its tool face takes them."""
+    """The model call's arguments, as its tool face takes them; ``retry`` is for the calls of the tools it names."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -149,6 +150,7 @@ class ModelCallArguments(BaseModel):
     instructions: TemplatedText | None = None
     tools: ToolsReach | None = None
     presets: list[PresetSpec] | None = None
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
     stop_after_tools: StopAfterToolNames = None
     response_format: TemplatedText | dict[str, Any] | None = None
     structured_output_retries: StructuredOutputRetries = None

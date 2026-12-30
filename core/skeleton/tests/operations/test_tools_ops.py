@@ -77,7 +77,9 @@ class _Tools:
             raise UnknownToolError(key)
         return SimpleNamespace(name=key)
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None) -> object:
+    async def run_tool(
+        self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None, retry: Any = None
+    ) -> object:
         self.run_calls.append((key, arguments, offload_sync))
         if self._run_exc is not None:
             raise self._run_exc
@@ -170,7 +172,7 @@ async def test_run_tool_deposits_caller_identity_as_run_attribution(monkeypatch:
 
     class _AttrTools(_Tools):
         async def run_tool(
-            self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None
+            self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None, retry: Any = None
         ) -> object:
             attribution = get_run_attribution()
             seen["user_id"] = attribution.user_id if attribution is not None else None
@@ -769,7 +771,7 @@ class _IdentityReadingTools(_Tools):
         super().__init__({"calc"}, run_result={"ok": 1})
         self.seen_identities: list[object] = []
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
         from tai42_skeleton.authz.execution_identity import get_execution_identity
 
         self.seen_identities.append(get_execution_identity())
@@ -851,7 +853,9 @@ async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.Mon
     seen: dict[str, Any] = {}
 
     class _CtxTools(_Tools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        async def run_tool(
+            self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None, retry: Any = None
+        ):
             ctx = current_state_context()
             seen["door"] = ctx.door if ctx is not None else None
             seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None and ctx.candidates else None

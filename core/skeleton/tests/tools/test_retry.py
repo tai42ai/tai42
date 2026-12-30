@@ -1,391 +1,362 @@
-"""The tool-retry seam engine: ``dispatch_with_retry`` + ``ToolRetryRegistry``.
-
-Covers the no-policy passthrough (single attempt, zero monitoring — the
-byte-identical guarantee at this seam), the classification door (explicit
-``retryable`` verdict beats the kind allowlist in both directions; UNKNOWN is
-never retried), the attempts cap (the LAST error propagates), the backoff
-sequence with its cap, the server ``retry_after`` widening, the non-idempotent
-runtime belt behind the model's structural guard, and the per-attempt span
-stamping (``retry.attempt``, the send-span precedent). All waits go through the
-module's injected sleep — no wall-clock sleeps here.
-"""
+"""The attempts of one tool call: what is known of a failed one, and after which a level makes the call once more."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from collections.abc import Callable
+from typing import Any
+
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
-from tai42_contract.errors import ErrorKind
+from fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent
+from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.conversations import TurnSupersededError
+from tai42_contract.errors import ErrorKind, UnavailableError
+from tai42_contract.interactions.continuation import ParkRunTakenDownError
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
-from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy
+from tai42_contract.tools import (
+    FailureState,
+    RetryLevel,
+    caller_stop,
+    failure_state,
+    failure_state_scope,
+    note_failure_state,
+)
+from tai42_kit.utils.run_bound import bounded_run
 
-import tai42_skeleton.tools.retry as retry_module
-from tai42_skeleton.tools.retry import ToolRetryRegistry, dispatch_with_retry
+from tai42_skeleton.tools.binding.in_process_run import in_process_body
+from tai42_skeleton.tools.retry import dispatch_with_retry
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+from .._fakes.function_tool import function_tool_running
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._textless_errors import textless_errors
-from .conftest import retry_policy
+
+_EVERY_LEVEL = pytest.mark.parametrize("level", list(RetryLevel), ids=str)
+
+_FAILED = CallToolResult(content=[TextContent(type="text", text="the service refused")], isError=True)
 
 
-class _UpstreamBlipError(Exception):
-    """A typed transient upstream fault — kind-classified, no explicit verdict."""
+class _TimedOutError(Exception):
+    """An error whose own kind says nobody answered in time, of no transport."""
 
-    __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR
-
-
-def _failing(times: int, error_factory, result: str = "ok"):
-    """An attempt callable failing ``times`` times before returning ``result``,
-    plus its call counter."""
-    calls = {"n": 0}
-
-    async def attempt():
-        calls["n"] += 1
-        if calls["n"] <= times:
-            raise error_factory()
-        return result
-
-    return attempt, calls
+    __tai_error_kind__ = ErrorKind.TIMED_OUT
 
 
-# -- registry -----------------------------------------------------------------
+class _CancelledCallError(Exception):
+    """An error that says the call was cancelled."""
+
+    __tai_error_kind__ = ErrorKind.CANCELLED
 
 
-def test_registry_register_get_reset():
-    registry = ToolRetryRegistry()
-    policy = retry_policy()
-    registry.register("fetch_page", policy)
-    assert registry.get("fetch_page") is policy
-    assert registry.get("other") is None
-    registry.reset()
-    assert registry.get("fetch_page") is None
+class _OwedError(Exception):
+    """An error that says the act landed and its completion is owed."""
+
+    __tai_error_kind__ = ErrorKind.COMPLETION_OWED
 
 
-def test_registry_duplicate_registration_raises():
-    registry = ToolRetryRegistry()
-    registry.register("fetch_page", retry_policy())
-    with pytest.raises(ValueError, match="already registered"):
-        registry.register("fetch_page", retry_policy())
+class _Call:
+    """An attempt that fails as ``fail`` says its first ``times`` times, then answers ``ok``."""
+
+    def __init__(self, fail: Callable[[], Any], times: int = 99) -> None:
+        self._fail = fail
+        self._times = times
+        self.made = 0
+        self.outcomes: list[dict[str, Any]] = []
+
+    async def _attempt(self) -> Any:
+        self.made += 1
+        return self._fail() if self.made <= self._times else "ok"
+
+    async def at(self, level: RetryLevel) -> Any:
+        """Dispatch the call at ``level``, each attempt's outcome kept."""
+        return await dispatch_with_retry("probe", level, self._attempt, on_attempt=self.outcomes.append)
 
 
-# -- no policy: one untouched attempt ------------------------------------------
+def _raising(error: BaseException, state: FailureState | None = None) -> Callable[[], Any]:
+    """A failure that raises ``error``, ``state`` noted by its owner first where one is given."""
 
-
-async def test_no_policy_is_a_single_untouched_attempt(sleeps, recording_monitoring):
-    # Even inside an active trace, a policy-less dispatch opens NO span, takes
-    # NO sleep, and runs the attempt exactly once — byte-identical to a direct
-    # await of the attempt.
-    recording_monitoring.writer.active_trace_id = "trace-1"
-    attempt, calls = _failing(0, lambda: ChannelDeliveryError("x", retryable=True))
-
-    assert await dispatch_with_retry("plain", None, attempt) == "ok"
-    assert calls["n"] == 1
-    assert sleeps == []
-    assert recording_monitoring.writer.spans == []
-
-
-async def test_no_policy_failure_propagates_unretried(sleeps):
-    attempt, calls = _failing(5, lambda: ChannelDeliveryError("x", retryable=True))
-
-    with pytest.raises(ChannelDeliveryError):
-        await dispatch_with_retry("plain", None, attempt)
-    assert calls["n"] == 1
-    assert sleeps == []
-
-
-# -- classification: the explicit verdict and the kind allowlist ---------------
-
-
-async def test_explicit_retryable_verdict_retries_to_success(sleeps):
-    attempt, calls = _failing(2, lambda: ChannelDeliveryError("medium 503", retryable=True))
-
-    assert await dispatch_with_retry("fetch", retry_policy(), attempt) == "ok"
-    assert calls["n"] == 3
-    # Exponential off the declared base: 0.5 then 1.0.
-    assert sleeps == [0.5, 1.0]
-
-
-async def test_unknown_error_is_never_retried(sleeps):
-    # RuntimeError classifies to ErrorKind.UNKNOWN — nothing vouched for it, so
-    # the loop refuses even under the widest boolean declaration.
-    attempt, calls = _failing(2, lambda: RuntimeError("mystery"))
-
-    with pytest.raises(RuntimeError):
-        await dispatch_with_retry("fetch", retry_policy(retryable=True), attempt)
-    assert calls["n"] == 1
-    assert sleeps == []
-
-
-async def test_default_transient_kinds_cover_timeouts(sleeps):
-    attempt, calls = _failing(1, lambda: TimeoutError("slow upstream"))
-
-    assert await dispatch_with_retry("fetch", retry_policy(), attempt) == "ok"
-    assert calls["n"] == 2
-
-
-async def test_declared_kind_allowlist_admits_only_its_kinds(sleeps):
-    policy = retry_policy(retryable=(ErrorKind.UPSTREAM_ERROR,))
-    attempt, calls = _failing(1, _UpstreamBlipError)
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert calls["n"] == 2
-
-    # A timeout is transient by default — but this policy did not declare it.
-    attempt, calls = _failing(1, lambda: TimeoutError("slow"))
-    with pytest.raises(TimeoutError):
-        await dispatch_with_retry("fetch", policy, attempt)
-    assert calls["n"] == 1
-
-
-async def test_explicit_false_verdict_vetoes_a_listed_kind(sleeps):
-    # ChannelDeliveryError is DELIVERY_FAILED-kind; even declared retryable by
-    # kind, the raiser's own retryable=False verdict wins.
-    policy = retry_policy(retryable=(ErrorKind.DELIVERY_FAILED,))
-    attempt, calls = _failing(1, lambda: ChannelDeliveryError("bad recipient", retryable=False))
-
-    with pytest.raises(ChannelDeliveryError):
-        await dispatch_with_retry("notify", policy, attempt)
-    assert calls["n"] == 1
-    assert sleeps == []
-
-
-async def test_retryable_false_mode_honors_only_the_explicit_verdict(sleeps):
-    policy = retry_policy(retryable=False)
-
-    # No kind-based retry at all — a timeout fails on the first try.
-    attempt, calls = _failing(1, lambda: TimeoutError("slow"))
-    with pytest.raises(TimeoutError):
-        await dispatch_with_retry("fetch", policy, attempt)
-    assert calls["n"] == 1
-
-    # ...but an error explicitly vouching retryable=True still retries.
-    attempt, calls = _failing(1, lambda: ChannelDeliveryError("503", retryable=True))
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert calls["n"] == 2
-
-
-async def test_cancellation_propagates_unretried(sleeps):
-    import asyncio
-
-    attempt, calls = _failing(1, lambda: asyncio.CancelledError())
-
-    with pytest.raises(asyncio.CancelledError):
-        await dispatch_with_retry("fetch", retry_policy(), attempt)
-    assert calls["n"] == 1
-    assert sleeps == []
-
-
-async def test_turn_superseded_signal_propagates_unretried(sleeps):
-    # A tool that yields its turn raises TurnSupersededError, a BaseException — so it slips past
-    # the retry loop's ``except Exception`` untouched and is never retried, exactly as
-    # asyncio.CancelledError is. Only the by-name arms in the turn engine resolve it.
-    from tai42_contract.conversations import TurnSupersededError
-
-    attempt, calls = _failing(1, lambda: TurnSupersededError("newer-1"))
-
-    with pytest.raises(TurnSupersededError):
-        await dispatch_with_retry("fetch", retry_policy(), attempt)
-    assert calls["n"] == 1
-    assert sleeps == []
-
-
-# -- attempts cap, backoff, retry_after ---------------------------------------
-
-
-async def test_exhaustion_propagates_the_last_error(sleeps):
-    errors = [ChannelDeliveryError(f"failure {n}", retryable=True) for n in range(3)]
-    calls = {"n": 0}
-
-    async def attempt():
-        error = errors[calls["n"]]
-        calls["n"] += 1
+    def fail() -> Any:
+        if state is not None:
+            note_failure_state(state)
         raise error
 
-    with pytest.raises(ChannelDeliveryError) as excinfo:
-        await dispatch_with_retry("fetch", retry_policy(max_attempts=3), attempt)
-    # The LAST attempt's error — honest, never the first one replayed.
-    assert excinfo.value is errors[2]
-    assert calls["n"] == 3
-    assert len(sleeps) == 2
+    return fail
 
 
-async def test_backoff_sequence_respects_the_cap(sleeps):
-    policy = retry_policy(
-        max_attempts=6,
-        backoff=ToolRetryBackoff(initial_seconds=1.0, multiplier=2.0, cap_seconds=5.0),
-    )
-    attempt, _calls = _failing(5, lambda: TimeoutError("slow"))
+def _raising_from(error: Exception, cause: Exception) -> Callable[[], Any]:
+    def fail() -> Any:
+        raise error from cause
 
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert sleeps == [1.0, 2.0, 4.0, 5.0, 5.0]
+    return fail
 
 
-async def test_retry_after_widens_the_wait(sleeps):
-    # The medium asked for 7.5s; backoff would only wait 0.5s — the server's
-    # explicit ask wins, even past the cap.
-    policy = retry_policy(backoff=ToolRetryBackoff(initial_seconds=0.5, multiplier=2.0, cap_seconds=2.0))
-    attempt, _calls = _failing(1, lambda: ChannelDeliveryError("429", retryable=True, retry_after=7.5))
+def _returning(result: Any, state: FailureState | None = None) -> Callable[[], Any]:
+    def fail() -> Any:
+        if state is not None:
+            note_failure_state(state)
+        return result
 
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert sleeps == [7.5]
-
-
-async def test_retry_after_never_narrows_the_wait(sleeps):
-    # A retry_after SHORTER than the computed backoff does not shrink it — the
-    # wait only ever widens (the delivery-loop precedent).
-    policy = retry_policy(backoff=ToolRetryBackoff(initial_seconds=3.0, multiplier=2.0, cap_seconds=30.0))
-    attempt, _calls = _failing(1, lambda: ChannelDeliveryError("429", retryable=True, retry_after=0.25))
-
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert sleeps == [3.0]
+    return fail
 
 
-async def test_retry_after_below_ceiling_is_honored_exactly(sleeps):
-    # Just under the ceiling: the server's ask is honored to the second — the
-    # cap only ever engages on a runaway value.
-    policy = retry_policy(backoff=ToolRetryBackoff(initial_seconds=0.5, multiplier=2.0, cap_seconds=2.0))
-    ask = retry_module._MAX_RETRY_AFTER_SECONDS - 1.0
-    attempt, _calls = _failing(1, lambda: ChannelDeliveryError("429", retryable=True, retry_after=ask))
-
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert sleeps == [ask]
+# -- which failures each level makes the call again after ------------------------------------------
 
 
-async def test_retry_after_above_ceiling_waits_only_the_ceiling(sleeps):
-    # An hour-scale Retry-After from a downstream must not park a detached
-    # dispatch: the honored wait is bounded to the ceiling, never the raw ask.
-    policy = retry_policy(backoff=ToolRetryBackoff(initial_seconds=0.5, multiplier=2.0, cap_seconds=2.0))
-    attempt, _calls = _failing(1, lambda: ChannelDeliveryError("429", retryable=True, retry_after=3600.0))
-
-    assert await dispatch_with_retry("fetch", policy, attempt) == "ok"
-    assert sleeps == [retry_module._MAX_RETRY_AFTER_SECONDS]
-
-
-# -- the non-idempotent runtime belt ------------------------------------------
-
-
-async def test_non_idempotent_policy_never_retries_at_runtime(sleeps):
-    # The model rejects this shape at declaration; if one is ever materialized
-    # past validation, the loop itself still refuses to re-fire the body.
-    policy = ToolRetryPolicy.model_construct(
-        max_attempts=3, backoff=ToolRetryBackoff(), retryable=True, idempotent=False
-    )
-    attempt, calls = _failing(2, lambda: ChannelDeliveryError("503", retryable=True))
-
-    with pytest.raises(ChannelDeliveryError):
-        await dispatch_with_retry("send_once", policy, attempt)
-    assert calls["n"] == 1
-    assert sleeps == []
-
-
-# -- monitoring: per-attempt visibility ---------------------------------------
-
-
-async def test_attempt_spans_stamp_the_retry_ordinal(sleeps, recording_monitoring):
-    recording_monitoring.writer.active_trace_id = "trace-1"
-    attempt, _calls = _failing(2, lambda: ChannelDeliveryError("503", retryable=True, retry_after=2.0))
-
-    assert await dispatch_with_retry("fetch", retry_policy(), attempt) == "ok"
-
-    assert [s["name"] for s in recording_monitoring.writer.spans] == ["tool-attempt:fetch"] * 3
-    assert all(s["kind"] is SpanKind.TOOL for s in recording_monitoring.writer.spans)
-    assert [s["metadata"] for s in recording_monitoring.writer.spans] == [
-        {"retry.attempt": 1, "retry.max_attempts": 3},
-        {"retry.attempt": 2, "retry.max_attempts": 3},
-        {"retry.attempt": 3, "retry.max_attempts": 3},
+@pytest.mark.parametrize(
+    ("state", "levels"),
+    [
+        (FailureState.NEVER_REACHED, [RetryLevel.NEVER_REACHED, RetryLevel.NOT_KNOWN, RetryLevel.RETURNED_FAILURE]),
+        (FailureState.NOT_KNOWN, [RetryLevel.NOT_KNOWN, RetryLevel.RETURNED_FAILURE]),
+        (FailureState.RAN, [RetryLevel.RETURNED_FAILURE]),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("raised", [True, False], ids=["raised", "returned"])
+@_EVERY_LEVEL
+async def test_a_call_is_made_once_more_exactly_where_its_level_admits_what_is_known_of_the_failure(
+    level: RetryLevel, raised: bool, state: FailureState, levels: list[RetryLevel]
+) -> None:
+    call = _Call(_raising(RuntimeError("it broke"), state) if raised else _returning(_FAILED, state), times=1)
+    if level in levels:
+        assert await call.at(level) == "ok"
+        assert call.outcomes == [
+            {"attempt": 1, "outcome": "error", "error_kind": "unknown", "state": state.value, "retried": True},
+            {"attempt": 2, "outcome": "success"},
+        ]
+        return
+    if raised:
+        with pytest.raises(RuntimeError, match="it broke"):
+            await call.at(level)
+    else:
+        assert await call.at(level) is _FAILED
+    assert call.outcomes == [
+        {"attempt": 1, "outcome": "error", "error_kind": "unknown", "state": state.value, "retried": False}
     ]
-    # Failed attempts are ERROR-marked with the typed failure detail; the
-    # succeeding attempt's span carries no update.
-    first, second, third = (s["span"].updates for s in recording_monitoring.writer.spans)
-    for updates in (first, second):
-        (update,) = updates
-        assert update["level"] is MonitoringLevel.ERROR
-        assert update["metadata"] == {
-            "error.type": "ChannelDeliveryError",
-            "error.kind": "delivery_failed",
-            "retryable": True,
-            "retry_after": 2.0,
-        }
-    assert third == []
+
+
+@pytest.mark.parametrize(
+    ("fail", "kind", "state"),
+    [
+        (_raising(TimeoutError("no answer")), "timed_out", "not_known"),
+        (_raising(ConnectionError("dropped")), "unavailable", "not_known"),
+        (_raising(_TimedOutError("no answer")), "timed_out", "not_known"),
+        (_raising(UnavailableError("no answer")), "unavailable", "not_known"),
+        (_raising_from(RuntimeError("the work failed"), TimeoutError("no answer")), "timed_out", "ran"),
+        (_raising(ValueError("no such thing")), "bad_input", "ran"),
+        (_returning(_FAILED), "unknown", "ran"),
+    ],
+    ids=["timeout", "connection", "own-timed-out", "own-unavailable", "kind-of-a-cause", "value-error", "returned"],
+)
+async def test_what_is_known_of_a_failure_nobody_noted_is_read_of_the_failure(
+    fail: Callable[[], Any], kind: str, state: str
+) -> None:
+    call = _Call(fail, times=1)
+    assert await call.at(RetryLevel.RETURNED_FAILURE) == "ok"
+    assert [(first["error_kind"], first["state"]) for first in call.outcomes[:1]] == [(kind, state)]
+
+
+@pytest.mark.parametrize(
+    ("level", "attempts"),
+    [
+        (RetryLevel.NEVER, 1),
+        (RetryLevel.NEVER_REACHED, 1),
+        (RetryLevel.NOT_KNOWN, 1),
+        (RetryLevel.RETURNED_FAILURE, 2),
+    ],
+    ids=str,
+)
+async def test_arguments_a_signature_refuses_are_tried_again_only_where_a_returned_failure_is(
+    level: RetryLevel, attempts: int
+) -> None:
+    async def probe(x: int) -> None: ...
+
+    body = in_process_body("probe", function_tool_running(probe), FastMCP("test"))
+    outcomes: list[dict[str, Any]] = []
+    with pytest.raises(ToolArgumentsRefusedError):
+        await dispatch_with_retry("probe", level, lambda: body({"x": "one"}), on_attempt=outcomes.append)
+    assert [outcome["state"] for outcome in outcomes] == ["ran"] * attempts
+
+
+async def test_the_second_attempt_s_outcome_is_the_call_s() -> None:
+    failures: list[Exception] = [ConnectionError("first"), ConnectionError("second"), ConnectionError("third")]
+
+    async def attempt() -> Any:
+        raise failures.pop(0)
+
+    with pytest.raises(ConnectionError, match="second"):
+        await dispatch_with_retry("probe", RetryLevel.NOT_KNOWN, attempt)
+    assert len(failures) == 1
+
+
+async def test_a_second_attempt_s_returned_failure_is_answered_and_recorded_as_the_failure_it_is() -> None:
+    call = _Call(_returning(_FAILED))
+    assert await call.at(RetryLevel.RETURNED_FAILURE) is _FAILED
+    assert [(outcome["outcome"], outcome["retried"]) for outcome in call.outcomes] == [
+        ("error", True),
+        ("error", False),
+    ]
+
+
+async def test_what_an_attempt_noted_is_not_read_of_the_next() -> None:
+    fails = iter([_raising(RuntimeError("first"), FailureState.NEVER_REACHED), _raising(RuntimeError("second"))])
+    call = _Call(lambda: next(fails)())
+    with failure_state_scope():
+        with pytest.raises(RuntimeError, match="second"):
+            await call.at(RetryLevel.NEVER_REACHED)
+        assert failure_state() is None
+    assert [outcome["state"] for outcome in call.outcomes] == ["never_reached", "ran"]
+
+
+async def test_a_nested_call_s_failure_handed_on_ran_for_the_call_around_it() -> None:
+    nested = _Call(_returning(_FAILED, FailureState.NEVER_REACHED))
+
+    async def attempt() -> Any:
+        return await nested.at(RetryLevel.NEVER)
+
+    outcomes: list[dict[str, Any]] = []
+    assert await dispatch_with_retry("outer", RetryLevel.NOT_KNOWN, attempt, on_attempt=outcomes.append) is _FAILED
+    assert (nested.outcomes[0]["state"], [outcome["state"] for outcome in outcomes]) == ("never_reached", ["ran"])
+
+
+# -- what no level makes a call again after --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_CancelledCallError("cancelled"), _OwedError("it landed"), ParkRunTakenDownError("the run is gone")],
+    ids=["cancelled", "completion-owed", "run-taken-down"],
+)
+@_EVERY_LEVEL
+async def test_a_failure_that_no_second_attempt_mends_is_the_call_s_at_every_level(
+    level: RetryLevel, error: Exception
+) -> None:
+    call = _Call(_raising(error, FailureState.NEVER_REACHED))
+    with pytest.raises(type(error)):
+        await call.at(level)
+    assert (call.made, call.outcomes[0]["retried"]) == (1, False)
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), TurnSupersededError("newer-1")], ids=["cancel", "turn"])
+async def test_what_is_no_failure_of_the_tool_propagates_at_once_with_no_outcome(error: BaseException) -> None:
+    call = _Call(_raising(error, FailureState.NEVER_REACHED))
+    with pytest.raises(type(error)):
+        await call.at(RetryLevel.RETURNED_FAILURE)
+    assert (call.made, call.outcomes) == (1, [])
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["own", "above-a-nested-call"])
+@_EVERY_LEVEL
+async def test_a_call_whose_caller_was_stopped_is_not_made_again(level: RetryLevel, nested: bool) -> None:
+    stopped: list[bool] = []
+
+    def fail() -> Any:
+        stopped.append(True)
+        note_failure_state(FailureState.NEVER_REACHED)
+        raise RuntimeError("it broke")
+
+    call = _Call(fail)
+
+    async def within() -> Any:
+        return await call.at(level)
+
+    with caller_stop(lambda: bool(stopped)), pytest.raises(RuntimeError, match="it broke"):
+        await (dispatch_with_retry("outer", level, within) if nested else within())
+    assert call.made == 1
+
+
+async def test_a_call_whose_run_s_time_is_spent_is_not_made_again() -> None:
+    made: list[int] = []
+
+    async def attempt() -> Any:
+        made.append(1)
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise ConnectionError("the service went away") from None
+
+    async def run() -> None:
+        async with bounded_run(0.02):
+            await dispatch_with_retry("probe", RetryLevel.RETURNED_FAILURE, attempt)
+
+    with pytest.raises(ConnectionError):
+        await run()
+    assert made == [1]
+
+
+# -- the second attempt's span ---------------------------------------------------------------------------
+
+
+def _spans(monitoring: RecordingMonitoring) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Each span's metadata and what its attempt's failure marked it with."""
+    marked = ("level", "status_message", "metadata")
+    return [
+        (recorded["metadata"], [{key: update[key] for key in marked} for update in recorded["span"].updates])
+        for recorded in monitoring.writer.spans
+    ]
+
+
+async def test_a_second_attempt_is_one_span_that_says_what_was_known_of_the_first_failure(recording_monitoring) -> None:
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    call = _Call(_raising(ConnectionError("dropped"), FailureState.NEVER_REACHED), times=1)
+    assert await call.at(RetryLevel.NEVER_REACHED) == "ok"
+
+    [span] = recording_monitoring.writer.spans
+    assert (span["name"], span["kind"]) == ("tool-attempt:probe", SpanKind.TOOL)
+    assert _spans(recording_monitoring) == [
+        ({"retry.attempt": 2, "error_kind": "unavailable", "state": "never_reached"}, [])
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fail", "text", "detail"),
+    [
+        (
+            _raising(ChannelDeliveryError("503", retryable=True)),
+            "503",
+            {"error.type": "ChannelDeliveryError", "error.kind": "delivery_failed"},
+        ),
+        (_returning(_FAILED), "the service refused", {"error.kind": "unknown"}),
+    ],
+    ids=["raised", "returned"],
+)
+async def test_a_second_attempt_that_fails_marks_its_span_with_its_own_failure(
+    fail: Callable[[], Any], text: str, detail: dict[str, Any], recording_monitoring
+) -> None:
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    fails = iter([_raising(ConnectionError("dropped")), fail])
+    call = _Call(lambda: next(fails)())
+    with contextlib.suppress(ChannelDeliveryError):
+        assert await call.at(RetryLevel.NOT_KNOWN) is _FAILED
+    [(_, marked)] = _spans(recording_monitoring)
+    assert marked == [
+        {"level": MonitoringLevel.ERROR, "status_message": text, "metadata": {**detail, "retryable": False}}
+    ]
+
+
+@pytest.mark.parametrize("times", [0, 99], ids=["answers", "fails"])
+@_EVERY_LEVEL
+async def test_a_call_made_once_opens_no_span(level: RetryLevel, times: int, recording_monitoring) -> None:
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    call = _Call(_raising(_CancelledCallError("cancelled")), times=times)
+    with contextlib.suppress(_CancelledCallError):
+        await call.at(level)
+    assert (call.made, recording_monitoring.writer.spans) == (1, [])
+
+
+async def test_a_second_attempt_with_no_trace_opens_no_span(recording_monitoring) -> None:
+    recording_monitoring.writer.active_trace_id = None
+    assert await _Call(_raising(ConnectionError("dropped")), times=1).at(RetryLevel.NOT_KNOWN) == "ok"
+    assert recording_monitoring.writer.spans == []
 
 
 @textless_errors
-async def test_an_error_that_gives_no_text_reaches_its_caller_past_its_attempt_s_span(
-    sleeps, recording_monitoring, error: Exception
-):
+async def test_an_error_that_gives_no_text_reaches_its_caller_past_its_second_attempt_s_span(
+    recording_monitoring, error: Exception
+) -> None:
     recording_monitoring.writer.active_trace_id = "trace-1"
-    attempt, _calls = _failing(1, lambda: error)
-
     with pytest.raises(type(error)):
-        await dispatch_with_retry("fetch", retry_policy(), attempt)
-
-    [recorded] = recording_monitoring.writer.spans
-    [update] = recorded["span"].updates
-    assert (update["level"], update["status_message"]) == (MonitoringLevel.ERROR, type(error).__name__)
-
-
-async def test_attempt_spans_noop_outside_a_trace(sleeps, recording_monitoring):
-    # The conditional-emit idiom: no ambient trace, no spans — but the retry
-    # loop itself is untouched.
-    recording_monitoring.writer.active_trace_id = None
-    attempt, calls = _failing(1, lambda: TimeoutError("slow"))
-
-    assert await dispatch_with_retry("fetch", retry_policy(), attempt) == "ok"
-    assert calls["n"] == 2
-    assert recording_monitoring.writer.spans == []
-
-
-# -- monitoring: the attempt span's retryable is this seam's decision ------------------
-
-
-def _attempt_metadata(recording_monitoring: RecordingMonitoring) -> list[dict | None]:
-    """Each attempt span's ERROR metadata, or ``None`` for an attempt that succeeded."""
-    out: list[dict | None] = []
-    for recorded in recording_monitoring.writer.spans:
-        updates = recorded["span"].updates
-        out.append(updates[0]["metadata"] if updates else None)
-    return out
-
-
-async def test_a_declared_bad_input_retry_says_true_then_false_on_the_last_attempt(sleeps, recording_monitoring):
-    recording_monitoring.writer.active_trace_id = "trace-1"
-    policy = retry_policy(max_attempts=2, retryable=(ErrorKind.BAD_INPUT,))
-    attempt, calls = _failing(5, lambda: ChannelInputError("unrenderable"))
-
-    with pytest.raises(ChannelInputError):
-        await dispatch_with_retry("render", policy, attempt)
-
-    # The decision is unchanged: the declared kind is retried until the budget is spent.
-    assert calls["n"] == 2
-    assert not hasattr(ChannelInputError("x"), "retryable")
-    assert _attempt_metadata(recording_monitoring) == [
-        {"error.type": "ChannelInputError", "error.kind": "bad_input", "retryable": True},
-        {"error.type": "ChannelInputError", "error.kind": "bad_input", "retryable": False},
-    ]
-
-
-async def test_a_retryable_delivery_error_says_false_on_the_last_attempt(sleeps, recording_monitoring):
-    recording_monitoring.writer.active_trace_id = "trace-1"
-    attempt, _calls = _failing(5, lambda: ChannelDeliveryError("503", retryable=True, retry_after=2))
-
-    with pytest.raises(ChannelDeliveryError):
-        await dispatch_with_retry("fetch", retry_policy(max_attempts=2), attempt)
-
-    assert _attempt_metadata(recording_monitoring) == [
-        {"error.type": "ChannelDeliveryError", "error.kind": "delivery_failed", "retryable": True, "retry_after": 2.0},
-        {"error.type": "ChannelDeliveryError", "error.kind": "delivery_failed", "retryable": False},
-    ]
-    assert sleeps == [2.0]
-
-
-async def test_a_non_idempotent_attempt_says_false(sleeps, recording_monitoring):
-    recording_monitoring.writer.active_trace_id = "trace-1"
-    # The model rejects this shape at declaration; the runtime belt still answers it.
-    policy = ToolRetryPolicy.model_construct(
-        max_attempts=3, backoff=ToolRetryBackoff(), retryable=True, idempotent=False
-    )
-    attempt, _calls = _failing(1, lambda: ChannelDeliveryError("503", retryable=True))
-
-    with pytest.raises(ChannelDeliveryError):
-        await dispatch_with_retry("send_once", policy, attempt)
-
-    assert _attempt_metadata(recording_monitoring) == [
-        {"error.type": "ChannelDeliveryError", "error.kind": "delivery_failed", "retryable": False},
-    ]
+        await _Call(_raising(error)).at(RetryLevel.RETURNED_FAILURE)
+    [(_, [marked])] = _spans(recording_monitoring)
+    assert (marked["level"], marked["status_message"]) == (MonitoringLevel.ERROR, type(error).__name__)

@@ -568,7 +568,7 @@ def test_stored_route_adds_the_ownership_fields_and_the_two_server_derived_field
 _STORED_API_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":null,"extras_expr":null,"route_name":"relay-api",'
     '"door":"api:conversations-messages","target_kind":"tool","target_name":"echo","reply_expr":null,'
-    '"initial_mode":"agent","runs_as":"svc","connection_id":null,"our_identity":null,"callback_url":"https://host.example/hook",'
+    '"retry":"never","initial_mode":"agent","runs_as":"svc","connection_id":null,"our_identity":null,"callback_url":"https://host.example/hook",'
     '"answer_retention_ttl_seconds":86400,"sync_wait_max_seconds":30,"working_signal_max_seconds":0.0,'
     '"max_outbound_chunks":3,"pair_code_ttl_seconds":600,"owed_greeting_ttl_seconds":3600,'
     '"turns_per_hour_override":5,"reply_texts":null,"locale":"fr","overlap":{"running":"continue",'
@@ -580,7 +580,7 @@ _STORED_API_ROW = (
 _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
     '"route_name":"relay-sms","door":"channel:twilio","target_kind":"tool","target_name":"echo",'
-    '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
+    '"reply_expr":null,"retry":"never","initial_mode":"agent","runs_as":"svc",'
     '"connection_id":null,"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
     '"answer_retention_ttl_seconds":null,"sync_wait_max_seconds":null,"working_signal_max_seconds":null,'
     '"max_outbound_chunks":null,"pair_code_ttl_seconds":null,"owed_greeting_ttl_seconds":null,'

@@ -35,12 +35,12 @@ from tai42_contract.backend.scheduling import (
     ScheduleRecord,
 )
 from tai42_contract.extensions import ExtensionKind
-from tai42_contract.tools import ComposedToolRef
+from tai42_contract.tools import ComposedToolRef, FailureState, note_failure_state, note_person_waited
 
 from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.backend.callback_run import CALLBACK_OPTION, CallbackSchema
 from tai42_kit.backend.job_arguments import job_arguments
-from tai42_kit.backend.job_context import assert_not_in_job
+from tai42_kit.backend.job_context import assert_not_in_job, job_wait_key
 from tai42_kit.backend.schedule_writes import check_cadence_supported, check_name_supported, written_ownership
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.task_options import (
@@ -95,7 +95,13 @@ def register_task_branches(
         options = split_task_options(kwargs, task_opts)
         callback = take_callback(options, kwargs)
         job_args, job_kwargs = job_arguments(args, kwargs)
-        return await door.submit(tuple(job_args), job_kwargs, read_task_timing(options), callback)
+        timing = read_task_timing(options)
+        try:
+            return await door.submit(tuple(job_args), job_kwargs, timing, callback)
+        except Exception:
+            # The queue may hold the job though its submit raised.
+            note_failure_state(FailureState.NOT_KNOWN)
+            raise
 
     def sync_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
         """Branch ``func``: queue the call and wait for its result.
@@ -111,14 +117,11 @@ def register_task_branches(
             handle = await submit(func, name, args, kwargs, waiting=waiting_run())
             timeout = settings().task_timeout
             try:
-                # The job's change may reload this process; the recorded wait keeps the reload from severing the caller.
-                async with tai42_app.lifecycle.waiting_on_fleet_work():
-                    result = await door.wait(handle, timeout)
+                return await _ended_job(door, handle, timeout)
             except TaskWaitTimeoutError as exc:
                 raise TimeoutError(
                     f"Task {door.task_id(handle)} did not complete within {timeout} seconds; it may still be running."
                 ) from exc
-            return failed_result(result) or result
 
         sig = add_signature_params(func, task_opts, exclude_fastmcp_ctx=True)
         return _branch(func, name, sig, func_impl, description)
@@ -142,6 +145,37 @@ def register_task_branches(
         async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION, tool_refs=_follow_up_tool
     )
     _register_schedule_branch(schedules, settings, label)
+
+
+async def _ended_job(door: TaskDoor[Any], handle: Any, timeout: float) -> Any:
+    """The result of the job ``handle``, an error result as the error result it is; ``door.wait``'s raise otherwise.
+
+    The wait of a failed, cut or unfinished job for a person is noted as the caller's own.
+    """
+    try:
+        # The job's change may reload this process; the recorded wait keeps the reload from severing the caller.
+        async with tai42_app.lifecycle.waiting_on_fleet_work():
+            result = await door.wait(handle, timeout)
+    except Exception:
+        await _note_a_wait_for_a_person(door.task_id(handle))
+        raise
+    failed = failed_result(result)
+    if failed is None:
+        return result
+    await _note_a_wait_for_a_person(door.task_id(handle))
+    return failed
+
+
+async def _note_a_wait_for_a_person(job_id: str) -> None:
+    """Note that the call waiting for ``job_id`` waited for a person where the job did."""
+    try:
+        waited = await tai42_app.interactions.waited_under(job_wait_key(job_id))
+    except Exception:
+        # Unread, the job may have waited: a second job could ask again.
+        await note_person_waited()
+        raise
+    if waited:
+        await note_person_waited()
 
 
 def _follow_up_tool(_extended_tool: str, kwargs: dict[str, Any]) -> list[ComposedToolRef]:

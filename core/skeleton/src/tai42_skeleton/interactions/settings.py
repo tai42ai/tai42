@@ -148,7 +148,7 @@ class InteractionsSettings(TaiBaseSettings):
         default=30,
         gt=0,
         description=(
-            "Seconds before work that may still be running (a due resume, a cancel) is driven again, and the "
+            "Seconds before an answer or a cancel whose delivery did not finish is delivered again, and the "
             "base of the backoff between later attempts."
         ),
     )

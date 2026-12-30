@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.tools import note_person_waited
 
 from tai42_kit.backend.job_run import dispatched_job, run_dispatched_tool
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.backend.testing import RecordingWorkerTools
 from tai42_kit.time_testing import in_virtual_time
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
@@ -118,7 +120,13 @@ class _ToolRuns:
         self.seen: list[tuple[bool, float | None, list[str]]] = []
 
     async def run_tool(
-        self, name: str, kwargs: dict[str, Any], *, offload_sync: bool, raise_failed_result: bool = False
+        self,
+        name: str,
+        kwargs: dict[str, Any],
+        *,
+        offload_sync: bool,
+        raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> str:
         assert offload_sync is True
         self.runs.append((name, dict(kwargs)))
@@ -148,6 +156,96 @@ async def test_the_job_body_runs_the_named_tool_in_the_dispatched_scope(tool_run
     assert tool_runs.seen == [(True, 90, ["enter"])]
     assert tool_runs.admissions.events == ["enter", "exit"]
     assert (in_detached_run(), run_bound()) == (False, None)
+
+
+class _WaitedStore(FakeJobInteractions):
+    """The facet whose note of a wait takes ``seconds`` to write, or fails with ``error``."""
+
+    def __init__(self, *, seconds: float = 0, error: Exception | None = None) -> None:
+        super().__init__()
+        self.seconds = seconds
+        self.error = error
+
+    async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+        await asyncio.sleep(self.seconds)
+        if self.error is not None:
+            raise self.error
+        await super().note_waited_under(key, for_seconds=for_seconds)
+
+
+@contextmanager
+def _worker_of(tool: Callable[[], Awaitable[Any]], interactions: FakeJobInteractions) -> Iterator[None]:
+    """Bind a worker's app whose every job runs ``tool``."""
+    tools = RecordingWorkerTools()
+    tools.reply = lambda _name, _kwargs: tool()
+    with tai42_app.bound(SimpleNamespace(lifecycle=_AdmissionLog(), tools=tools, interactions=interactions)):
+        yield
+
+
+async def _run_job(job_id: str, settings: BackendDispatchSettings = _SETTINGS) -> Any:
+    return await run_dispatched_tool({_TOOL_NAME_ARG: "waits"}, job_id=job_id, settings=settings)
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("the tool failed")], ids=["answered", "failed"])
+@in_virtual_time
+async def test_a_job_s_wait_for_a_person_is_noted_by_its_id_before_it_waits(failure: Exception | None) -> None:
+    async def tool() -> str:
+        await note_person_waited()
+        # Twice the budget the call waits for the job.
+        assert interactions.waited_keys == {"job:job-1": 180}
+        if failure is not None:
+            raise failure
+        return "answered"
+
+    interactions = _WaitedStore(seconds=5)
+    with _worker_of(tool, interactions):
+        if failure is None:
+            assert await _run_job("job-1") == "answered"
+        else:
+            with pytest.raises(RuntimeError) as raised:
+                await _run_job("job-1")
+            assert raised.value is failure
+
+
+async def test_a_job_that_waited_for_nobody_notes_nothing() -> None:
+    async def tool() -> None:
+        return None
+
+    interactions = _WaitedStore()
+    with _worker_of(tool, interactions):
+        await _run_job("job-1")
+    assert interactions.waited_keys == {}
+
+
+@in_virtual_time
+async def test_a_job_cut_at_its_limit_as_its_wait_is_noted_ends_once_the_note_is_written() -> None:
+    async def tool() -> None:
+        await asyncio.sleep(0.9)
+        await note_person_waited()
+        waited.append("waited")
+
+    waited: list[str] = []
+    interactions = _WaitedStore(seconds=0.5)
+    started = time.monotonic()
+    with _worker_of(tool, interactions), pytest.raises(TimeoutError, match="the run exceeded its 2s time budget"):
+        await _run_job("job-1", BackendDispatchSettings(tool_name_arg=_TOOL_NAME_ARG, task_timeout=2))
+    assert (interactions.waited_keys, waited) == ({"job:job-1": 4}, [])
+    # Cut at 1 s, the note written at 1.4 s.
+    assert 1.4 <= time.monotonic() - started < 2
+
+
+async def test_a_job_whose_wait_for_a_person_cannot_be_noted_fails_as_the_wait_begins() -> None:
+    unwritten = ConnectionError("the store gave no reply")
+    waited: list[str] = []
+
+    async def tool() -> None:
+        await note_person_waited()
+        waited.append("waited")
+
+    with _worker_of(tool, _WaitedStore(error=unwritten)), pytest.raises(ConnectionError) as raised:
+        await _run_job("job-1")
+    assert raised.value is unwritten
+    assert waited == []
 
 
 async def test_a_job_without_its_tool_name_raises_before_any_run(tool_runs: _ToolRuns) -> None:

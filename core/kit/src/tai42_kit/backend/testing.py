@@ -31,6 +31,7 @@ from tai42_contract.presets import PresetParkStages
 from tai42_contract.sessions import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend import stored_schedules
 from tai42_kit.backend.settings import BackendDispatchSettings
@@ -94,7 +95,7 @@ class RecordingWorkerTools(RecordingTools):
     """The ``tools`` facet a worker runs its jobs through.
 
     Each run is recorded in ``run_calls`` with what the run saw: whether it ran detached, whether
-    under a run bound, and whether its sync tool was offloaded. A run answers through ``reply``,
+    under a run bound, whether its sync tool was offloaded and its retry level. A run answers through ``reply``,
     which by default raises ``run_error`` when it is set and returns ``run_result`` otherwise.
     """
 
@@ -107,6 +108,7 @@ class RecordingWorkerTools(RecordingTools):
         self.detached_seen: list[bool] = []
         self.bounded_seen: list[bool] = []
         self.offloads: list[bool] = []
+        self.retries: list[RetryLevel] = []
         self.reply: Callable[[str, dict[str, Any]], Awaitable[Any]] = self._result_or_error
 
     async def _result_or_error(self, key: str, arguments: dict[str, Any]) -> Any:
@@ -122,12 +124,14 @@ class RecordingWorkerTools(RecordingTools):
         offload_sync: bool = False,
         extras: dict[str, Any] | None = None,
         raise_failed_result: bool = False,
+        retry: RetryLevel = RetryLevel.NEVER_REACHED,
     ) -> Any:
         """Record the run and what it saw, then answer through ``reply``."""
         self.run_calls.append((key, arguments))
         self.detached_seen.append(in_detached_run())
         self.bounded_seen.append(run_bound() is not None)
         self.offloads.append(offload_sync)
+        self.retries.append(retry)
         return await self.reply(key, arguments)
 
 
@@ -143,7 +147,8 @@ class RecordingFireInteractions:
     recorded in ``handed_over`` with the state context it was handed over under, and answers its
     input as queued on the session the target names (``hand_over_failure`` set: raises it).
     ``record_frames`` are the records in force, set by a test at a submit and bound by a job for its
-    run. A follow-up is claimed once per completion id, each claim's id in ``follow_ups_claimed``; a
+    run. ``waited_keys`` holds each key a wait for a person is noted under, and the seconds its note stands.
+    A follow-up is claimed once per completion id, each claim's id in ``follow_ups_claimed``; a
     delivery is authorized for the id ``delivering`` alone. ``end_record`` is the end record of the
     run in force.
     """
@@ -160,6 +165,7 @@ class RecordingFireInteractions:
         self.tool_hand_overs: list[ToolHandOver] = []
         self.hand_over_failure: Exception | None = None
         self.record_frames: tuple[RecordFrame, ...] = ()
+        self.waited_keys: dict[str, int] = {}
         self.follow_ups_claimed: list[str] = []
         self.delivering: str | None = None
         self.end_record = RunEndRecord(run_delivery_id="run-1", nested=False, stages=PresetParkStages())
@@ -180,6 +186,14 @@ class RecordingFireInteractions:
             yield
         finally:
             self.record_frames = kept
+
+    async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+        """Hold ``key`` in ``waited_keys`` with ``for_seconds``."""
+        self.waited_keys[key] = for_seconds
+
+    async def waited_under(self, key: str) -> bool:
+        """Whether ``waited_keys`` holds ``key``."""
+        return key in self.waited_keys
 
     def run_record_frames(self) -> tuple[RecordFrame, ...]:
         """The record frames in force."""

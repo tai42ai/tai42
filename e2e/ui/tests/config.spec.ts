@@ -10,10 +10,9 @@
  * POST /api/config/env MERGES: a key posted with value '' is deleted — the path
  * the restore below drives.
  */
-import { expect, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, awaitMutation, seedCredential, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('mutable') }, () => {
   /** The stored env map GET /api/config/env exposes under `data.env`. */

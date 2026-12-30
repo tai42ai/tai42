@@ -15,7 +15,7 @@ from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRetryPolicy
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS
 from tai42_kit.clients import current_client_epoch
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
@@ -218,7 +218,8 @@ async def e2e_record(key: str, value: str) -> str:
     return "recorded"
 
 
-async def _fail_until(key: str, failures: int) -> int:
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_fail_until(key: str, failures: int) -> int:
     """Count this call on ``e2e:count:{key}``; raise ``ConnectionError`` while the count is at or
     below ``failures``, else RPUSH ``{count, idempotency_key, pid}`` onto ``e2e:rec:{key}``."""
     from collections.abc import Awaitable
@@ -241,20 +242,6 @@ async def _fail_until(key: str, failures: int) -> int:
         )
         await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", record))
     return count
-
-
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_fail_until(key: str, failures: int) -> int:
-    """Raise ``ConnectionError`` on the first ``failures`` calls under ``key`` (counted on
-    ``e2e:count:{key}``), then record ``{count, idempotency_key, pid}`` on ``e2e:rec:{key}``.
-    Declares no retry policy, so the tool seam runs it once per call."""
-    return await _fail_until(key, failures)
-
-
-@tai42_app.tools.tool(tags={"e2e"}, retry=ToolRetryPolicy(max_attempts=3, idempotent=True))
-async def e2e_fail_until_retried(key: str, failures: int) -> int:
-    """The same counted failure, declared with a three-attempt retry policy the tool seam applies."""
-    return await _fail_until(key, failures)
 
 
 @tai42_app.tools.tool(tags={"e2e"})

@@ -11,7 +11,7 @@
  * the server answers: nothing usable, several services to choose from, or no longer the one the
  * stored client is of.
  */
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -27,7 +27,6 @@ import {
   setDeploymentSettings,
   uniq,
 } from './helpers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',

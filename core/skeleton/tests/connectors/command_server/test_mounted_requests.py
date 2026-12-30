@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import fastmcp
@@ -46,6 +46,7 @@ from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.settings import connector_adapter_settings
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
+from tai42_skeleton.connectors.structured_errors import CONNECTOR_ERROR_PREFIX, extract_connector_error_payload
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.routers import tools as tools_router
 from tai42_skeleton.tools import mcp_health, mcp_start
@@ -381,11 +382,14 @@ async def test_a_start_that_outlasts_the_wait_is_told_and_joined_by_the_next_cal
     assert len(provider.created_keys) == 1
 
 
-async def test_a_call_that_finds_its_process_gone_is_sent_once_more(
+async def test_a_call_that_finds_its_process_gone_is_answered_as_unreachable_and_the_next_starts_another(
     mounted: _Mounted, provider: CommandSandbox
 ) -> None:
     first = (await mounted.call())["pid"]
     await provider.sleep_session((await provider.list_sessions())[0].id)
+    gone = extract_connector_error_payload(cast("mcp.types.CallToolResult", await mounted.call()))
+    assert gone is not None
+    assert gone["code"] == "upstream_mcp_unavailable"
     assert (await mounted.call())["pid"] != first
 
 
@@ -401,7 +405,7 @@ async def test_a_server_that_never_starts_is_answered_as_unreachable(
     monkeypatch.setattr(provider, "_create_compute", failing)
     answer = await mounted.call()
     assert "upstream" in json.dumps(answer, default=str)
-    assert len(starts) == 2
+    assert len(starts) == 1
     assert mcp_health.snapshot("acme")["consecutive_failures"] == 1
 
 
@@ -419,25 +423,28 @@ async def test_a_failure_of_the_request_is_a_structured_result_and_a_health_fail
     assert last_error["message"] == "no such answer"
 
 
-async def test_an_expired_access_token_is_refreshed_and_the_call_sent_once_more(
+async def test_a_tool_that_answers_its_token_expired_is_not_called_again_and_the_sign_in_is_renewed(
     mounted: _Mounted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mounted.connection = resolved_connection(CID, "acme", token="stale", enabled_sub_services=["mail"])
     sent: list[str] = []
+    refreshed: list[str] = []
 
     async def call(asking: Any, *_: Any) -> mcp.types.CallToolResult:
         sent.append(asking.access_token.get_secret_value())
-        text = f'{ti.CONNECTOR_ERROR_PREFIX}{{"code": "token_expired"}}' if len(sent) == 1 else '{"done": true}'
-        return mcp.types.CallToolResult(content=[mcp.types.TextContent(type="text", text=text)], isError=len(sent) == 1)
+        text = f'{CONNECTOR_ERROR_PREFIX}{{"code": "token_expired"}}'
+        return mcp.types.CallToolResult(content=[mcp.types.TextContent(type="text", text=text)], isError=True)
 
-    async def refresh(_config: Any, _served: Any, failed: str) -> ti.ManagedAuth:
-        assert failed == "stale"
-        return ti.ManagedAuth(connection_id=CID, access_token="fresh")
+    async def refresh(_config: Any, _served: Any, failed: str) -> None:
+        refreshed.append(failed)
 
     monkeypatch.setattr(doors, "call_command_server", call)
     monkeypatch.setattr(ti, "_force_refresh", refresh)
-    assert await mounted.call() == {"done": True}
-    assert sent == ["stale", "fresh"]
+    payload = extract_connector_error_payload(cast("mcp.types.CallToolResult", await mounted.call()))
+    assert payload is not None
+    assert payload["code"] == "auth_expired"
+    assert payload["message"].startswith("the tool answered that the sign-in had expired")
+    assert (sent, refreshed) == (["stale"], ["stale"])
 
 
 async def test_an_access_token_reaches_the_process_with_the_call(mounted: _Mounted) -> None:

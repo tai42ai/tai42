@@ -22,7 +22,7 @@ from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
-from tai42_skeleton.tools.adapters.mcp_tool_to_func import _dispatch_with_reconnect
+from tai42_skeleton.tools.adapters.mcp_tool_to_func import _dispatch
 
 from ..._fakes.client_sessions import StalledSession, notices_sent
 from ...connectors.credential_path import bind_as_serving, job_loop, owner_loop
@@ -259,7 +259,7 @@ async def test_a_tool_call_in_flight_ends_on_its_own_session_and_is_sent_once(do
     m._manifest = Manifest.model_validate({"mcp": [entry.model_dump()]})
     m._mcp_bound_tools = {"srv": {"srv__t"}}
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    call = asyncio.create_task(_dispatch_with_reconnect(entry, "stdio", "ping", {}, FastMCPClient(), None))
+    call = asyncio.create_task(_dispatch(entry, "stdio", "ping", {}, FastMCPClient(), None))
     await poll_until(lambda: stdio_servers.calls > 0)
 
     out = await door(m)

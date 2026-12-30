@@ -1,11 +1,12 @@
-"""Applying a pending save: its record part exactly once, its deferred calls after it, at least once.
+"""Applying a pending save: its record part exactly once, then its deferred calls, none again once it may have acted.
 
 ``apply_row`` applies a row's records in ONE transaction that also removes the row (or moves it to
 its calls phase), after taking every record key's advisory lock in sorted order and finding no
 older row with unapplied records on those keys (per-key FIFO). ``run_calls`` runs a row's calls
-under a leased claim that waits for every older outstanding row on its subjects. A failure is
-retried with a backoff when transient, and no attempt is made before that backoff ends; a
-deterministic one, or the last attempt, fails the row loudly and holds its subjects. A row awaiting
+under a leased claim that waits for every older outstanding row on its subjects. A transient failure
+of the record part, or of a call whose target had not started, is retried with a backoff, and no
+attempt is made before that backoff ends; any other one, or the last attempt, fails the row loudly
+and holds its subjects. A row awaiting
 its reply's outcome is held until the outcome releases it; a released row applies its writes as
 written, under the origin completed at hold.
 """
@@ -32,11 +33,11 @@ from tai42_kit.utils.error_text import named_error_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.service.staging import staged_from_outbox
 
-from .calls import DeferredCallKind, deferred_call_kind
+from .calls import DeferredCallNotStartedError, deferred_call_kind
 from .keys import record_key
 from .loud import report_failed
 from .metrics import outbox_metrics
-from .models import OutboxCall, OutboxItem, OutboxRow, RowApply
+from .models import OutboxItem, OutboxRow, RowApply
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -226,10 +227,17 @@ async def _answer_now(store: PostgresStatesStore, row_id: int) -> RowApply:
 
 
 async def _attempt_failed(
-    store: PostgresStatesStore, row_id: int, phase: str, exc: BaseException, *, claim: str | None
+    store: PostgresStatesStore,
+    row_id: int,
+    phase: str,
+    exc: BaseException,
+    *,
+    claim: str | None,
+    may_have_acted: bool = False,
 ) -> RowApply:
     """Record one failed attempt: back off when transient and attempts remain, else fail the row loudly.
 
+    ``may_have_acted`` is whether the attempt may have done something another one would repeat: the row then fails.
     A record-part failure on a row no longer ``pending`` and due is no attempt: the answer is what the row is now.
     """
     transient = is_transient(exc)
@@ -237,7 +245,7 @@ async def _attempt_failed(
         row_id,
         phase=phase,
         error=named_error_text(exc),
-        transient=transient,
+        retryable=transient and not may_have_acted,
         max_attempts=states_settings().outbox_max_attempts,
         retry_base_seconds=states_settings().outbox_retry_base_seconds,
         retry_cap_seconds=states_settings().outbox_retry_cap_seconds,
@@ -301,7 +309,14 @@ class _EndNotRecordedError(Exception):
 
 
 class _NotRunAgainError(Exception):
-    """The call a lapsed claim interrupted is not run again; the message is the save's error."""
+    """The call a lapsed claim interrupted is not run again: it may have acted. The message is the save's error."""
+
+    def __init__(self, target: str) -> None:
+        """Name the ``target`` whose call was interrupted."""
+        super().__init__(
+            f"deferred call {target!r} was interrupted before its end was recorded: it may have acted, "
+            "so it is not run again"
+        )
 
 
 @dataclass(slots=True)
@@ -315,11 +330,11 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
     """Run row ``row_id``'s deferred calls in order under a leased claim, then delete the row.
 
     No claim (another runner holds it, an older row on its subjects is outstanding, or it is not
-    due) is a no-op. A call a lapsed claim interrupted is re-run only when its kind reports it
-    resumable and an attempt remains; otherwise the row fails. The end of a claimed call is recorded
-    on the row, with three exceptions: a run that is itself cancelled, or whose store cannot be
-    reached to record the end, leaves the row claimed until its lease lapses; a run whose claim
-    another runner took leaves the row to that runner.
+    due) is a no-op. A call a lapsed claim interrupted, and one whose target started and then
+    failed, fails the row: it may have acted. The end of a claimed call is
+    recorded on the row, with three exceptions: a run that is itself cancelled, or whose store
+    cannot be reached to record the end, leaves the row claimed until its lease lapses; a run whose
+    claim another runner took leaves the row to that runner.
     """
     store = service._store
     me = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
@@ -329,24 +344,6 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
         return
     previous, row = claimed
     await _run_under_claim(store, row, previous, me, lease)
-
-
-async def _refuse_another_run(kind: DeferredCallKind, call: OutboxCall, attempts: int) -> None:
-    """Raise unless the interrupted ``call`` may run again: its kind reports it resumable and an attempt remains.
-
-    ``attempts`` counts the claim that asks.
-    """
-    if not await kind.resumable(call.payload):
-        raise _NotRunAgainError(
-            f"deferred call {call.target!r} was interrupted before its end was recorded, "
-            "and its tool does not declare crash-resume"
-        )
-    allowed = states_settings().outbox_max_attempts
-    if attempts > allowed:
-        raise _NotRunAgainError(
-            f"deferred call {call.target!r} was interrupted on attempt {attempts - 1} of {allowed} "
-            "before its end was recorded, and no attempts remain"
-        )
 
 
 async def _fail_interrupted(store: PostgresStatesStore, row_id: int, error: str, claim: str) -> None:
@@ -378,7 +375,7 @@ async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, previous:
             return
         own = DeferredCallCancelledError(at.target)
         own.__cause__ = exc
-        await _attempt_failed(store, row.id, "calls", own, claim=claim)
+        await _attempt_failed(store, row.id, "calls", own, claim=claim, may_have_acted=True)
     except _NotRunAgainError as exc:
         await _fail_interrupted(store, row.id, str(exc), claim)
     except _EndNotRecordedError:
@@ -389,8 +386,10 @@ async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, previous:
         )
     except _ClaimLostError:
         logger.exception("states outbox: pending save %s lost its calls claim to another runner", row.id)
+    except DeferredCallNotStartedError as exc:
+        await _attempt_failed(store, row.id, "calls", exc.failure, claim=claim)
     except Exception as exc:
-        await _attempt_failed(store, row.id, "calls", exc, claim=claim)
+        await _attempt_failed(store, row.id, "calls", exc, claim=claim, may_have_acted=True)
     finally:
         heartbeat.cancel()
         if not calls.done():
@@ -407,7 +406,7 @@ async def _run_claimed(store: PostgresStatesStore, row: OutboxRow, previous: str
         at.target = call.target
         kind = deferred_call_kind(call.kind)
         if previous == "running" and index == row.calls_done:
-            await _refuse_another_run(kind, call, row.attempts)
+            raise _NotRunAgainError(call.target)
         with outbox_apply_scope(row.id, subject_keys, claim):
             await kind.apply(call.payload, idempotency_key=f"{row.id}:{index}")
         await _record_end(store.outbox_call_done(row.id, claim))

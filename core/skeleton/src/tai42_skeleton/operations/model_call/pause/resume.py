@@ -83,9 +83,11 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
     for an answer is :class:`ResumeBuffered`, with the open questions behind the step, its own and those of the
     runs it waits for, and their latest deadline; a failed end is a :class:`RunFailed`.
 
-    A failed fire raises as it is, and so does an end that could not be settled or recorded: the end is then not
-    recorded. So does the write of a pause over the step, or the growth of its waiters after it. The platform then
-    delivers the answer again, which drives the step again where it stands and else goes on from what is recorded.
+    A failed fire raises as it is, and so do an end that could not be settled or recorded, the write of a pause over
+    the step, the growth of its waiters after it, and a thread hold lost or a cancel before the run began where the
+    platform delivers the answer again. The platform then delivers the answer again, which tells the end recorded,
+    drives the step where no drive of it began, and ends the run failed where one did. Any other failure is the run's
+    failed end at once, with its text.
 
     Raises:
         PauseEntryNotFoundError: No pause holds the question, or another question of its step.
@@ -100,7 +102,8 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
         LeaseLostError: Another worker took the step while it was driven.
         BarrierFieldsUnreadError: A field was written onto the step's barrier while it was driven.
         ThreadBusyError: The call's thread stayed busy past the bound; the step stands.
-        ThreadDriveLostError: The drive lost its thread, and the platform redelivers the answer.
+        ThreadDriveLostError: The drive lost its thread before the run began, and the platform redelivers the answer,
+            or as its pause was written.
         ParkRunTakenDownError: The run was taken down while it was driven.
         WaitCycleError: The run waiting under the chain routing is nested in a call the step waits for; its answer is
             not written.
@@ -174,15 +177,17 @@ def _raised_end(exc: Exception) -> RunFailed:
 
 
 async def _run_resumed(
-    entry: Mapping[str, Any], barrier: Barrier, resume_map: dict[str, Any], pause: DrivePause
+    entry: Mapping[str, Any], lease: DriveLease, barrier: Barrier, resume_map: dict[str, Any]
 ) -> _Resumed:
-    """Drive the step of ``barrier`` once, under its holder's caller-ask landing.
+    """Drive the step of ``barrier``, held by ``lease``, once, under its holder's caller-ask landing.
 
     A pause of the drive is written over the step resumed.
 
-    A raise of the resumed run is its failed end, but those that leave the step standing, the write of its next pause
-    over it among them, and a cancel where the platform delivers the answer again.
+    A raise of the resumed run is its failed end, but those that leave the step standing
+    (``_LEFT_STANDING_FOR_ANOTHER``), the write of its next pause over it, and a thread hold lost or a cancel before
+    the run began where the platform delivers the answer again.
     """
+    pause = DrivePause(resumed=(lease, barrier))
     questions: Iterable[str] = ()
     try:
         fields = LoopFields.model_validate(put_back_secrets(entry["call"], entry["secrets"]))
@@ -208,12 +213,12 @@ async def _run_resumed(
     except _LEFT_STANDING_FOR_ANOTHER:
         raise
     except ThreadDriveLostError as exc:
-        # A later drive of the step makes the lost hold good; where the platform makes none, the run has failed.
-        if pause.replacing or drive_is_redelivered():
+        # A later drive of the step makes the lost hold good; where none is made, the run has failed.
+        if pause.replacing or (drive_is_redelivered() and not lease.begun):
             raise
         return _Resumed(_raised_end(exc), pause, questions)
     except asyncio.CancelledError as exc:
-        if pause.replacing or drive_is_redelivered():
+        if pause.replacing or (drive_is_redelivered() and not lease.begun):
             raise
         return _Resumed(aborted_outcome(type(exc).__name__), pause, questions, aborted=True, cancelled=exc)
     except TurnSupersededError as exc:
@@ -267,7 +272,7 @@ async def _drive_step(entry: Mapping[str, Any]) -> Any:
             raise PauseBarrierNotFoundError(thread_key, step)
         resume_map = await _resume_map(barrier)
         async with nested_in_step(index, thread_key, step):
-            resumed = await _run_resumed(entry, barrier, resume_map, DrivePause(resumed=(lease, barrier)))
+            resumed = await _run_resumed(entry, lease, barrier, resume_map)
         if resumed.pause.replacing:
             return resumed.end
         record = await finish_through_cancellation(

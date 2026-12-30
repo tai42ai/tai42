@@ -15,6 +15,7 @@ from tai42_contract.sessions.inputs import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.states.models import SUBJECT_KIND_RE
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, ConditionMixin, TemplatedText, expression_annotation
+from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 HOOK_DELIVERY_BLURB = (
     "the parsed webhook delivery (structured bodies merged top-level with query params; arbitrary text under raw_body)"
@@ -93,7 +94,7 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
     ``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a
     ``session`` (by its id) or an ``agent`` (by its template's name) gets an input.
 
-    A ``tool`` target takes ``tool_kwargs`` and the four :class:`ParkableDoorMixin` jqs
+    A ``tool`` target takes ``tool_kwargs``, ``retry`` and the four :class:`ParkableDoorMixin` jqs
     (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the
     run's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated
     over the event payload with the run's parked interactions bound as ``$parked``. A ``session``
@@ -134,6 +135,7 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
     )
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
     input: SessionInput | None = None
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
 
     run_max_attempts: int | None = Field(
         default=None,
@@ -159,6 +161,7 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
             self,
             self.target_kind,
             shaped="run",
+            retry=self.retry,
             tool_kwargs=self.tool_kwargs,
             session_input=self.input,
         )

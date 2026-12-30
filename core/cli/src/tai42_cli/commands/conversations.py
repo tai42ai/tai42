@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
+from tai42_contract.tools import RetryLevel
 
 from tai42_cli.commands import (
     conversations_configs,
@@ -27,6 +28,7 @@ from tai42_cli.commands._common import (
     parse_assignment_arg,
     seg,
 )
+from tai42_cli.commands._retry_option import RETRY_HELP
 from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
@@ -103,6 +105,7 @@ def create_route(
         ),
     ] = None,
     target_kind: Annotated[str, typer.Option("--target-kind", help="Target: 'agent', 'tool' or 'session'.")] = "agent",
+    retry: Annotated[RetryLevel | None, typer.Option("--retry", help=RETRY_HELP)] = None,
     start_expr: Annotated[
         str | None,
         typer.Option(
@@ -409,7 +412,7 @@ def create_route(
     of null/blank sends nothing. An ``agent`` or ``session`` target's message is an input of a
     session: ``--start-expr`` may shape that input ``{text, attachments, unseen}`` and
     ``--reply-expr`` map each final message ``{text, structured?}`` to the reply; it takes none of
-    ``--extras-expr``, ``--cancel-expr`` or ``--resume-expr``.
+    ``--retry``, ``--extras-expr``, ``--cancel-expr`` or ``--resume-expr``.
 
     Example: ``tai conversations create chat-line --door channel:twilio \
     --connection 4f1c2a7e-0b5d-4c3a-9e61-2d8f7b6a5c10 --target-name relay \
@@ -432,12 +435,9 @@ def create_route(
     ):
         if value is not None:
             body[name] = {"content": value}
-    if connection_id is not None:
-        body["connection_id"] = connection_id
-    if our_identity is not None:
-        body["our_identity"] = our_identity
-    if callback_url is not None:
-        body["callback_url"] = callback_url
+    body |= compact(
+        {"retry": retry, "connection_id": connection_id, "our_identity": our_identity, "callback_url": callback_url}
+    )
     if turns_per_hour_override is not None:
         body["turns_per_hour_override"] = turns_per_hour_override
     # Pack only the settings the operator gave, so the route follows the installation's value of every other.

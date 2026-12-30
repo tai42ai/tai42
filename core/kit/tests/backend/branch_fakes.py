@@ -16,7 +16,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.backend import CallbackSchema
 
 from tai42_kit.backend import BackendDispatchSettings
-from tai42_kit.backend.testing import WorkerLifecycle
+from tai42_kit.backend.testing import RecordingWorkerTools, WorkerLifecycle
 from tai42_kit.plugins.testing import RecordingExtensions
 
 from .job_fakes import FakeJobInteractions
@@ -39,11 +39,15 @@ class Submitted:
 
 @dataclass
 class FakeTaskDoor:
-    """A task door whose handle is the submit's index; its wait returns ``result`` or raises ``error``."""
+    """A task door whose handle is the submit's index; its wait returns ``result`` or raises ``error``.
+
+    A submit raises ``submit_error`` where one is set.
+    """
 
     task_opts: Mapping[str, Any] = field(default_factory=lambda: {"priority": int | None})
     result: Any = None
     error: BaseException | None = None
+    submit_error: Exception | None = None
     submitted: list[Submitted] = field(default_factory=list)
     waits: list[tuple[int, float, bool]] = field(default_factory=list)
     lifecycle: WorkerLifecycle | None = None
@@ -52,6 +56,8 @@ class FakeTaskDoor:
         self, args: tuple[Any, ...], kwargs: dict[str, Any], options: dict[str, Any], callback: CallbackSchema | None
     ) -> int:
         self.submitted.append(Submitted(args, kwargs, options, callback))
+        if self.submit_error is not None:
+            raise self.submit_error
         return len(self.submitted) - 1
 
     def task_id(self, handle: int) -> str:
@@ -71,4 +77,5 @@ class BranchApp:
         self.extensions = RecordingExtensions()
         self.lifecycle = WorkerLifecycle()
         self.interactions = FakeJobInteractions()
+        self.tools = RecordingWorkerTools()
         self.ownership = SurfaceOwnership()

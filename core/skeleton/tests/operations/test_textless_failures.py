@@ -82,7 +82,7 @@ def test_the_model_call_s_route_answers_a_dispatch_s_raise_by_its_type(error: Ex
 
 @textless_errors
 def test_a_provider_s_raise_ends_the_model_call_with_its_type(error: Exception) -> None:
-    loop = cast(Any, SimpleNamespace(raised_by_model_request=lambda raised: raised is error))
+    loop = cast(Any, SimpleNamespace(model_request_error=lambda raised: raised if raised is error else None))
     refusal = run._refusal(error, loop, 1)
     assert isinstance(refusal, ProviderRefusalError)
     assert refusal.message == f"the model refused the request: {type(error).__name__}"

@@ -6,13 +6,12 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.tools import TOOL_META_CRASH_RESUME, TOOL_META_HIDDEN, TOOL_META_TURN_TIMEOUT_SECONDS
+from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_TURN_TIMEOUT_SECONDS
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.tool_runs.reconcile import _tool_declares_crash_resume
 
 from .._fakes.mcp_surface import clean_server
 
@@ -70,13 +69,12 @@ def test_a_presets_branch_over_a_tool_with_no_timeout_is_cut_at_the_deployments(
 
 
 def test_every_name_over_a_tool_carries_the_meta_it_declares():
-    meta = {TOOL_META_CRASH_RESUME: True, TOOL_META_HIDDEN: True, "acme/note": "kept"}
+    meta = {TOOL_META_HIDDEN: True, "acme/note": "kept"}
 
     async def run() -> None:
         async with app.app_context(_manifest()):
             await _register(meta)
             for name in _NAMES:
                 assert (await app.tools.get_tool(name)).meta == meta, name
-                assert await _tool_declares_crash_resume(name), name
 
     asyncio.run(run())

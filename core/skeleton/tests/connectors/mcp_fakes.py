@@ -13,8 +13,10 @@ import socket
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
+import mcp.types
 import uvicorn
 from fastmcp import FastMCP
 from starlette.responses import Response
@@ -62,12 +64,16 @@ class Seen:
 
 
 class FakeMcpServer:
-    """The running server: set ``policy`` and, for a tool call alone, ``refused_calls``; read ``seen``."""
+    """The running server: set ``policy``; ``seen`` holds every request.
+
+    ``refused_calls`` refuses a tool call alone, ``refused_listings`` a tools listing alone.
+    """
 
     def __init__(self, port: int) -> None:
         self.url = f"http://127.0.0.1:{port}/mcp"
         self.policy: Policy = anonymous
         self.refused_calls: Refusal | None = None
+        self.refused_listings: Refusal | None = None
         self.seen: list[Seen] = []
         self._lock = threading.Lock()
 
@@ -75,6 +81,7 @@ class FakeMcpServer:
         with self._lock:
             self.policy = policy
             self.refused_calls = None
+            self.refused_listings = None
             self.seen.clear()
 
     @property
@@ -128,7 +135,8 @@ def _build_app(server_ref: dict[str, FakeMcpServer]) -> Any:
         token = authorization.removeprefix("Bearer ").strip() if authorization else None
         server = server_ref["server"]
         policy = server.record(Seen(scope["method"], rpc_method, authorization))
-        refusal = policy(token) or (server.refused_calls if rpc_method == "tools/call" else None)
+        by_method = {"tools/call": server.refused_calls, "tools/list": server.refused_listings}
+        refusal = policy(token) or by_method.get(rpc_method or "")
         if refusal is not None:
             await Response(status_code=refusal.status, headers={"WWW-Authenticate": refusal.challenge})(
                 scope, receive, send
@@ -164,3 +172,18 @@ def serve() -> Iterator[FakeMcpServer]:
     finally:
         server.should_exit = True
         poll_until_blocking(lambda: not thread.is_alive())
+
+
+def call_result(*, is_error: bool, texts: list[str]) -> mcp.types.CallToolResult:
+    """A call's result holding ``texts``."""
+    # extract_connector_error_payload reads only .isError, .content and each
+    # block's .text. CallToolResult is a concrete pydantic model whose content
+    # requires typed ContentBlocks, so the lightweight SimpleNamespace fake is
+    # cast to it.
+    return cast(
+        mcp.types.CallToolResult,
+        SimpleNamespace(
+            isError=is_error,
+            content=[SimpleNamespace(text=t) for t in texts],
+        ),
+    )

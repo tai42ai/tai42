@@ -141,9 +141,9 @@ class ModelLoop:
         """The run's figures, summed; a model response that carried none raises ``UsageFiguresMissingError``."""
         return self._usage.total()
 
-    def raised_by_model_request(self, exc: BaseException) -> bool:
-        """Whether ``exc`` is, or was raised from, an error one of the run's model requests raised."""
-        return self._request_errors.raised_by_model_request(exc)
+    def model_request_error(self, exc: BaseException) -> BaseException | None:
+        """The error one of the run's model requests raised that ``exc`` is or was raised from, if any."""
+        return self._request_errors.model_request_error(exc)
 
     @property
     def requests_made(self) -> int:

@@ -261,6 +261,7 @@ _PRINTS_TOOLS = """
 import asyncio, json
 from typing import Literal
 from tai42_contract.presets import PresetSpec
+from tai42_contract.tools import RetryLevel
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from tests._boot_read_bus import bus_built_as_the_boot_read
 from tai42_skeleton.app.instance import app
@@ -278,7 +279,7 @@ async def main():
                 app.tools.tool(force=True, name=f"word_{index:03}", description=f"Word {index}.")(body)
             with execution_identity_scope(CallerIdentity(user_id="alice", principal="alice", key_fingerprint="")):
                 preset = PresetSpec(name="low", description="Low.", base_tool="word_001", fixed_kwargs={"level": "low"})
-                tools = await model_tools(["word_*"], [preset])
+                tools = await model_tools(["word_*"], [preset], RetryLevel.NEVER_REACHED)
     print("TOOLS " + json.dumps([convert_to_openai_tool(handle) for handle in tools.handles]))
 
 asyncio.run(main())

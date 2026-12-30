@@ -1,4 +1,4 @@
-"""A run whose stored start its models refuse fails alone; every other run is claimed, listed and run."""
+"""A run whose stored start its models refuse fails alone, on its retry too; every other run is claimed and run."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ async def _set_start(backend, manager, run_id: str, start: str) -> None:
 async def _due_beside_good_ones(backend, manager, world, monkeypatch) -> tuple[str, list[str]]:
     """One run that started its tool and whose start cannot be read, due with two that did not act yet."""
     await manager.register(hook("a"))
-    world.tools.flagged = {"probe"}
     spawn = runtime.spawn_attempt
     as_process(monkeypatch, "dead-host:1:aaaa")
     monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
@@ -61,9 +60,7 @@ async def test_the_runs_claimed_with_it_run_and_it_fails_with_why(failed_alone, 
     manager, bad = failed_alone
     [left] = await all_runs(manager)
     assert (left.id, left.status, left.acted) == (bad, "failed", "start")
-    assert left.last_error is not None
-    assert f"the stored start of hook run {bad} cannot be read" in left.last_error
-    assert "no_such_field" in left.last_error
+    assert left.last_error == "interrupted after the hook acted (start)"
     assert len(world.tools.calls) == 2
     assert [notice for notice in notices if bad in notice]
 
@@ -75,7 +72,8 @@ async def test_a_retry_of_it_fails_again_with_why(failed_alone, world, hook_runs
     run = await held_run(manager, bad)
     assert run.status == "failed"
     assert run.last_error is not None
-    assert "cannot be read" in run.last_error
+    assert f"the stored start of hook run {bad} cannot be read" in run.last_error
+    assert "no_such_field" in run.last_error
     assert len(world.tools.calls) == 2
 
 

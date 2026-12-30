@@ -24,16 +24,13 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
-from tai42_contract.states import StateContext
-from tai42_contract.tools import TOOL_META_CRASH_RESUME
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.detached_util import in_detached_run
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
-from tai42_skeleton.states.context import state_context
-from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.caller_identity import gate_on_with_built_keys
 from .._fakes.template_renderer import FakeTemplateRenderer
@@ -44,30 +41,22 @@ from .._fakes.tool_runs_redis import FakeRedis
 class _Tools:
     """A tool runner recording each call and its ``offload_sync`` flag; a name in
     ``raise_for`` raises so the failed-record path is exercised. A ``gate`` — an
-    ``asyncio.Event`` left unset — holds the tool in flight until a drain cancels it.
-
-    ``get_tool`` models the live lookup seam the reconciler reads for crash-resume meta:
-    a registered name yields its tool (meta ``None``), an unknown one raises
-    ``UnknownToolError``."""
+    ``asyncio.Event`` left unset — holds the tool in flight until a drain cancels it."""
 
     def __init__(self, raise_for: set[str] | None = None, gate: asyncio.Event | None = None) -> None:
         self.calls: list[tuple[str, dict, bool]] = []
+        self.retries: list[object] = []
         # The value of the detached flag observed inside each call — the fire path
         # must run the tool as detached (no live caller), so the turn budget is skipped.
         self.detached_seen: list[bool] = []
         self._raise_for = raise_for or set()
         self._gate = gate
-        self._registered = {"echo_tool"}
-        # The registered tools that declare crash-resume.
-        self.flagged: set[str] = set()
 
-    async def get_tool(self, name):
-        if name not in self._registered:
-            raise UnknownToolError(name)
-        return SimpleNamespace(name=name, meta={TOOL_META_CRASH_RESUME: True} if name in self.flagged else None)
-
-    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(
+        self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         self.calls.append((name, tool_input, offload_sync))
+        self.retries.append(retry)
         self.detached_seen.append(in_detached_run())
         if self._gate is not None:
             await park_until(self._gate)
@@ -268,7 +257,7 @@ async def test_run_recorded_resets_detached_flag_after_success_store_on(wired, m
 
     assert in_detached_run() is False
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
+        await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -284,7 +273,7 @@ async def test_run_recorded_resets_detached_flag_after_success_store_off(wired, 
 
     assert in_detached_run() is False
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
+        await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -300,7 +289,7 @@ async def test_run_recorded_resets_detached_flag_on_failure_store_on(wired, monk
 
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         with pytest.raises(RuntimeError, match="boom"):
-            await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
+            await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -315,7 +304,7 @@ async def test_run_recorded_resets_detached_flag_on_failure_store_off(wired, mon
 
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         with pytest.raises(RuntimeError, match="boom"):
-            await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
+            await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -362,7 +351,7 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     app = wired.bind(gate=gate)
 
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False))
+        run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED))
     # Let the run create its record and reach the gated tool.
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         while not app.tools.calls and not run.done():
@@ -389,55 +378,18 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     assert set() == wired.ops._SUPERVISORS
 
 
-async def test_a_hook_fire_of_a_crash_resume_tool_stores_an_unflagged_record(hook_runs, wired, monkeypatch):
-    # The hook run replays a crash-resume tool's start itself, so its tool-run record carries no
-    # crash-resume flag: a read-path reconcile of the record's lapsed liveness re-drives nothing.
-    monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    gate = asyncio.Event()
-    app = wired.bind(gate=gate)
-    app.tools.flagged = {"echo_tool"}
-    spawned: list[str] = []
-    monkeypatch.setattr(wired.ops, "_spawn_crash_resume", lambda run_id, record: spawned.append(run_id))
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "store-off"])
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_hook_fire_runs_its_tool_at_the_hook_s_retry_choice(hook_runs, wired, monkeypatch, recorded, level):
+    if recorded:
+        monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
+    else:
+        monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
+    app = wired.bind()
     manager = hook_runs.use_in_memory_manager()
-    await manager.register(_hook())
+    await manager.register(_hook().model_copy(update={"retry": level}))
 
     await manager.on_event("t", {"any": 1})
-    try:
-        async with asyncio.timeout(WAIT_TIMEOUT_S):
-            while not app.tools.calls:
-                await asyncio.sleep(0)
-        [entry] = await wired.ops.list_tool_runs("echo_tool")
-        record = await wired.store.get_run(wired.fake, entry["run_id"])
-        assert record["status"] == "running"
-        assert "crash_resume" not in record
+    await hook_runs.drain()
 
-        reconciled = await wired.ops._reconcile_lost_with_liveness(
-            wired.fake, wired.store, entry["run_id"], record, liveness_present=False, ttl=60
-        )
-        assert reconciled["status"] == "lost"
-        assert spawned == []
-    finally:
-        gate.set()
-        await hook_runs.drain()
-
-
-async def test_the_submit_seam_still_flags_a_crash_resume_tool(wired, monkeypatch):
-    monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    gate = asyncio.Event()
-    app = wired.bind(gate=gate)
-    app.tools.flagged = {"echo_tool"}
-
-    # A crash-resume record keeps the door context its fire ran under, as a hook fire deposits it.
-    fire = StateContext(door="hook", candidates=None, thread=None, actor="k-fire")
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        with state_context(fire):
-            run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=True))
-    try:
-        async with asyncio.timeout(WAIT_TIMEOUT_S):
-            while not app.tools.calls:
-                await asyncio.sleep(0)
-        [entry] = await wired.ops.list_tool_runs("echo_tool")
-        assert (await wired.store.get_run(wired.fake, entry["run_id"]))["crash_resume"] == "1"
-    finally:
-        gate.set()
-        await run
+    assert app.tools.retries == [level]

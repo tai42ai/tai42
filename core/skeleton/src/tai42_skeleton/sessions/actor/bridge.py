@@ -341,7 +341,7 @@ class SessionBridge:
                 noting_call_connection() as collected.connection,
                 collecting_nested_calls() as collected.nested,
             ):
-                raw = await tai42_app.tools.run_tool(tool, arguments)
+                raw = await tai42_app.tools.run_tool(tool, arguments, retry=bind.retry)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

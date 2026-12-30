@@ -24,6 +24,7 @@ from tai42_contract.sessions import (
     TemplateEnvironment,
     TemplateTools,
 )
+from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
 
 from tai42_skeleton.operations import (
@@ -98,6 +99,7 @@ def _body(
     keep_running: bool,
     retention_seconds: int | None,
     kind_settings: dict[str, Any] | None,
+    retry: RetryLevel,
 ) -> AgentTemplateBody:
     """The template body a write's fields give; one the model refuses is a 422 naming the fields."""
     return validate_body(
@@ -113,6 +115,7 @@ def _body(
             "keep_running": keep_running,
             "retention_seconds": retention_seconds,
             "kind_settings": kind_settings if kind_settings is not None else {},
+            "retry": retry,
         },
         "agent",
         error=ValidationRejectedError,
@@ -159,6 +162,7 @@ async def create_agent(
     keep_running: bool = False,
     retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> dict[str, Any]:
     """Create version 1 of the agent template ``name``, owned by the acting principal and private."""
     _refuse_name(name, "name")
@@ -173,6 +177,7 @@ async def create_agent(
         keep_running,
         retention_seconds,
         kind_settings,
+        retry,
     )
     require_versioned_store()
     checked = await checked_template(body)
@@ -201,6 +206,7 @@ async def save_agent_version(
     keep_running: bool = False,
     retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> dict[str, Any]:
     """Add a version of the agent template ``name`` — the whole document — and make it the active one."""
     body = _body(
@@ -214,6 +220,7 @@ async def save_agent_version(
         keep_running,
         retention_seconds,
         kind_settings,
+        retry,
     )
     require_versioned_store()
     ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
@@ -245,6 +252,7 @@ async def validate_agent(
     keep_running: bool = False,
     retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> dict[str, Any]:
     """Check a draft against every refusal a create or a new version makes; writes nothing."""
     body = _body(
@@ -258,6 +266,7 @@ async def validate_agent(
         keep_running,
         retention_seconds,
         kind_settings,
+        retry,
     )
     await checked_template(body)
     await _refuse_beyond_calling_session(body)

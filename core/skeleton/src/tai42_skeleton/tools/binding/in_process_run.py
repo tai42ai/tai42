@@ -22,6 +22,7 @@ from fastmcp.utilities.types import get_cached_typeadapter
 from pydantic import ValidationError
 from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.presets import PresetOutputStage
+from tai42_contract.tools import FailureState, note_failure_state
 
 from tai42_skeleton.exceptions.exceptions import ToolInputRefusedError
 from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
@@ -78,7 +79,13 @@ def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
     async def run_preset(arguments: Mapping[str, Any]) -> Any:
         base_arguments = await tool.base_arguments(arguments)
         await authorize_bound_dispatch(tool.parent_tool.name, base_arguments)
-        with await preset_connection_of(tool, base_arguments) or nullcontext(), preset_frame(tool.name, tool.stage):
+        try:
+            connection = await preset_connection_of(tool, base_arguments) or nullcontext()
+        except Exception:
+            # Whatever it raised, the base's body has not begun.
+            note_failure_state(FailureState.NEVER_REACHED)
+            raise
+        with connection, preset_frame(tool.name, tool.stage):
             return await base_body(base_arguments)
 
     return run_preset
@@ -116,9 +123,9 @@ def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcess
         safe_wrapper = _validation_wrapper(resolved_fn, offload)
         # In-process Context bridge: this invocation has no connected client, so
         # an injected ``ctx.elicit()`` routes to the interactions ``ask``
-        # waiter and ``ctx.sample()`` falls back to the platform LLM. The bridge
-        # no-ops when a live request context is already active, so a capable
-        # client still resolves in-client. ``asyncio.to_thread`` copies
+        # waiter and ``ctx.sample()`` falls back to the platform LLM. Under a live
+        # request context the tool's Context stands for the client's own, so a
+        # capable client still resolves in-client. ``asyncio.to_thread`` copies
         # contextvars into the offload thread, so the pushed context reaches the
         # sync path too.
         with bridge_context(fastmcp):

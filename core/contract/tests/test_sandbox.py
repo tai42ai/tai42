@@ -795,6 +795,8 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "current_fire_identity",
         "current_record_frames",
         "record_frames_bound",
+        "note_waited_under",
+        "waited_under",
         "run_record_frames",
         "bound_execution_identity_for_fire",
         "continuation_job_frame",
@@ -925,6 +927,12 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
             raise AssertionError("not exercised")
 
         def record_frames_bound(self, frames: Sequence[RecordFrame]) -> AbstractContextManager[None]:
+            raise AssertionError("not exercised")
+
+        async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+            raise AssertionError("not exercised")
+
+        async def waited_under(self, key: str) -> bool:
             raise AssertionError("not exercised")
 
         def current_fire_identity(self) -> tuple[str, str] | None:

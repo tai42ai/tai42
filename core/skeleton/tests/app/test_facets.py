@@ -17,6 +17,7 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.interactions import FormReactionClosedError, FormReactionHandlerError, FormReactionRequestError
 from tai42_contract.presets import PresetBody
 from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.tools import RetryLevel
 from tai42_contract.versioning import ActiveVersion
 from tai42_kit.settings import reset_all_settings
 from tests._route_door import TEST_ROUTES_DOOR
@@ -145,11 +146,17 @@ async def test_tools_facet_async_forwarding():
     assert await f.has_tool("k") == "has_tool-result"
     app._tool_binding.has_tool.assert_awaited_once_with("k")
     assert await f.get_tools() == "get_tools-result"
-    assert await f.get_client_tools(["a"]) == "get_client_tools-result"
-    app._tool_binding.get_client_tools.assert_awaited_once_with(["a"])
-    assert await f.run_tool("k", {"x": 1}) == "run_tool-result"
+    assert await f.get_client_tools(["a"], retry=RetryLevel.NOT_KNOWN) == "get_client_tools-result"
+    app._tool_binding.get_client_tools.assert_awaited_once_with(["a"], retry=RetryLevel.NOT_KNOWN)
+    assert await f.run_tool("k", {"x": 1}, retry=RetryLevel.NOT_KNOWN) == "run_tool-result"
     app._tool_binding.run_tool.assert_awaited_once_with(
-        "k", {"x": 1}, offload_sync=False, continues_chain=None, extras=None, raise_failed_result=False
+        "k",
+        {"x": 1},
+        offload_sync=False,
+        continues_chain=None,
+        extras=None,
+        raise_failed_result=False,
+        retry=RetryLevel.NOT_KNOWN,
     )
 
 

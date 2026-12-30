@@ -24,12 +24,8 @@ from tai42_contract.states import StateBinding, StateSubject
 from tai42_kit.backend import fire_schedule_input
 from tai42_kit.interactions.start_program import StartProgramError
 from tai42_kit.utils.schedule_subject import (
-    SCHEDULE_CONTRACT_ARG,
     SCHEDULE_INPUT_ARG,
-    SCHEDULE_RUNS_AS_ARG,
-    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STATE_BINDING_ARG,
-    SCHEDULE_SUBJECT_ARG,
     platform_schedule_write,
 )
 
@@ -42,6 +38,7 @@ from tai42_skeleton.operations.schedule_creation import (
     creator_fingerprint,
     derived_schedule_name,
     dispatch_schedule_creation,
+    recurring_door_stamps,
 )
 from tai42_skeleton.ownership import creating_owner
 from tai42_skeleton.schedules import check_schedule_definition
@@ -90,28 +87,6 @@ async def _write_recurring(
         "schedule", name, target_kind, target_name, schedule_input, owner=creating_owner(SCHEDULE_KIND), held=held
     ):
         await dispatch_schedule_creation(SCHEDULE_INPUT_WRITE_TOOL, _submit)
-
-
-def _recurring_stamps(
-    *,
-    subject: StateSubject | None,
-    state_binding: StateBinding | None,
-    runs_as: str | None,
-    fingerprint: str | None,
-    contract: ParkableDoorMixin | None,
-) -> dict[str, Any]:
-    """The reserved door stamps a recurring fire at a session or an agent pops, from validated fields."""
-    stamps: dict[str, Any] = {}
-    if subject is not None:
-        stamps[SCHEDULE_SUBJECT_ARG] = subject.model_dump(mode="json")
-    if state_binding is not None:
-        stamps[SCHEDULE_STATE_BINDING_ARG] = state_binding.model_dump(mode="json")
-    if runs_as is not None:
-        stamps[SCHEDULE_RUNS_AS_ARG] = runs_as
-        stamps[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] = fingerprint
-    if contract is not None:
-        stamps[SCHEDULE_CONTRACT_ARG] = contract.model_dump(mode="json")
-    return stamps
 
 
 async def _fire_run_once(
@@ -183,9 +158,9 @@ async def create_input_schedule(
         with definition_door("schedule"):
             await check_schedule_definition(save, state_binding, contract, name=name)
         fingerprint = await creator_fingerprint(await resolve_caller(), runs_as)
-        stamps = _recurring_stamps(
-            subject=subject, state_binding=state_binding, runs_as=runs_as, fingerprint=fingerprint, contract=contract
-        )
+        stamps = recurring_door_stamps(subject=subject, runs_as=runs_as, fingerprint=fingerprint, contract=contract)
+        if state_binding is not None:
+            stamps[SCHEDULE_STATE_BINDING_ARG] = state_binding.model_dump(mode="json")
         await _write_recurring(name, target_kind, target_name, schedule_input, cadence, stamps)
     return None
 

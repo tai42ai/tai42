@@ -14,7 +14,7 @@ from datetime import timedelta
 from typing import Any
 
 from rq.job import Job
-from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from tai42_contract.backend import CallbackSchema, TaskRunCutError, TaskWaitTimeoutError
 from tai42_kit.backend import derived_queue
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import SyncRedisClient
@@ -115,14 +115,16 @@ class RqTaskDoor:
         finished with its result no longer retained raises ``RuntimeError``: a failure carries RQ's
         stored traceback text (the only failure detail the broker retains), and a stopped or
         cancelled job names its status. A run that failed with an outcome raises it as
-        ``RunTerminalFailed``, from that ``RuntimeError``. Only a job still unfinished at ``timeout`` raises
-        :class:`TaskWaitTimeoutError`.
+        ``RunTerminalFailed``, from that ``RuntimeError``, and one whose worker died inside it raises
+        :class:`TaskRunCutError`. Only a job still unfinished at ``timeout`` raises :class:`TaskWaitTimeoutError`.
         """
         match await wait_for_job_outcome(handle, timeout):
             case JobFinished(value=value):
                 return value
             case JobResultGone():
                 raise RuntimeError(f"Job {handle.id} finished, but its result is no longer retained.")
+            case JobFailed(run_was_cut=True, reason=reason):
+                raise TaskRunCutError(f"Job {handle.id} failed: {reason}")
             case JobFailed() as failed:
                 raise failed.error(f"Job {handle.id}")
             case JobEnded(status=status):

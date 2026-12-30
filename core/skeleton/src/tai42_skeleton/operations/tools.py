@@ -64,7 +64,7 @@ from tai42_contract.interactions import RunAnswer, RunResultAnswer, RunTerminalF
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
-from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, UndeclaredPauseError
+from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, RetryLevel, ToolRetry, UndeclaredPauseError
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app.bus import FleetResult
@@ -114,7 +114,7 @@ logger = logging.getLogger(__name__)
 
 
 class RunToolRequest(BaseModel):
-    """A synchronous tool-run request: the ``tool_name``, its keyword ``arguments``, and an optional subject.
+    """A synchronous tool-run request: the ``tool_name``, its ``arguments``, an optional subject and a retry choice.
 
     Mirrors the shape ``read_tool_call`` enforces at runtime.
 
@@ -127,6 +127,7 @@ class RunToolRequest(BaseModel):
     subject: StateSubject | None = Field(
         default=None, description="The addressed subject an async park of this run indexes under."
     )
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
 
 
 class ToolReloadRequest(BaseModel):
@@ -277,7 +278,12 @@ def _run_tool_return(outcome: VisitOutcome) -> RunAnswer:
     request_model=RunToolRequest,
     response_model=RunAnswerResponse,
 )
-async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateSubject | None = None) -> RunAnswer:
+async def run_tool(
+    tool_name: str,
+    arguments: dict[str, object],
+    subject: StateSubject | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
+) -> RunAnswer:
     """Execute an arbitrary registered tool with REAL side effects.
 
     Reaching this route is full-execution privilege — the Studio key runs any
@@ -293,7 +299,8 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     the :class:`StateContext` the caller's named ``subject`` deposits under the door the request
     entered through: a tool
     whose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather
-    than raising. A tool that never parks answers ``result`` carrying its value.
+    than raising. A tool that never parks answers ``result`` carrying its value. ``retry`` is the
+    choice the call is made at.
 
     A dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one
     ownership check before anything runs: a disabled preset, or one out of the caller's reach,
@@ -322,7 +329,9 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
                 target_name=tool_name,
                 cancel=[],
                 resume=[],
-                start=lambda extras: tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras),
+                start=lambda extras: tai42_app.tools.run_tool(
+                    tool_name, arguments, offload_sync=True, extras=extras, retry=retry
+                ),
                 extras={},
                 receives_outcome=True,
             )

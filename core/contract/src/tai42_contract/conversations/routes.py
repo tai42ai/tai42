@@ -28,6 +28,7 @@ from tai42_contract.locale import canonical_locale, normalize_optional_locale
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.record_target import refuse_another_targets_members
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
+from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 if TYPE_CHECKING:
     from tai42_contract.presets import PresetBody
@@ -473,6 +474,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # literal — the api-gate flags a ``Field(default=...)`` redeclaration as breaking.
     start_expr: RouteStartExpr = None
     reply_expr: RouteReplyExpr = None
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
     # The thread's control mode when no per-thread override is set: ``agent`` runs the
     # target turn, ``manual`` suppresses it for an operator to answer.
     initial_mode: ConversationMode = "agent"
@@ -521,7 +523,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
     def _tool_target_only_programs(self) -> Self:
         if self.target_kind != "tool":
             refuse_another_targets_members(
-                f"conversation route {self.route_name}", self, self.target_kind, shaped="turn"
+                f"conversation route {self.route_name}", self, self.target_kind, shaped="turn", retry=self.retry
             )
         return self
 

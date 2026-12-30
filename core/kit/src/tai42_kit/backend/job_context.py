@@ -38,6 +38,11 @@ def running_job() -> Iterator[None]:
         _in_job.reset(mark)
 
 
+def job_wait_key(job_id: str) -> str:
+    """The key a wait of the job ``job_id`` for a person is noted under: the worker writes it, its waiter reads it."""
+    return f"job:{job_id}"
+
+
 def in_job() -> bool:
     """Whether this context runs a backend job: a tool with a non-waiting form takes it inside a job."""
     return _in_job.get()

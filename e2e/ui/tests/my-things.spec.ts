@@ -5,7 +5,7 @@
  * each thing is a card. A preset shared from its row is the named member's to run until its owner
  * unshares it, and stays its owner's alone in the list.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -19,7 +19,6 @@ import {
   uniq,
 } from './helpers';
 import { searchAndPick } from './pickers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',

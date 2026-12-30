@@ -9,7 +9,7 @@
  * owner's, a connector lent to the owner under its lender's name and the owner's variables by name
  * alone, and a server started by a command shows its arguments and values.
  */
-import { expect, type APIRequestContext, type Locator } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -28,7 +28,6 @@ import {
   setDeploymentSettings,
   uniq,
 } from './helpers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',

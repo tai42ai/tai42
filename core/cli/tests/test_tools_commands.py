@@ -124,6 +124,27 @@ def test_tools_run_posts_subject(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize(
+    ("command", "path"), [(["run"], "/api/run-tool"), (["runs", "submit"], "/api/tool-runs")], ids=["run", "submit"]
+)
+def test_tools_run_and_submit_post_the_retry_choice(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], path: str
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == path
+        bodies.append(json.loads(request.content))
+        return data_response({"run_id": "r1"})
+
+    chosen = run_cli(monkeypatch, handler, ["tools", *command, "add", "--retry", "not_known"], json_output=True)
+    assert chosen.exit_code == 0, chosen.output
+    default = run_cli(monkeypatch, handler, ["tools", *command, "add"], json_output=True)
+    assert default.exit_code == 0, default.output
+    assert bodies[0]["retry"] == "not_known"
+    assert "retry" not in bodies[1]
+
+
 def test_tools_run_omits_subject_when_no_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no ``--subject-*`` flag the body carries no ``subject`` key, so the edge reads ``None``."""
 

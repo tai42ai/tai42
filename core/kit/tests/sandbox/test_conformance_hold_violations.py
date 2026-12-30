@@ -12,6 +12,7 @@ end's entry with its own, or leaves removed disks recorded kept.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
@@ -54,6 +55,7 @@ from tai42_kit.sandbox.conformance_holds import (
     check_two_wakes_of_one_asleep_row,
 )
 from tai42_kit.sandbox.ledger import ActOutcome, SessionRow
+from tai42_kit.time_testing import in_virtual_time
 
 from .broken_fakes import (
     CreateEndingRecoverySandbox,
@@ -190,6 +192,19 @@ async def test_a_create_over_a_held_key_that_is_not_refused_is_caught(check: _Ch
 async def test_a_sleep_of_a_session_being_created_that_is_not_refused_is_caught() -> None:
     with pytest.raises(AssertionError, match=r"^a sleep of a session being created was not refused$"):
         await _drive(check_acts_on_a_key_being_created, NeverSleepingSandbox())
+
+
+class _SlowCreateSandbox(FakeSandbox):
+    """A provider whose create of a compute takes ten minutes."""
+
+    async def _create_compute(self, *args: Any, **kwargs: Any) -> ProviderRef:
+        await asyncio.sleep(600)
+        return await super()._create_compute(*args, **kwargs)
+
+
+@in_virtual_time
+async def test_a_provider_whose_create_takes_minutes_passes_the_acts_on_a_key_being_created() -> None:
+    await _drive(check_acts_on_a_key_being_created, _SlowCreateSandbox())
 
 
 @pytest.mark.parametrize(

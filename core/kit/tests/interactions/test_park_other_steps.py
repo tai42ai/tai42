@@ -212,3 +212,15 @@ async def test_a_field_written_onto_another_step_lands_unchanged(index: ParkInde
     }
     await park(index, "new", "b", other_steps=[_on("first", must_stand=True, fields=fields)])
     assert await _fields(index, "first") == {"owner": "probe", **fields}
+
+
+@pytest.mark.parametrize("new", ["new", "old"])
+async def test_a_step_parked_over_one_whose_drive_began_has_not_begun(index: ParkIndex, new: str) -> None:
+    async with _replacing(index, "old") as replaced:
+        assert replaced is not None
+        await replaced.lease.begin()
+        await park(index, new, "b", replaces=replaced)
+
+    async with index.claim(THREAD, new) as lease:
+        await lease.begin()
+        assert lease.begun

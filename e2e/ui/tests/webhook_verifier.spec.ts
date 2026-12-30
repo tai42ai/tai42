@@ -5,10 +5,9 @@
  * (`data.topic_verifiers`), with the sharp negative: an UNSIGNED delivery to the
  * bound topic is now rejected, while an unbound topic stays open by design.
  */
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, seedCredential, uniq } from './helpers';
-import { test } from './test';
 
 const declared = needs('kind:webhook_verifiers:github', 'mutable', 'setting:webhook-secret');
 

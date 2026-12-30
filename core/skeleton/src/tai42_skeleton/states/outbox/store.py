@@ -385,13 +385,13 @@ class _OutboxStore(_StoreBase):
         *,
         phase: str,
         error: str,
-        transient: bool,
+        retryable: bool,
         max_attempts: int,
         retry_base_seconds: float,
         retry_cap_seconds: float,
         claim: str | None,
     ) -> tuple[str, int, float | None] | None:
-        """Record one failed attempt; a transient one below ``max_attempts`` backs off, any other fails the row.
+        """Record one failed attempt; a ``retryable`` one below ``max_attempts`` backs off, any other fails the row.
 
         The records phase expects the row ``pending`` and due, so a failure met in its backoff
         records nothing, and counts the attempt here; the calls phase
@@ -404,7 +404,7 @@ class _OutboxStore(_StoreBase):
         expect = (
             f"status = 'pending' AND {_DUE}" if phase == "records" else "status = 'running' AND claimed_by = %(claim)s"
         )
-        retry = "%(transient)s AND attempts + %(inc)s < %(max)s"
+        retry = "%(retryable)s AND attempts + %(inc)s < %(max)s"
         async with self._write_cursor(None) as cur:
             await cur.execute(
                 "UPDATE state_outbox SET attempts = attempts + %(inc)s, last_error = %(error)s, "  # noqa: S608 constant column list and status predicates, no input
@@ -418,7 +418,7 @@ class _OutboxStore(_StoreBase):
                 {
                     "inc": 1 if phase == "records" else 0,
                     "error": error,
-                    "transient": transient,
+                    "retryable": retryable,
                     "max": max_attempts,
                     "retry": retry_status,
                     "cap": retry_cap_seconds,

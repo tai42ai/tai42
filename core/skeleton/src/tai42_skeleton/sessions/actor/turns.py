@@ -292,7 +292,7 @@ async def _start_turn(
     if turn is None:
         return None
     await held.reread()
-    held.turn_binds[turn.number] = TurnBind(door=row.door, identity=identity, reach=reach)
+    held.turn_binds[turn.number] = TurnBind(door=row.door, identity=identity, reach=reach, retry=held.template.retry)
     held.turn = turn
     return turn, shaping
 

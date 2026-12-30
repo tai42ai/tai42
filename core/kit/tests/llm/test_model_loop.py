@@ -1089,5 +1089,18 @@ async def test_an_error_a_model_request_raised_is_told_apart_from_any_other() ->
     loop = await _loop(_RefusingModel(script=[], profile=_TOOL_TIER))
     with pytest.raises(RuntimeError) as raised:
         await loop.run([HumanMessage("hi")])
-    assert loop.raised_by_model_request(raised.value)
-    assert not loop.raised_by_model_request(RuntimeError("the provider refused"))
+    assert loop.model_request_error(raised.value) is raised.value
+    assert loop.model_request_error(RuntimeError("the provider refused")) is None
+
+
+async def test_the_error_of_the_summary_s_request_is_a_model_request_s() -> None:
+    refused = RuntimeError("the provider refused")
+    own = ContextOverflowOwn.model_validate(
+        {"methods": ["summarization"], "summarization": {"trigger_tokens": 100, "keep_messages": 1}}
+    )
+    loop = await _loop(
+        _model(answer("never")), summary_llm=_failing(refused), context_overflow=ContextOverflowEffective.of(own)
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await loop.run(_long_talk())
+    assert loop.model_request_error(raised.value) is refused

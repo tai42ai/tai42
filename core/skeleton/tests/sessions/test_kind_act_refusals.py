@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import BridgeCallResult, RuntimeRefused
 from tai42_contract.interactions.models.formats import AnswerFormat
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError
@@ -66,7 +67,7 @@ def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
 
 
 async def test_an_ask_whose_session_identity_cannot_be_bound_is_refused_with_the_bind_s_text(holder: Holder) -> None:
-    holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
+    holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[], retry=RetryLevel.NEVER_REACHED)
     with pytest.raises(RuntimeRefused, match=rf"^{_UNBOUND}$"):
         await holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
 
@@ -103,7 +104,7 @@ async def test_a_describe_of_a_tool_outside_the_reach_is_refused_naming_the_tool
         return {}
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(get_tools=no_tools)))
-    holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
+    holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[], retry=RetryLevel.NEVER_REACHED)
     with pytest.raises(RuntimeRefused, match=r"^tool notes is not in the session's reach$"):
         await holder.runtime.bridge.describe("notes")
 
@@ -123,7 +124,9 @@ def bound_holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
     )
     held.turn = running_turn(input_id=None, door="engine")
     bound = Holder(held, continued=True)
-    bound.held.turn_binds[1] = TurnBind(door="engine", identity=DEPLOYMENT_IDENTITY, reach=[])
+    bound.held.turn_binds[1] = TurnBind(
+        door="engine", identity=DEPLOYMENT_IDENTITY, reach=[], retry=RetryLevel.NEVER_REACHED
+    )
     return bound
 
 

@@ -26,6 +26,7 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer, ParkResumeUnauthorizedError
 from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context
@@ -61,6 +62,7 @@ from .conftest import (
 pytestmark = pytest.mark.integration
 
 _ASKS = "ask_probe_asks"
+_CALLS_ASKS = "ask_probe_calls_asks"
 
 
 @pytest.fixture
@@ -433,6 +435,38 @@ async def test_a_bridge_call_s_ask_waits_for_its_answer(
         assert result.result == "the blue one"
         world.kind.hold_turn.set()
     finally:
+        tai42_app.tools.remove_tool(_ASKS)
+
+
+async def test_a_tool_called_again_where_it_is_not_known_whether_it_ran_asks_once_when_its_question_expires(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    _answer_probe(monkeypatch)
+
+    @tai42_app.tools.tool(force=True)
+    async def ask_probe_calls_asks() -> Any:
+        """Call the asking tool, once more where it is not known whether it ran."""
+        return await tai42_app.tools.run_tool(_ASKS, {"question": "which one?"}, retry=RetryLevel.NOT_KNOWN)
+
+    try:
+        world.kind.bridge_calls = [("c1", _CALLS_ASKS, {})]
+        session_id = await world.opened()
+        await world.turn_held(session_id, "pick")
+        (asked,) = await asks_stored(world, session_id)
+
+        await _end_fired(session_id, asked.data["ask_id"], EXPIRY_ANSWERED_BY)
+
+        async def returned_or_asked_again() -> bool:
+            return bool(world.kind.bridge_results) or len(await world.events_named(session_id, "ask")) > 1
+
+        await poll_until(returned_or_asked_again)
+        assert len(await world.events_named(session_id, "ask")) == 1
+        (result,) = world.kind.bridge_results
+        assert result.ok is False
+        world.kind.hold_turn.set()
+    finally:
+        tai42_app.tools.remove_tool(_CALLS_ASKS)
         tai42_app.tools.remove_tool(_ASKS)
 
 

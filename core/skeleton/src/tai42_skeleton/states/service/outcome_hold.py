@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from tai42_contract.states.models import StateBatchWrite, StateContext
+    from tai42_contract.tools import RetryLevel
 
     from tai42_skeleton.states.service.base import _StatesServiceBase
     from tai42_skeleton.states.store.base import ApplyEntry
@@ -136,15 +137,15 @@ class OutcomeHold:
         held = self._set_for(ctx, turn_id)
         held.writes.extend(items)
 
-    async def hold_call(self, tool: str, arguments: dict[str, Any]) -> None:
-        """Capture a call of ``tool`` with ``arguments`` and hold it for the turn's reply outcome."""
+    async def hold_call(self, tool: str, arguments: dict[str, Any], *, retry: RetryLevel) -> None:
+        """Capture a call of ``tool`` with ``arguments``, at ``retry``, and hold it for the turn's reply outcome."""
         ctx, turn_id = _turn_context("call")
         if OUTCOME_STATUS_KEY in arguments:
             raise OutcomeWriteRefusedError(
                 f"a call on the reply's outcome must not carry {OUTCOME_STATUS_KEY!r}: the platform sets it "
                 f"(tool {tool!r})"
             )
-        payload = await deferred_call_kind("tool").capture(tool, arguments)
+        payload = await deferred_call_kind("tool").capture(tool, arguments, retry=retry)
         self._set_for(ctx, turn_id).calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
 
     async def _check(self, write: StateBatchWrite, apply_context: ApplyContextOf) -> None:

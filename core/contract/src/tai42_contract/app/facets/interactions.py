@@ -294,6 +294,18 @@ class AppInteractions(Protocol):
         """
         ...
 
+    async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+        """Note under ``key`` that its attempt waited for a person's answer, for :meth:`waited_under` to read.
+
+        A dispatcher whose caller waits in another process names its attempt by ``key``, and has the note stand
+        ``for_seconds``, longer than that caller may wait.
+        """
+        ...
+
+    async def waited_under(self, key: str) -> bool:
+        """Whether the attempt of ``key`` waited for a person's answer (:meth:`note_waited_under`), however it ended."""
+        ...
+
     def bound_execution_identity_for_fire(
         self, runs_as: str | None, fingerprint: str | None, *, owner: str
     ) -> AbstractAsyncContextManager[Any]:

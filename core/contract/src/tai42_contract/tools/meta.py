@@ -12,10 +12,6 @@ TOOL_META_HIDDEN: Final = "tai42/hidden"
 TOOL_META_BADGES: Final = "tai42/badges"
 """A list of the tool's own informational capability badges; the tool listing reports them."""
 
-TOOL_META_CRASH_RESUME: Final = "tai42/crash_resume"
-"""Value ``True``: a detached recorded run of this tool (a hook or trigger fire, a background submit) found
-lost after a worker crash is resumed instead of left lost."""
-
 TOOL_EXTRA_IDEMPOTENCY_KEY: Final = "tai42/idempotency_key"
 """The extras key under which the platform passes a run's idempotency key: the same value on every
 attempt and replay of one logical run, so a tool that declares reading it can make a repeated call a no-op."""
@@ -69,8 +65,7 @@ def declared_run_kind(tool: str, meta: dict[str, object] | None) -> ToolRunKind 
 class UndeclaredPauseError(RuntimeError):
     """A tool that does not declare ``TOOL_META_PAUSES`` returned a park signal.
 
-    Stamped ``unknown``: no member of the taxonomy names a registration fault, and ``unknown``
-    is never retryable, so no retry policy re-fires the tool body whose park already happened.
+    Stamped ``unknown``: no member of the taxonomy names a registration fault.
     """
 
     __tai_error_kind__ = ErrorKind.UNKNOWN
@@ -87,7 +82,6 @@ class UndeclaredPauseError(RuntimeError):
 __all__ = [
     "DECLARABLE_RUN_KINDS",
     "TOOL_META_BADGES",
-    "TOOL_META_CRASH_RESUME",
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
     "TOOL_META_RUN_KIND",

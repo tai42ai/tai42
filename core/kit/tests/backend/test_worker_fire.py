@@ -43,7 +43,7 @@ from tai42_contract.ownership import RecordDisabledError, RecordFrame, RecordOut
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SessionInput, SessionOrigin, SessionOriginRecord
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RunDelivery, get_run_delivery_id, run_delivery
+from tai42_contract.tools import RetryLevel, RunDelivery, get_run_delivery_id, run_delivery
 
 from tai42_kit.backend import CallbackSchema, callback_execution, fired_kwargs, prepare_backend_kwargs
 from tai42_kit.backend.job_run import run_dispatched_tool
@@ -60,6 +60,7 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_DOOR_ARG,
     SCHEDULE_INPUT_ARG,
+    SCHEDULE_RETRY_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STATE_BINDING_ARG,
@@ -86,7 +87,11 @@ _SCHEDULE = "nightly"
 #: The id of the job a test runs, as its backend dequeued it.
 _JOB_ID = "job-1"
 # A schedule's job at a tool, as its store writes it.
-_TOOL_SCHEDULE = {SCHEDULE_DOOR_ARG: _SCHEDULE, SCHEDULE_TARGET_KIND_ARG: "tool"}
+_TOOL_SCHEDULE = {
+    SCHEDULE_DOOR_ARG: _SCHEDULE,
+    SCHEDULE_TARGET_KIND_ARG: "tool",
+    SCHEDULE_RETRY_ARG: "never_reached",
+}
 
 
 class _FakeTools:
@@ -101,12 +106,14 @@ class _FakeTools:
         offload_sync: bool = False,
         extras: Any = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> Any:
         self.calls.append(
             SimpleNamespace(
                 key=key,
                 arguments=dict(arguments),
                 extras=extras,
+                retry=retry,
                 context=current_state_context(),
                 identity=bound_identity(),
                 frames=tai42_app.interactions.current_record_frames(),
@@ -592,6 +599,25 @@ async def test_gate_on_a_schedule_job_binds_its_pair_and_fires_through_the_door(
     assert gate_on.interactions.visit_calls[0].receives_outcome is False
 
 
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_schedule_s_job_fires_at_its_stored_retry_choice(either_gate: _FakeApp, level: RetryLevel) -> None:
+    await _run_job(**{**_TOOL_SCHEDULE, SCHEDULE_RETRY_ARG: level.value, **_PAIR, "m": "hi"})
+    (run,) = either_gate.tools.calls
+    assert (run.retry, run.arguments) == (level, {"m": "hi"})
+
+
+async def test_a_schedule_s_job_at_a_tool_without_its_retry_choice_fires_nothing(either_gate: _FakeApp) -> None:
+    job = {name: value for name, value in _TOOL_SCHEDULE.items() if name != SCHEDULE_RETRY_ARG}
+    with pytest.raises(TypeError, match="carries no retry choice"):
+        await _run_job(**{**job, **_PAIR, "m": "hi"})
+    assert either_gate.tools.calls == []
+
+
+async def test_a_task_s_job_runs_its_tool_at_the_default_retry_choice(either_gate: _FakeApp) -> None:
+    await _run_job(**_forwarded(pair=_PAIR), m="hi")
+    assert [run.retry for run in either_gate.tools.calls] == [RetryLevel.NEVER_REACHED]
+
+
 async def test_gate_on_a_task_job_runs_as_its_pair_on_its_carried_context(gate_on: _FakeApp) -> None:
     result = await _run_job(**_forwarded(pair=_PAIR), m="hi")
     assert result == {"ran": "greet"}
@@ -701,8 +727,14 @@ async def test_a_task_job_carries_its_submitter_s_identity_and_context_each_on_i
         {SCHEDULE_DOOR_ARG: _SCHEDULE, FORWARDED_STATE_CONTEXT_ARG: _CONTEXT.model_dump(mode="json")},
         {SCHEDULE_SUBJECT_ARG: _SUBJECT},
         {SCHEDULE_CONTRACT_ARG: {}},
+        {SCHEDULE_RETRY_ARG: "not_known"},
     ],
-    ids=["schedule-with-context", "subject-without-schedule", "contract-without-schedule"],
+    ids=[
+        "schedule-with-context",
+        "subject-without-schedule",
+        "contract-without-schedule",
+        "retry-without-schedule",
+    ],
 )
 def test_a_job_mixing_the_schedule_s_signals_with_a_task_s_is_refused(kwargs: dict[str, Any]) -> None:
     with pytest.raises(TypeError):
@@ -757,6 +789,7 @@ async def test_a_schedule_job_s_binding_is_handed_with_the_schedule_s_owner(gate
             _TOOL_NAME_ARG: "greet",
             SCHEDULE_DOOR_ARG: _SCHEDULE,
             SCHEDULE_TARGET_KIND_ARG: "tool",
+            SCHEDULE_RETRY_ARG: "never_reached",
             SCHEDULE_STATE_BINDING_ARG: held,
             **_PAIR,
         },
@@ -875,5 +908,5 @@ async def test_a_schedule_job_at_a_session_with_no_input_is_a_corrupt_job(gate_o
 async def test_a_job_without_the_schedule_door_s_signal_carrying_a_target_kind_is_a_corrupt_job(
     gate_on: _FakeApp,
 ) -> None:
-    with pytest.raises(TypeError, match="carries a schedule's subject, binding, contract, target or input"):
+    with pytest.raises(TypeError, match="binding, contract, target, input or retry choice"):
         await _run_job(**{SCHEDULE_TARGET_KIND_ARG: "session"})

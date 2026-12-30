@@ -4,9 +4,11 @@ import functools
 import inspect
 import logging
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastmcp.tools.function_tool import FunctionTool
+from tai42_contract.tools import FailureState, failure_state, note_failure_state
 
 from tai42_skeleton.tools.binding.schema import _declaring_function, _resolved_signature
 
@@ -17,10 +19,21 @@ def _listed(returned: Any) -> Any:
     return list(returned) if isinstance(returned, Iterator) else returned
 
 
+@contextmanager
+def _called_by_an_extension() -> Iterator[None]:
+    """A call of the tool an extension wraps: where that was never reached, whether the extension acted is not known."""
+    try:
+        yield
+    finally:
+        if failure_state() is FailureState.NEVER_REACHED:
+            note_failure_state(FailureState.NOT_KNOWN)
+
+
 async def _read(returned: Any) -> Any:
-    if inspect.isawaitable(returned):
-        returned = await returned
-    return _listed(await FunctionTool._materialize_generator(returned))
+    with _called_by_an_extension():
+        if inspect.isawaitable(returned):
+            returned = await returned
+        return _listed(await FunctionTool._materialize_generator(returned))
 
 
 def _annotations(signature: inspect.Signature) -> dict[str, Any]:
@@ -34,6 +47,7 @@ def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
 
     Where one hint does not resolve, every hint is as written. A plain function stays plain: an extension may run one
     on a worker thread. One that returns an awaitable or an async generator returns an awaitable of what that gives.
+    Where it notes that it was never reached, the extension's own call is noted as not known.
     """
 
     @functools.wraps(func)
@@ -42,10 +56,11 @@ def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(func)
     def read(*args: Any, **kwargs: Any) -> Any:
-        returned = func(*args, **kwargs)
-        if inspect.isawaitable(returned) or inspect.isasyncgen(returned):
-            return _read(returned)
-        return _listed(returned)
+        with _called_by_an_extension():
+            returned = func(*args, **kwargs)
+            if inspect.isawaitable(returned) or inspect.isasyncgen(returned):
+                return _read(returned)
+            return _listed(returned)
 
     declaring = _declaring_function(func)
     is_async = inspect.iscoroutinefunction(declaring) or inspect.isasyncgenfunction(declaring)

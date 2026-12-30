@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
+from tai42_contract.tools import RetryLevel
 
 from tai42_cli.commands._common import (
     app_context,
@@ -20,6 +21,7 @@ from tai42_cli.commands._common import (
     parse_extension_combo,
     seg,
 )
+from tai42_cli.commands._retry_option import RETRY_HELP
 
 app = typer.Typer(
     name="tools",
@@ -48,6 +50,26 @@ def _subject_arg(
     if not (subject_kind and subject_key and subject_target):
         raise typer.BadParameter("--subject-kind, --subject-key and --subject-target must be given together")
     return {"target_kind": "tool", "target_name": subject_target, "kind": subject_kind, "key": subject_key}
+
+
+def _tool_call_body(
+    name: str,
+    kwargs: str | None,
+    kwargs_file: str | None,
+    kw: list[str] | None,
+    subject: dict[str, str] | None,
+    retry: RetryLevel | None,
+) -> dict[str, object]:
+    """The body of a call of the tool ``name``; a subject or a retry choice not given is left out."""
+    arguments = load_kwargs_arg(
+        kwargs, kwargs_file, kw, param_hint="--kwargs", file_param_hint="--kwargs-file", kw_param_hint="--kw"
+    )
+    body: dict[str, object] = {"tool_name": name, "arguments": arguments}
+    if subject is not None:
+        body["subject"] = subject
+    if retry is not None:
+        body["retry"] = retry.value
+    return body
 
 
 _KWARGS_FILE_HELP = (
@@ -120,19 +142,16 @@ def run_tool(
     subject_kind: Annotated[str | None, typer.Option("--subject-kind", help=_SUBJECT_KIND_HELP)] = None,
     subject_key: Annotated[str | None, typer.Option("--subject-key", help=_SUBJECT_KEY_HELP)] = None,
     subject_target: Annotated[str | None, typer.Option("--subject-target", help=_SUBJECT_TARGET_HELP)] = None,
+    retry: Annotated[RetryLevel | None, typer.Option("--retry", help=RETRY_HELP)] = None,
 ) -> None:
     """Run a registered tool synchronously and print its run answer: ``{kind: result|asks|parked|none, …}``.
 
     Example: ``tai tools run add --kw a=1 --kw b=2``
     """
     ctx_obj = app_context(ctx)
-    arguments = load_kwargs_arg(
-        kwargs, kwargs_file, kw, param_hint="--kwargs", file_param_hint="--kwargs-file", kw_param_hint="--kw"
+    body = _tool_call_body(
+        name, kwargs, kwargs_file, kw, _subject_arg(subject_kind, subject_key, subject_target), retry
     )
-    body: dict[str, object] = {"tool_name": name, "arguments": arguments}
-    subject = _subject_arg(subject_kind, subject_key, subject_target)
-    if subject is not None:
-        body["subject"] = subject
     with ctx_obj.client() as client:
         data = client.post("/api/run-tool", json=body)
     emit_result(ctx_obj, data)
@@ -298,19 +317,16 @@ def submit_run(
     subject_kind: Annotated[str | None, typer.Option("--subject-kind", help=_SUBJECT_KIND_HELP)] = None,
     subject_key: Annotated[str | None, typer.Option("--subject-key", help=_SUBJECT_KEY_HELP)] = None,
     subject_target: Annotated[str | None, typer.Option("--subject-target", help=_SUBJECT_TARGET_HELP)] = None,
+    retry: Annotated[RetryLevel | None, typer.Option("--retry", help=RETRY_HELP)] = None,
 ) -> None:
     """Submit a tool for background execution and print its run id.
 
     Example: ``tai tools runs submit slow_tool --kw n=100``
     """
     ctx_obj = app_context(ctx)
-    arguments = load_kwargs_arg(
-        kwargs, kwargs_file, kw, param_hint="--kwargs", file_param_hint="--kwargs-file", kw_param_hint="--kw"
+    body = _tool_call_body(
+        name, kwargs, kwargs_file, kw, _subject_arg(subject_kind, subject_key, subject_target), retry
     )
-    body: dict[str, object] = {"tool_name": name, "arguments": arguments}
-    subject = _subject_arg(subject_kind, subject_key, subject_target)
-    if subject is not None:
-        body["subject"] = subject
     with ctx_obj.client() as client:
         data = client.post("/api/tool-runs", json=body)
     emit_result(ctx_obj, data)

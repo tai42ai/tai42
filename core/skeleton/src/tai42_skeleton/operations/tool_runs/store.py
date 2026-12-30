@@ -2,18 +2,9 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
-
-from tai42_contract.doors import MissingDoorContextError
-
-from tai42_skeleton.utils.finite_json import finite_json
+from typing import Any
 
 from .models import _RUNNING
-
-if TYPE_CHECKING:
-    from tai42_contract.states import StateContext
 
 # Atomic compare-and-set terminal write. ``lost`` is one-way: a reader that finds
 # a still-``running`` record whose liveness key has expired writes ``lost``, and
@@ -82,10 +73,6 @@ class ToolRunStore:
         recent_runs_limit: int,
         principal: str | None = None,
         key: str | None = None,
-        arguments: dict[str, Any] | None = None,
-        extras: Mapping[str, Any] | None = None,
-        state_context: StateContext | None = None,
-        crash_resume: bool = False,
     ) -> None:
         """Persist a new ``running`` record, prime its liveness key, and index it in the recent-runs ZSET.
 
@@ -111,25 +98,6 @@ class ToolRunStore:
             record["principal"] = principal
         if key is not None:
             record["key"] = key
-        # Crash-resume seam: a run whose registration declared the generic crash-resume
-        # flag persists its ``arguments`` and door ``extras`` (both JSON), a generic
-        # ``crash_resume`` marker, and — when the fire ran under a named subject — the
-        # ambient ``state_context`` (JSON), so the liveness→lost reconciler can replay it
-        # FROM SCRATCH under the principal's current live grants AND under the same door
-        # context the fire ran under: the re-drive's park indexes where the original's would
-        # have. An un-flagged run stores none of them, writing only the base record; a
-        # flagged run with no door context is refused, since its re-drive would run under the
-        # reconciling reader's. Arguments and
-        # extras are stored raw (not masked) because a from-scratch replay must fire the
-        # exact recorded input — a warm-started run re-driven without its ``extras`` would
-        # re-run the work its author pre-filled.
-        if crash_resume:
-            record["crash_resume"] = "1"
-            record["arguments"] = finite_json(arguments or {}, f"the arguments of tool {tool_name!r}")
-            record["extras"] = finite_json(dict(extras or {}), f"the extras of tool {tool_name!r}")
-            if state_context is None:
-                raise MissingDoorContextError(f"a crash-resume tool run of {tool_name!r}")
-            record["state_context"] = json.dumps(state_context.model_dump(mode="json"))
         pipe = r.pipeline()
         pipe.hset(run_key, mapping=record)
         pipe.zadd(recent_key, {run_id: score})

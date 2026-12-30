@@ -6,7 +6,7 @@ import keyword
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from inspect import Parameter, Signature
-from typing import Annotated, Any, NamedTuple, cast
+from typing import Annotated, Any, Final, NamedTuple, cast
 
 import mcp
 from fastmcp.tools.base import ToolResult
@@ -18,6 +18,7 @@ from tai42_contract.errors import ClientDisconnectedError, ClientRequestNotRunEr
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.secrets import SecretValue, contains_secrets
+from tai42_contract.tools import FailureState, failure_state, note_failure_state
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.data.argument_schema import ArgumentSchema
@@ -37,19 +38,20 @@ from tai42_skeleton.connectors.command_entry import CommandServerEntry, entry_tr
 from tai42_skeleton.connectors.command_requests import call_command_entry
 from tai42_skeleton.connectors.command_server.refusals import CommandServerRefusedError
 from tai42_skeleton.connectors.entry_settings import entry_settings
-from tai42_skeleton.connectors.runtime.connect_wait import ConnectWait
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
     ConnectorInsufficientScopeError,
 )
+from tai42_skeleton.connectors.structured_errors import (
+    managed_auth_error_result,
+    mcp_dispatch_failed_result,
+    upstream_mcp_unavailable_result,
+)
 from tai42_skeleton.connectors.token_injection import (
     McpDispatchError,
     call_with_auth,
     check_managed_transport,
-    managed_auth_error_result,
-    mcp_dispatch_failed_result,
-    upstream_mcp_unavailable_result,
 )
 from tai42_skeleton.exceptions.exceptions import TaiValidationError, ToolInputRefusedError
 from tai42_skeleton.monitoring import get_monitoring
@@ -245,76 +247,45 @@ def _remark(sent: Any, given: Any) -> Any:
 # -- Call wrapper -------------------------------------------------------------
 
 
-async def _dispatch_once(
+async def _dispatch(
     config: TaiMCPConfig,
     transport: str,
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
     connection: str | None,
-    connects: ConnectWait,
 ):
-    """Dispatch the call through the managed-credential seam, which drives the token-expired retry inside it.
+    """Send the call once through the managed-credential seam, which handles an expired token inside it.
 
-    Re-runnable end to end: a re-run opens a fresh pooled session, or starts a command
-    server's process anew (the prior one was already evicted on disconnect). An auth
-    failure is classified inside the seam, so it never reaches the reconnect retry as a
-    disconnect.
+    A call after one that lost its session opens a fresh pooled one, or starts a command
+    server's process anew (the lost one was evicted on disconnect).
     """
     if isinstance(config, CommandServerEntry):
         return await call_command_entry(config, tool_name, arguments, connection=connection)
-    return await call_with_auth(
-        config, transport, tool_name, arguments, mcp_client, connection=connection, connects=connects
-    )
+    return await call_with_auth(config, transport, tool_name, arguments, mcp_client, connection=connection)
 
 
-async def _dispatch_with_reconnect(
-    config: TaiMCPConfig,
-    transport: str,
-    tool_name: str,
-    arguments: dict[str, Any],
-    mcp_client: FastMCPClient,
-    connection: str | None,
-):
-    """Dispatch through :func:`_dispatch_once`, sent again once where the first was not run.
+# A failure of one of these, or caused by one, never reached the tool.
+_NEVER_REACHED: Final = (
+    ClientRequestNotRunError,
+    McpStartPending,
+    CommandServerRefusedError,
+    ConnectionRefusedByResolverError,
+    ConnectorConnectionError,
+)
 
-    Records the health outcome.
 
-    A call the server cannot have run (:class:`ClientRequestNotRunError`: its session was gone, or none
-    could be built) gets exactly ONE fresh-session retry, while the call has time left to connect. A
-    call that went out and lost its answer may have been run and is never repeated. A call that ends
-    without its session converts to a structured unavailable result so the raw fastmcp text never
-    reaches the consumer. Any other dispatch failure propagates to :func:`_dispatch_to_result`.
-    """
-    connects = ConnectWait()
-    dispatch = functools.partial(
-        _dispatch_once, config, transport, tool_name, arguments, mcp_client, connection, connects
-    )
-    try:
-        try:
-            response = await dispatch()
-        except ClientRequestNotRunError:
-            if connects.spent:
-                raise
-            logger.warning(
-                "MCP dispatch lost its session or could not connect — retrying once (mcp='%s' tool='%s')",
-                config.title,
-                _log_safe(tool_name),
-            )
-            response = await dispatch()
-    except ClientDisconnectedError as exc:
-        # The raw fastmcp disconnect/connect text lands in this log line and the health
-        # store's last_error, both operator surfaces.
-        logger.error(
-            "MCP call lost its connection — upstream unavailable (mcp='%s' tool='%s')",
-            config.title,
-            _log_safe(tool_name),
-            exc_info=True,
-        )
-        mcp_health.record_failure(config.title, exc)
-        return upstream_mcp_unavailable_result(config)
-    mcp_health.record_success(config.title)
-    return response
+def _note_what_is_known(exc: Exception) -> None:
+    """Note whether the failed remote call ``exc`` reached its tool, unless the failure's owner has noted it."""
+    if failure_state() is not None:
+        return
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, _NEVER_REACHED):
+            note_failure_state(FailureState.NEVER_REACHED)
+            return
+        current = current.__cause__
+    note_failure_state(FailureState.NOT_KNOWN)
 
 
 async def mcp_tool_call_wrapper(
@@ -326,7 +297,7 @@ async def mcp_tool_call_wrapper(
     advertised_schema: ArgumentSchema,
     connection: str | None = None,
 ):
-    """Pre-flight, dispatch, token-expired retry, and the call's span holding the wire arguments.
+    """Pre-flight, dispatch, and the call's span holding the wire arguments.
 
     ``tool_input_model`` is the kit's pydantic type for the tool's input schema
     (:func:`_build_input_model`). The span records the arguments with the caller's secret
@@ -337,7 +308,7 @@ async def mcp_tool_call_wrapper(
 
     The ``FastMCPClient`` pool object is built here and handed to the callees;
     each ``call_with_auth`` opens its own per-config connection through it
-    (``mcp_client.current(config=...)``), pooled per event-loop. The retry path
+    (``mcp_client.current(config=...)``), pooled per event-loop. A call with a refreshed token
     rotates the config (rotated Authorization) and so opens a distinct
     connection — there is no single stable config to pin at this level.
 
@@ -400,10 +371,12 @@ async def _dispatch_to_result(
 ):
     """Dispatch the call, typing every remote-call failure into a structured tool-error result.
 
-    A failure that is not the remote call's is re-raised.
+    Whether a failed remote call reached its tool is noted for the attempt (:func:`_note_what_is_known`), and the
+    health outcome recorded. A failure that is not the remote call's is re-raised.
     """
     try:
-        response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client, connection)
+        response = await _dispatch(config, transport, tool_name, arguments, mcp_client, connection)
+        mcp_health.record_success(config.title)
     except (
         ConnectorConnectionError,
         ConnectorAuthExpiredError,
@@ -411,16 +384,30 @@ async def _dispatch_to_result(
         ConnectionRefusedByResolverError,
     ) as exc:
         # A managed call blocked on user action — invalid_grant (reconnect),
-        # refresh budget exhausted, auth still expired after a forced refresh, an
+        # refresh budget exhausted, a sign-in that had expired, an
         # entry refused its credential, or the server's scope challenge —
         # is surfaced as a structured connector-error result, not a raw exception,
         # so a client can offer a reconnect instead of showing generic error text.
         # It then flows through the caller's span-annotation + output path as any
         # tool error.
+        _note_what_is_known(exc)
         response = managed_auth_error_result(exc)
-    except (CommandServerRefusedError, McpStartPending):
+    except (CommandServerRefusedError, McpStartPending) as exc:
         # The text is the caller's, and neither says the server is unhealthy.
+        _note_what_is_known(exc)
         raise
+    except ClientDisconnectedError as exc:
+        # The raw fastmcp disconnect/connect text lands in this log line and the health
+        # store's last_error, both operator surfaces, and never reaches the consumer.
+        _note_what_is_known(exc)
+        logger.error(
+            "MCP call lost its connection — upstream unavailable (mcp='%s' tool='%s')",
+            config.title,
+            _log_safe(tool_name),
+            exc_info=True,
+        )
+        mcp_health.record_failure(config.title, exc)
+        response = upstream_mcp_unavailable_result(config)
     except McpDispatchError as exc:
         # The upstream was reached but the remote tool call did not yield a usable result
         # (classified at the single remote-call seam, :func:`with_managed_auth`). Record the
@@ -428,6 +415,7 @@ async def _dispatch_to_result(
         # result the auth/unavailable paths produce, so no door sees a raw exception; the raw
         # text lands in this log line and the health store's last_error, both operator surfaces.
         # It then flows through the caller's span-annotation + output path as any tool error.
+        _note_what_is_known(exc)
         cause = exc.__cause__ or exc
         logger.exception(
             "MCP dispatch failed — upstream error or invalid response (mcp='%s' tool='%s')",

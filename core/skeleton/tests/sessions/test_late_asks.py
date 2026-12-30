@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import BackgroundFinishedEvent, RuntimeRefused, WorkFinished
 from tai42_contract.interactions.models.formats import AnswerFormat
+from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
@@ -170,7 +171,9 @@ def _holder(session: _Session, *, input_id: str | None = "in-1") -> Holder:
     """The holder of ``session`` whose turn 1 runs: an input's, or the engine's own where ``input_id`` is ``None``."""
     held = held_session(Hold("t-1"), kind=ScriptedKind("scripted"), record=SimpleNamespace(**vars(session.record)))
     held.turn = _turn(1, input_id)
-    held.turn_binds[1] = TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=[])
+    held.turn_binds[1] = TurnBind(
+        door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=[], retry=RetryLevel.NEVER_REACHED
+    )
     return Holder(held)
 
 

@@ -80,8 +80,8 @@ async def test_restart_keeps_the_record(...): ...
 ```
 
 ```ts
+import { test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
-import { test } from './test';
 
 // the file, in an untitled group that leaves the test titles as written
 test.describe('', { tag: needs('kind:identity') }, () => {
