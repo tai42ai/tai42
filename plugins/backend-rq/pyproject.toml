@@ -26,7 +26,7 @@ dependencies = [
     # The pure interface contract the backend registers through — the Backend ABC,
     # CallbackSchema fields, the Manifest model, and the tai42_app handle.
     # The release rewrites the contract floor.
-    "tai42-contract>=42.1,<43",
+    "tai42-contract>=43.0,<44",
     # TaiBaseSettings + settings cache, pooled Redis clients, schedule
     # normalization, and the signature helpers; [jq] compiles the callback
     # condition/expression filters. This backend builds on
@@ -34,7 +34,7 @@ dependencies = [
     # (prefork) or in-process job (solo/gevent), and `tai42_kit.backend`
     # (ManagedBackend + BackendDispatchSettings).
     # The release rewrites the kit floor.
-    "tai42-kit[jq]>=40.1,<41",
+    "tai42-kit[jq]>=41.0,<42",
     # The broker stack: RQ workers/queues, the recurring-job scheduler (beat),
     # and the web dashboard.
     "rq~=2.12.0",
