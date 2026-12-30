@@ -464,7 +464,6 @@
     "plugins/tools-elevenlabs": {
       "package-name": "tai42-tools-elevenlabs",
       "component": "tai42-tools-elevenlabs",
-      "release-as": "1.0.0",
       "skip-changelog": true,
       "extra-files": [
         {

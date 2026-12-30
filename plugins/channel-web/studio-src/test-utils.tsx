@@ -122,6 +122,14 @@ export function webRoute(
     transferred_at: null,
     transferred_by: null,
     visibility: 'private',
+    connection: null,
+    sync_wait_max_seconds: null,
+    connection_id: null,
+    answer_retention_ttl_seconds: null,
+    max_outbound_chunks: null,
+    owed_greeting_ttl_seconds: null,
+    pair_code_ttl_seconds: null,
+    working_signal_max_seconds: null,
     ...overrides,
   };
 }
