@@ -1,6 +1,6 @@
 {
   "name": "tai42_channel_web",
-  "version": "24.0.1",
+  "version": "25.0.0",
   "entry": "tai42-channel-web-DQmplCB5.js",
   "styles": [
     "tai42-channel-web-CBdMiHDy.css"

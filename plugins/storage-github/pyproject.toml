@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-storage-github"
-version = "7.0.4"
+version = "7.0.5"
 description = "GitHub-backed Storage provider (text + binary/media) for the TAI ecosystem."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -26,9 +26,9 @@ dependencies = [
     # The pure interface contract the backend registers through — Storage,
     # ObjectStat, assert_not_root, and the tai42_app handle.
     # The release rewrites the contract floor.
-    "tai42-contract>=43.0,<44",
+    "tai42-contract>=44.0,<45",
     # Pooled clients + settings primitives (PooledClient, TaiBaseSettings, cache).
-    "tai42-kit>=41.0,<42",
+    "tai42-kit>=42.0,<43",
     "httpx>=0.28",
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

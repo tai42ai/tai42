@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: channel-web
 package: tai42-channel-web
-version: 24.0.1
+version: 25.0.0
 description: >-
   Public web chat channel plugin for the TAI ecosystem — hosts a visitor chat
   page, delivers ask questions into it, and bridges the reply back.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/channel-web
-contract: '>=43.0,<44'
+contract: '>=44.0,<45'
 categories:
   - channels
 tags:
