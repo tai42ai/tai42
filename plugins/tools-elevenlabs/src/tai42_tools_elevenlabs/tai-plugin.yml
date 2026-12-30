@@ -1,0 +1,43 @@
+spec_version: 1
+namespace: tai42
+name: tools-elevenlabs
+package: tai42-tools-elevenlabs
+version: 1.0.0
+display_name: ElevenLabs
+description: >-
+  ElevenLabs speech-to-text tool for the TAI ecosystem: one manifest-loaded REST
+  tool that takes the address of a sound file and returns the text spoken in it.
+license: Apache-2.0
+homepage: https://tai42.ai
+repository: https://github.com/tai42ai/tai42/tree/main/plugins/tools-elevenlabs
+contract: '>=42.1,<43'
+categories:
+  - utilities
+tags:
+  - elevenlabs
+  - speech-to-text
+permissions:
+  network: true
+  subprocess: false
+  filesystem: false
+provides:
+  - kind: tool
+    name: create_elevenlabs_transcript
+    module: tai42_tools_elevenlabs.tools.create_elevenlabs_transcript
+    description: Return the text spoken in the sound file at an address.
+    tags:
+      - elevenlabs
+      - speech-to-text
+    connector:
+      id: elevenlabs
+      category: ai-ml
+      ways:
+        - id: api_key
+          label: Paste an ElevenLabs API key
+          credential:
+            kind: form
+            fields:
+              - key: api_key
+                label: ElevenLabs API key
+                target: env
+                secret: true

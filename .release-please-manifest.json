@@ -25,6 +25,7 @@
   "plugins/storage-local": "9.0.3",
   "plugins/storage-s3": "8.0.3",
   "plugins/toolbox": "9.2.0",
+  "plugins/tools-elevenlabs": "0.0.0",
   "plugins/tools-github": "5.0.3",
   "plugins/tools-stripe": "7.0.3",
   "plugins/tools-twilio": "5.0.3",

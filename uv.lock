@@ -33,6 +33,7 @@ members = [
     "tai42-storage-local",
     "tai42-storage-s3",
     "tai42-toolbox",
+    "tai42-tools-elevenlabs",
     "tai42-tools-github",
     "tai42-tools-stripe",
     "tai42-tools-twilio",
@@ -6697,6 +6698,42 @@ docs = [
     { name = "mkdocs-material", specifier = ">=9.5" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=1.0.8" },
 ]
+
+[[package]]
+name = "tai42-tools-elevenlabs"
+version = "1.0.0"
+source = { editable = "plugins/tools-elevenlabs" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "tai42-contract" },
+    { name = "tai42-kit", extra = ["curl"] },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "pyright" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
+    { name = "pytest-timeout" },
+    { name = "pyyaml" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic", specifier = ">=2.12" },
+    { name = "pydantic-settings", specifier = ">=2.15.0" },
+    { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
+    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+    { name = "tai42-contract", editable = "core/contract" },
+    { name = "tai42-kit", extras = ["curl"], editable = "core/kit" },
+]
+provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-github"
