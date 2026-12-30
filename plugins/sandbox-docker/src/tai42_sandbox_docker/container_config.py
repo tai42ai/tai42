@@ -125,7 +125,7 @@ class EngineCaps(NamedTuple):
 
 def engine_caps(info: Mapping[str, Any]) -> EngineCaps:
     """The caps the engine whose ``info`` answer is given applies; an answer that does not say raises."""
-    return EngineCaps(cpu=bool(info["CPUCfsQuota"]), memory=bool(info["MemoryLimit"]))
+    return EngineCaps(cpu=bool(info["CpuCfsQuota"]), memory=bool(info["MemoryLimit"]))
 
 
 def effective_caps(
@@ -142,7 +142,7 @@ def refuse_unheld_by_engine(cpu: float | None, memory_mb: int | None, *, held: E
     """
     unheld = []
     if cpu is not None and not held.cpu:
-        unheld.append(f"cpu {cpu!r} (CPUCfsQuota false)")
+        unheld.append(f"cpu {cpu!r} (CpuCfsQuota false)")
     if memory_mb is not None and not held.memory:
         unheld.append(f"memory_mb {memory_mb!r} (MemoryLimit false)")
     if unheld:

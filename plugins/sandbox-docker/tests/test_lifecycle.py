@@ -337,7 +337,7 @@ async def test_a_persistent_create_the_engine_would_fail_makes_no_disk(
     assert fake_docker.store_volumes == {}
 
 
-_BOTH_CAPS_REFUSED = "the Docker engine cannot enforce cpu 1.5 (CPUCfsQuota false), memory_mb 512 (MemoryLimit false)"
+_BOTH_CAPS_REFUSED = "the Docker engine cannot enforce cpu 1.5 (CpuCfsQuota false), memory_mb 512 (MemoryLimit false)"
 
 
 async def test_the_engine_is_asked_for_the_caps_it_holds_only_where_one_is_named(fake_docker: FakeDocker) -> None:
@@ -358,7 +358,7 @@ async def test_caps_the_engine_cannot_hold_are_refused_with_nothing_made(fake_do
 
 @pytest.mark.parametrize(
     ("answer", "error"),
-    [({"info_error": 500}, "engine info failed"), ({"info_answer": {"MemoryLimit": True}}, "CPUCfsQuota")],
+    [({"info_error": 500}, "engine info failed"), ({"info_answer": {"MemoryLimit": True}}, "CpuCfsQuota")],
     ids=["an-engine-that-fails", "an-engine-that-does-not-say"],
 )
 async def test_an_engine_that_does_not_answer_for_its_caps_fails_the_question(

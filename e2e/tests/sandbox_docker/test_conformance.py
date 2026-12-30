@@ -75,7 +75,7 @@ async def test_docker_sandbox_conformance_item(item: SandboxConformanceItem) -> 
             environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
             reject_specs=(reject_vm,),
             cap_refusal=(
-                "the Docker engine cannot enforce cpu 0.5 (CPUCfsQuota false), memory_mb 128 (MemoryLimit false)"
+                "the Docker engine cannot enforce cpu 0.5 (CpuCfsQuota false), memory_mb 128 (MemoryLimit false)"
             ),
         )
         assert await item.run(sandbox, config) is None

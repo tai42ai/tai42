@@ -213,7 +213,7 @@ def test_the_caps_in_effect_are_the_asked_ones_then_the_defaults(
     [
         (
             EngineCaps(cpu=False, memory=False),
-            "the Docker engine cannot enforce cpu 1.5 (CPUCfsQuota false), memory_mb 512 (MemoryLimit false)",
+            "the Docker engine cannot enforce cpu 1.5 (CpuCfsQuota false), memory_mb 512 (MemoryLimit false)",
         ),
         (EngineCaps(cpu=True, memory=False), "the Docker engine cannot enforce memory_mb 512 (MemoryLimit false)"),
     ],

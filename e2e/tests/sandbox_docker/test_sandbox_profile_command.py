@@ -192,7 +192,7 @@ async def test_a_cap_the_engine_cannot_hold_is_refused_at_the_save_and_at_the_op
     stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, maker = stack.api(), person_key(stack, uniq)
-    both = "the Docker engine cannot enforce cpu 0.5 (CPUCfsQuota false), memory_mb 256 (MemoryLimit false)"
+    both = "the Docker engine cannot enforce cpu 0.5 (CpuCfsQuota false), memory_mb 256 (MemoryLimit false)"
     body = {"name": uniq("capped"), "idle_seconds": 600, "cpu": 0.5, "memory_mb": 256}
     assert await root.post(SANDBOX_PROFILES_PATH, json=body, expect=400) == {"error": both}
     capless = await create_sandbox_profile(root, uniq, shared_with=[maker.owner_id], idle_seconds=600)

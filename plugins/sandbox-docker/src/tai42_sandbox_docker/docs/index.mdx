@@ -144,7 +144,7 @@ an engine.
 | `SANDBOX_DOCKER_REAP_INTERVAL_SECONDS` | `300` | Sweep interval of the platform reaper while this provider is bound. |
 
 A session spec's `cpu` / `memory_mb` always win over the defaults. A cap is sent only
-where the engine holds it — `docker info` reports `CPUCfsQuota` true for `cpu`,
+where the engine holds it — `docker info` reports `CpuCfsQuota` true for `cpu`,
 `MemoryLimit` true for `memory_mb`; the engine is asked when a sandbox profile naming a
 cap is saved and at each create. A cap it does not hold is refused with a message naming
 the cap and the field: at the save a cap the profile names, at the create a default cap

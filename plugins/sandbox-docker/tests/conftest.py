@@ -1094,15 +1094,15 @@ HOLDING_ENGINE_INFO: dict[str, Any] = {
     "CgroupDriver": "systemd",
     "CgroupVersion": "2",
     "MemoryLimit": True,
-    "CPUCfsQuota": True,
-    "CPUCfsPeriod": True,
+    "CpuCfsQuota": True,
+    "CpuCfsPeriod": True,
 }
 CAPLESS_ENGINE_INFO: dict[str, Any] = {
     "CgroupDriver": "none",
     "CgroupVersion": "2",
     "MemoryLimit": False,
-    "CPUCfsQuota": False,
-    "CPUCfsPeriod": False,
+    "CpuCfsQuota": False,
+    "CpuCfsPeriod": False,
 }
 
 
