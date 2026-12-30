@@ -26,10 +26,10 @@ dependencies = [
     # The pure interface contract these tools and tool extensions register through
     # — the tai42_app handle, ExtensionKind, and the tool/extension facets.
     # The release rewrites the contract floor.
-    "tai42-contract>=43.0,<44",
+    "tai42-contract>=44.0,<45",
     # Leaf helpers: settings machinery, the curl client, the jq compiler, and the
     # llm/embedding factories the extra-gated modules wire to.
-    "tai42-kit>=41.0,<42",
+    "tai42-kit>=42.0,<43",
     # The batch extension reads a tool's own parameters, without the injected ones, as
     # the server presents them.
     "fastmcp>=3.4.7,<4",

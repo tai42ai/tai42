@@ -27,10 +27,10 @@ dependencies = [
     # The pure interface contract these tools register through — the tai42_app
     # handle and the tool facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=43.0,<44",
+    "tai42-contract>=44.0,<45",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the Twilio REST module wires to.
-    "tai42-kit[curl]>=41.0,<42",
+    "tai42-kit[curl]>=42.0,<43",
     # Imported directly in the settings class: field modelling.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

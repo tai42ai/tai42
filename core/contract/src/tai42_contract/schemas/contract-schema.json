@@ -3677,7 +3677,7 @@
     "RADIO_OPTION_THRESHOLD": 5,
     "THREAD_KIND": "thread"
   },
-  "contract_version": "43.0.0",
+  "contract_version": "44.0.0",
   "documents": {
     "AccessPolicy": {
       "description": "Schema for data stored at 'ac:policy:{user_id}'. Represents WHAT the user can do (permissions & logic).",

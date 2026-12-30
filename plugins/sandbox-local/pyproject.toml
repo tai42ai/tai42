@@ -27,13 +27,13 @@ dependencies = [
     # the session/stream models, SandboxPolicy, the error family, PluginItemKind.SANDBOX,
     # and the tai42_app.sandboxes facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=43.0,<44",
+    "tai42-contract>=44.0,<45",
     # ManagedSandbox / ManagedSandboxSession (the ledger, TTL, reap, orphan-recovery
     # and the session-create policy chokepoint), SandboxDispatchSettings, HostProcess /
     # HostExecHandle (the exec as a host child process, and its handle), and the
     # importable conformance suite. The release rewrites the kit floor, so it names
     # the kit release this provider was built against.
-    "tai42-kit[redis]>=41.0,<42",
+    "tai42-kit[redis]>=42.0,<43",
     # SettingsConfigDict / SecretStr for the settings model and the env credential
     # channel; imported directly, so declared directly rather than leaned on as a
     # transitive.

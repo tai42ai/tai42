@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract — kit's only tai-* dependency (leaf rule).
     # The release rewrites the contract floor.
-    "tai42-contract>=43.0,<44",
+    "tai42-contract>=44.0,<45",
     "pydantic>=2.14",
     # The JSON Schema converters import it directly (the bounds of a generated type).
     "annotated-types>=0.6",
