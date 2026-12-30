@@ -15,7 +15,7 @@ from tai42_contract.sandbox import SESSION_MARKER_NAME
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.media_uploads import media_upload
 from tai42_e2e.session_files import WORKSPACE_ROOT, file_put, session_file
-from tai42_e2e.session_log import event, event_names, events, final_text
+from tai42_e2e.session_log import event, event_names, events, final_text, input_reply, turn_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
@@ -31,8 +31,7 @@ async def test_a_fork_opens_a_new_session_from_the_conversation_with_the_workspa
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq)
     source = await opened(api, agent)
-    await api.post(f"/api/sessions/{source}/input", json={"text": "hello"})
-    await state(api, source, "idle")
+    await input_reply(api, source, "hello")
     assert await refusal_of(api, "POST", f"/api/sessions/{source}/fork", json={"turn": 9}) == (
         404,
         f"session {source} has no turn 9",
@@ -68,8 +67,7 @@ async def test_a_rewind_resumes_the_session_before_a_turn(sessions_stack: TaiSta
     api = person(sessions_stack, uniq)
     session_id = await opened(api, await template(api, uniq))
     for text in ("one", "two"):
-        await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
-        await state(api, session_id, "idle")
+        await input_reply(api, session_id, text)
     await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": 2})
     rewound = await event(api, session_id, "session.rewound")
     assert rewound["data"] == {"turn": 2, "files_restored": False}
@@ -223,11 +221,9 @@ async def test_a_document_reaches_the_turn_s_inbox_a_later_input_holds_it_by_its
     uploaded = (await api.request_raw("POST", "/api/media", content=body, headers=headers)).json()["data"]
     assert (uploaded["kind"], uploaded["mime"]) == ("document", "text/plain")
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "read", "attachments": [uploaded["media_id"]]})
-    await state(api, session_id, "idle")
-    assert "[.inbox/1/notes.txt text/plain]" in await final_text(api, session_id, 1)
+    assert "[.inbox/1/notes.txt text/plain]" in await turn_reply(api, session_id)
     await api.post(f"/api/sessions/{session_id}/input", json={"attachments": [uploaded["media_id"]]})
-    await state(api, session_id, "idle")
-    assert "[.inbox/2/notes.txt text/plain]" in await final_text(api, session_id, 2)
+    assert "[.inbox/2/notes.txt text/plain]" in await turn_reply(api, session_id, count=2)
     png = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"\x00" * 64
     body, headers = media_upload("shot.png", "image/png", png)
     image = (await api.request_raw("POST", "/api/media", content=body, headers=headers)).json()["data"]

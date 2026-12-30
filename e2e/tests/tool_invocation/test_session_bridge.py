@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_log import event, events, final_text
+from tai42_e2e.session_log import event, events, final_text, input_reply
 from tai42_e2e.session_rows import state, turn_row
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
@@ -25,9 +25,9 @@ async def test_a_bridge_call_runs_the_tool_once_under_the_turn_and_its_usage_is_
     api = person(sessions_stack, uniq)
     script = {"call_tool": "e2e_echo", "call_arguments": {"payload": "bridged"}}
     session_id = await opened(api, await template(api, uniq, tools=["e2e_echo"], kind_settings=script))
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "call"})
+    reply = await input_reply(api, session_id, "call")
     detail = await state(api, session_id, "idle")
-    assert json.loads(await final_text(api, session_id, 1)) == {"ok": True, "result": "bridged", "error": None}
+    assert json.loads(reply) == {"ok": True, "result": "bridged", "error": None}
     logged = await events(api, session_id)
     (call,) = [frame for frame in logged if frame["event"] == "bridge.call"]
     (result,) = [frame for frame in logged if frame["event"] == "bridge.result"]
@@ -44,9 +44,7 @@ async def test_a_call_outside_the_reach_is_refused(sessions_stack: TaiStack, uni
     api = person(sessions_stack, uniq)
     script = {"call_tool": "e2e_no_such_tool", "call_arguments": {}}
     session_id = await opened(api, await template(api, uniq, tools=["e2e_echo"], kind_settings=script))
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "call"})
-    await state(api, session_id, "idle")
-    answered = json.loads(await final_text(api, session_id, 1))
+    answered = json.loads(await input_reply(api, session_id, "call"))
     assert answered == {"ok": False, "result": None, "error": "tool e2e_no_such_tool is not in the session's reach"}
     await close(api, session_id)
 

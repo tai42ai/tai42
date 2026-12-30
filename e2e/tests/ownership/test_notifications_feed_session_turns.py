@@ -21,8 +21,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.notifications_feed import identity_feed
-from tai42_e2e.session_log import final_text
-from tai42_e2e.session_rows import state
+from tai42_e2e.session_log import input_reply
 from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 
@@ -44,9 +43,7 @@ async def _turn_notifies(api: ApiClient, uniq: Callable[[str], str], arguments: 
     """One turn of a session ``api``'s caller opens calling ``notify_user`` with ``arguments``: the bridge's answer."""
     script = {"call_tool": "notify_user", "call_arguments": arguments}
     session = await opened(api, await template(api, uniq, tools=["notify_user"], kind_settings=script))
-    await api.post(f"/api/sessions/{session}/input", json={"text": "notify"})
-    await state(api, session, "idle")
-    answered = json.loads(await final_text(api, session, 1))
+    answered = json.loads(await input_reply(api, session, "notify"))
     await close(api, session)
     return answered
 

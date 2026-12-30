@@ -13,8 +13,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_log import event, events, frames
-from tai42_e2e.session_rows import state
+from tai42_e2e.session_log import event, events, frames, input_reply
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.engine import WORK_WORDS
@@ -28,8 +27,7 @@ async def test_a_resume_after_last_event_id_replays_the_log_after_it_and_nothing
     api = person(sessions_stack, uniq)
     session_id = await opened(api, await template(api, uniq))
     for text in ("one", "two"):
-        await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
-        await state(api, session_id, "idle")
+        await input_reply(api, session_id, text)
     history = await events(api, session_id)
     seqs = [frame["seq"] for frame in history]
     assert seqs == list(range(seqs[0], seqs[0] + len(seqs)))
